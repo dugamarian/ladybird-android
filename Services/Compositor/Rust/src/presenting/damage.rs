@@ -13,7 +13,7 @@ use crate::frame_inputs::FrameInputs;
 use crate::host::PendingFrame;
 use crate::raster_host::LiveContent;
 use libcompositing_rust::scrolling::DisplayList;
-use libgfx_rust::{IntRect, IntSize};
+use libgfx_rust::{AffineTransform, IntRect, IntSize};
 use std::rc::Rc;
 
 /// The frame painted last: its display list and inputs, and what it did with its layers.
@@ -27,6 +27,10 @@ pub struct PaintedFrame {
 }
 
 impl PaintedFrame {
+    pub(super) fn allows_lcd_text(&self) -> bool {
+        self.allows_lcd_text
+    }
+
     pub fn draws_canvas(&self, canvas_id: u64) -> bool {
         self.display_list
             .storage()
@@ -83,9 +87,47 @@ impl StoreDamage {
     }
 }
 
+/// What a frame repaints whose layers and overlays changed over `damage` since the frame painted before it, all in the
+/// pixels of the raster. A frame that maps the raster to its own pixels through `raster_to_frame` shows those pixels
+/// elsewhere, so it repaints all of them, or none where nothing changed and the frame before showed the raster the same
+/// way: a page that is zoomed and at rest is not painted over and over as its script asks for frames.
+fn damage_shown_through(
+    raster_to_frame: Option<AffineTransform>,
+    raster_to_frame_before: Option<AffineTransform>,
+    damage: IntRect,
+    raster_rect: IntRect,
+) -> IntRect {
+    if raster_to_frame != raster_to_frame_before || (raster_to_frame.is_some() && !damage.is_empty()) {
+        raster_rect
+    } else {
+        damage
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zoomed_frame_repaints_everything_or_nothing() {
+        let raster_rect = IntRect::new(0, 0, 100, 100);
+        let changed = IntRect::new(10, 10, 20, 20);
+        let unchanged = IntRect::default();
+        let zoomed = Some(AffineTransform::new(1.5, 0.0, 0.0, 1.5, -20.0, -30.0));
+        let zoomed_and_moved = Some(AffineTransform::new(1.5, 0.0, 0.0, 1.5, -20.0, -31.0));
+
+        assert_eq!(damage_shown_through(zoomed, zoomed, unchanged, raster_rect), unchanged);
+        assert_eq!(damage_shown_through(zoomed, zoomed, changed, raster_rect), raster_rect);
+        assert_eq!(
+            damage_shown_through(zoomed_and_moved, zoomed, unchanged, raster_rect),
+            raster_rect
+        );
+        assert_eq!(damage_shown_through(zoomed, None, unchanged, raster_rect), raster_rect);
+        assert_eq!(damage_shown_through(None, zoomed, unchanged, raster_rect), raster_rect);
+
+        assert_eq!(damage_shown_through(None, None, unchanged, raster_rect), unchanged);
+        assert_eq!(damage_shown_through(None, None, changed, raster_rect), changed);
+    }
 
     #[test]
     fn a_late_full_repaint_is_owed_to_the_other_stores() {
@@ -192,25 +234,25 @@ impl ContextPresenting {
                     .damage_since(&painted_frame.frame_inputs.overlays)
             });
         let overlay_damage_rect = self.raster_rect_of(overlay_damage_rect.intersected(viewport_rect));
-        let damage_of_layers_moved_by_animated_transforms =
-            self.damage_of_layers_moved_by_animated_transforms(&layer_update, raster_rect);
-        // Every pixel of a frame that maps the raster to its pixels through a transform, or of the frame after one, can
-        // show another part of the raster than the frame before showed there.
-        let frame_or_frame_before_maps_raster_through_transform = frame.frame_inputs.raster_to_frame.is_some()
-            || self
-                .painted_frame
-                .as_ref()
-                .is_some_and(|painted_frame| painted_frame.frame_inputs.raster_to_frame.is_some());
+        // A frame that scales its raster down shows more of the raster than its own pixels.
+        let damage_of_layers_moved_by_animated_transforms = self
+            .damage_of_layers_moved_by_animated_transforms(&layer_update, frame.rect_of_raster_shown_in(raster_rect));
         let repaints_everything = repaints_store_in_full
             || damage_of_layers_moved_by_animated_transforms.is_none()
-            || self.layer_overlay.repaints_everything()
-            || frame_or_frame_before_maps_raster_through_transform;
+            || self.layer_overlay.repaints_everything();
         let stale_rect = stale_rect.united(damage_of_layers_moved_by_animated_transforms.unwrap_or_default());
         Some(FrameDamage {
             rect_in_raster_device_pixels: if repaints_everything {
                 raster_rect
             } else {
-                layer_update.damage_grown_over_what_composited_effects_read(overlay_damage_rect.united(stale_rect))
+                damage_shown_through(
+                    frame.frame_inputs.raster_to_frame,
+                    self.painted_frame
+                        .as_ref()
+                        .and_then(|painted_frame| painted_frame.frame_inputs.raster_to_frame),
+                    layer_update.damage_grown_over_what_composited_effects_read(overlay_damage_rect.united(stale_rect)),
+                    raster_rect,
+                )
             },
             layers: layer_update,
         })

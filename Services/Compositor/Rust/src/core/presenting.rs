@@ -692,13 +692,14 @@ impl CompositorCore {
         } else if presents_to_client && let Some(presentation) = presentation {
             log_presented_frame();
             // NB: Whoever shows the frame hears of the fence to wait on for it first.
-            if let Some(fence) = self.raster.take_acquire_fence(token) {
+            if let Some((fence, frame_timeline)) = self.raster.take_acquire_fence(token) {
                 self.host.post_to_presentation(
                     presentation,
                     compositor_presentation_client::messages::DidProduceFrameAcquireFence {
                         context_id,
                         bitmap_id: delivery.bitmap_id,
                         fence,
+                        frame_timeline,
                     },
                 );
             }
@@ -715,6 +716,27 @@ impl CompositorCore {
         }
         self.resize_backing_stores_if_needed(context_id, now);
         self.schedule_pending_present_frame_if_unblocked(context_id, now);
+        self.raster_tile_ahead_of_scroll(context_id, now);
+    }
+
+    // With the frame on its way, what is left of the refresh goes into a tile that the next frames are about to show.
+    fn raster_tile_ahead_of_scroll(&self, context_id: CompositorContextId, now: MonotonicTime) {
+        let Some(presenting) = self.presenting_of(context_id) else {
+            return;
+        };
+        let nested_contexts = ContextsNestedIn {
+            core: self,
+            parent_context_id: context_id,
+            now,
+        };
+        let environment = self.environment(context_id, now, &nested_contexts);
+        let drew_tile = presenting.borrow_mut().raster_tile_ahead_of_scroll(&environment);
+        if drew_tile {
+            // Skia only records what is drawn, and hands it to the GPU with the work that is submitted next. That would be
+            // the next frame, which would take as long as if it had drawn the tile itself. Nobody waits for this work, so
+            // the token that tells when it is done is of no use.
+            self.raster.submit_frame(context_id, None);
+        }
     }
 
     fn show_frame_in_remote_layer(&self, delivery: &mut Delivery, viewport_size: IntSize, now: MonotonicTime) {

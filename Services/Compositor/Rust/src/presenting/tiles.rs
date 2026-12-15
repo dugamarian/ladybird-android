@@ -354,6 +354,12 @@ impl LayerTiles {
         })
     }
 
+    pub(super) fn layer_holds_tile_at(&self, identity: &LayerIdentity, coord: TileCoord) -> bool {
+        self.held_by_layer
+            .get(identity)
+            .is_some_and(|held| held.by_cell.contains_key(&coord))
+    }
+
     pub(super) fn model_tiles_of(&self, identity: &LayerIdentity) -> Vec<ModelTile> {
         let Some(held) = self.held_by_layer.get(identity) else {
             return Vec::new();
@@ -1250,6 +1256,7 @@ mod tests {
             rounded_composite_clips: Vec::new(),
             paths_of_composite_clips: Vec::new(),
             presentation: LayerPresentation::HeldByFrame,
+            reaches_into_frame: true,
         }
     }
 

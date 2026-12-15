@@ -8,9 +8,11 @@
 //! window server shows above the frame by itself.
 
 mod precomposited_effects;
+mod tiles_ahead;
 
 use precomposited_effects::precomposited_effects_of_frame;
 pub(super) use precomposited_effects::{PrecompositedEffect, SurfacesOfPrecompositedEffects};
+use tiles_ahead::{RASTERS_TILES_AHEAD_OF_SCROLL, TileAheadOfScroll};
 
 use super::damage::FrameDamage;
 use super::layer_overlay::{
@@ -61,11 +63,11 @@ use libcompositing_rust::display_list::tiles::{TILE_HEIGHT_IN_DEVICE_PIXELS, TIL
 use libcompositing_rust::host::FfiRasterPainter;
 use libcompositing_rust::scrolling::DisplayList;
 use libcompositing_rust::visual_context::{
-    EntriesWorkedOutAsRead, SpatialNodeTransforms, VisualContextTree, WorldTransformsWorkedOutAsRead,
+    EffectNodeData, EntriesWorkedOutAsRead, SpatialNodeTransforms, VisualContextTree, WorldTransformsWorkedOutAsRead,
 };
 use libgfx_rust::{
-    AffineTransform, Color, CornerRadii, FloatMatrix4x4, FloatPoint, FloatRect, IntPoint, IntRect, affine_to_matrix,
-    enclosing_int_rect, multiply_affine,
+    AffineTransform, Color, CompositingAndBlendingOperator, CornerRadii, FloatMatrix4x4, FloatPoint, FloatRect,
+    IntPoint, IntRect, affine_to_matrix, enclosing_int_rect, multiply_affine,
 };
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -156,10 +158,12 @@ pub struct LayerCompositingInFrame {
     pub(super) paths_of_composite_clips: Vec<CompositeClipPath>,
     /// An effect group it names is one of the stack the frame draws with.
     pub(super) presentation: LayerPresentation,
+    /// Whether the frame can show anything of the layer, or of what the effects around it make of it.
+    pub(super) reaches_into_frame: bool,
 }
 
 // Two frames composite a layer alike wherever their stacks hold it, and however a layer the frame does not hold reaches
-// the screen.
+// the screen. How much of it they show is told by its tiles.
 impl PartialEq for LayerCompositingInFrame {
     fn eq(&self, other: &Self) -> bool {
         let Self {
@@ -170,6 +174,7 @@ impl PartialEq for LayerCompositingInFrame {
             rounded_composite_clips,
             paths_of_composite_clips,
             presentation,
+            reaches_into_frame: _,
         } = self;
         *identity == other.identity
             && *space_to_frame == other.space_to_frame
@@ -234,6 +239,7 @@ pub struct LayerUpdate {
     /// Whether the window server shows by itself a canvas or video that draws something else than in the latest frame,
     /// or that was no layer of it, which the window server shows only once the frame is presented.
     pub(super) media_shown_by_window_server_changed: bool,
+    tile_ahead_of_scroll: Option<TileAheadOfScroll>,
     work_counts: FrameWorkCounts,
 }
 
@@ -536,6 +542,8 @@ pub struct ContextLayers {
     /// The plan whose frames at a raster scale show more tiles than a frame may, which frames at that scale draw as one
     /// layer until another plan comes. The address of its stack is kept from being taken by the stack of another plan.
     plan_showing_too_many_tiles: Option<(ArcWeak<LayerStack>, i32)>,
+    /// What to raster once the latest frame is on its way.
+    tile_ahead_of_scroll: Option<TileAheadOfScroll>,
 }
 
 impl ContextLayers {
@@ -957,6 +965,41 @@ fn hide_tiles_covered_by_opaque_tiles_above(
     hidden_tile_count
 }
 
+/// Replays the records of the layer within `record_spans`, or the whole list, into a target whose origin is that of the
+/// layer's space.
+#[allow(clippy::too_many_arguments)]
+fn replay_records_of_layer(
+    env: &PresentingEnvironment<'_>,
+    target: &Rc<PaintingSurface>,
+    frame: &FrameToPaint<'_>,
+    live_stack: &StackOfFrames,
+    layer_index: LayerIndex,
+    record_spans: Option<&[ListSpan]>,
+    frame_allows_lcd_text: bool,
+    gain_map_headroom: Option<f32>,
+    effect_geometry_shared_among_replays: &EffectGeometrySharedAmongReplays,
+) {
+    let stack = live_stack.stack.as_ref();
+    let raster_space_index = stack.space_of_layer(layer_index);
+    let geometry = &live_stack.geometry_by_space[raster_space_index.0]
+        .as_ref()
+        .expect("frame geometry is available")
+        .geometry;
+    let selection = ReplaySelection {
+        record_spans,
+        clips_left_to_composite: (!geometry.clips_left_to_composite().is_empty())
+            .then_some(geometry.clips_left_to_composite()),
+        composited_effect: stack.effect_of_layer(layer_index),
+        allows_lcd_text: layer_allows_lcd_text(stack, layer_index, frame_allows_lcd_text),
+        gain_map_headroom,
+        raster_root: stack.spaces[raster_space_index.0].raster_root(),
+        records_are_of_one_plane: stack.spaces[raster_space_index.0].is_of_a_plane(),
+        effect_geometry_shared_among_replays: Some(effect_geometry_shared_among_replays),
+        ..ReplaySelection::default()
+    };
+    replay_with_scroll_offsets(env, target, frame, selection, geometry.raster_scroll_offsets());
+}
+
 fn layer_allows_lcd_text(stack: &LayerStack, layer_index: LayerIndex, frame_allows_lcd_text: bool) -> bool {
     frame_allows_lcd_text && layer_index == stack.base_layer && !stack.layer_is_inside_composited_effects(layer_index)
 }
@@ -969,6 +1012,76 @@ fn clear_color_of_layer(stack: &LayerStack, layer_index: LayerIndex, surface_cle
     }
 }
 
+/// The layers of two frames, each with what it is in the other frame, or none if one of the frames composites a layer that
+/// the other does not. Layers that show nothing are left out: a carousel that scrolls by itself far down the page moves
+/// its layer with every frame, and others come and go there, which is nothing to paint the rest of the page again for.
+fn layers_to_compare_between_frames<'a>(
+    latest_frame: &'a [LayerCompositingInFrame],
+    current_frame: &'a [LayerCompositingInFrame],
+) -> Option<Vec<(&'a LayerCompositingInFrame, &'a LayerCompositingInFrame)>> {
+    let frames_composite_same_layers = latest_frame.len() == current_frame.len()
+        && latest_frame
+            .iter()
+            .zip(current_frame)
+            .all(|(latest, current)| latest.identity == current.identity);
+    if frames_composite_same_layers {
+        return Some(
+            latest_frame
+                .iter()
+                .zip(current_frame)
+                .filter(|(latest, current)| latest.reaches_into_frame || current.reaches_into_frame)
+                .collect(),
+        );
+    }
+    let latest_frame: Vec<_> = latest_frame.iter().filter(|layer| layer.reaches_into_frame).collect();
+    let current_frame: Vec<_> = current_frame.iter().filter(|layer| layer.reaches_into_frame).collect();
+    (latest_frame.len() == current_frame.len()).then(|| latest_frame.into_iter().zip(current_frame).collect())
+}
+
+/// Whether a frame can show anything of a layer: of the layer itself, as far as the filters around it spread it, or of
+/// what an effect around it may draw where the layer draws nothing.
+fn layer_reaches_into_frame(
+    stack: &LayerStack,
+    tree: &VisualContextTree,
+    compositing: &LayerCompositingInFrame,
+    composited_filter_read_reach: i32,
+    composite_offsets: &[IntPoint],
+    spaces_to_frame: &[SpaceToFrame],
+    viewport_rect: IntRect,
+) -> bool {
+    // The base layer holds the clear color of the surface.
+    if compositing.layer_index == stack.base_layer {
+        return true;
+    }
+    let reach = inflated(compositing.layer_in(stack).reach, composited_filter_read_reach);
+    if !compositing.rect_in_frame(reach, viewport_rect).is_empty() {
+        return true;
+    }
+    stack.groups_around_layer(compositing.layer_index).any(|group_index| {
+        let group = stack.group(group_index);
+        let draws_only_what_it_holds = match &tree.effect_nodes[group.effect.0 as usize].data {
+            EffectNodeData::Effects(effects) => {
+                effects.filter.is_none()
+                    && effects.backdrop_filter.is_none()
+                    && effects.blend_mode == CompositingAndBlendingOperator::Normal
+            }
+            _ => false,
+        };
+        if draws_only_what_it_holds {
+            return false;
+        }
+        let composite_clip = stack.composite_clip_of_node_in_viewport(group.placement, composite_offsets);
+        match group.reach {
+            Reach::Nothing => false,
+            Reach::Within(reach) => {
+                let space_to_frame = spaces_to_frame[group.placement.raster_space_index.0];
+                !rect_in_frame_of_space(reach, space_to_frame, composite_clip, viewport_rect).is_empty()
+            }
+            Reach::Anywhere => true,
+        }
+    })
+}
+
 /// Where a frame that composites the layers it holds as the frame before did, except through other transforms of
 /// spaces whose anchors the compositor animates, needs painting: where those layers were in the frame before, as the
 /// tiles that frame held of them and their reach tell, and where they are now. None for a frame that composites
@@ -979,13 +1092,9 @@ fn damage_of_layers_moved_by_animated_transforms(
     layer_update: &LayerUpdate,
     viewport_rect: IntRect,
 ) -> Option<IntRect> {
-    if compositing_of_latest_frame.len() != layer_update.layers.compositing_of_layers.len() {
-        return None;
-    }
     let mut damage = IntRect::default();
-    for (latest, current) in compositing_of_latest_frame
-        .iter()
-        .zip(&layer_update.layers.compositing_of_layers)
+    for (latest, current) in
+        layers_to_compare_between_frames(compositing_of_latest_frame, &layer_update.layers.compositing_of_layers)?
     {
         if latest == current {
             continue;
@@ -1420,13 +1529,13 @@ impl ContextPresenting {
                 },
             },
         );
-        let compositing_of_layers: Vec<_> = presentation_by_layer
+        let mut compositing_of_layers: Vec<_> = presentation_by_layer
             .into_iter()
             .enumerate()
             .map(|(index, presentation)| {
                 let layer_index = LayerIndex(index);
                 let layer = stack.layer(layer_index);
-                LayerCompositingInFrame {
+                let mut compositing = LayerCompositingInFrame {
                     layer_index,
                     identity: layer.identity,
                     space_to_frame: spaces_to_frame[layer.placement.raster_space_index.0],
@@ -1436,7 +1545,18 @@ impl ContextPresenting {
                     paths_of_composite_clips: stack
                         .paths_of_composite_clips_of_node_in_viewport(layer.placement, &composite_offsets),
                     presentation,
-                }
+                    reaches_into_frame: true,
+                };
+                compositing.reaches_into_frame = layer_reaches_into_frame(
+                    stack,
+                    tree,
+                    &compositing,
+                    composited_filter_read_reach_by_layer[index],
+                    &composite_offsets,
+                    &spaces_to_frame,
+                    raster_shown_through_frame,
+                );
+                compositing
             })
             .collect();
         let mut headroom_gain_maps_of_context_reach = 1.0f32;
@@ -1489,6 +1609,8 @@ impl ContextPresenting {
         let mut shown_tiles_by_layer: Vec<Vec<TileShownInFrame>> =
             (0..stack.layers().len()).map(|_| Vec::new()).collect();
         let mut frame_shows_too_many_tiles = false;
+        let painted = self.painted_frame.as_ref().map(|painted_frame| &painted_frame.layers);
+        let mut tile_ahead_of_scroll: Option<TileAheadOfScroll> = None;
         for (position, layer) in stack.layers().enumerate() {
             if !matches!(layer.content, LayerContent::Painted(_)) {
                 continue;
@@ -1602,6 +1724,22 @@ impl ContextPresenting {
             if frame_shows_too_many_tiles {
                 break;
             }
+            if RASTERS_TILES_AHEAD_OF_SCROLL
+                && self.presents_to_client
+                && let Some(painted) = painted
+            {
+                let nearer = TileAheadOfScroll::nearest_that_layer_lacks(
+                    &self.layers.tiles,
+                    &stack_the_frame_draws_with,
+                    &painted.compositing_of_layers,
+                    compositing,
+                    inputs,
+                    tile_keying,
+                    &mut tile_keys.tile_keys,
+                    tile_ahead_of_scroll.as_ref(),
+                );
+                tile_ahead_of_scroll = nearer.or(tile_ahead_of_scroll);
+            }
         }
         if frame_shows_too_many_tiles {
             return Err(TooManyTiles);
@@ -1615,7 +1753,6 @@ impl ContextPresenting {
             .map(|tile_keying| tile_keying.chunks_placed())
             .sum::<u64>();
 
-        let painted = self.painted_frame.as_ref().map(|painted_frame| &painted_frame.layers);
         let composited_effects = composited_effects_of_frame(
             stack,
             tree,
@@ -1635,6 +1772,17 @@ impl ContextPresenting {
             rect_of_raster_shown,
             |identity| self.layer_overlay.hides_layer(identity),
         ) as u64;
+        // A tile is drawn wherever its content is, also past what the plan took the layer to reach.
+        for compositing in &mut compositing_of_layers {
+            let read_reach = composited_filter_read_reach_by_layer[compositing.layer_index.0];
+            let shows_tile_in_frame = shown_tiles_by_layer[compositing.layer_index.0].iter().any(|tile| {
+                let drawn_rect = inflated(tile.part_of_cell_needed, read_reach);
+                !compositing
+                    .rect_in_frame(drawn_rect, raster_shown_through_frame)
+                    .is_empty()
+            });
+            compositing.reaches_into_frame |= shows_tile_in_frame;
+        }
         let mut media_replayed_by_identity = HashMap::new();
         let mut media_shown_by_window_server_changed = false;
         for compositing in &compositing_of_layers {
@@ -1707,6 +1855,7 @@ impl ContextPresenting {
             spaces_to_frame,
             frame_allows_lcd_text,
             media_shown_by_window_server_changed,
+            tile_ahead_of_scroll,
             work_counts,
         };
         Ok(Some((layer_update, stale_rect)))
@@ -1939,6 +2088,7 @@ impl ContextPresenting {
                 .collect();
             layers.tiles.keep_only_layers(&identities_in_stack);
         }
+        layers.tile_ahead_of_scroll = layer_update.tile_ahead_of_scroll;
         layers.tiles.evict_spare_tiles_if_tiles_changed(env);
         painted_layers
     }
@@ -2059,32 +2209,23 @@ impl ContextPresenting {
             let composited_filter_read_reach = layer_update.composited_filter_read_reach_by_layer[layer_index.0];
             let rect_shown_in_layer_space =
                 compositing.rect_shown_in_layer_space(rect_of_raster_shown, composited_filter_read_reach);
-            let allows_lcd_text = layer_allows_lcd_text(stack, layer_index, layer_update.frame_allows_lcd_text);
             let tile_keys = || {
                 live_stack.tile_keys[layer_index.0]
                     .as_ref()
                     .expect("a painted layer the frame shows has tile keys")
             };
-            // Replays the records within `record_spans`, or the whole list, into a target whose origin is that of the
-            // layer's space.
             let replay = |target: &Rc<PaintingSurface>, record_spans: Option<&[ListSpan]>, gain_map_headroom| {
-                let geometry = &live_stack.geometry_by_space[raster_space_index.0]
-                    .as_ref()
-                    .expect("frame geometry is available")
-                    .geometry;
-                let selection = ReplaySelection {
+                replay_records_of_layer(
+                    env,
+                    target,
+                    frame,
+                    live_stack,
+                    layer_index,
                     record_spans,
-                    clips_left_to_composite: (!geometry.clips_left_to_composite().is_empty())
-                        .then_some(geometry.clips_left_to_composite()),
-                    composited_effect: stack.effect_of_layer(layer_index),
-                    allows_lcd_text,
+                    layer_update.frame_allows_lcd_text,
                     gain_map_headroom,
-                    raster_root: stack.spaces[raster_space_index.0].raster_root(),
-                    records_are_of_one_plane: stack.spaces[raster_space_index.0].is_of_a_plane(),
-                    effect_geometry_shared_among_replays: Some(&effect_geometry_by_raster_space[raster_space_index.0]),
-                    ..ReplaySelection::default()
-                };
-                replay_with_scroll_offsets(env, target, frame, selection, geometry.raster_scroll_offsets());
+                    &effect_geometry_by_raster_space[raster_space_index.0],
+                );
             };
             if let LayerContent::OwnSurface(media) = layer.content {
                 let shows_in_frame = !layer.reach.intersected(rect_shown_in_layer_space).is_empty();
@@ -2560,7 +2701,7 @@ mod tests {
     use libcompositing_rust::display_list::storage::DisplayListStorage;
     use libcompositing_rust::display_list::tiles::TileCoord;
     use libcompositing_rust::visual_context::{SpatialData, TransformData, TransformDataRole};
-    use libgfx_rust::{AffineTransform, CompositingAndBlendingOperator, FloatRect};
+    use libgfx_rust::{AffineTransform, FloatRect};
     use std::sync::Arc;
 
     const VIEWPORT: IntRect = IntRect::new(0, 0, 800, 600);
@@ -2798,6 +2939,7 @@ mod tests {
             rounded_composite_clips: Vec::new(),
             paths_of_composite_clips: Vec::new(),
             presentation: LayerPresentation::HeldByFrame,
+            reaches_into_frame: true,
         };
         let (latest, current) = (composited_at(100.0), composited_at(200.0));
         let layer_update = layer_update_of(Arc::new(stack), vec![current.clone()], Vec::new());
@@ -2811,6 +2953,85 @@ mod tests {
         .expect("only an animated transform moved the layer");
         assert!(damage.contains_rect(latest.rect_in_frame(long_label, VIEWPORT)));
         assert!(damage.contains_rect(current.rect_in_frame(short_label, VIEWPORT)));
+    }
+
+    // The base layer of a frame, and the layers above it: what tells each apart, how far it is scrolled, and whether it
+    // shows anything in the frame.
+    fn frame_of_layers(stack: &LayerStack, layers_above: &[(u64, i32, bool)]) -> Vec<LayerCompositingInFrame> {
+        let base_layer = LayerCompositingInFrame {
+            layer_index: LayerIndex(0),
+            identity: stack.layer(LayerIndex(0)).identity,
+            space_to_frame: SpaceToFrame::Offset(IntPoint::default()),
+            composite_clip: None,
+            rounded_composite_clips: Vec::new(),
+            paths_of_composite_clips: Vec::new(),
+            presentation: LayerPresentation::HeldByFrame,
+            reaches_into_frame: true,
+        };
+        let layers_above = layers_above
+            .iter()
+            .map(|&(placement, x, reaches_into_frame)| LayerCompositingInFrame {
+                identity: LayerIdentity::Painted {
+                    placement: CompositingIdentity(placement),
+                    ordinal: 0,
+                },
+                space_to_frame: SpaceToFrame::Offset(IntPoint { x, y: 0 }),
+                reaches_into_frame,
+                ..base_layer.clone()
+            });
+        std::iter::once(base_layer.clone()).chain(layers_above).collect()
+    }
+
+    #[test]
+    fn layers_that_show_in_neither_frame_damage_nothing() {
+        const SHOWS: bool = true;
+        const SHOWS_NOTHING: bool = false;
+        let tree = tree_of_viewport();
+        let stack = Arc::new(one_layer_of(&empty_display_list(&tree), VIEWPORT));
+        let damage_between = |latest: &[(u64, i32, bool)], current: &[(u64, i32, bool)]| {
+            damage_of_layers_moved_by_animated_transforms(
+                &frame_of_layers(&stack, latest),
+                |_| IntRect::default(),
+                &layer_update_of(stack.clone(), frame_of_layers(&stack, current), Vec::new()),
+                VIEWPORT,
+            )
+        };
+        let nothing = Some(IntRect::default());
+
+        // A carousel that a script scrolls repaints the page while it shows, and as it comes into view or leaves it.
+        assert_eq!(damage_between(&[(1, 10, SHOWS)], &[(1, 20, SHOWS)]), None);
+        assert_eq!(damage_between(&[(1, 10, SHOWS_NOTHING)], &[(1, 20, SHOWS)]), None);
+        assert_eq!(damage_between(&[(1, 10, SHOWS)], &[(1, 20, SHOWS_NOTHING)]), None);
+        assert_eq!(
+            damage_between(&[(1, 10, SHOWS_NOTHING)], &[(1, 20, SHOWS_NOTHING)]),
+            nothing
+        );
+
+        // Layers that show nothing come, go and change places with no effect on those that show.
+        assert_eq!(damage_between(&[], &[(1, 10, SHOWS_NOTHING)]), nothing);
+        assert_eq!(damage_between(&[(1, 10, SHOWS_NOTHING)], &[]), nothing);
+        assert_eq!(
+            damage_between(
+                &[(1, 10, SHOWS_NOTHING), (2, 30, SHOWS)],
+                &[(2, 30, SHOWS), (3, 40, SHOWS_NOTHING)]
+            ),
+            nothing
+        );
+        assert_eq!(
+            damage_between(
+                &[(1, 10, SHOWS_NOTHING), (2, 30, SHOWS)],
+                &[(2, 31, SHOWS), (3, 40, SHOWS_NOTHING)]
+            ),
+            None
+        );
+
+        // Layers that show cannot.
+        assert_eq!(damage_between(&[], &[(1, 10, SHOWS)]), None);
+        assert_eq!(damage_between(&[(1, 10, SHOWS)], &[]), None);
+        assert_eq!(
+            damage_between(&[(1, 10, SHOWS), (2, 30, SHOWS)], &[(2, 30, SHOWS), (1, 10, SHOWS)]),
+            None
+        );
     }
 
     // A plane of 200 by 100 pixels whose far side recedes in perspective: a point at x of the plane lands at
@@ -2848,6 +3069,7 @@ mod tests {
             rounded_composite_clips: Vec::new(),
             paths_of_composite_clips: Vec::new(),
             presentation: LayerPresentation::HeldByFrame,
+            reaches_into_frame: true,
         };
         let (latest, current) = (composited_at(100.0), composited_at(300.0));
         let layer_update = layer_update_of(Arc::new(stack), vec![current.clone()], Vec::new());
@@ -2887,6 +3109,7 @@ mod tests {
             read_reaches_of_composited_effects_in_frame,
             frame_allows_lcd_text: false,
             media_shown_by_window_server_changed: false,
+            tile_ahead_of_scroll: None,
             work_counts: FrameWorkCounts::default(),
         }
     }
