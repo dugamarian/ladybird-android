@@ -513,6 +513,39 @@ impl VisualContextTree {
         }
     }
 
+    /// Per effect, by its index, whether what is drawn inside it shows at no sample of the animations of the tree: it,
+    /// or an effect around it, composites its content at an opacity of zero that no animation changes, as a page hides
+    /// a loading indicator that it leaves running. Nothing is told of an effect that blends or filters its content, or
+    /// that such an effect is around, as those can make something of transparent content.
+    pub fn content_shows_nowhere_by_effect_index(&self) -> Vec<bool> {
+        let mut shows_nowhere = vec![false; self.effect_nodes.len()];
+        let mut transparent_content_leaves_frame_alone = vec![false; self.effect_nodes.len()];
+        self.visit_effect_nodes_parents_first(|index| {
+            let node = &self.effect_nodes[index];
+            let effect = EffectNodeIndex(index as u32);
+            let parent = (!node.parent.is_none()).then_some(node.parent.0 as usize);
+            if parent.is_some_and(|parent| shows_nowhere[parent]) {
+                shows_nowhere[index] = true;
+                return;
+            }
+            let composites_transparent_content_as_nothing = match &node.data {
+                EffectNodeData::Effects(effects) => {
+                    effects.blend_mode == libgfx_rust::CompositingAndBlendingOperator::Normal
+                        && effects.filter.is_none()
+                        && !self.effect_filter_is_animated(effect)
+                }
+                EffectNodeData::Mask(_) | EffectNodeData::BackgroundColorAnimation => true,
+                EffectNodeData::Dead => false,
+            };
+            transparent_content_leaves_frame_alone[index] = composites_transparent_content_as_nothing
+                && parent.is_none_or(|parent| transparent_content_leaves_frame_alone[parent]);
+            shows_nowhere[index] = transparent_content_leaves_frame_alone[index]
+                && self.effects_opacity(effect) == Some(0.0)
+                && !self.effect_opacity_or_filter_is_animated(effect);
+        });
+        shows_nowhere
+    }
+
     /// Yields `effect` followed by its ancestors from innermost to outermost, or nothing if `effect.is_none()`.
     pub fn effect_chain_from(&self, effect: EffectNodeIndex) -> impl Iterator<Item = EffectNodeIndex> + '_ {
         std::iter::successors((!effect.is_none()).then_some(effect), |effect| {
@@ -900,6 +933,87 @@ mod tests {
         let inner_mask = append(&mut tree, mask_drawing_backdrop(), outer_mask);
         append(&mut tree, effects(1.0, normal, backdrop_filter()), inner_mask);
         assert!(tree.blend_mode_or_backdrop_filter_reads_root_group());
+    }
+
+    #[test]
+    fn content_shows_nowhere_inside_what_stays_transparent_and_is_not_made_something_of() {
+        use crate::display_list::test_fixtures::opacity_animation_of;
+
+        let normal = CompositingAndBlendingOperator::Normal;
+        let erasing = CompositingAndBlendingOperator::DestinationIn;
+        let group = |opacity: f32, blend_mode, filter: Option<std::sync::Arc<Vec<u8>>>| {
+            EffectNodeData::Effects(EffectsData {
+                isolation: false,
+                opacity,
+                blend_mode,
+                filter,
+                backdrop_filter: None,
+            })
+        };
+        let blur = || {
+            Some(std::sync::Arc::new(
+                libgfx_rust::filter::Filter::blur(4.0, 4.0, None).serialize(),
+            ))
+        };
+        let mask = || {
+            EffectNodeData::Mask(crate::visual_context::MaskData {
+                rect: IntRect::new(0, 0, 10, 10),
+                kind: crate::visual_context::MaskKind::Luminance,
+                origin: crate::visual_context::MaskLayerOrigin::CssMaskLayers,
+                masks_backdrop: false,
+            })
+        };
+
+        let mut tree = identity_tree();
+        let mut append = |data: EffectNodeData, parent: EffectNodeIndex| {
+            tree.append_effect(data, parent, VISUAL_VIEWPORT_NODE_INDEX, ClipNodeIndex::NONE)
+        };
+        let root = append(effects(1.0), EffectNodeIndex::NONE);
+
+        let transparent = append(effects(0.0), root);
+        let blending_inside_transparent = append(group(1.0, erasing, None), transparent);
+        let opaque_inside_transparent = append(effects(1.0), blending_inside_transparent);
+        let faint = append(effects(0.01), root);
+        let transparent_inside_faint = append(effects(0.0), faint);
+        let masked = append(mask(), root);
+        let transparent_inside_mask = append(effects(0.0), masked);
+
+        let fading_in = append(effects(0.0), root);
+        let inside_fading_in = append(effects(1.0), fading_in);
+        let transparent_and_erasing = append(group(0.0, erasing, None), root);
+        let transparent_and_blurred = append(group(0.0, normal, blur()), root);
+        let erases_where_it_holds_nothing = append(group(1.0, erasing, None), root);
+        let transparent_inside_erasing = append(effects(0.0), erases_where_it_holds_nothing);
+        let blurred = append(group(1.0, normal, blur()), root);
+        let transparent_inside_blurred = append(effects(0.0), blurred);
+        tree.set_visual_animations(vec![opacity_animation_of(fading_in, 0.0, 1.0)]);
+
+        let shows_nowhere = tree.content_shows_nowhere_by_effect_index();
+        assert_eq!(shows_nowhere.len(), tree.effect_nodes.len());
+        for effect in [
+            transparent,
+            blending_inside_transparent,
+            opaque_inside_transparent,
+            transparent_inside_faint,
+            transparent_inside_mask,
+        ] {
+            assert!(shows_nowhere[effect.0 as usize], "{effect:?}");
+        }
+        for effect in [
+            root,
+            faint,
+            masked,
+            fading_in,
+            inside_fading_in,
+            transparent_and_erasing,
+            transparent_and_blurred,
+            erases_where_it_holds_nothing,
+            transparent_inside_erasing,
+            blurred,
+            transparent_inside_blurred,
+        ] {
+            assert!(!shows_nowhere[effect.0 as usize], "{effect:?}");
+        }
     }
 
     #[test]

@@ -6,7 +6,6 @@
 
 use super::super::packing::{SiblingBounds, SpaceGraph, merge_target};
 use super::*;
-use crate::display_list::commands::DisplayListCommandRun;
 use crate::display_list::layers::GroupChildren;
 use crate::display_list::window_server_placement::backdrop_holds_what_is_drawn_outside_every_layer;
 use std::collections::HashSet;
@@ -150,7 +149,7 @@ impl ListBeingPlaced<'_> {
     }
 
     fn reach_of_run(&self, run: &DisplayListCommandRun, space: RasterSpaceIndex, moves_within_space: bool) -> IntRect {
-        if run.ink_bounds.is_empty() {
+        if run.ink_bounds.is_empty() || self.run_is_transparent(run) {
             return IntRect::default();
         }
         let geometry = &self.geometries[space.0];

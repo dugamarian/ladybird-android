@@ -117,7 +117,7 @@ impl ListBeingPlaced<'_> {
         let raster_space = tables.spaces()[space.0];
         let content_reach_in_space = run_indices_of_space.iter().fold(Reach::Nothing, |reach, &run_index| {
             let run = list.run(run_index);
-            if run.ink_bounds.is_empty() {
+            if run.ink_bounds.is_empty() || self.run_is_transparent(run) {
                 return reach;
             }
             reach.united(self.reach_of_content_in_space(

@@ -679,6 +679,100 @@ fn a_spinner_with_its_own_opacity_is_composited_inside_it() {
 }
 
 #[test]
+fn a_spinner_left_running_in_a_transparent_element_is_in_no_layer_and_reaches_nowhere() {
+    let spinner_in_element_of_opacity = |opacity: f32| {
+        let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
+        let element = tree.append_effect_node_under(viewport, effects(opacity, CompositingAndBlendingOperator::Normal));
+        let spinner = spinner_in(&mut tree, element, ELEMENT.to_float());
+        let list = ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 200, 200), GREEN), viewport)
+            .with(fill(ELEMENT, GREEN), spinner)
+            .with(fill(IntRect::new(0, 150, 200, 50), GREEN), viewport);
+        layers_planned_alike_for_every_sample(&list, &tree)
+    };
+
+    let shown = spinner_in_element_of_opacity(0.01);
+    assert_eq!(
+        layer_kinds(&shown.stack),
+        ["base viewport", "painted animated@s1 in viewport"]
+    );
+    assert_eq!(shown.stack.reach_of_animated_content.map(|reach| reach.len()), Some(1));
+
+    let hidden = spinner_in_element_of_opacity(0.0);
+    assert_eq!(layer_kinds(&hidden.stack), ["base viewport"]);
+    assert_eq!(hidden.stack.groups().len(), 0);
+    assert_eq!(hidden.stack.reach_of_animated_content, Some(Vec::new()));
+    assert_eq!(hidden.placement.runs[1].reach, IntRect::default());
+}
+
+#[test]
+fn a_spinner_in_a_transparent_element_that_can_fade_in_keeps_its_layer() {
+    let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
+    let element = tree.append_effect_node_under(viewport, effects(0.0, CompositingAndBlendingOperator::Normal));
+    let spinner = spinner_in(&mut tree, element, ELEMENT.to_float());
+    tree.set_visual_animations(vec![
+        spinning(spinner.spatial),
+        played_once_after_a_delay(opacity_animation_of(element.effect, 0.0, 1.0)),
+    ]);
+    let list = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 200, 200), GREEN), viewport)
+        .with(fill(ELEMENT, GREEN), spinner);
+    let planned = layers_planned_alike_for_every_sample(&list, &tree);
+    assert_eq!(
+        layer_kinds(&planned.stack),
+        ["base viewport", "painted animated@s1 in viewport"]
+    );
+    assert_eq!(
+        planned.stack.reach_of_animated_content.map(|reach| reach.len()),
+        Some(2)
+    );
+}
+
+#[test]
+fn transparent_frosted_glass_over_a_spinner_it_holds_reaches_nowhere() {
+    let spinner_in_glass_of_opacity = |opacity: f32| {
+        let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
+        let glass = frosted_glass(&mut tree, viewport, ELEMENT);
+        let EffectNodeData::Effects(effects_of_glass) = &mut tree.effect_nodes[glass.effect.0 as usize].data else {
+            unreachable!("frosted glass is an effects node");
+        };
+        effects_of_glass.opacity = opacity;
+        let spinner = spinner_in(&mut tree, glass, ELEMENT.to_float());
+        ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 200, 200), GREEN), viewport)
+            .with(fill(ELEMENT, GREEN), glass)
+            .with(fill(ELEMENT, GREEN), spinner)
+            .stack(&tree, &[])
+    };
+    assert_ne!(
+        spinner_in_glass_of_opacity(0.5).reach_of_animated_content,
+        Some(Vec::new())
+    );
+    let hidden = spinner_in_glass_of_opacity(0.0);
+    assert_eq!(layer_kinds(&hidden), ["base viewport"]);
+    assert_eq!(hidden.reach_of_animated_content, Some(Vec::new()));
+}
+
+#[test]
+fn a_canvas_in_a_transparent_element_has_no_layer() {
+    let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
+    let element = tree.append_effect_node_under(viewport, effects(0.0, CompositingAndBlendingOperator::Normal));
+    let planned = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 200, 200), GREEN), viewport)
+        .with(canvas(ELEMENT, 1), element)
+        .with(fill(ELEMENT, GREEN), viewport)
+        .planned(&tree, &[]);
+    assert_eq!(layer_kinds(&planned.stack), ["base viewport"]);
+    assert_eq!(
+        planned.placement.media_without_layers,
+        [(
+            LiveContent::Canvas(CanvasId(1)),
+            WhyMediaHasNoLayer::DrawsNothingVisible
+        )]
+    );
+}
+
+#[test]
 fn an_element_that_fades_and_spins_is_composited_through_both() {
     let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
     let spinner = transformed_context(&mut tree, viewport, FloatRect::new(50.0, 50.0, 40.0, 40.0));

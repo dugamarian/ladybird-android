@@ -18,7 +18,8 @@ use crate::display_list::animated_transform_spaces::{
     SweepsOfTransformAnimations, effect_reads_below_it, spatial_nodes_under_transform_animations,
 };
 use crate::display_list::commands::{
-    CanvasId, ClipNodeIndex, ContextRef, EffectNodeIndex, SpatialNodeIndex, VISUAL_VIEWPORT_NODE_INDEX,
+    CanvasId, ClipNodeIndex, ContextRef, DisplayListCommandRun, EffectNodeIndex, SpatialNodeIndex,
+    VISUAL_VIEWPORT_NODE_INDEX,
 };
 use crate::display_list::effect_geometry::{
     FiltersOfEffects, KeyframeFiltersOfEffects, backdrop_filter_read_reach, filter_may_spread_at_some_sample,
@@ -139,6 +140,7 @@ struct ListBeingPlaced<'a> {
     effects_in_paint_order_with_outer_before_inner: Vec<EffectNodeIndex>,
     scrollbar_nodes_by_run: FastMap<usize, SpatialNodeIndex>,
     still_canvases: &'a [CanvasId],
+    content_shows_nowhere_by_effect_index: Vec<bool>,
 }
 
 // An animated-transform space rasters at its own scale, so a filter's read reach in tile pixels depends on the
@@ -278,7 +280,17 @@ impl<'a> ListBeingPlaced<'a> {
                 })
                 .collect(),
             still_canvases: inputs.still_canvases,
+            content_shows_nowhere_by_effect_index: tree.content_shows_nowhere_by_effect_index(),
         }
+    }
+
+    /// Whether what a run draws is hidden wherever it is, inside an effect that composites it fully transparent. Such a
+    /// run reaches nowhere, so it is in no layer, takes no tiles, and an animation that moves it needs no frames.
+    fn run_is_transparent(&self, run: &DisplayListCommandRun) -> bool {
+        self.content_shows_nowhere_by_effect_index
+            .get(run.context.effect.0 as usize)
+            .copied()
+            .unwrap_or(false)
     }
 
     fn context_moves_within_space(&self, context: ContextRef, space: RasterSpaceIndex) -> bool {

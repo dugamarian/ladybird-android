@@ -132,7 +132,12 @@ impl ListBeingPlaced<'_> {
         let mut animations_of_run: Vec<u32> = Vec::new();
         let mut spatial_nodes_of_run: Vec<SpatialNodeIndex> = Vec::new();
         for run_index in 0..list.run_count() {
-            let context = list.run(run_index).context;
+            let run = list.run(run_index);
+            // A backdrop filter around a transparent run still reaches somewhere, though it is as transparent.
+            if self.run_is_transparent(run) {
+                continue;
+            }
+            let context = run.context;
             animations_of_run.clear();
             spatial_nodes_of_run.clear();
             spatial_nodes_of_run.push(context.spatial);
