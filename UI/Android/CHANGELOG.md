@@ -7,6 +7,8 @@ explains how releases are made.
 
 ## Unreleased
 
+This is a test prerelease.
+
 ### Fixed
 - A download that stops by itself, as when its connections stall, says why and offers to resume, rather than stopping
   without a word.
