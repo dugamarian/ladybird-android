@@ -4519,8 +4519,13 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         return clip.getItemAt(0).coerceToText(this)?.toString() ?: ""
     }
 
-    /** status is a WebView::FileDownloader::DownloadStatus: 0 in progress, 1 paused, 2 completed, 3 canceled, 4 failed. */
-    private fun onDownloadChanged(id: Long, url: String, destination: String, status: Int, downloaded: Long, total: Long, isPrivate: Boolean) {
+    /**
+     * status is a WebView::FileDownloader::DownloadStatus: 0 in progress, 1 paused, 2 completed, 3 canceled, 4 failed.
+     * error says why a download failed, or why the engine paused one by itself, such as when its connections stalled.
+     */
+    private fun onDownloadChanged(id: Long, url: String, destination: String, status: Int, downloaded: Long, total: Long, isPrivate: Boolean, error: String?) {
+        if (status != 1)
+            hubDownloadsPausedByError.remove(id)
         if (!hubDownloadsAnnounced.contains(id) && status == 0) {
             hubDownloadsAnnounced.add(id)
             // The Hub doesn't say which page started the download: take it for the one on screen.
@@ -4543,6 +4548,15 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                         Snackbar.make(binding.content, "Couldn't save ${file.name}: ${e.message}", Snackbar.LENGTH_LONG).show()
                     }
                 }
+            }
+            // A download the engine paused by itself has an error; one paused on request has none.
+            // Its file is incomplete until it resumes: even its size is the final one from the start, as the parts
+            // of a large download are written where they belong in it as they arrive.
+            1 -> if (error != null && hubDownloadsPausedByError.add(id)) {
+                Snackbar.make(binding.content, "Download of ${File(destination).name} paused: $error", PAUSED_DOWNLOAD_MESSAGE_MS)
+                    .setAction("Resume") { nativeResumeDownload(id) }
+                    .apply { view.findViewById<TextView>(com.google.android.material.R.id.snackbar_text).maxLines = 4 }
+                    .show()
             }
             3, 4 -> {
                 hubDownloadsAnnounced.remove(id)
@@ -4577,6 +4591,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     private val hubDownloadsAnnounced = mutableSetOf<Long>()
+    /** The downloads that the engine paused by itself and that we told the user of, until they go on or end. */
+    private val hubDownloadsPausedByError = mutableSetOf<Long>()
     /** The tab on screen when each download of the Hub started, whose page is taken for the one that started it. */
     private val hubDownloadTabs = mutableMapOf<Long, Tab>()
 
@@ -4890,6 +4906,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private external fun nativePauseAllMedia(resumeLater: Boolean)
     private external fun nativeSetUpgradesToHttps(upgrades: Boolean)
     private external fun nativeResumePausedMedia()
+    private external fun nativeResumeDownload(id: Long)
     private external fun nativeGeolocationAuthorizationChanged(authorization: Int)
     private external fun nativeCaptureAuthorizationChanged(device: Int, authorization: Int)
     private external fun nativeDefaultBrowserStatusChanged(status: Int)
@@ -4912,6 +4929,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         private const val VIEW_GROUP = 1
         /** How long closing tabs can be undone for, as in Chrome. */
         private const val UNDO_CLOSE_DURATION_MS = 5000
+        /** Long enough to read why a download paused and tap Resume. */
+        private const val PAUSED_DOWNLOAD_MESSAGE_MS = 15000
 
         // Used to load the 'ladybird' library on application startup.
         init {

@@ -270,12 +270,15 @@ void AndroidApplication::download_changed(Hub::DownloadState const& download)
     JavaEnvironment env(global_vm);
     auto jurl = env.jstring_from_ak_string(download.url.to_string());
     auto jdestination = env.jstring_from_ak_string(String::from_utf8_with_replacement_character(download.destination));
+    jstring jerror = download.error.has_value() ? env.jstring_from_ak_string(*download.error) : nullptr;
     env.get()->CallVoidMethod(s_java_instance, s_download_changed_method,
         static_cast<jlong>(download.id), jurl, jdestination, static_cast<jint>(download.status),
         static_cast<jlong>(download.downloaded_size), static_cast<jlong>(download.total_size.value_or(0)),
-        download.is_private == WebView::IsPrivate::Yes);
+        download.is_private == WebView::IsPrivate::Yes, jerror);
     env.get()->DeleteLocalRef(jurl);
     env.get()->DeleteLocalRef(jdestination);
+    if (jerror)
+        env.get()->DeleteLocalRef(jerror);
 }
 
 void AndroidApplication::did_upgrade_to_https(String const& host, bool is_private)
@@ -467,6 +470,7 @@ extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativePauseAllMedia(JNIEnv*, jobject, jboolean);
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeSetUpgradesToHttps(JNIEnv*, jobject, jboolean);
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeResumePausedMedia(JNIEnv*, jobject);
+extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeResumeDownload(JNIEnv*, jobject, jlong);
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeMediaSessionAction(JNIEnv*, jclass, jint, jdouble, jdouble);
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -513,7 +517,7 @@ Java_org_serenityos_ladybird_LadybirdActivity_initNativeCode(JNIEnv* env, jobjec
     s_set_clipboard_text_method = env->GetMethodID(clazz, "setClipboardText", "(Ljava/lang/String;)V");
     s_clipboard_text_method = env->GetMethodID(clazz, "clipboardText", "()Ljava/lang/String;");
     s_did_copy_image_method = env->GetMethodID(clazz, "onCopiedImage", "([B)V");
-    s_download_changed_method = env->GetMethodID(clazz, "onDownloadChanged", "(JLjava/lang/String;Ljava/lang/String;IJJZ)V");
+    s_download_changed_method = env->GetMethodID(clazz, "onDownloadChanged", "(JLjava/lang/String;Ljava/lang/String;IJJZLjava/lang/String;)V");
     s_media_playing_changed_method = env->GetMethodID(clazz, "onMediaPlayingChanged", "(Z)V");
     s_media_session_changed_method = env->GetMethodID(clazz, "onMediaSessionChanged", "(ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;[IIIZJJFI)V");
     s_did_upgrade_to_https_method = env->GetMethodID(clazz, "onUpgradedToHttps", "(Ljava/lang/String;Z)V");
@@ -684,6 +688,13 @@ Java_org_serenityos_ladybird_LadybirdActivity_nativeResumePausedMedia(JNIEnv*, j
 {
     if (s_hub_connection)
         s_hub_connection->async_media_resume_paused();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_serenityos_ladybird_LadybirdActivity_nativeResumeDownload(JNIEnv*, jobject, jlong id)
+{
+    if (s_hub_connection)
+        s_hub_connection->async_resume_download(static_cast<u64>(id));
 }
 
 // An action from Android's media controls for what plays now. NaN stands for an offset or a time that isn't given.

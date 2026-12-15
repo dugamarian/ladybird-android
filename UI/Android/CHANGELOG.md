@@ -7,6 +7,10 @@ explains how releases are made.
 
 ## Unreleased
 
+### Fixed
+- A download that stops by itself, as when its connections stall, says why and offers to resume, rather than stopping
+  without a word.
+
 ## 0.3.4.2 (2026-12-15)
 
 This is a test prerelease.
