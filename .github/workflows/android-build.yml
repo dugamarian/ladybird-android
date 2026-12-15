@@ -4,11 +4,13 @@ name: Android build
 # merge that breaks the port's build shows as a failed check on its pull request. It only checks that the app builds:
 # whether it works is for someone to try. The debug APK it builds is kept for a week, as the run's artifact.
 #
+# In the fork at dugamarian/ladybird-android, it builds each push to the android branch.
+#
 # Upstream's own workflows build the desktop browser, and skip themselves in this repository.
 
 on:
   push:
-    branches: [upstream-merge]
+    branches: [android, upstream-merge]
   workflow_dispatch:
 
 concurrency:
@@ -20,7 +22,10 @@ permissions:
 
 jobs:
   build:
-    if: github.repository == 'kleops9/ladybird-android'
+    if: >-
+      github.repository == 'dugamarian/ladybird-android'
+      || (github.repository == 'kleops9/ladybird-android' && github.ref != 'refs/heads/android')
+      || (github.repository == 'kleops9/ladybird-android' && github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     # The first build, with nothing cached, takes hours on the runner's 4 cores.
     timeout-minutes: 330
