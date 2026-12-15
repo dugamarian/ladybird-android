@@ -13,10 +13,20 @@ explains how releases are made.
 - A flick scrolls on in the process that draws the page, in step with the display, rather than by steps that the app
   sends it. Another flick in the same direction while the page still scrolls adds to its speed, as in Chrome.
 - The display refreshes as fast as it can while you scroll, and until a flick has come to rest.
+- Scrolling moves evenly from one refresh of the display to the next. Each frame is drawn for one refresh and shown at
+  that one, where frames used to be shown as soon as they were ready, some a refresh early and some a refresh late.
+  As in other apps, what you see follows the finger one refresh later than it could.
+- What is about to scroll into view is drawn ahead, a part after each frame. Frames were late when a new row of the page
+  came into view, about ten times a second.
 
 ### Fixed
+- A page that hides something that keeps moving, such as a loading indicator, by making it transparent no longer has the
+  display draw frames all the time that look the same.
+- A page that you zoomed no longer has the whole screen drawn again when nothing on it changed.
 - A page no longer jumps as the finger starts to scroll it.
 - A page that you zoomed follows the finger, rather than move more or less than it.
+- A page at rest is no longer drawn over and over because something moves out of view, such as a carousel that
+  scrolls by itself further down the page.
 - A finger that scrolls right after a tap scrolls the page.
 
 ## 0.3.4.2 (2026-12-15)
