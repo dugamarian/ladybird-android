@@ -7,6 +7,8 @@ explains how releases are made.
 
 ## Unreleased
 
+## 0.3.4.3 (2026-12-15)
+
 This is a test prerelease.
 
 ### Fixed
