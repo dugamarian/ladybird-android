@@ -169,6 +169,16 @@ struct WheelGestureMark {
     bool left_to_ui { false };
 };
 
+// How fast the finger of a touch scroll gesture moved as it lifted, as the platform measured it, and how fast the platform
+// would have a scroll slow down from that. Android sends one with the end of each gesture.
+struct ScrollFlick {
+    // In wheel delta units per second. The velocity is zero if the finger had come to rest, or if the gesture was cut off.
+    double velocity_x { 0 };
+    double velocity_y { 0 };
+    // In wheel delta units per second squared.
+    double deceleration { 0 };
+};
+
 struct WEBCOMMON_API MouseEvent {
     enum class Type : u8 {
         MouseDown,
@@ -205,6 +215,8 @@ struct WEBCOMMON_API MouseEvent {
     // and goes to the pointer-lock target of the page that holds the lock, or nowhere once that lock ended, but for the
     // release of a button, which the page still hears of.
     Optional<Gfx::FloatPoint> locked_pointer_movement {};
+    // With the end of a scroll gesture only. Where it's missing, the Compositor measures the gesture by its steps.
+    Optional<ScrollFlick> scroll_flick {};
 };
 
 struct WEBCOMMON_API PinchEvent {

@@ -1065,7 +1065,8 @@ impl CompositorCore {
     }
 
     // A context scrolls elastically, takes presses on scrollbar tracks, and ends touchpad gestures as the presentation of
-    // its root context does. A platform that reports the momentum of a flick reports when the fingers lift for it.
+    // its root context does. A platform that reports the momentum of a flick reports when the fingers lift for it. Android
+    // reports the lift too, with how fast the finger moved, and leaves the momentum to the compositor.
     pub(super) fn update_scroll_capabilities(&self, now: MonotonicTime) {
         for (&context_id, context) in &self.contexts {
             let root = self.root_context_id_of(context_id);
@@ -1083,11 +1084,12 @@ impl CompositorCore {
                 scroll_capabilities.scrollbar_track_press_jumps = capabilities.scrollbar_track_press_jumps;
                 scroll_capabilities.scrollbars_always_shown |= capabilities.scrollbars_always_shown;
                 scroll_capabilities.user_scrolls_jump = capabilities.reduces_motion;
-                scroll_capabilities.touchpad_gesture_end = if capabilities.synthesizes_scroll_momentum {
-                    TouchpadGestureEnd::AfterIdleDelay
-                } else {
-                    TouchpadGestureEnd::WhenFingersLift
-                };
+                scroll_capabilities.touchpad_gesture_end =
+                    if capabilities.synthesizes_scroll_momentum && !cfg!(target_os = "android") {
+                        TouchpadGestureEnd::AfterIdleDelay
+                    } else {
+                        TouchpadGestureEnd::WhenFingersLift
+                    };
             }
             let visibility_changed = context.borrow_mut().set_scroll_capabilities(&scroll_capabilities, now);
             if visibility_changed {

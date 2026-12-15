@@ -59,13 +59,20 @@ impl ScrollFlingController {
     // Starts a fling if the gesture that the event ends was a flick.
     pub fn start_if_flicked(&mut self, gesture_end_event: &MouseEvent, now: MonotonicTime) -> bool {
         assert!(gesture_end_event.scroll_gesture_phase == ScrollGesturePhase::Ended);
-        let velocity = self.velocity_tracker.velocity_at_lift(now);
+        let tracked_velocity = self.velocity_tracker.velocity_at_lift(now);
         self.velocity_tracker.reset();
-        let Some(velocity) = velocity else {
-            return false;
+        // A platform that measured the flick did so by when the finger moved, rather than by when its steps arrived here.
+        let fling = if let Some(flick) = &gesture_end_event.scroll_flick {
+            let velocity = FloatPoint {
+                x: flick.velocity_x as f32,
+                y: flick.velocity_y as f32,
+            };
+            let velocity = self.booster.boosted_velocity(velocity, now);
+            ScrollFling::start_as_android_does(velocity, flick.deceleration, now)
+        } else {
+            tracked_velocity.and_then(|velocity| ScrollFling::start(self.booster.boosted_velocity(velocity, now), now))
         };
-
-        let Some(fling) = ScrollFling::start(self.booster.boosted_velocity(velocity, now), now) else {
+        let Some(fling) = fling else {
             return false;
         };
         self.active_fling = Some(ActiveFling {
@@ -149,6 +156,7 @@ impl ScrollFlingController {
             pointer_data: PointerInputData { properties: None },
             wheel_gesture_mark: active.wheel_gesture_mark.clone(),
             locked_pointer_movement: None,
+            scroll_flick: None,
         }
     }
 }

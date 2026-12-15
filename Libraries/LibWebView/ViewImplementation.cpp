@@ -1699,6 +1699,11 @@ void ViewImplementation::enqueue_input_event(Web::InputEvent event)
         mouse_event->wheel_delta_y /= zoom_level();
         mouse_event->wheel_tick_120ths_x /= zoom_level();
         mouse_event->wheel_tick_120ths_y /= zoom_level();
+        if (auto& flick = mouse_event->scroll_flick; flick.has_value()) {
+            flick->velocity_x /= zoom_level();
+            flick->velocity_y /= zoom_level();
+            flick->deceleration /= zoom_level();
+        }
     }
 
     // Send the next event over to the WebContent to be handled by JS. We'll later get a message to say whether JS
