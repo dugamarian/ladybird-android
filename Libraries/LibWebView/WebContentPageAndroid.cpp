@@ -14,10 +14,10 @@
 
 namespace WebView {
 
-void WebContentPage::did_receive_frame_acquire_fence(i32 bitmap_id, IPC::File fence)
+void WebContentPage::did_receive_frame_acquire_fence(i32 bitmap_id, IPC::File fence, i64 frame_timeline)
 {
     if (displays_tab())
-        view().did_receive_frame_acquire_fence({}, m_id.value(), bitmap_id, move(fence));
+        view().did_receive_frame_acquire_fence({}, m_id.value(), bitmap_id, move(fence), frame_timeline);
 }
 
 // NB: The origin is the browser process's own word on the document, so a compromised WebContent process can't have a

@@ -576,13 +576,15 @@ void RemoteViewAndroid::did_retire_backing_stores(Vector<i32> bitmap_ids)
     m_backing_stores.retire(bitmap_ids);
 }
 
-void RemoteViewAndroid::did_receive_frame_acquire_fence(u64 page_id, i32 bitmap_id, IPC::File fence)
+void RemoteViewAndroid::did_receive_frame_acquire_fence(u64 page_id, i32 bitmap_id, IPC::File fence, i64 frame_timeline)
 {
-    SurfaceControlPresenter::BufferID buffer { page_id, bitmap_id };
-    if (auto index = m_acquire_fences.find_first_index_if([&](auto const& entry) { return entry.buffer == buffer; }); index.has_value())
-        m_acquire_fences[*index].fence = move(fence);
+    AcquireFence acquire_fence { { page_id, bitmap_id }, move(fence), {} };
+    if (frame_timeline >= 0)
+        acquire_fence.frame_timeline = frame_timeline;
+    if (auto index = m_acquire_fences.find_first_index_if([&](auto const& entry) { return entry.buffer == acquire_fence.buffer; }); index.has_value())
+        m_acquire_fences[*index] = move(acquire_fence);
     else
-        m_acquire_fences.append({ buffer, move(fence) });
+        m_acquire_fences.append(move(acquire_fence));
 }
 
 void RemoteViewAndroid::did_present_backing_store(u64 page_id, i32 bitmap_id, Gfx::IntSize size, double device_pixel_ratio)
@@ -679,15 +681,15 @@ void RemoteViewAndroid::present()
             };
             SurfaceControlPresenter::BufferID buffer { m_backing_stores_page_id.value_or(0), frame->bitmap_id.value_or(-1) };
             // NB: The system's compositor waits for the GPU to finish painting the frame, rather than the frame waiting.
-            IPC::File acquire_fence;
+            AcquireFence acquire_fence;
             if (auto index = m_acquire_fences.find_first_index_if([&](auto const& entry) { return entry.buffer == buffer; }); index.has_value())
-                acquire_fence = m_acquire_fences.take(*index).fence;
+                acquire_fence = m_acquire_fences.take(*index);
             // NB: The system's compositor scales a window whose own buffer is of another size than the window to fit it,
             //     and the layer of the frame on top with it, as when the window shrinks to picture-in-picture. So the
             //     window gets a buffer of its new size, under the frame.
             if (m_window_buffer_size != m_viewport_size)
                 copy_frame_into_window();
-            m_surface_control_presenter.show(buffer, hardware_buffer->buffer(), visible_size, move(acquire_fence));
+            m_surface_control_presenter.show(buffer, hardware_buffer->buffer(), visible_size, move(acquire_fence.fence), acquire_fence.frame_timeline);
             return;
         }
     }

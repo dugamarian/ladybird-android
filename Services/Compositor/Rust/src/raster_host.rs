@@ -298,8 +298,9 @@ pub struct FfiRasterHost {
     /// Calls `compositor_core_frame_ready_for_hand_off` with the token on a later turn, once the work is scheduled.
     pub hand_off_once_gpu_work_is_scheduled: unsafe extern "C" fn(*mut c_void, u64),
     /// Answers the file descriptor of a fence that signals once the GPU has painted the frame of the token, which the
-    /// caller then owns, or -1 where there is none.
-    pub take_acquire_fence: unsafe extern "C" fn(*mut c_void, u64) -> i32,
+    /// caller then owns, or -1 where there is none. Where there is one, it also writes the frame timeline of the frame,
+    /// or -1 if it has none.
+    pub take_acquire_fence: unsafe extern "C" fn(*mut c_void, u64, *mut i64) -> i32,
     /// Writes the GPU that the main thread's Skia context paints with, where it paints with Direct3D 12, which the
     /// window server of Windows shows the surfaces of that context on. Answers false otherwise.
     pub window_server_gpu_device: unsafe extern "C" fn(*mut c_void, *mut FfiWindowServerGpuDevice) -> bool,
@@ -852,18 +853,25 @@ impl RasterHost {
         unsafe { (self.0.hand_off_once_gpu_work_is_scheduled)(self.host(), token) };
     }
 
-    /// A fence for the presentation to wait on before it shows the frame of the token, where there is one.
+    /// A fence for the presentation to wait on before it shows the frame of the token, where there is one, and the frame
+    /// timeline that Android is to show that frame at, or -1.
     #[cfg(unix)]
-    pub fn take_acquire_fence(&self, token: u64) -> Option<libipc_rust::wire::File> {
+    pub fn take_acquire_fence(&self, token: u64) -> Option<(libipc_rust::wire::File, i64)> {
         use std::os::fd::{FromRawFd, OwnedFd};
-        // SAFETY: The host outlives this.
-        let fd = unsafe { (self.0.take_acquire_fence)(self.host(), token) };
+        let mut frame_timeline = -1;
+        // SAFETY: The host outlives this, and writes to the local before it returns.
+        let fd = unsafe { (self.0.take_acquire_fence)(self.host(), token, &raw mut frame_timeline) };
         // SAFETY: The host hands the descriptor over.
-        (fd >= 0).then(|| libipc_rust::wire::File(unsafe { OwnedFd::from_raw_fd(fd) }))
+        (fd >= 0).then(|| {
+            (
+                libipc_rust::wire::File(unsafe { OwnedFd::from_raw_fd(fd) }),
+                frame_timeline,
+            )
+        })
     }
 
     #[cfg(not(unix))]
-    pub fn take_acquire_fence(&self, _token: u64) -> Option<libipc_rust::wire::File> {
+    pub fn take_acquire_fence(&self, _token: u64) -> Option<(libipc_rust::wire::File, i64)> {
         None
     }
 

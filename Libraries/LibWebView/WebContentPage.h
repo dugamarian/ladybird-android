@@ -248,8 +248,9 @@ public:
     void did_not_dispatch_input_event_through_compositor(u64 event_id);
     void did_dispatch_input_event_through_compositor(u64 event_id, bool performed_default_action);
     void did_present_bitmap(Gfx::IntRect content_rect, Gfx::IntRect damage_rect, i32 bitmap_id, double device_pixel_ratio);
-    // A fence that signals once the GPU has painted the frame that comes next in this backing store.
-    void did_receive_frame_acquire_fence(i32 bitmap_id, IPC::File);
+    // A fence that signals once the GPU has painted the frame that comes next in this backing store, and the frame
+    // timeline that Android is to show the frame at, or -1.
+    void did_receive_frame_acquire_fence(i32 bitmap_id, IPC::File, i64 frame_timeline);
     void did_present_frame_in_remote_layer(Gfx::IntRect content_rect, Gfx::IntRect damage_rect, double device_pixel_ratio);
     void did_present_backing_stores(Vector<i32> bitmap_ids, Vector<Gfx::SharedImage> backing_stores);
     void did_add_backing_stores(Vector<i32> bitmap_ids, Vector<Gfx::SharedImage> backing_stores);

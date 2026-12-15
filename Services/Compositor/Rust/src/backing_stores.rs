@@ -257,14 +257,16 @@ const RESIZE_PADDING: i32 = 256;
 // itself, and keeps reading it until it has composited the replacement. A third store lets the compositor keep
 // rendering through that window instead of waiting for it.
 // NB: Android's window server only says it let go of a store once the frame that replaced it is on screen, a refresh
-//     after it took that frame, and the presentation hands the store back after that. A fourth store keeps one free to
-//     render into through those two refreshes.
+//     after it took that frame, and the presentation hands the store back after that. It also takes each frame two
+//     refreshes after the one that the frame started with, so that all of them have the time they need (see
+//     VSyncSchedulerAndroid.cpp). A store is therefore out for four to five refreshes, and the sixth keeps one free to
+//     render into when a frame is late.
 fn backing_store_count_for(publication: StorePublication) -> usize {
     if publication == StorePublication::Unpublished {
         return 2;
     }
     if cfg!(target_os = "android") {
-        return 4;
+        return 6;
     }
     if cfg!(target_os = "macos") {
         return 3;

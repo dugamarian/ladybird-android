@@ -325,10 +325,10 @@ void HubConnection::view_retire_backing_stores(u64 view_id, Vector<i32> bitmap_i
     FOR_VIEW(view_id, did_retire_backing_stores(move(bitmap_ids)));
 }
 
-void HubConnection::view_frame_acquire_fence(u64 view_id, u64 page_id, i32 bitmap_id, IPC::File fence)
+void HubConnection::view_frame_acquire_fence(u64 view_id, u64 page_id, i32 bitmap_id, IPC::File fence, i64 frame_timeline)
 {
     if (auto* view = RemoteViewAndroid::find(view_id))
-        view->did_receive_frame_acquire_fence(page_id, bitmap_id, move(fence));
+        view->did_receive_frame_acquire_fence(page_id, bitmap_id, move(fence), frame_timeline);
 }
 
 void HubConnection::view_present_backing_store(u64 view_id, u64 page_id, i32 bitmap_id, Gfx::IntSize size, double device_pixel_ratio)

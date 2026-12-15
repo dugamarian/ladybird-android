@@ -935,9 +935,10 @@ public:
     void request_page_content(u64 request_id);
     // Fills fields of a document, which nothing happens to if it is no longer there.
     void autofill(Web::HTML::CrossProcessId document_id, Vector<Web::HTML::AutofillValue>);
-    // The frame that comes next in the backing store is shown once the fence signals. Views that show frames once the
-    // GPU is done painting them have no use for it.
-    virtual void did_receive_frame_acquire_fence(Badge<WebContentPage>, u64 /* page_id */, i32 /* bitmap_id */, IPC::File) { }
+    // The frame that comes next in the backing store is shown once the fence signals, at the refresh of the display that
+    // the frame timeline names, if it isn't -1. Views that show frames once the GPU is done painting them have no use for
+    // either.
+    virtual void did_receive_frame_acquire_fence(Badge<WebContentPage>, u64 /* page_id */, i32 /* bitmap_id */, IPC::File, i64 /* frame_timeline */) { }
     Function<void(Optional<AutofillFormOfSite> const&)> on_autofill_form_change;
     Function<void(AutofillFormOfSite const&)> on_autofill_form_submit;
     Function<void(u64 request_id, Optional<URL::URL> const& url, Optional<URL::URL> const& manifest_url, String const& title, String const& html)> on_received_page_content;

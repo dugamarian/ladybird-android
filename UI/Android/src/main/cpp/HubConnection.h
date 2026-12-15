@@ -87,7 +87,7 @@ private:
     virtual void view_install_backing_stores(u64, u64, Vector<i32>, Vector<Gfx::SharedImage>) override;
     virtual void view_add_backing_stores(u64, Vector<i32>, Vector<Gfx::SharedImage>) override;
     virtual void view_retire_backing_stores(u64, Vector<i32>) override;
-    virtual void view_frame_acquire_fence(u64, u64, i32, IPC::File) override;
+    virtual void view_frame_acquire_fence(u64, u64, i32, IPC::File, i64) override;
     virtual void view_present_backing_store(u64, u64, i32, Gfx::IntSize, double) override;
     virtual void view_accept_presented_backing_store(u64, i32, Gfx::IntRect) override;
     virtual void view_keep_front_backing_store_as_backup(u64) override;

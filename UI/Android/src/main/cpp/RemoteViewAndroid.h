@@ -95,7 +95,7 @@ public:
     void did_install_backing_stores(u64 page_id, Vector<i32> bitmap_ids, Vector<Gfx::SharedImage>);
     void did_add_backing_stores(Vector<i32> bitmap_ids, Vector<Gfx::SharedImage>);
     void did_retire_backing_stores(Vector<i32> bitmap_ids);
-    void did_receive_frame_acquire_fence(u64 page_id, i32 bitmap_id, IPC::File);
+    void did_receive_frame_acquire_fence(u64 page_id, i32 bitmap_id, IPC::File, i64 frame_timeline);
     void did_present_backing_store(u64 page_id, i32 bitmap_id, Gfx::IntSize, double device_pixel_ratio);
     void did_accept_presented_backing_store();
     void keep_front_backing_store_as_backup() { m_backing_stores.keep_front_as_backup(); }
@@ -184,10 +184,12 @@ private:
     // Frames the GPU painted are shown in their backing stores themselves. The others are copied into the window.
     SurfaceControlPresenter m_surface_control_presenter;
     Vector<SurfaceControlPresenter::BufferID> m_backing_stores_to_release_once_not_shown;
-    // The fences that signal once the GPU has painted the frames that come next in these backing stores.
+    // The fences that signal once the GPU has painted the frames that come next in these backing stores, and the frame
+    // timelines that Android is to show those frames at.
     struct AcquireFence {
         SurfaceControlPresenter::BufferID buffer;
         IPC::File fence;
+        Optional<i64> frame_timeline;
     };
     Vector<AcquireFence> m_acquire_fences;
 };

@@ -11,10 +11,10 @@
 
 namespace Hub {
 
-void View::did_receive_frame_acquire_fence(Badge<WebView::WebContentPage>, u64 page_id, i32 bitmap_id, IPC::File fence)
+void View::did_receive_frame_acquire_fence(Badge<WebView::WebContentPage>, u64 page_id, i32 bitmap_id, IPC::File fence, i64 frame_timeline)
 {
     if (auto* ui = ConnectionFromUI::the())
-        ui->async_view_frame_acquire_fence(view_id(), page_id, bitmap_id, move(fence));
+        ui->async_view_frame_acquire_fence(view_id(), page_id, bitmap_id, move(fence), frame_timeline);
 }
 
 void View::forward_android_callbacks_to_ui()

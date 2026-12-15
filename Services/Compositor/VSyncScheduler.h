@@ -23,6 +23,9 @@ public:
     virtual void schedule(double refresh_rate) = 0;
     virtual Optional<MonotonicTime> most_recent_tick_time(MonotonicTime now, double refresh_rate) = 0;
     virtual void did_receive_input_that_next_frame_shows() { }
+    // The refresh that Android would have the frame of the latest tick shown at, by the name that it gives it. Nothing
+    // elsewhere, or where Android doesn't say. See VSyncSchedulerAndroid.cpp.
+    virtual Optional<i64> frame_timeline_of_latest_tick() const { return {}; }
 
 protected:
     VSyncScheduler() = default;

@@ -6,12 +6,14 @@
 
 #include <AK/Atomic.h>
 #include <AK/AtomicRefCounted.h>
+#include <AK/Mutex.h>
 #include <AK/NonnullRefPtr.h>
 #include <Compositor/VSyncScheduler.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Timer.h>
 #include <android/choreographer.h>
 #include <android/looper.h>
+#include <dlfcn.h>
 #include <pthread.h>
 #include <sched.h>
 
@@ -22,8 +24,13 @@ namespace Compositor {
 static constexpr auto choreographer_idle_stop_delay = AK::Duration::from_milliseconds(250);
 
 // How long after a refresh its frame may still start, at most, for the input of that refresh to be in it. The app hears
-// of a touch with the same refresh as the Compositor does, and passes it on through the Hub, which takes 1 to 4 ms.
+// of a touch with the same refresh as the Compositor does, and passes it on through the Hub, which takes 1 to 5 ms, and
+// now and then a little more. A frame whose deadline is known to be far enough away can wait for that as well.
 static constexpr auto longest_wait_for_input = AK::Duration::from_milliseconds(5);
+static constexpr auto longest_wait_for_input_before_late_deadline = AK::Duration::from_milliseconds(7);
+
+// What a frame takes from its start until Android can show it, where it has to raster tiles.
+static constexpr auto longest_time_frames_take = AK::Duration::from_milliseconds(9);
 
 // Android tells apps when the display refreshes through its Choreographer, which runs on a thread with a looper. Frames
 // timed by it reach the display evenly, where a timer drifts against the display and now and then skips a refresh.
@@ -33,6 +40,59 @@ static constexpr auto longest_wait_for_input = AK::Duration::from_milliseconds(5
 // the page stuck to the finger and then jumped after it. As on macOS (see VSyncScheduler.cpp), a frame therefore waits for
 // the step of its refresh while steps keep arriving, but not for long. A step that arrives later goes into the next frame,
 // which starts without waiting. Each frame then shows one step, whichever of the two it is.
+//
+// Frames that start evenly are still shown unevenly where each is shown as soon as it is painted. One that takes 4 ms
+// makes the very next refresh, and one that takes 8 ms misses it, so that the page stands still for a refresh and then
+// moves twice as far. On a display that refreshes 120 times a second, nearly every frame is that close to the limit.
+// Since API level 33, Android therefore offers a frame a refresh to be shown at that leaves it enough time, which is the
+// same number of refreshes away for each frame: its frame timeline. Like any other app's, the frames of the Compositor
+// take the one that Android prefers. The name of it goes with the frame up to the app, which hands the frame to Android
+// (see SurfaceControlPresenter.cpp in UI/Android), and Android holds it until then. That shows frames a refresh later than
+// the quickest of them could be, and as evenly as they started.
+
+// A time that the display refreshed at, and what Android offers the frame that starts with it.
+struct Refresh {
+    struct FrameTimeline {
+        i64 id { 0 };
+        // When Android takes the frames that it shows at the refresh that the timeline is for.
+        MonotonicTime deadline;
+    };
+
+    MonotonicTime time;
+    Optional<FrameTimeline> frame_timeline;
+};
+
+// NB: The app runs on older versions of Android too, so what came with API level 33 is looked up.
+struct FrameTimelineFunctions {
+    void (*post_vsync_callback)(AChoreographer*, AChoreographer_vsyncCallback, void*) { nullptr };
+    int64_t (*frame_time)(AChoreographerFrameCallbackData const*) { nullptr };
+    size_t (*preferred_timeline_index)(AChoreographerFrameCallbackData const*) { nullptr };
+    AVsyncId (*timeline_id)(AChoreographerFrameCallbackData const*, size_t) { nullptr };
+    int64_t (*timeline_deadline)(AChoreographerFrameCallbackData const*, size_t) { nullptr };
+
+    static FrameTimelineFunctions look_up()
+    {
+        FrameTimelineFunctions functions;
+        auto* library = dlopen("libandroid.so", RTLD_NOW);
+        if (!library)
+            return functions;
+        auto look_up = [&]<typename T>(T& function, char const* name) {
+            function = reinterpret_cast<T>(dlsym(library, name));
+        };
+        look_up(functions.post_vsync_callback, "AChoreographer_postVsyncCallback");
+        look_up(functions.frame_time, "AChoreographerFrameCallbackData_getFrameTimeNanos");
+        look_up(functions.preferred_timeline_index, "AChoreographerFrameCallbackData_getPreferredFrameTimelineIndex");
+        look_up(functions.timeline_id, "AChoreographerFrameCallbackData_getFrameTimelineVsyncId");
+        look_up(functions.timeline_deadline, "AChoreographerFrameCallbackData_getFrameTimelineDeadlineNanos");
+        return functions;
+    }
+
+    bool are_available() const
+    {
+        return post_vsync_callback && frame_time && preferred_timeline_index && timeline_id && timeline_deadline;
+    }
+};
+
 class ChoreographerState final : public AtomicRefCounted<ChoreographerState> {
 public:
     ChoreographerState(Core::EventLoop& event_loop, Function<void(MonotonicTime)>&& tick_callback)
@@ -54,10 +114,13 @@ public:
     // These run on any thread.
     void keep_choreographer_running();
     bool wants_refreshes() const;
+    Optional<Refresh> most_recent_refresh();
+
+    // This runs on the Choreographer's thread.
+    void did_hear_of_refresh(Refresh);
 
     Core::EventLoop& event_loop;
     Atomic<bool> stopping { false };
-    Atomic<i64> most_recent_refresh_nanoseconds { 0 };
     Atomic<bool> refresh_is_on_its_way_to_event_loop { false };
     Atomic<bool> tick_requested { false };
     Atomic<i64> last_needed_at_nanoseconds { 0 };
@@ -67,17 +130,24 @@ public:
 
     // Only the Choreographer thread uses these.
     AChoreographer* choreographer { nullptr };
+    FrameTimelineFunctions frame_timeline_functions;
     bool callback_posted { false };
 
     // Only the event loop's thread uses these.
     Function<void(MonotonicTime)> tick_callback;
     bool valid { true };
     NonnullRefPtr<Core::Timer> wait_for_input_timer;
-    Optional<MonotonicTime> refresh_whose_frame_has_not_started;
+    Optional<Refresh> refresh_whose_frame_has_not_started;
+    MonotonicTime end_of_wait_for_input;
     Optional<MonotonicTime> previous_refresh;
     Optional<MonotonicTime> refresh_of_last_frame;
+    Optional<i64> frame_timeline_of_last_frame;
     Optional<MonotonicTime> time_input_last_arrived;
     bool input_arrived_since_last_frame_started { false };
+
+private:
+    Mutex m_most_recent_refresh_mutex;
+    Optional<Refresh> m_most_recent_refresh;
 };
 
 static MonotonicTime time_from_nanoseconds(i64 nanoseconds)
@@ -90,6 +160,30 @@ void ChoreographerState::keep_choreographer_running()
     last_needed_at_nanoseconds.store(MonotonicTime::now().nanoseconds());
     if (choreographer_is_idle.exchange(false))
         ALooper_wake(looper.load());
+}
+
+Optional<Refresh> ChoreographerState::most_recent_refresh()
+{
+    MutexLocker locker { m_most_recent_refresh_mutex };
+    return m_most_recent_refresh;
+}
+
+void ChoreographerState::did_hear_of_refresh(Refresh refresh)
+{
+    // NB: The time is of the refresh itself, on the clock of MonotonicTime, rather than of the callback that tells of it,
+    //     which runs somewhat later, and not always by as much. What moves by the time of its frame then moves evenly.
+    refresh.time = min(refresh.time, MonotonicTime::now());
+    {
+        MutexLocker locker { m_most_recent_refresh_mutex };
+        m_most_recent_refresh = refresh;
+    }
+    if (refresh_is_on_its_way_to_event_loop.exchange(true))
+        return;
+    event_loop.deferred_invoke([state = NonnullRefPtr { *this }] {
+        state->refresh_is_on_its_way_to_event_loop.store(false);
+        if (state->valid)
+            state->did_reach_refresh();
+    });
 }
 
 bool ChoreographerState::wants_refreshes() const
@@ -113,13 +207,28 @@ void ChoreographerState::request_tick()
     keep_choreographer_running();
 }
 
+static AK::Duration longest_wait_for_input_of(Refresh const& refresh, Optional<MonotonicTime> refresh_before)
+{
+    auto longest_wait = longest_wait_for_input;
+    if (refresh.frame_timeline.has_value() && refresh.frame_timeline->deadline - refresh.time >= longest_wait_for_input_before_late_deadline + longest_time_frames_take)
+        longest_wait = longest_wait_for_input_before_late_deadline;
+    // NB: The frame of a refresh starts before the next one, also on a display that refreshes more often than others.
+    if (refresh_before.has_value())
+        longest_wait = min(longest_wait, AK::Duration::from_nanoseconds((refresh.time - *refresh_before).to_nanoseconds() * 5 / 6));
+    return longest_wait;
+}
+
 void ChoreographerState::did_reach_refresh()
 {
     // NB: While a frame keeps the event loop busy, the refreshes it misses are skipped rather than made up for, as the
     //     display is past them.
-    auto refresh = time_from_nanoseconds(most_recent_refresh_nanoseconds.load());
-    auto refresh_before = exchange(previous_refresh, refresh);
+    auto refresh = *most_recent_refresh();
+    // NB: One that was heard of just as the one before it got here was reached together with that.
+    if (previous_refresh == refresh.time)
+        return;
+    auto refresh_before = exchange(previous_refresh, refresh.time);
     refresh_whose_frame_has_not_started = refresh;
+    end_of_wait_for_input = refresh.time + longest_wait_for_input_of(refresh, refresh_before);
     wait_for_input_timer->stop();
     if (!tick_requested.load())
         return;
@@ -130,7 +239,7 @@ void ChoreographerState::did_reach_refresh()
     // after it then do. Otherwise, the page would follow the finger a refresh late for as long as the finger moves.
     auto last_frame_was_for_refresh_before = refresh_before.has_value() && refresh_of_last_frame.has_value() && *refresh_of_last_frame == *refresh_before;
     auto has_input_to_show = input_arrived_since_last_frame_started && last_frame_was_for_refresh_before;
-    auto time_left_to_wait = refresh + longest_wait_for_input - MonotonicTime::now();
+    auto time_left_to_wait = end_of_wait_for_input - MonotonicTime::now();
     if (!input_keeps_arriving || has_input_to_show || time_left_to_wait <= AK::Duration::zero()) {
         start_frame_that_has_not_started();
         return;
@@ -144,7 +253,7 @@ void ChoreographerState::did_receive_input_that_next_frame_shows()
     time_input_last_arrived = now;
     input_arrived_since_last_frame_started = true;
     keep_choreographer_running();
-    if (!refresh_whose_frame_has_not_started.has_value() || now >= *refresh_whose_frame_has_not_started + longest_wait_for_input)
+    if (!refresh_whose_frame_has_not_started.has_value() || now >= end_of_wait_for_input)
         return;
 
     // NB: The Compositor is still taking the input, and a frame must not start inside of that.
@@ -160,24 +269,31 @@ void ChoreographerState::start_frame_that_has_not_started()
     if (!refresh_whose_frame_has_not_started.has_value() || !tick_requested.exchange(false))
         return;
     auto refresh = refresh_whose_frame_has_not_started.release_value();
-    refresh_of_last_frame = refresh;
+    refresh_of_last_frame = refresh.time;
+    frame_timeline_of_last_frame = refresh.frame_timeline.map([](auto const& frame_timeline) { return frame_timeline.id; });
     input_arrived_since_last_frame_started = false;
-    tick_callback(refresh);
+    tick_callback(refresh.time);
 }
 
 static void choreographer_frame_callback(int64_t frame_time_nanoseconds, void* data)
 {
     auto& state = *static_cast<ChoreographerState*>(data);
     state.callback_posted = false;
-    // NB: The time is of the refresh itself, on the clock of MonotonicTime, rather than of this callback, which runs
-    //     somewhat later, and not always by as much. What moves by the time of its frame then moves evenly.
-    state.most_recent_refresh_nanoseconds.store(min(static_cast<i64>(frame_time_nanoseconds), MonotonicTime::now().nanoseconds()));
-    if (state.refresh_is_on_its_way_to_event_loop.exchange(true))
-        return;
-    state.event_loop.deferred_invoke([state = NonnullRefPtr { state }] {
-        state->refresh_is_on_its_way_to_event_loop.store(false);
-        if (state->valid)
-            state->did_reach_refresh();
+    state.did_hear_of_refresh({ time_from_nanoseconds(frame_time_nanoseconds), {} });
+}
+
+static void choreographer_vsync_callback(AChoreographerFrameCallbackData const* callback_data, void* data)
+{
+    auto& state = *static_cast<ChoreographerState*>(data);
+    auto const& functions = state.frame_timeline_functions;
+    state.callback_posted = false;
+    auto preferred_timeline = functions.preferred_timeline_index(callback_data);
+    state.did_hear_of_refresh({
+        time_from_nanoseconds(functions.frame_time(callback_data)),
+        Refresh::FrameTimeline {
+            .id = functions.timeline_id(callback_data, preferred_timeline),
+            .deadline = time_from_nanoseconds(functions.timeline_deadline(callback_data, preferred_timeline)),
+        },
     });
 }
 
@@ -188,6 +304,7 @@ static void* choreographer_thread(void* data)
     auto* looper = ALooper_prepare(0);
     ALooper_acquire(looper);
     state->choreographer = AChoreographer_getInstance();
+    state->frame_timeline_functions = FrameTimelineFunctions::look_up();
     state->looper.store(looper);
     state->started.store(state->choreographer ? 1 : -1);
     while (state->choreographer && !state->stopping.load()) {
@@ -197,7 +314,10 @@ static void* choreographer_thread(void* data)
             if (state->wants_refreshes()) {
                 state->choreographer_is_idle.store(false);
                 state->callback_posted = true;
-                AChoreographer_postFrameCallback64(state->choreographer, choreographer_frame_callback, state.ptr());
+                if (state->frame_timeline_functions.are_available())
+                    state->frame_timeline_functions.post_vsync_callback(state->choreographer, choreographer_vsync_callback, state.ptr());
+                else
+                    AChoreographer_postFrameCallback64(state->choreographer, choreographer_frame_callback, state.ptr());
             }
         }
         ALooper_pollOnce(-1, nullptr, nullptr, nullptr);
@@ -257,14 +377,18 @@ public:
 
     virtual Optional<MonotonicTime> most_recent_tick_time(MonotonicTime now, double refresh_rate) override
     {
-        auto tick_time_nanoseconds = m_state->most_recent_refresh_nanoseconds.load();
-        if (tick_time_nanoseconds == 0 || tick_time_nanoseconds > now.nanoseconds())
+        auto refresh = m_state->most_recent_refresh();
+        if (!refresh.has_value() || refresh->time > now)
             return {};
-        auto age_nanoseconds = now.nanoseconds() - tick_time_nanoseconds;
-        auto frame_interval_nanoseconds = static_cast<i64>((1'000'000'000.0 / refresh_rate) + 0.5);
-        if (age_nanoseconds >= frame_interval_nanoseconds)
+        auto frame_interval = AK::Duration::from_nanoseconds(static_cast<i64>((1'000'000'000.0 / refresh_rate) + 0.5));
+        if (now - refresh->time >= frame_interval)
             return {};
-        return now - AK::Duration::from_nanoseconds(age_nanoseconds);
+        return refresh->time;
+    }
+
+    virtual Optional<i64> frame_timeline_of_latest_tick() const override
+    {
+        return m_state->frame_timeline_of_last_frame;
     }
 
 private:

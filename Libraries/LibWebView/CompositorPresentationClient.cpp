@@ -73,10 +73,10 @@ static WebContentPage* page_for_compositor_context_id(Web::CompositorContextId c
     return web_content_client->page(*page_id);
 }
 
-void CompositorPresentationClient::did_produce_frame_acquire_fence(Web::CompositorContextId context_id, i32 bitmap_id, IPC::File fence)
+void CompositorPresentationClient::did_produce_frame_acquire_fence(Web::CompositorContextId context_id, i32 bitmap_id, IPC::File fence, i64 frame_timeline)
 {
     if (auto* page = page_for_compositor_context_id(context_id))
-        page->did_receive_frame_acquire_fence(bitmap_id, move(fence));
+        page->did_receive_frame_acquire_fence(bitmap_id, move(fence), frame_timeline);
 }
 
 void CompositorPresentationClient::did_present_frame_in_remote_layer(Web::CompositorContextId context_id, Gfx::IntRect content_rect, Gfx::IntRect damage_rect, double device_pixel_ratio)

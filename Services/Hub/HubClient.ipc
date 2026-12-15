@@ -557,8 +557,9 @@ endpoint HubClient
     platform_authenticator_cancel_user_verification(u64 verification_id) =|
     platform_authenticator_save_credentials(ByteString credentials_json) =|
     isolated_process_launcher_taken() =|
-    // The frame that comes next in the backing store is to be shown once the fence signals that the GPU painted it.
-    view_frame_acquire_fence(u64 view_id, u64 page_id, i32 bitmap_id, IPC::File fence) =|
+    // The frame that comes next in the backing store is to be shown once the fence signals that the GPU painted it, at the
+    // refresh of the display that Android gave the name of the frame timeline, or as soon as it can be if that is -1.
+    view_frame_acquire_fence(u64 view_id, u64 page_id, i32 bitmap_id, IPC::File fence, i64 frame_timeline) =|
     // The file of view_take_full_screenshot(), or none if the page couldn't be pictured.
     view_did_take_full_screenshot(u64 view_id, u64 request_id, Optional<ByteString> path) =|
     // The page's theme color (<meta name=theme-color>), which a UI may color its toolbar with.

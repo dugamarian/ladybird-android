@@ -50,8 +50,9 @@ public:
     void set_window(ANativeWindow*);
 
     // Shows the buffer's top left `visible_size`, which the caller keeps alive until it is released, once the acquire
-    // fence signals. A buffer that is ready has none.
-    void show(BufferID, AHardwareBuffer*, Gfx::IntSize visible_size, IPC::File acquire_fence = {});
+    // fence signals. A buffer that is ready has none. A frame with a frame timeline is shown at the refresh of the display
+    // that is for, if it is ready by then, and otherwise as soon as it can be.
+    void show(BufferID, AHardwareBuffer*, Gfx::IntSize visible_size, IPC::File acquire_fence = {}, Optional<i64> frame_timeline = {});
     // Stops showing a buffer, so the window's own contents show instead.
     void hide();
 

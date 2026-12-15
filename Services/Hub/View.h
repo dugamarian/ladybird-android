@@ -91,7 +91,7 @@ private:
 
     // What the Android port added, in ViewAndroid.cpp.
     void forward_android_callbacks_to_ui();
-    virtual void did_receive_frame_acquire_fence(Badge<WebView::WebContentPage>, u64 page_id, i32 bitmap_id, IPC::File) override;
+    virtual void did_receive_frame_acquire_fence(Badge<WebView::WebContentPage>, u64 page_id, i32 bitmap_id, IPC::File, i64 frame_timeline) override;
 
     Core::AnonymousBuffer m_system_theme;
     Optional<ScreenRects> m_screen_rects;

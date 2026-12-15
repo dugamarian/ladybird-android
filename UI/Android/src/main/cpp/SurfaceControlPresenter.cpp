@@ -13,6 +13,7 @@
 #include <android/hardware_buffer.h>
 #include <android/native_window.h>
 #include <android/surface_control.h>
+#include <dlfcn.h>
 #include <unistd.h>
 
 namespace Ladybird {
@@ -111,7 +112,23 @@ void SurfaceControlPresenter::did_complete_transaction(void* raw_completion, ASu
         ::close(release_fence);
 }
 
-void SurfaceControlPresenter::show(BufferID buffer_id, AHardwareBuffer* buffer, Gfx::IntSize visible_size, IPC::File acquire_fence)
+// Has the system's compositor hold the transaction until the refresh of the display that the frame timeline is for. It
+// otherwise applies a transaction the next time it composites, which for frames that took about as long as that allows is
+// sometimes the one refresh and sometimes the next, so that a page which scrolls evenly is seen to stutter. See
+// VSyncSchedulerAndroid.cpp in Services/Compositor, which picks the refresh.
+// NB: Transactions stay in order, so one that comes after this one waits along with it.
+static void set_frame_timeline(ASurfaceTransaction* transaction, i64 frame_timeline)
+{
+    // NB: Android has this since API level 33, and the app runs on older versions too.
+    static auto* const function = [] {
+        auto* library = dlopen("libandroid.so", RTLD_NOW);
+        return library ? reinterpret_cast<void (*)(ASurfaceTransaction*, int64_t)>(dlsym(library, "ASurfaceTransaction_setFrameTimeline")) : nullptr;
+    }();
+    if (function)
+        function(transaction, frame_timeline);
+}
+
+void SurfaceControlPresenter::show(BufferID buffer_id, AHardwareBuffer* buffer, Gfx::IntSize visible_size, IPC::File acquire_fence, Optional<i64> frame_timeline)
 {
     if (visible_size.is_empty()) {
         hide();
@@ -134,6 +151,8 @@ void SurfaceControlPresenter::show(BufferID buffer_id, AHardwareBuffer* buffer, 
     auto* completion = new TransactionCompletion { m_shared_state, {} };
     if (replaces_buffer) {
         ASurfaceTransaction_setBuffer(transaction, m_surface_control, buffer, acquire_fence.take_fd());
+        if (frame_timeline.has_value())
+            set_frame_timeline(transaction, *frame_timeline);
         completion->replaced = m_shown;
         if (!m_buffers_in_use.contains_slow(buffer_id))
             m_buffers_in_use.append(buffer_id);

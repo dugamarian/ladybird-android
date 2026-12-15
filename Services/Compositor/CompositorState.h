@@ -173,7 +173,8 @@ private:
     u64 submit_frame(Gfx::PaintingSurface*);
     void hand_off_once_gpu_work_is_scheduled(u64 token);
     // The fence that signals once the GPU painted the frame of this submission, or -1, for the presentation to wait on.
-    int take_acquire_fence(u64 token);
+    // Where there is one, this also tells the frame timeline of the frame, or -1 if it has none.
+    int take_acquire_fence(u64 token, i64& frame_timeline);
 #ifdef AK_OS_ANDROID
     void hand_off_once_acquire_fence_is_taken(u64 token);
 #endif
@@ -253,7 +254,13 @@ private:
     HashMap<Optional<u64>, OwnPtr<VSyncScheduler>> m_vsync_schedulers_by_display;
     double m_maximum_display_refresh_rate { 60.0 };
     HashTable<u64> m_gpu_work_in_flight;
-    HashMap<u64, IPC::File> m_acquire_fences;
+    struct AcquireFence {
+        IPC::File fence;
+        Optional<i64> frame_timeline;
+    };
+    HashMap<u64, AcquireFence> m_acquire_fences;
+    // The refresh that Android is to show the frames of the latest tick at. See VSyncSchedulerAndroid.cpp.
+    Optional<i64> m_frame_timeline_of_latest_tick;
     u64 m_next_gpu_work_token { 1 };
     Optional<u64> m_frame_being_submitted;
     Optional<u64> m_frame_submitted_with_no_gpu_work_in_flight;

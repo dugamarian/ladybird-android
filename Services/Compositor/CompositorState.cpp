@@ -1505,7 +1505,7 @@ u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
         int acquire_fence = -1;
         DisplayListPlayerSkia::flush_async(*surface, move(did_finish), &acquire_fence);
         if (acquire_fence >= 0)
-            m_acquire_fences.set(token, IPC::File::adopt_fd(acquire_fence));
+            m_acquire_fences.set(token, { IPC::File::adopt_fd(acquire_fence), m_frame_timeline_of_latest_tick });
     }
     else if (m_skia_backend_context)
         m_skia_backend_context->flush_and_submit_async(move(did_finish));
@@ -1527,12 +1527,13 @@ void CompositorState::gpu_work_finished(u64 token)
     m_acquire_fences.remove(token);
 }
 
-int CompositorState::take_acquire_fence(u64 token)
+int CompositorState::take_acquire_fence(u64 token, i64& frame_timeline)
 {
     auto fence = m_acquire_fences.take(token);
     if (!fence.has_value())
         return -1;
-    return fence->take_fd();
+    frame_timeline = fence->frame_timeline.value_or(-1);
+    return fence->fence.take_fd();
 }
 
 #ifdef AK_OS_ANDROID
@@ -1633,6 +1634,9 @@ VSyncScheduler& CompositorState::vsync_scheduler_for_display(Optional<u64> displ
 {
     return *m_vsync_schedulers_by_display.ensure(display_id, [this, display_id] {
         return create_vsync_scheduler(display_id, [this, display_id](MonotonicTime frame_time) {
+            // NB: The frames between this tick and the next are for the same refresh, whatever asked for them.
+            if (auto scheduler = m_vsync_schedulers_by_display.get(display_id); scheduler.has_value())
+                m_frame_timeline_of_latest_tick = (*scheduler)->frame_timeline_of_latest_tick();
             RustFFI::compositor_core_vsync(m_core, display_id.has_value(), display_id.value_or(0), frame_time.nanoseconds(), now_nanoseconds());
         });
     });
@@ -1795,7 +1799,7 @@ RustFFI::FfiRasterHost CompositorState::raster_host(CompositorState& state)
         .live_content = [](void* host, u64 context_id, ReadonlySpan<u64> canvas_ids, ReadonlySpan<u64> video_sink_handles, void* receiver, void (*receive)(void*, RustFFI::FfiLiveContent const*)) { state_of(host).report_live_content(Context { context_id }, canvas_ids, video_sink_handles, receiver, receive); },
         .submit_frame = [](void* host, u64, Gfx::PaintingSurface const* surface) { return state_of(host).submit_frame(const_cast<Gfx::PaintingSurface*>(surface)); },
         .hand_off_once_gpu_work_is_scheduled = [](void* host, u64 token) { state_of(host).hand_off_once_gpu_work_is_scheduled(token); },
-        .take_acquire_fence = [](void* host, u64 token) { return state_of(host).take_acquire_fence(token); },
+        .take_acquire_fence = [](void* host, u64 token, i64* frame_timeline) { return state_of(host).take_acquire_fence(token, *frame_timeline); },
         .window_server_gpu_device = [](void* host, RustFFI::FfiWindowServerGpuDevice* device) { return state_of(host).window_server_gpu_device(*device); },
         .wrap_d3d12_resource_as_surface = [](void* host, void* resource, Gfx::IntSize size) { return state_of(host).wrap_d3d12_resource_as_surface(resource, size); },
         .flush_surface_for_presentation = [](Gfx::PaintingSurface const* surface) { flush_surface_for_presentation(mutable_surface(surface)); },
