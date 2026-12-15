@@ -13,6 +13,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.graphics.PixelFormat
+import android.hardware.SensorManager
 import android.os.SystemClock
 import android.text.InputType
 import android.util.SparseArray
@@ -28,6 +29,7 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewStructure
 import android.view.WindowManager
 import android.view.autofill.AutofillValue
@@ -35,7 +37,7 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
-import android.widget.OverScroller
+import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -136,7 +138,9 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     }
 
     fun dispose() {
-        stopMomentum()
+        removeCallbacks(stopPreferringFastRefresh)
+        scrollGestureActive = false
+        mayBeFlinging = false
         if (impl.isInitialized)
             impl.setSurface(null)
         impl.dispose()
@@ -159,6 +163,8 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         if (impl.isInitialized)
             impl.setSurface(null)
         surface = null
+        removeCallbacks(stopPreferringFastRefresh)
+        prefersFastRefresh = false
     }
 
     fun loadURL(url: String) = impl.loadURL(url)
@@ -266,75 +272,62 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         client?.onPullToRefreshEnd(refresh)
     }
 
-    // A flick keeps scrolling with Android's own fling, as it does in Chrome, which the Compositor scrolls by as the
-    // momentum of the gesture.
-    private val scroller = OverScroller(context)
-    private var lastFlingX = 0
-    private var lastFlingY = 0
-    private var momentumRunning = false
-    private var momentumX = 0f
-    private var momentumY = 0f
-    private var momentumRawX = 0f
-    private var momentumRawY = 0f
+    // A flick keeps scrolling as Android's own flings do, and as it does in Chrome. The Compositor does that by itself, in
+    // step with the frames that it draws, so that no step of it has to get there from here in time for its frame.
 
-    /** Touch scrolls go to the Compositor as the steps of a gesture, in CSS pixels. */
+    /** Set from a flick to the next touch, as only the Compositor knows whether the page still scrolls on. */
+    private var mayBeFlinging = false
+
+    /** How fast a fling slows down, in device pixels per second squared, as OverScroller has it for this screen. */
+    private val flingDeceleration
+        get() = ViewConfiguration.getScrollFriction() * SensorManager.GRAVITY_EARTH * INCHES_PER_METER * density * 160 * 0.84f
+
+    /**
+     * Touch scrolls go to the Compositor as the steps of a gesture, in CSS pixels. These are the ones at the zoom level 1:
+     * the engine takes the zoom level into account.
+     */
     private fun sendScrollGestureStep(dx: Float, dy: Float, event: MotionEvent) {
-        val scale = pageDensity() * zoomLevel
+        val scale = pageDensity()
         scrollGestureActive = true
-        impl.scrollGesture(WebViewImplementation.SCROLL_ONGOING, event.x, event.y, event.rawX, event.rawY, dx / scale, dy / scale)
+        impl.scrollGestureStep(event.x, event.y, event.rawX, event.rawY, dx / scale, dy / scale)
     }
 
-    private fun endScrollGesture(event: MotionEvent) {
+    /** The finger lifts, with the velocity that it had if that was a flick. */
+    private fun endScrollGesture(event: MotionEvent, velocityX: Float = 0f, velocityY: Float = 0f) {
         if (!scrollGestureActive)
             return
         scrollGestureActive = false
-        impl.scrollGesture(WebViewImplementation.SCROLL_ENDED, event.x, event.y, event.rawX, event.rawY, 0f, 0f)
+        mayBeFlinging = velocityX != 0f || velocityY != 0f
+        val scale = pageDensity()
+        // NB: The page scrolls against the movement of the finger.
+        impl.endScrollGesture(event.x, event.y, event.rawX, event.rawY, -velocityX / scale, -velocityY / scale, flingDeceleration / scale)
     }
 
-    private fun startMomentum(velocityX: Float, velocityY: Float, event: MotionEvent) {
-        lastFlingX = 0
-        lastFlingY = 0
-        momentumX = event.x
-        momentumY = event.y
-        momentumRawX = event.rawX
-        momentumRawY = event.rawY
-        scroller.fling(0, 0, -velocityX.roundToInt(), -velocityY.roundToInt(), Int.MIN_VALUE, Int.MAX_VALUE, Int.MIN_VALUE, Int.MAX_VALUE)
-        momentumRunning = true
-        postOnAnimation(momentumRunnable)
-    }
-
-    private fun stopMomentum() {
-        if (!momentumRunning)
+    /** A finger on the page stops a fling, and holds the page until it moves or lifts. */
+    private fun holdFling(event: MotionEvent) {
+        if (!mayBeFlinging)
             return
-        momentumRunning = false
-        scroller.forceFinished(true)
-        if (impl.isInitialized)
-            impl.scrollGesture(WebViewImplementation.SCROLL_ENDED, momentumX, momentumY, momentumRawX, momentumRawY, 0f, 0f)
+        mayBeFlinging = false
+        sendScrollGestureStep(0f, 0f, event)
     }
 
-    private val momentumRunnable = object : Runnable {
-        override fun run() {
-            if (!momentumRunning || !impl.isInitialized)
-                return
-            if (!scroller.computeScrollOffset()) {
-                stopMomentum()
-                return
-            }
-            val dx = scroller.currX - lastFlingX
-            val dy = scroller.currY - lastFlingY
-            lastFlingX = scroller.currX
-            lastFlingY = scroller.currY
-            if (dx != 0 || dy != 0) {
-                val scale = pageDensity() * zoomLevel
-                impl.scrollGesture(WebViewImplementation.SCROLL_MOMENTUM, momentumX, momentumY, momentumRawX, momentumRawY, dx / scale, dy / scale)
-            }
-            postOnAnimation(this)
-        }
+    // The display refreshes as fast as it can while the finger scrolls and while a flick scrolls on. Android otherwise slows
+    // it down soon after the last touch, in the middle of a fling, to the rate that it thinks the page needs.
+    private var prefersFastRefresh = false
+    private val stopPreferringFastRefresh = Runnable { preferFastRefresh(false) }
+
+    private fun preferFastRefresh(prefer: Boolean) {
+        removeCallbacks(stopPreferringFastRefresh)
+        if (prefersFastRefresh == prefer)
+            return
+        val surface = surface?.takeIf { it.isValid } ?: return
+        prefersFastRefresh = prefer
+        surface.setFrameRate(if (prefer) impl.displayRefreshRate() else 0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
     }
 
-    /** Wheel deltas are in CSS pixels; finger movement is in device pixels. */
+    /** Wheel deltas are in CSS pixels at the zoom level 1; finger movement is in device pixels. */
     private fun sendScroll(dx: Float, dy: Float, x: Float, y: Float) {
-        val scale = pageDensity() * zoomLevel
+        val scale = pageDensity()
         wheelRemainderX += dx / scale
         wheelRemainderY += dy / scale
         val wheelX = wheelRemainderX.toInt()
@@ -358,13 +351,13 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean {
             isScrolling = false
-            // A finger on the page stops a fling.
-            stopMomentum()
+            holdFling(e)
             return true
         }
 
         override fun onSingleTapUp(e: MotionEvent): Boolean {
             requestFocus()
+            endScrollGesture(e)
             sendClick(e, WebViewImplementation.BUTTON_PRIMARY)
             // Tapping an input that already has focus doesn't send a focus change, so bring the keyboard back here. The
             // tap moves the caret, or focuses another field of the same type, which sends no focus change either.
@@ -376,9 +369,10 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         }
 
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
+            val isFirstStep = !isScrolling
             isScrolling = true
             // A gesture that starts by pulling down a page at its top pulls to refresh. One that scrolled first doesn't.
-            if (!pulling && !scrollGestureActive && isScrolledToTop && zoomLevel <= 1.01f && distanceY < 0 && -distanceY >= kotlin.math.abs(distanceX)) {
+            if (isFirstStep && isScrolledToTop && zoomLevel <= 1.01f && distanceY < 0 && -distanceY >= kotlin.math.abs(distanceX)) {
                 pulling = true
                 pullDistance = 0f
             }
@@ -387,27 +381,39 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
                 client?.onPullToRefresh(pullDistance / pullThreshold)
                 return true
             }
-            sendScrollGestureStep(distanceX, distanceY, e2)
+            // The finger moves some way before that counts as a scroll, all of which the first step has. The page starts to
+            // follow the finger from there, as in Chrome, rather than jump to where it would be without that.
+            var share = 1f
+            if (isFirstStep) {
+                val distance = hypot(distanceX, distanceY)
+                val slop = ViewConfiguration.get(context).scaledTouchSlop
+                share = if (distance > slop) (distance - slop) / distance else 0f
+            }
+            sendScrollGestureStep(distanceX * share, distanceY * share, e2)
             return true
         }
 
-        // The fingers lift with a fling: the gesture ends, and its momentum follows.
+        // The finger lifts with a flick: the gesture ends, and the page scrolls on.
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-            if (!scrollGestureActive)
+            if (!scrollGestureActive || pulling)
                 return false
-            endScrollGesture(e2)
-            startMomentum(velocityX, velocityY, e2)
+            endScrollGesture(e2, velocityX, velocityY)
             return true
         }
 
         override fun onLongPress(e: MotionEvent) {
             if (isScrolling)
                 return
+            endScrollGesture(e)
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             longPress = Press(e.x, e.y, e.rawX, e.rawY)
             sendClick(e, WebViewImplementation.BUTTON_SECONDARY)
         }
-    })
+    }).apply {
+        // The detector keeps a touch soon after a tap to itself, as the second one of a double tap, unless nothing listens for
+        // those. The page wouldn't scroll with a finger that stops a fling with a tap and scrolls on right after it.
+        setOnDoubleTapListener(null)
+    }
 
     /** The page moved the caret or the selection: the word that the keyboard was composing no longer applies. */
     private fun resetInputMethod() {
@@ -605,8 +611,13 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
                 fingerDown = true
                 longPress = null
                 selectionToolbar?.finish()
+                preferFastRefresh(true)
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> fingerDown = false
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                fingerDown = false
+                removeCallbacks(stopPreferringFastRefresh)
+                postDelayed(stopPreferringFastRefresh, FAST_REFRESH_AFTER_TOUCH_MS)
+            }
         }
         if (selectionDragging) {
             dragSelection(event)
@@ -618,7 +629,6 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
             MotionEvent.ACTION_POINTER_DOWN -> if (!touchIsMultiFinger) {
                 touchIsMultiFinger = true
                 endScrollGesture(event)
-                stopMomentum()
                 endPull(false)
                 // Stop the single-finger gesture in progress (pending long press, scroll).
                 val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
@@ -831,6 +841,9 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         private const val SELECTION_SEARCH = 2
         /** How long after the user touched the page or pressed a key a field that gets the focus counts as theirs. */
         private const val USER_FOCUS_WINDOW_MS = 5000L
+        /** How long the display stays fast after the last touch, which is longer than the fastest flick scrolls on. */
+        private const val FAST_REFRESH_AFTER_TOUCH_MS = 3000L
+        private const val INCHES_PER_METER = 39.37f
         /** How far the finger pulls a page down to refresh it. */
         const val PULL_TO_REFRESH_DISTANCE_DP = 96f
         /** How many CSS pixels wide [desktopLayout] lays pages out, as Chrome does for pages that are for computers. */

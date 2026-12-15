@@ -41,7 +41,9 @@ import android.net.InetAddresses
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.LocaleList
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.OpenableColumns
@@ -4493,8 +4495,12 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(view.windowToken, 0)
     }
 
+    // NB: The messages are asynchronous: frames of the page, which arrive as events, would otherwise wait for the layout of
+    //     the views whenever one is due, such as while the loading bar moves.
+    private val eventLoopHandler = Handler.createAsync(Looper.getMainLooper())
+
     private fun scheduleEventLoop() {
-        mainExecutor.execute {
+        eventLoopHandler.post {
             execMainEventLoop()
         }
     }

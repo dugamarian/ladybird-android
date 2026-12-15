@@ -290,16 +290,16 @@ LADYBIRD_JNI(void, nativePinch, JNIEnv*, jobject, jlong instance, jfloat focus_x
     view_from(instance).pinch(focus_x, focus_y, scale_delta, continues_gesture);
 }
 
-// A step of a touch scroll gesture: the finger moving, the finger lifting, or the momentum of a flick. Phases are mirrored
-// in WebViewImplementation.kt.
-LADYBIRD_JNI(void, nativeScrollGesture, JNIEnv*, jobject, jlong instance, jint phase, jfloat x, jfloat y, jfloat raw_x, jfloat raw_y, jfloat delta_x, jfloat delta_y)
+// A step of a touch scroll gesture, as the finger moves.
+LADYBIRD_JNI(void, nativeScrollGestureStep, JNIEnv*, jobject, jlong instance, jfloat x, jfloat y, jfloat raw_x, jfloat raw_y, jfloat delta_x, jfloat delta_y)
 {
-    auto gesture_phase = Web::ScrollGesturePhase::Ongoing;
-    if (phase == 1)
-        gesture_phase = Web::ScrollGesturePhase::Ended;
-    else if (phase == 2)
-        gesture_phase = Web::ScrollGesturePhase::Momentum;
-    view_from(instance).scroll_gesture(gesture_phase, x, y, raw_x, raw_y, delta_x, delta_y);
+    view_from(instance).scroll_gesture_step(x, y, raw_x, raw_y, delta_x, delta_y);
+}
+
+// The end of a touch scroll gesture, as the finger lifts. The Compositor scrolls on if it lifts with a flick.
+LADYBIRD_JNI(void, nativeEndScrollGesture, JNIEnv*, jobject, jlong instance, jfloat x, jfloat y, jfloat raw_x, jfloat raw_y, jfloat velocity_x, jfloat velocity_y, jfloat deceleration)
+{
+    view_from(instance).end_scroll_gesture(x, y, raw_x, raw_y, { .velocity_x = velocity_x, .velocity_y = velocity_y, .deceleration = deceleration });
 }
 
 // Mouse event types, mirrored in WebViewImplementation.kt.

@@ -7,6 +7,18 @@ explains how releases are made.
 
 ## Unreleased
 
+### Changed
+- Pages scroll more smoothly. Each frame waits a moment for the finger's newest movement, so that none shows no movement
+  and the next one twice as much.
+- A flick scrolls on in the process that draws the page, in step with the display, rather than by steps that the app
+  sends it. Another flick in the same direction while the page still scrolls adds to its speed, as in Chrome.
+- The display refreshes as fast as it can while you scroll, and until a flick has come to rest.
+
+### Fixed
+- A page no longer jumps as the finger starts to scroll it.
+- A page that you zoomed follows the finger, rather than move more or less than it.
+- A finger that scrolls right after a tap scrolls the page.
+
 ## 0.3.4.2 (2026-12-15)
 
 This is a test prerelease.

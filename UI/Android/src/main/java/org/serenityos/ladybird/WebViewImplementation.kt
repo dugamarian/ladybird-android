@@ -31,7 +31,7 @@ class WebViewImplementation(private val view: WebView) {
     }
 
     /** The fastest the display refreshes at its resolution. The Compositor follows the display's actual refreshes. */
-    private fun displayRefreshRate(): Float {
+    fun displayRefreshRate(): Float {
         val display = view.context.display ?: return 60f
         val mode = display.mode
         return display.supportedModes
@@ -105,9 +105,15 @@ class WebViewImplementation(private val view: WebView) {
     fun drawIntoBitmap(bitmap: Bitmap) = nativeDrawIntoBitmap(nativeInstance, bitmap)
     fun setSurface(surface: android.view.Surface?) = nativeSetSurface(nativeInstance, surface)
     fun setPresentationPaused(paused: Boolean) = nativeSetPresentationPaused(nativeInstance, paused)
-    /** A step of a touch scroll gesture, in CSS pixels, with one of the SCROLL_* phases. */
-    fun scrollGesture(phase: Int, x: Float, y: Float, rawX: Float, rawY: Float, deltaX: Float, deltaY: Float) =
-        nativeScrollGesture(nativeInstance, phase, x, y, rawX, rawY, deltaX, deltaY)
+    /** A step of a touch scroll gesture, in CSS pixels at the zoom level 1. One of 0 only holds the page where it is. */
+    fun scrollGestureStep(x: Float, y: Float, rawX: Float, rawY: Float, deltaX: Float, deltaY: Float) =
+        nativeScrollGestureStep(nativeInstance, x, y, rawX, rawY, deltaX, deltaY)
+    /**
+     * The end of a touch scroll gesture. The Compositor scrolls on from the velocity, and slows down by the deceleration.
+     * Both are in CSS pixels at the zoom level 1, and seconds.
+     */
+    fun endScrollGesture(x: Float, y: Float, rawX: Float, rawY: Float, velocityX: Float, velocityY: Float, deceleration: Float) =
+        nativeEndScrollGesture(nativeInstance, x, y, rawX, rawY, velocityX, velocityY, deceleration)
         fun setViewportGeometry(w: Int, h: Int) = nativeSetViewportGeometry(nativeInstance, w, h)
     fun setDevicePixelRatio(ratio: Float) = nativeSetDevicePixelRatio(nativeInstance, ratio)
     fun setScreenSize(w: Int, h: Int) = nativeSetScreenSize(nativeInstance, w, h)
@@ -359,7 +365,8 @@ class WebViewImplementation(private val view: WebView) {
     private external fun nativeStopLoading(instance: Long)
     private external fun nativeTraverseHistory(instance: Long, delta: Int)
     private external fun nativeZoom(instance: Long, direction: Int): Float
-    private external fun nativeScrollGesture(instance: Long, phase: Int, x: Float, y: Float, rawX: Float, rawY: Float, deltaX: Float, deltaY: Float)
+    private external fun nativeScrollGestureStep(instance: Long, x: Float, y: Float, rawX: Float, rawY: Float, deltaX: Float, deltaY: Float)
+    private external fun nativeEndScrollGesture(instance: Long, x: Float, y: Float, rawX: Float, rawY: Float, velocityX: Float, velocityY: Float, deceleration: Float)
     private external fun nativeMouseEvent(instance: Long, type: Int, x: Float, y: Float, rawX: Float, rawY: Float, button: Int, wheelX: Int, wheelY: Int)
     private external fun nativeKeyEvent(instance: Long, down: Boolean, key: Int, modifiers: Int, codePoint: Int)
     private external fun nativeAlertClosed(instance: Long)
@@ -403,11 +410,6 @@ class WebViewImplementation(private val view: WebView) {
         const val MOUSE_SELECT_DOWN = 5
         const val MOUSE_SELECT_MOVE = 6
         const val MOUSE_SELECT_UP = 7
-
-        // Scroll gesture phases, mirrored in WebViewImplementationNativeJNI.cpp.
-        const val SCROLL_ONGOING = 0
-        const val SCROLL_ENDED = 1
-        const val SCROLL_MOMENTUM = 2
 
         const val BUTTON_NONE = 0
         const val BUTTON_PRIMARY = 1
