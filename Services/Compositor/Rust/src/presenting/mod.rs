@@ -319,6 +319,9 @@ pub struct ContextPresenting {
     pub size_laid_out_by_page: IntSize,
     pub rendering_opportunity_request: PacedTickRequest,
     pub clock_tick_request: PacedTickRequest,
+    /// The display tick that the context last presented a frame at, from which the frames that only move what animates by
+    /// itself keep their pace.
+    pub latest_frame_tick_time: Option<MonotonicTime>,
 
     viewport_size: IntSize,
     device_pixel_ratio: f64,
@@ -380,6 +383,7 @@ impl ContextPresenting {
             size_laid_out_by_page: IntSize::default(),
             rendering_opportunity_request: PacedTickRequest::default(),
             clock_tick_request: PacedTickRequest::default(),
+            latest_frame_tick_time: None,
             viewport_size: IntSize::default(),
             device_pixel_ratio: 1.0,
             window_resize_in_progress: false,

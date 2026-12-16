@@ -11,7 +11,7 @@ use crate::backing_stores::{StorePublication, StoreResizeOutcome};
 use crate::context_state::ContextState;
 use crate::host::{PendingFrame, PresentScheduling, WebContentClientId};
 use crate::layer_plan::StackPreparationTask;
-use crate::presenting::pacing::PacedTickRequest;
+use crate::presenting::pacing::{PacedTickRequest, ambient_frame_is_due, ambient_maximum_frames_per_second};
 use crate::presenting::{ContextPresenting, LayerPlanRequest, NestedContexts, PresentingEnvironment};
 use crate::raster_host::{FrameHandOff, RasterHost};
 use crate::remote_layers::{RemoteLayer, ResizeNotice};
@@ -217,6 +217,76 @@ impl CompositorCore {
     fn request_vsync_for(&self, context_id: CompositorContextId) {
         let (display_id, refresh_rate) = self.display_of(context_id);
         self.raster.request_vsync(display_id, refresh_rate);
+    }
+
+    // Whether the frames of the context that only move what animates by itself come at their slower pace, as they do
+    // while the user leaves the page alone. Input goes to the context presented to the client, and a scroll of any context
+    // around this one moves it too.
+    fn paces_ambient_frames_of(&self, context_id: CompositorContextId, now: MonotonicTime) -> bool {
+        if !self.paces_ambient_frames {
+            return false;
+        }
+        let mut current = Some(context_id);
+        for _ in 0..=self.contexts.len() {
+            let Some(context) = current.and_then(|id| self.context_if_present(id)) else {
+                break;
+            };
+            let context = context.borrow();
+            if context.user_keeps_frames_at_display_rate(now) {
+                return false;
+            }
+            current = context.parent_context_id();
+        }
+        true
+    }
+
+    // How many times a second the display refreshes now, as its ticks tell, of the `display_refresh_rate` times at its
+    // fastest.
+    fn observed_refresh_rate(&self, display_id: Option<u64>, display_refresh_rate: f64) -> f64 {
+        self.observed_refreshes
+            .borrow()
+            .get(&display_id)
+            .map_or(display_refresh_rate, |refreshes| {
+                refreshes.refresh_rate(display_refresh_rate)
+            })
+    }
+
+    /// The most frames a second the context gets for what animates by itself, of the `requested` most.
+    pub(super) fn paced_maximum_frames_per_second(
+        &self,
+        context_id: CompositorContextId,
+        requested: f64,
+        now: MonotonicTime,
+    ) -> f64 {
+        if !self.paces_ambient_frames_of(context_id, now) {
+            return requested;
+        }
+        let (display_id, display_refresh_rate) = self.display_of(context_id);
+        let refresh_rate = self.observed_refresh_rate(display_id, display_refresh_rate);
+        ambient_maximum_frames_per_second(display_refresh_rate, refresh_rate)
+            .map_or(requested, |maximum| requested.min(maximum))
+    }
+
+    // Whether a frame of the context that would only move what animates by itself waits past the tick at `frame_time`. It
+    // comes with each frame that the context presented to the client has anyway, and otherwise once their pace lets it.
+    fn ambient_frame_waits(
+        &self,
+        context_id: CompositorContextId,
+        frame_time: MonotonicTime,
+        display_id: Option<u64>,
+        display_refresh_rate: f64,
+        now: MonotonicTime,
+    ) -> bool {
+        if !self.paces_ambient_frames_of(context_id, now) {
+            return false;
+        }
+        let Some(presenting) = self.presenting_of(self.root_context_id_of(context_id)) else {
+            return false;
+        };
+        let refresh_rate = self.observed_refresh_rate(display_id, display_refresh_rate);
+        let presenting = presenting.borrow();
+        !presenting.pending_present_frame_scheduled()
+            && !ambient_frame_is_due(presenting.latest_frame_tick_time, frame_time, refresh_rate)
     }
 
     /// Schedules the frames and display ticks that the call that is ending asked for.
@@ -1278,6 +1348,10 @@ impl CompositorCore {
     ) {
         let _entered = self.enter();
 
+        // NB: A page's script that draws each frame, or animates what the compositor cannot, would otherwise have the
+        //     display refresh at its fastest for as long as it runs.
+        let maximum_frames_per_second =
+            self.paced_maximum_frames_per_second(context_id, maximum_frames_per_second, now);
         let (Some(context), Some(presenting)) = (self.context_if_present(context_id), self.presenting_of(context_id))
         else {
             return;
@@ -1352,6 +1426,11 @@ impl CompositorCore {
     pub fn vsync(&self, display_id: Option<u64>, frame_time: MonotonicTime, now: MonotonicTime) {
         let _entered = self.enter();
 
+        self.observed_refreshes
+            .borrow_mut()
+            .entry(display_id)
+            .or_default()
+            .note_tick(frame_time);
         for context_id in self.raster.update_video_sinks() {
             self.present_changed_live_content(context_id, now);
         }
@@ -1410,6 +1489,8 @@ impl CompositorCore {
             };
             let clock_tick_interval_in_milliseconds =
                 deliver_requested_tick(&mut presenting.borrow_mut().clock_tick_request);
+            let ambient_frame_waits =
+                self.ambient_frame_waits(context_id, frame_time, context_display_id, display_refresh_rate, now);
             let tick = self.display_tick_inner(
                 context_id,
                 frame_time,
@@ -1418,6 +1499,7 @@ impl CompositorCore {
                     context_is_on_tick_display,
                     present_is_scheduled_on_tick_display,
                     clock_tick_interval_in_milliseconds,
+                    ambient_frame_waits,
                 },
             );
             self.finish_entry(now);
@@ -1451,6 +1533,7 @@ impl CompositorCore {
             if tick.needs_animation_frames {
                 self.request_vsync_for(context_id);
             }
+            presenting.borrow_mut().latest_frame_tick_time = Some(frame_time);
             self.present_frame(context_id, pending_frame, now);
         }
         self.finish_entry(now);

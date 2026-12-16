@@ -145,6 +145,9 @@ pub struct DisplayTickInputs {
     pub present_is_scheduled_on_tick_display: bool,
     /// Set when the render clock of the context is due a tick now.
     pub clock_tick_interval_in_milliseconds: Option<f64>,
+    /// Set when a frame that would only move what animates by itself waits for a later tick, at the slower pace of such
+    /// frames.
+    pub ambient_frame_waits: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

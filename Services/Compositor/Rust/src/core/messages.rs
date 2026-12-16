@@ -1045,7 +1045,7 @@ impl render_clock_server::Stub for MessagesFromWebContent<'_> {
             return Err(Misbehavior("WebContent sent an invalid maximum clock tick rate"));
         }
         self.core
-            .request_clock_tick(message.context_id, message.maximum_frames_per_second);
+            .request_clock_tick(message.context_id, message.maximum_frames_per_second, self.now);
         Ok(())
     }
 }
@@ -1074,6 +1074,7 @@ impl compositor_presentation_server::Stub for MessagesFromPresentation<'_> {
             return Err(Misbehavior("Invalid key event"));
         }
         if self.sender_gives_input_to(message.context_id, message.event.id) {
+            self.core.note_user_input(message.context_id, self.now);
             self.core.handle_and_dispatch_key_event(
                 message.context_id,
                 message.event,
@@ -1089,6 +1090,7 @@ impl compositor_presentation_server::Stub for MessagesFromPresentation<'_> {
             return Err(Misbehavior("Invalid pinch event"));
         }
         if self.sender_gives_input_to(message.context_id, message.event.id) {
+            self.core.note_user_input(message.context_id, self.now);
             self.core
                 .handle_and_dispatch_pinch_event(message.context_id, message.event);
         }
@@ -1100,6 +1102,7 @@ impl compositor_presentation_server::Stub for MessagesFromPresentation<'_> {
             return Err(Misbehavior("Invalid mouse event"));
         }
         if self.sender_gives_input_to(message.context_id, message.event.id) {
+            self.core.note_user_input(message.context_id, self.now);
             self.core
                 .handle_and_dispatch_mouse_event(message.context_id, message.event, self.now);
         }

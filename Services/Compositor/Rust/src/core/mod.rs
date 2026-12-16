@@ -25,6 +25,7 @@ use crate::host::{
 use crate::overlays::UIOverlays;
 use crate::prepared_web_content::PreparedWebContentMessage;
 use crate::presenting::ContextPresenting;
+use crate::presenting::pacing::ObservedRefreshes;
 use crate::raster_host::{FfiDrawnResources, RasterHost};
 use crate::remote_layers::RemoteLayers;
 use crate::surfaces::painting_surface::PaintingSurface;
@@ -63,6 +64,12 @@ pub struct CompositorCore {
     webgl_contexts: RefCell<crate::webgl::WebGLContexts>,
     canvas_activity: RefCell<crate::canvas_activity::CanvasActivity>,
     canvases_coming_to_rest_timer_is_set: Cell<bool>,
+    // Whether the frames that only move what animates by itself come at a slower pace than the display refreshes at while
+    // the user leaves the page alone (see presenting/pacing.rs). Android lowers the refresh rate of the display to the
+    // rate of the frames, which saves the battery.
+    paces_ambient_frames: bool,
+    // The ticks of each display, which tell how fast it refreshes now.
+    observed_refreshes: RefCell<HashMap<Option<u64>, ObservedRefreshes>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,6 +202,8 @@ impl CompositorCore {
             webgl_contexts: RefCell::default(),
             canvas_activity: RefCell::default(),
             canvases_coming_to_rest_timer_is_set: Cell::new(false),
+            paces_ambient_frames: cfg!(target_os = "android"),
+            observed_refreshes: RefCell::default(),
         }
     }
 
@@ -653,9 +662,16 @@ impl CompositorCore {
     }
 
     // Asks for the next display tick the context's maximum rate lets through, for its render clock.
-    pub fn request_clock_tick(&self, context_id: CompositorContextId, maximum_frames_per_second: f64) {
+    pub fn request_clock_tick(
+        &self,
+        context_id: CompositorContextId,
+        maximum_frames_per_second: f64,
+        now: MonotonicTime,
+    ) {
         let _entered = self.enter();
 
+        let maximum_frames_per_second =
+            self.paced_maximum_frames_per_second(context_id, maximum_frames_per_second, now);
         let Some(presenting) = self.presenting_of(context_id) else {
             return;
         };
@@ -1006,7 +1022,9 @@ impl CompositorCore {
         let has_active_animation_on_display =
             context.borrow_mut().needs_animation_frames(now) && inputs.context_is_on_tick_display;
         let presents_on_display = inputs.present_is_scheduled_on_tick_display || has_active_animation_on_display;
+        let presents_with_this_tick = Cell::new(false);
         let present_with_this_tick = |viewport_rect| {
+            presents_with_this_tick.set(true);
             self.present_requests.borrow_mut().push(PresentRequest {
                 context_id,
                 viewport_rect,
@@ -1039,7 +1057,12 @@ impl CompositorCore {
 
         if presents_on_display {
             self.publish_pending_async_scroll_updates(context);
-            let needs_frame = context.borrow_mut().visual_animations_need_frame(now);
+            // The animations move with each frame that the tick has anyway. Until a frame that only they would need is due,
+            // they ask for the next tick and show as they are.
+            let needs_frame = context.borrow_mut().visual_animations_need_frame(now)
+                && (!inputs.ambient_frame_waits
+                    || inputs.present_is_scheduled_on_tick_display
+                    || presents_with_this_tick.get());
             if needs_frame && context.borrow_mut().advance_visual_animations(frame_time) {
                 present_with_this_tick(None);
             }

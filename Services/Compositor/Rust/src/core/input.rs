@@ -17,6 +17,16 @@ use libcompositing_rust::scrolling::{
 };
 
 impl CompositorCore {
+    /// Notes input from the user to a context, after which what the context shows keeps up with each refresh of the
+    /// display for a while.
+    pub fn note_user_input(&self, context_id: CompositorContextId, now: MonotonicTime) {
+        let _entered = self.enter();
+
+        if let Some(context) = self.context_if_present(context_id) {
+            context.borrow_mut().note_user_input(now);
+        }
+    }
+
     fn presentation_of_input_to_dispatch(
         &self,
         context_id: CompositorContextId,

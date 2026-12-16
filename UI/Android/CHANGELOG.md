@@ -27,6 +27,9 @@ explains how releases are made.
 - A page that you zoomed follows the finger, rather than move more or less than it.
 - A page at rest is no longer drawn over and over because something moves out of view, such as a carousel that
   scrolls by itself further down the page.
+- Something that moves by itself on a page at rest, such as an icon that pulses or a script that animates, is drawn 60
+  times a second rather than at every refresh of a faster display, so that Android can slow the display down and save
+  the battery. The page is still drawn at every refresh while you scroll, and for a second after.
 - A finger that scrolls right after a tap scrolls the page.
 
 ## 0.3.4.2 (2026-12-15)

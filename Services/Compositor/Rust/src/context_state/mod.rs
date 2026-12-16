@@ -27,6 +27,7 @@ use crate::keyboard_scroll_controller::{
     KeyRelease, KeyStep, KeyboardScrollController, page_step_for_scrollport_height,
 };
 use crate::overlays::{ContextOverlays, UIOverlays};
+use crate::presenting::pacing::UserInputRecency;
 use crate::scroll_fling_controller::ScrollFlingController;
 use crate::scroll_snap_controller::{ScrollSnapController, SnapScrollStart, StepDecision};
 use crate::scrollbar_controller::{Drag, ScrollbarController};
@@ -439,6 +440,7 @@ pub struct ContextState {
     caret_blink_cycle_start_time_ns: Option<i64>,
     input_trace: InputTraceRecorder,
     visibility: ContextVisibility,
+    user_input_recency: UserInputRecency,
 }
 
 // INTEROP: Holding a press beside the thumb pages again after these delays, as in Chromium and Firefox.
@@ -546,6 +548,7 @@ impl ContextState {
             caret_blink_cycle_start_time_ns: Default::default(),
             input_trace: Default::default(),
             visibility: ContextVisibility::Visible,
+            user_input_recency: Default::default(),
         }
     }
     pub fn web_content_client_id(&self) -> WebContentClientId {
@@ -733,6 +736,17 @@ impl ContextState {
     }
     pub fn has_active_scroll_fling(&self) -> bool {
         self.scroll_fling_controller.is_active()
+    }
+    pub fn note_user_input(&mut self, now: MonotonicTime) {
+        self.user_input_recency.note_input(now);
+    }
+    /// Whether the user gave the context input a moment ago, or a scroll of it goes on, so that what it shows keeps up
+    /// with each refresh of the display.
+    pub fn user_keeps_frames_at_display_rate(&self, now: MonotonicTime) -> bool {
+        self.user_input_recency.keeps_frames_at_display_rate(now)
+            || self.has_active_smooth_scroll_animations()
+            || self.has_active_scroll_fling()
+            || self.elastic_overscroll_controller.has_rebound()
     }
     pub fn presentation_synthesizes_scroll_momentum(&self) -> bool {
         self.presentation_synthesizes_scroll_momentum
