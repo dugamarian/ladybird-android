@@ -44,6 +44,9 @@ pub(crate) struct PendingAsyncPresent {
 struct Delivery {
     context_id: CompositorContextId,
     viewport_rect: IntRect,
+    // What the frame shows of the page, in device pixels of the viewport, which reaches above the viewport where the
+    // client shows the frames under bars of its own.
+    rect_shown: IntRect,
     damage_rect: IntRect,
     bitmap_id: i32,
     device_pixel_ratio: f64,
@@ -644,6 +647,7 @@ impl CompositorCore {
             delivery: Delivery {
                 context_id,
                 viewport_rect: pending_frame.viewport_rect,
+                rect_shown: presenting.rect_shown_by_frame(pending_frame.viewport_rect),
                 damage_rect: prepared_frame.damage_rect,
                 bitmap_id: prepared_frame.bitmap_id,
                 device_pixel_ratio: prepared_frame.device_pixel_ratio,
@@ -734,7 +738,13 @@ impl CompositorCore {
             if delivery.keeps_shown_store {
                 presenting.did_deliver_frame_without_store();
             } else {
-                presenting.did_finish_gpu_present(delivery.bitmap_id, viewport_size);
+                presenting.did_finish_gpu_present(
+                    delivery.bitmap_id,
+                    IntSize {
+                        width: delivery.rect_shown.width,
+                        height: delivery.rect_shown.height,
+                    },
+                );
             }
             presenting.presents_to_client
         };
@@ -777,7 +787,7 @@ impl CompositorCore {
                 presentation,
                 compositor_presentation_client::messages::DidPresentFrame {
                     context_id,
-                    content_rect: delivery.viewport_rect,
+                    content_rect: delivery.rect_shown,
                     damage_rect: delivery.damage_rect,
                     bitmap_id: delivery.bitmap_id,
                     device_pixel_ratio: delivery.device_pixel_ratio,

@@ -2109,6 +2109,15 @@ void Application::update_compositor_context_presents_from_cpu_memory(Web::Compos
     m_compositor_client->async_set_context_presents_from_cpu_memory(context_id, presents_from_cpu_memory);
 }
 
+void Application::update_compositor_context_shown_above_viewport(Web::CompositorContextId context_id, int height)
+{
+    if (!can_send_compositor_process_ipc(m_compositor_client))
+        return;
+    VERIFY(m_compositor_client);
+
+    m_compositor_client->async_set_context_shown_above_viewport(context_id, height);
+}
+
 void Application::update_compositor_context_scales_frames_to_fit(Web::CompositorContextId context_id, bool scales_frames_to_fit)
 {
     if (!can_send_compositor_process_ipc(m_compositor_client))

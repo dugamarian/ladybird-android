@@ -26,8 +26,8 @@ use libcompositing_rust::display_list::replay::{ReplayFrame, ReplayPainter, Repl
 use libcompositing_rust::ipc_types::compositor_control_server::messages::{
     AwaitSynchronizedResizeFrame, BeginSynchronizedResize, BindPresentation, BindPresentationResponse,
     CommitSynchronizedResize, CreateRemoteLayer, CreateRemoteLayerResponse, DestroyRemoteLayer,
-    SetContextPresentsFromCpuMemory, SetContextScalesFramesToFit, SetDisplayMetadata, SetRemoteLayerFit, SetUiOverlays,
-    SetWindowServerMayShowHighDynamicRange, ShowContextInRemoteLayer,
+    SetContextPresentsFromCpuMemory, SetContextScalesFramesToFit, SetContextShownAboveViewport, SetDisplayMetadata,
+    SetRemoteLayerFit, SetUiOverlays, SetWindowServerMayShowHighDynamicRange, ShowContextInRemoteLayer,
 };
 use libcompositing_rust::ipc_types::compositor_presentation_client::messages::DidNotDispatchInputEvent;
 use libcompositing_rust::ipc_types::compositor_presentation_server::messages::{
@@ -78,6 +78,10 @@ pub(crate) fn display_list_timing_enabled() -> bool {
 
 const DISPLAY_LIST_WITH_UNUSABLE_SCROLLING_STATE: &str =
     "WebContent published a display list with scrolling state the compositor cannot use";
+
+// Far more than the bars of any client cover above the viewport, and few enough pixels that the frames stay of a size
+// that can be allocated.
+const MAXIMUM_HEIGHT_SHOWN_ABOVE_VIEWPORT: i32 = 4096;
 
 fn is_valid_device_pixel_ratio(device_pixel_ratio: f64) -> bool {
     device_pixel_ratio.is_finite() && device_pixel_ratio > 0.0
@@ -1282,6 +1286,15 @@ impl compositor_control_server::Stub for MessagesFromControl<'_> {
     fn set_context_scales_frames_to_fit(&mut self, message: SetContextScalesFramesToFit) -> Result<(), Misbehavior> {
         self.core
             .set_scales_frames_to_fit(message.context_id, message.scales_frames_to_fit, self.now);
+        Ok(())
+    }
+
+    fn set_context_shown_above_viewport(&mut self, message: SetContextShownAboveViewport) -> Result<(), Misbehavior> {
+        if !(0..=MAXIMUM_HEIGHT_SHOWN_ABOVE_VIEWPORT).contains(&message.height) {
+            return Err(Misbehavior("Invalid height shown above the viewport"));
+        }
+        self.core
+            .set_shown_above_viewport(message.context_id, message.height, self.now);
         Ok(())
     }
 }

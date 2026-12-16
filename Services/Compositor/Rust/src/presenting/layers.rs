@@ -14,7 +14,7 @@ use precomposited_effects::precomposited_effects_of_frame;
 pub(super) use precomposited_effects::{PrecompositedEffect, SurfacesOfPrecompositedEffects};
 use tiles_ahead::{RASTERS_TILES_AHEAD_OF_SCROLL, TileAheadOfScroll};
 
-use super::damage::FrameDamage;
+use super::damage::{FrameDamage, RasterInFrame};
 use super::layer_overlay::{
     FrameWorkCounts, LayerOverlayModel, MediaPresentation, ModelLayer, ModelLayerContent, NamedVisualContextNode,
     PaintedLayerPresentation, RasterCountsByCause, layers_whose_names_are_shown,
@@ -2310,11 +2310,12 @@ impl ContextPresenting {
         paints_ui_overlays: bool,
     ) -> IntRect {
         // A store can miss the damage of several frames, which joined can reach part of what a composited effect reads.
-        // A frame that maps the raster to its pixels through a transform repaints all of them, and what effects read is
-        // in the pixels of the raster.
-        if frame.frame_inputs.raster_to_frame.is_none() {
-            damage_rect = layer_update.damage_grown_over_what_composited_effects_read(damage_rect);
-        }
+        // What effects read is in the pixels of the raster. A frame that maps the raster to its pixels through more than
+        // a move by whole pixels repaints all of them.
+        damage_rect = RasterInFrame::through(frame.frame_inputs.raster_to_frame)
+            .grow_in_raster(damage_rect, |damage| {
+                layer_update.damage_grown_over_what_composited_effects_read(damage)
+            });
         let raster = env.raster;
         let save_count = raster.save(surface);
         raster.clip_rect(surface, damage_rect);

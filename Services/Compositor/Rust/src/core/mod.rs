@@ -661,6 +661,22 @@ impl CompositorCore {
         self.finish_entry(now);
     }
 
+    /// Has the frames of a context presented to the client reach `height` device pixels above its viewport, which the
+    /// client shows under bars of its own that the user sees the page through.
+    pub fn set_shown_above_viewport(&self, context_id: CompositorContextId, height: i32, now: MonotonicTime) {
+        let _entered = self.enter();
+
+        let Some(presenting) = self.presenting_of(context_id) else {
+            return;
+        };
+        if !presenting.borrow_mut().set_shown_above_viewport(height) {
+            return;
+        }
+        self.resize_backing_stores_if_needed(context_id, now);
+        self.present_current_frame(context_id, now);
+        self.finish_entry(now);
+    }
+
     // Asks for the next display tick the context's maximum rate lets through, for its render clock.
     pub fn request_clock_tick(
         &self,

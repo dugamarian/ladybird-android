@@ -40,5 +40,8 @@ endpoint CompositorControlServer
     cancel_screenshot(Compositing::ScreenshotRequestId request_id) =|
     [RustReceiver] set_context_presents_from_cpu_memory(Web::CompositorContextId context_id, bool presents_from_cpu_memory) =|
     [RustReceiver] set_context_scales_frames_to_fit(Web::CompositorContextId context_id, bool scales_frames_to_fit) =|
+    // The client shows the frames of the context under bars of its own that the user sees the page through, such as a
+    // phone's status bar, which cover this many device pixels above the viewport. The frames reach that far above it.
+    [RustReceiver] set_context_shown_above_viewport(Web::CompositorContextId context_id, i32 height) =|
     crash() =|
 }

@@ -300,6 +300,7 @@ endpoint HubServer
     view_set_pinned(u64 view_id, bool pinned) =|
     view_set_current_tab_of_window(u64 view_id, bool current_tab_of_window) =|
     view_set_presents_from_cpu_memory(u64 view_id, bool presents_from_cpu_memory) =|
+    view_set_shown_above_viewport(u64 view_id, i32 height) =|
     view_set_hosts_remote_layer(u64 view_id, bool hosts_remote_layer) =|
     // The UI hears of the first frame shown in a new remote layer, and of every frame while it wants to.
     view_set_wants_frame_notifications(u64 view_id, bool wants_frame_notifications) =|

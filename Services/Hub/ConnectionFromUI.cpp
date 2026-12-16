@@ -1237,6 +1237,14 @@ void ConnectionFromUI::view_set_presents_from_cpu_memory(u64 view_id, bool prese
     }
 }
 
+void ConnectionFromUI::view_set_shown_above_viewport(u64 view_id, i32 height)
+{
+    if (height < 0)
+        return;
+    if (auto* view = find_view(view_id))
+        view->set_shown_above_viewport(height);
+}
+
 void ConnectionFromUI::view_set_has_system_focus(u64 view_id, bool has_system_focus)
 {
     if (auto* view = find_view(view_id)) {

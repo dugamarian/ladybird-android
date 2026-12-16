@@ -294,6 +294,12 @@ public:
     void set_presents_from_cpu_memory(bool);
     bool presents_from_cpu_memory() const { return m_presents_from_cpu_memory; }
 
+    // How many device pixels above the viewport the view shows the page under bars of the UI that the user sees it
+    // through, such as a phone's status bar. The frames show what the page scrolled past there, and nothing it fixes to
+    // the viewport.
+    void set_shown_above_viewport(int height);
+    int shown_above_viewport() const { return m_shown_above_viewport; }
+
     // Whether a test turned on the disk cache for the navigations the UI process fetches for this view.
     bool disk_cache_enabled_for_navigations_for_testing() const { return m_disk_cache_enabled_for_navigations_for_testing; }
     void set_disk_cache_enabled_for_navigations_for_testing(bool enabled) { m_disk_cache_enabled_for_navigations_for_testing = enabled; }
@@ -1117,6 +1123,7 @@ protected:
     NonnullOwnPtr<PageBackingStores> m_backing_stores { make<PageBackingStores>() };
     bool m_pinch_gesture_was_canceled { false };
     bool m_presents_from_cpu_memory { false };
+    int m_shown_above_viewport { 0 };
     bool m_hosts_remote_layer { false };
     Optional<u64> m_remote_layer_id;
     void update_remote_layer_fit();

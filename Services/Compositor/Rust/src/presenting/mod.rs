@@ -149,6 +149,7 @@ struct LayeredPaintState {
     raster_scale: FloatSize,
     raster_translation: FloatPoint,
     raster_region: Option<IntRect>,
+    shown_above_viewport: i32,
 }
 
 impl LayeredPaintState {
@@ -157,7 +158,7 @@ impl LayeredPaintState {
     /// whatever scale the parent draws the context at. Without published stores, the frame draws no LCD text.
     /// The target's top left corner is at `origin`, in device pixels from the viewport's: the raster holds the part of
     /// the context's pixels at `origin` with the target's size, and the translation moves that part's corner to the
-    /// target's.
+    /// target's. The screenshot shows nothing more above the viewport than `origin` takes it to.
     fn of_screenshot(target_size: IntSize, origin: IntPoint) -> Self {
         Self {
             layers: ContextLayers::default(),
@@ -175,6 +176,7 @@ impl LayeredPaintState {
                 y: -(origin.y as f32),
             },
             raster_region: Some(IntRect::new(origin.x, origin.y, target_size.width, target_size.height)),
+            shown_above_viewport: 0,
         }
     }
 }
@@ -356,6 +358,11 @@ pub struct ContextPresenting {
     /// the parent draws holds, in viewport pixels, and for a screenshot, the part the screenshot shows. The translation
     /// then moves the part's origin to the surface's.
     raster_region: Option<IntRect>,
+    /// How far the frames of a context presented to the client reach above its viewport, in device pixels. The client
+    /// shows that much of them under bars of its own that the user sees the page through, such as a phone's status bar,
+    /// and they show there what the page holds above the viewport: what it scrolled past, and none of what it fixes to
+    /// the viewport.
+    shown_above_viewport: i32,
 
     painted_frame: Option<PaintedFrame>,
     layers: ContextLayers,
@@ -412,6 +419,7 @@ impl ContextPresenting {
             },
             raster_translation: FloatPoint::default(),
             raster_region: None,
+            shown_above_viewport: 0,
             painted_frame: None,
             layers: ContextLayers::default(),
             layer_overlay: LayerOverlaySwitch::default(),
@@ -906,20 +914,63 @@ impl ContextPresenting {
             && !self.pending_stack.is_ready()
     }
 
+    /// What the plans of layers of the frames are made for, in device pixels of the viewport: the viewport, and what the
+    /// frames show above it.
     pub(crate) fn layer_plan_viewport(&self) -> IntRect {
-        rect_of_size(self.viewport_size)
+        let above = self.reach_above_viewport();
+        IntRect::new(0, -above, self.viewport_size.width, self.viewport_size.height + above)
     }
 
     /// How the frames place the viewport in their pixels: the scale and the phase a parent draws a nested context at,
-    /// and the part of a viewport too large to raster whole that the surface the parent draws holds.
+    /// the part of a viewport too large to raster whole that the surface the parent draws holds, and how far the frames
+    /// presented to the client reach above the viewport.
     pub(crate) fn viewport_to_frame(&self) -> AffineTransform {
+        let translation = self.translation_of_viewport_in_frame();
         AffineTransform::new(
             self.raster_scale.width,
             0.0,
             0.0,
             self.raster_scale.height,
-            self.raster_translation.x,
-            self.raster_translation.y,
+            translation.x,
+            translation.y,
+        )
+    }
+
+    /// Has the frames of a context presented to the client reach `height` device pixels above its viewport, and answers
+    /// whether that changed what they reach.
+    pub fn set_shown_above_viewport(&mut self, height: i32) -> bool {
+        let reach_before = self.reach_above_viewport();
+        self.shown_above_viewport = height.max(0);
+        self.reach_above_viewport() != reach_before
+    }
+
+    /// How far the frames reach above the viewport, in device pixels: only those of a context presented to the client
+    /// do, as a parent draws the others within the viewport.
+    pub(crate) fn reach_above_viewport(&self) -> i32 {
+        if self.presents_to_client && !self.viewport_size.is_empty() {
+            self.shown_above_viewport
+        } else {
+            0
+        }
+    }
+
+    /// Where the frames put the top left corner of the viewport, in their pixels.
+    fn translation_of_viewport_in_frame(&self) -> FloatPoint {
+        FloatPoint {
+            x: self.raster_translation.x,
+            y: self.raster_translation.y + self.reach_above_viewport() as f32,
+        }
+    }
+
+    /// What a frame of the viewport at `viewport_rect` shows of the page, in device pixels of the viewport: the viewport,
+    /// and above it as far as the frames reach.
+    pub fn rect_shown_by_frame(&self, viewport_rect: IntRect) -> IntRect {
+        let above = self.reach_above_viewport();
+        IntRect::new(
+            viewport_rect.x,
+            viewport_rect.y - above,
+            viewport_rect.width,
+            viewport_rect.height + above,
         )
     }
 
@@ -1116,7 +1167,11 @@ impl ContextPresenting {
         }
         let rastered_rect = self.raster_region.unwrap_or_else(|| rect_of_size(self.viewport_size));
         if self.presents_to_client {
-            return size_of(rastered_rect);
+            let size = size_of(rastered_rect);
+            return IntSize {
+                width: size.width,
+                height: size.height + self.reach_above_viewport(),
+            };
         }
         IntSize {
             width: ((rastered_rect.x + rastered_rect.width) as f32 * self.raster_scale.width
@@ -1141,9 +1196,10 @@ impl ContextPresenting {
             return raster_rect;
         }
         let rect = rect.to_float();
+        let translation = self.translation_of_viewport_in_frame();
         let scaled = FloatRect::new(
-            rect.x * self.raster_scale.width + self.raster_translation.x,
-            rect.y * self.raster_scale.height + self.raster_translation.y,
+            rect.x * self.raster_scale.width + translation.x,
+            rect.y * self.raster_scale.height + translation.y,
             rect.width * self.raster_scale.width,
             rect.height * self.raster_scale.height,
         );
@@ -1297,7 +1353,7 @@ impl ContextPresenting {
             );
             // The other stores miss all of what this one now holds.
             if painted_rect != repaint_rect {
-                damage_rect = rect_of_size(size_of(pending_frame.viewport_rect));
+                damage_rect = rect_of_size(size_of(self.rect_shown_by_frame(pending_frame.viewport_rect)));
                 self.store_damage.add_damage_to_other_stores(bitmap_id, painted_rect);
             }
             Some((bitmap_id, store, damage_rect))
@@ -1336,7 +1392,7 @@ impl ContextPresenting {
                     // and a snapshot of the frame on screen is composited from the layers.
                     self.latest_frame_was_presented_without_store_below_sublayers = true;
                     self.store_damage.forget_every_store();
-                    self.size_of_latest_rendered_frame = size_of(pending_frame.viewport_rect);
+                    self.size_of_latest_rendered_frame = size_of(self.rect_shown_by_frame(pending_frame.viewport_rect));
                 }
                 let damage_rect = if window_server_shows_other_sublayers {
                     self.raster_rect()
@@ -1512,6 +1568,7 @@ impl ContextPresenting {
             raster_scale,
             raster_translation,
             raster_region,
+            shown_above_viewport,
         } = state;
         std::mem::swap(&mut self.layers, layers);
         std::mem::swap(&mut self.painted_frame, painted_frame);
@@ -1522,6 +1579,7 @@ impl ContextPresenting {
         std::mem::swap(&mut self.raster_scale, raster_scale);
         std::mem::swap(&mut self.raster_translation, raster_translation);
         std::mem::swap(&mut self.raster_region, raster_region);
+        std::mem::swap(&mut self.shown_above_viewport, shown_above_viewport);
     }
 
     /// The surface that holds the frame on screen as a whole, with what the window server shows above the store
@@ -1614,7 +1672,12 @@ impl ContextPresenting {
     }
 
     fn apply_raster_transform(&self, raster: &RasterHost, surface: &Rc<PaintingSurface>) {
-        apply_raster_transform(raster, surface, self.raster_scale, self.raster_translation);
+        apply_raster_transform(
+            raster,
+            surface,
+            self.raster_scale,
+            self.translation_of_viewport_in_frame(),
+        );
     }
 
     fn allows_lcd_text(&self, frame_inputs: &FrameInputs) -> bool {
@@ -1862,5 +1925,88 @@ mod tests {
             raster_region_around(IntRect::new(0, 0, 20000, 100), viewport, UNSCALED, None),
             None
         );
+    }
+
+    const PHONE_VIEWPORT: IntSize = IntSize {
+        width: 1080,
+        height: 2000,
+    };
+    const STATUS_BAR: i32 = 120;
+
+    fn presenting_with_viewport(presents_to_client: bool) -> ContextPresenting {
+        let mut presenting = ContextPresenting::new(presents_to_client);
+        presenting.set_viewport_size(PHONE_VIEWPORT, 2.75, false);
+        presenting
+    }
+
+    #[test]
+    fn frames_presented_to_the_client_reach_above_the_viewport_under_its_bars() {
+        let mut presenting = presenting_with_viewport(true);
+        assert!(presenting.set_shown_above_viewport(STATUS_BAR));
+        assert!(!presenting.set_shown_above_viewport(STATUS_BAR));
+
+        assert_eq!(
+            presenting.raster_size(),
+            IntSize {
+                width: 1080,
+                height: 2000 + STATUS_BAR,
+            }
+        );
+        assert_eq!(
+            presenting.layer_plan_viewport(),
+            IntRect::new(0, -STATUS_BAR, 1080, 2000 + STATUS_BAR)
+        );
+        assert_eq!(
+            presenting.viewport_to_frame(),
+            AffineTransform::new(1.0, 0.0, 0.0, 1.0, 0.0, STATUS_BAR as f32)
+        );
+        // The frame shows the page from what it scrolled past above the viewport down to the bottom of the viewport.
+        assert_eq!(
+            presenting.rect_shown_by_frame(IntRect::new(0, 500, 1080, 2000)),
+            IntRect::new(0, 500 - STATUS_BAR, 1080, 2000 + STATUS_BAR)
+        );
+        // What changes in the viewport changes below the bars in the frame.
+        assert_eq!(
+            presenting.raster_rect_of(IntRect::new(10, 20, 30, 40)),
+            IntRect::new(10, 20 + STATUS_BAR, 30, 40)
+        );
+        assert_eq!(
+            presenting.raster_rect_of(rect_of_size(PHONE_VIEWPORT)),
+            IntRect::new(0, 0, 1080, 2000 + STATUS_BAR)
+        );
+
+        assert!(presenting.set_shown_above_viewport(0));
+        assert_eq!(presenting.raster_size(), PHONE_VIEWPORT);
+        assert_eq!(presenting.layer_plan_viewport(), rect_of_size(PHONE_VIEWPORT));
+        assert_eq!(presenting.viewport_to_frame(), AffineTransform::identity());
+    }
+
+    #[test]
+    fn frames_drawn_by_a_parent_and_screenshots_show_nothing_above_the_viewport() {
+        let mut nested = presenting_with_viewport(false);
+        assert!(!nested.set_shown_above_viewport(STATUS_BAR));
+        assert_eq!(nested.raster_size(), PHONE_VIEWPORT);
+        assert_eq!(nested.layer_plan_viewport(), rect_of_size(PHONE_VIEWPORT));
+
+        let mut presenting = presenting_with_viewport(true);
+        presenting.set_shown_above_viewport(STATUS_BAR);
+        let screenshot_size = IntSize {
+            width: 1080,
+            height: 6000,
+        };
+        let origin = IntPoint { x: 0, y: -500 };
+        presenting.with_layered_paint_state(
+            LayeredPaintState::of_screenshot(screenshot_size, origin),
+            |screenshot| {
+                assert_eq!(screenshot.raster_size(), screenshot_size);
+                assert_eq!(
+                    screenshot.viewport_to_frame(),
+                    AffineTransform::new(1.0, 0.0, 0.0, 1.0, 0.0, 500.0)
+                );
+            },
+        );
+        assert_eq!(presenting.reach_above_viewport(), STATUS_BAR);
+        presenting.stop_presenting_to_client();
+        assert_eq!(presenting.reach_above_viewport(), 0);
     }
 }

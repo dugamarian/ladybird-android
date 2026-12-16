@@ -13,7 +13,7 @@ use crate::frame_inputs::FrameInputs;
 use crate::host::PendingFrame;
 use crate::raster_host::LiveContent;
 use libcompositing_rust::scrolling::DisplayList;
-use libgfx_rust::{AffineTransform, IntRect, IntSize};
+use libgfx_rust::{AffineTransform, IntPoint, IntRect, IntSize};
 use std::rc::Rc;
 
 /// The frame painted last: its display list and inputs, and what it did with its layers.
@@ -87,20 +87,57 @@ impl StoreDamage {
     }
 }
 
-/// What a frame repaints whose layers and overlays changed over `damage` since the frame painted before it, all in the
+/// How a frame shows the pixels of the raster of the page in its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum RasterInFrame {
+    /// Each pixel of the raster is a pixel of the frame, this many pixels away, as in the frame of a page that is zoomed
+    /// by a power of two and at rest, or that the client shows the frame of under bars of its own.
+    Moved(IntPoint),
+    /// The frame scales the raster, or moves it by a part of a pixel.
+    Transformed,
+}
+
+impl RasterInFrame {
+    pub(super) fn through(raster_to_frame: Option<AffineTransform>) -> Self {
+        match raster_to_frame {
+            None => Self::Moved(IntPoint::default()),
+            Some(raster_to_frame) if raster_to_frame.is_whole_pixel_translation() => Self::Moved(IntPoint {
+                x: raster_to_frame.e() as i32,
+                y: raster_to_frame.f() as i32,
+            }),
+            Some(_) => Self::Transformed,
+        }
+    }
+
+    /// `damage` of the frame in the pixels of the raster, grown by `grow` there: as it is where the frame shows the
+    /// raster through a transform, which repaints all of it anyway.
+    pub(super) fn grow_in_raster(self, damage: IntRect, grow: impl FnOnce(IntRect) -> IntRect) -> IntRect {
+        match self {
+            Self::Moved(offset) => grow(damage.translated(-offset.x, -offset.y)).translated(offset.x, offset.y),
+            Self::Transformed => damage,
+        }
+    }
+}
+
+/// What a frame repaints whose layers and overlays changed over `damage` since the frame painted before it, in the
 /// pixels of the raster. A frame that maps the raster to its own pixels through `raster_to_frame` shows those pixels
-/// elsewhere, so it repaints all of them, or none where nothing changed and the frame before showed the raster the same
-/// way: a page that is zoomed and at rest is not painted over and over as its script asks for frames.
+/// elsewhere: the same pixels a whole number of pixels away, or through a scale, which repaints all of them, or none
+/// where nothing changed and the frame before showed the raster the same way. A page that is zoomed and at rest is not
+/// painted over and over as its script asks for frames.
 fn damage_shown_through(
     raster_to_frame: Option<AffineTransform>,
     raster_to_frame_before: Option<AffineTransform>,
     damage: IntRect,
     raster_rect: IntRect,
 ) -> IntRect {
-    if raster_to_frame != raster_to_frame_before || (raster_to_frame.is_some() && !damage.is_empty()) {
-        raster_rect
-    } else {
-        damage
+    if raster_to_frame != raster_to_frame_before {
+        return raster_rect;
+    }
+    match RasterInFrame::through(raster_to_frame) {
+        RasterInFrame::Moved(offset) if offset == IntPoint::default() => damage,
+        RasterInFrame::Moved(offset) => damage.translated(offset.x, offset.y).intersected(raster_rect),
+        RasterInFrame::Transformed if damage.is_empty() => damage,
+        RasterInFrame::Transformed => raster_rect,
     }
 }
 
@@ -127,6 +164,74 @@ mod tests {
 
         assert_eq!(damage_shown_through(None, None, unchanged, raster_rect), unchanged);
         assert_eq!(damage_shown_through(None, None, changed, raster_rect), changed);
+    }
+
+    #[test]
+    fn a_frame_that_moves_the_raster_by_whole_pixels_repaints_what_changed_where_it_shows_it() {
+        let frame_rect = IntRect::new(0, 0, 100, 120);
+        let changed = IntRect::new(10, -15, 20, 20);
+        let unchanged = IntRect::default();
+        let under_the_status_bar = Some(AffineTransform::new(1.0, 0.0, 0.0, 1.0, 0.0, 20.0));
+        let under_a_taller_bar = Some(AffineTransform::new(1.0, 0.0, 0.0, 1.0, 0.0, 30.0));
+
+        assert_eq!(
+            damage_shown_through(under_the_status_bar, under_the_status_bar, changed, frame_rect),
+            IntRect::new(10, 5, 20, 20)
+        );
+        assert!(damage_shown_through(under_the_status_bar, under_the_status_bar, unchanged, frame_rect).is_empty());
+        // What changed above what the frame shows is not repainted.
+        assert_eq!(
+            damage_shown_through(
+                under_the_status_bar,
+                under_the_status_bar,
+                IntRect::new(0, -40, 10, 30),
+                frame_rect
+            ),
+            IntRect::new(0, 0, 10, 10)
+        );
+        assert_eq!(
+            damage_shown_through(under_a_taller_bar, under_the_status_bar, unchanged, frame_rect),
+            frame_rect
+        );
+        assert_eq!(
+            damage_shown_through(under_the_status_bar, None, unchanged, frame_rect),
+            frame_rect
+        );
+    }
+
+    #[test]
+    fn damage_grows_in_the_pixels_of_the_raster() {
+        let read_reach = IntRect::new(0, -20, 50, 50);
+        let grow = |damage: IntRect| {
+            if damage.intersected(read_reach).is_empty() {
+                damage
+            } else {
+                damage.united(read_reach)
+            }
+        };
+        let moved = RasterInFrame::through(Some(AffineTransform::new(1.0, 0.0, 0.0, 1.0, 0.0, 20.0)));
+        assert_eq!(moved, RasterInFrame::Moved(IntPoint { x: 0, y: 20 }));
+        // The damage of the frame is where the effect reads in the raster, 20 pixels higher.
+        assert_eq!(
+            moved.grow_in_raster(IntRect::new(40, 0, 10, 10), grow),
+            IntRect::new(0, 0, 50, 50)
+        );
+        assert_eq!(
+            moved.grow_in_raster(IntRect::new(60, 0, 10, 10), grow),
+            IntRect::new(60, 0, 10, 10)
+        );
+        assert_eq!(RasterInFrame::through(None), RasterInFrame::Moved(IntPoint::default()));
+        let scaled = RasterInFrame::through(Some(AffineTransform::new(1.5, 0.0, 0.0, 1.5, 0.0, 20.0)));
+        assert_eq!(scaled, RasterInFrame::Transformed);
+        assert_eq!(
+            scaled.grow_in_raster(IntRect::new(40, 0, 10, 10), grow),
+            IntRect::new(40, 0, 10, 10)
+        );
+        let moved_by_part_of_a_pixel = Some(AffineTransform::new(1.0, 0.0, 0.0, 1.0, 0.0, 20.5));
+        assert_eq!(
+            RasterInFrame::through(moved_by_part_of_a_pixel),
+            RasterInFrame::Transformed
+        );
     }
 
     #[test]
@@ -233,7 +338,13 @@ impl ContextPresenting {
                     .overlays
                     .damage_since(&painted_frame.frame_inputs.overlays)
             });
+        // The overlays are in the pixels of the frame, and the layers in those of the raster. A frame that shows the
+        // raster through a transform repaints all of it or none, so only whether the overlays changed counts there.
         let overlay_damage_rect = self.raster_rect_of(overlay_damage_rect.intersected(viewport_rect));
+        let overlay_damage_rect = match RasterInFrame::through(frame.frame_inputs.raster_to_frame) {
+            RasterInFrame::Moved(offset) => overlay_damage_rect.translated(-offset.x, -offset.y),
+            RasterInFrame::Transformed => overlay_damage_rect,
+        };
         // A frame that scales its raster down shows more of the raster than its own pixels.
         let damage_of_layers_moved_by_animated_transforms = self
             .damage_of_layers_moved_by_animated_transforms(&layer_update, frame.rect_of_raster_shown_in(raster_rect));
