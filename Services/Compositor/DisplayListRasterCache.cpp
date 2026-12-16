@@ -261,7 +261,12 @@ static sk_sp<SkImage> create_skia_image(Gfx::DecodedImageFrame const& frame, Ref
     if (!gr_context)
         return raster_image;
 
-    auto texture_image = SkImages::TextureFromImage(gr_context, raster_image.get(), skgpu::Mipmapped::kNo, skgpu::Budgeted::kYes);
+    // NB: The texture is not counted against Skia's budget, as the surface that macOS shares an image frame through is
+    //     not either: this cache holds it for as long as the display list draws the frame, so Skia can't free it anyway.
+    //     Counted, the images of a page with many large ones exceed the budget by themselves. Skia then frees every
+    //     other texture as soon as a frame is done with it, and the layers of effects, the planes of video frames and
+    //     the buffers that pixels are uploaded through are all allocated anew for every frame.
+    auto texture_image = SkImages::TextureFromImage(gr_context, raster_image.get(), skgpu::Mipmapped::kNo, skgpu::Budgeted::kNo);
     if (texture_image)
         return texture_image;
     return raster_image;

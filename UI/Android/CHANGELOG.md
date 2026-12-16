@@ -55,6 +55,9 @@ explains how releases are made.
 - A finger that scrolls right after a tap scrolls the page.
 - A tap on a page that still scrolls on from a flick only stops it, rather than also tap what is under the finger, and
   a finger held there to stop it no longer selects text or opens a menu.
+- Effects and videos on pages with many large images, such as apple.com, no longer stutter. The images used to take up
+  all the room that the GPU keeps for the textures it reuses, so it made the textures of effects and video frames anew
+  for every frame.
 
 ## 0.3.4.2 (2026-12-15)
 
