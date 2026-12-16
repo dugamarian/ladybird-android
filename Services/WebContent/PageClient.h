@@ -436,6 +436,7 @@ private:
     virtual void page_did_change_theme_color(Gfx::Color color) override;
     // What the Android port added, in PageClientAndroid.cpp.
     virtual void page_did_change_scrolled_to_top(bool) override;
+    virtual void page_did_change_top_bar_color(Gfx::Color) override;
     virtual void page_will_submit_form(Web::HTML::HTMLFormElement&) override;
     Optional<Web::HTML::AutofillForm> m_autofill_form;
     virtual void page_did_change_background_color(Gfx::Color color) override;

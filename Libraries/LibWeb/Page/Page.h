@@ -1226,6 +1226,7 @@ public:
     // Whether the top-level document is scrolled to its top, which a UI may start pull-to-refresh at. Told on every
     // change, and whenever a new document becomes active.
     virtual void page_did_change_scrolled_to_top(bool) { }
+    virtual void page_did_change_top_bar_color(Gfx::Color) { }
     virtual void page_will_submit_form(HTML::HTMLFormElement&) { }
     virtual void page_did_change_background_color(Gfx::Color) { }
 

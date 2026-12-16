@@ -43,6 +43,11 @@ void View::forward_android_callbacks_to_ui()
         if (auto* ui = ConnectionFromUI::the())
             ui->async_view_scrolled_to_top_change(view_id(), scrolled_to_top);
     };
+
+    on_top_bar_color_change = [this](Gfx::Color color) {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->async_view_top_bar_color_change(view_id(), color);
+    };
 }
 
 }

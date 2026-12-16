@@ -273,6 +273,7 @@ private:
     virtual void did_update_autofill_form(Optional<Web::HTML::AutofillForm> form) override;
     virtual void did_submit_autofill_form(Web::HTML::AutofillForm form) override;
     virtual void did_change_scrolled_to_top(bool scrolled_to_top) override;
+    virtual void did_change_top_bar_color(Gfx::Color color) override;
     virtual void did_get_page_content(u64 request_id, Optional<URL::URL> url, Optional<URL::URL> manifest_url, String title, String html) override;
     virtual void did_update_input_type(Utf16String input_type) override;
     // The input type that the next did_update_input_method_state() is of.

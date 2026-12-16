@@ -36,4 +36,9 @@ void PageClient::page_did_change_scrolled_to_top(bool scrolled_to_top)
     client().async_did_change_scrolled_to_top(m_id, scrolled_to_top);
 }
 
+void PageClient::page_did_change_top_bar_color(Gfx::Color color)
+{
+    client().async_did_change_top_bar_color(m_id, color);
+}
+
 }

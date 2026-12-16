@@ -396,6 +396,8 @@ endpoint WebContentClient routed by Web::PageId page_id
     did_update_autofill_form(Web::PageId page_id, Optional<Web::HTML::AutofillForm> form) =|
     did_submit_autofill_form(Web::PageId page_id, Web::HTML::AutofillForm form) =|
     did_change_scrolled_to_top(Web::PageId page_id, bool scrolled_to_top) =|
+    // Transparent when no bar is pinned to the top of the viewport.
+    did_change_top_bar_color(Web::PageId page_id, Gfx::Color color) =|
     // The type attribute's state of the focused input element, or empty. Comes before did_update_input_method_state(),
     // which it belongs to.
     did_update_input_type(Web::PageId page_id, Utf16String input_type) =|

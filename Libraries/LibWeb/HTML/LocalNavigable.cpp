@@ -1138,8 +1138,10 @@ void LocalNavigable::set_active_document(GC::Ptr<DOM::Document> document)
     update_force_dark_for_active_document();
     set_needs_to_record_display_list();
     // The UI may have heard of the scroll position of the document before, so it hears of this one's afresh.
-    if (document && document_changes)
+    if (document && document_changes) {
+        m_reported_top_bar_color.clear();
         report_whether_scrolled_to_top(true);
+    }
 
     VERIFY(m_active_session_history_entry);
     Optional<UniqueNodeID> document_id;
@@ -5500,6 +5502,12 @@ bool LocalNavigable::commit_frame(PaintConfig paint_config)
     // A frame is left to the next rendering update while the compositor cannot be reached.
     if (!compositor_context().ready_for_frame())
         return false;
+
+#if defined(AK_OS_ANDROID)
+    // A scroll alone can pin or unpin a sticky bar, even when it reuses the display list.
+    if (is_top_level_traversable() && !paint_config.records_whole_document)
+        report_top_bar_color(read, *document, paint_config);
+#endif
 
     auto const& compositor_display_list_paint_config = presenter().compositor_display_list_paint_config();
     auto should_record_display_list = m_needs_to_record_display_list

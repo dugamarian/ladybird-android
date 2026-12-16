@@ -949,6 +949,7 @@ public:
     Function<void(AutofillFormOfSite const&)> on_autofill_form_submit;
     Function<void(u64 request_id, Optional<URL::URL> const& url, Optional<URL::URL> const& manifest_url, String const& title, String const& html)> on_received_page_content;
     Function<void(bool)> on_scrolled_to_top_change;
+    Function<void(Gfx::Color)> on_top_bar_color_change;
 
     virtual Web::DevicePixelSize viewport_size() const = 0;
     virtual Gfx::IntPoint to_content_position(Gfx::IntPoint widget_position) const = 0;

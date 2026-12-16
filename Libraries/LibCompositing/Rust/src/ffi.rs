@@ -51,6 +51,23 @@ pub unsafe extern "C" fn ladybird_web_force_dark_should_filter_fill_image(
     crate::force_dark::should_filter_fill(colors, &features)
 }
 
+/// Apply the same background filter to browser chrome that continues a page's color.
+#[unsafe(no_mangle)]
+pub extern "C" fn ladybird_web_force_dark_background_color(color: u32, background_brightness_threshold: i32) -> u32 {
+    use crate::force_dark::{ForceDarkRole, ForceDarkSettings, invert_lightness, should_invert};
+
+    let settings = ForceDarkSettings {
+        background_brightness_threshold,
+        ..ForceDarkSettings::default()
+    };
+    let color = libgfx_rust::Color(color);
+    if should_invert(color, ForceDarkRole::Background, &settings) {
+        invert_lightness(color).0
+    } else {
+        color.0
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn ladybird_web_force_dark_canvas_is_already_dark(red: u8, green: u8, blue: u8) -> bool {
     crate::force_dark::canvas_is_already_dark(libgfx_rust::Color::from_rgb(red, green, blue))
@@ -190,4 +207,23 @@ pub fn recorded_display_list_blocks_wheel_event_at(
     let (scroll_tree, visual_context_tree, snapshot, _) =
         recorded_scroll_tree_of(display_list, visual_context_tree, snapshot, 0);
     scroll_tree.blocks_wheel_event_at_position(&visual_context_tree, &snapshot, position)
+}
+
+#[test]
+fn browser_bar_matches_the_force_dark_background_filter() {
+    use crate::force_dark::{ForceDarkResolver, ForceDarkRole, ForceDarkSettings};
+    use libgfx_rust::Color;
+
+    for threshold in [0, 205, 255] {
+        let mut resolver = ForceDarkResolver::new(ForceDarkSettings {
+            background_brightness_threshold: threshold,
+            ..ForceDarkSettings::default()
+        });
+        for color in [Color::from_rgb(0x17, 0x39, 0x69), Color::from_rgb(255, 255, 255)] {
+            assert_eq!(
+                ladybird_web_force_dark_background_color(color.0, threshold),
+                resolver.resolve(color, ForceDarkRole::Background).0
+            );
+        }
+    }
 }

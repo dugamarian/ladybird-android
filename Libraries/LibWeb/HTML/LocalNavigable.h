@@ -22,6 +22,7 @@
 #include <LibCore/StatsLog.h>
 #include <LibGC/RootVector.h>
 #include <LibGC/WeakHashSet.h>
+#include <LibGfx/Color.h>
 #include <LibWeb/Bindings/CSS.h>
 #include <LibWeb/Bindings/Navigation.h>
 #include <LibWeb/Compositor/CompositorHost.h>
@@ -275,6 +276,7 @@ public:
 
     // What the Android port added, in LocalNavigableAndroid.cpp.
     void report_whether_scrolled_to_top(bool even_if_unchanged);
+    void report_top_bar_color(Layout::BegunRead const&, DOM::Document&, PaintConfig const&);
     // The navigation hands its URL off to external software, so it doesn't abort the active document.
     void will_hand_off_navigation_to_external_software(Utf16String const& navigation_id);
 
@@ -663,6 +665,7 @@ private:
     CSSPixelPoint m_viewport_scroll_offset;
     // The Android port's.
     bool m_reported_scrolled_to_top { true };
+    Optional<Gfx::Color> m_reported_top_bar_color;
     HashTable<Utf16String> m_navigations_handed_off_to_external_software;
     struct PendingPersistedStateRestoration {
         GC::Weak<DOM::Document> document;
