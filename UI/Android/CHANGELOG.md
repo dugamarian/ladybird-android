@@ -7,6 +7,8 @@ explains how releases are made.
 
 ## Unreleased
 
+This is a test prerelease.
+
 ### Added
 - Connections per download, in the advanced settings. Large files download over up to 4 connections at once; over
   networks that stall some of them, such as some VPNs, 1 lets a download finish rather than pause again and again.
