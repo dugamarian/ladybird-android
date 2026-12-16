@@ -24,6 +24,8 @@ explains how releases are made.
   came into view, about ten times a second.
 
 ### Fixed
+- Scrolling past text and images takes less work when a header icon pulses or a picture updates. The browser
+  reuses its calculations for parts of the page that stay the same.
 - A page that hides something that keeps moving, such as a loading indicator, by making it transparent no longer has the
   display draw frames all the time that look the same.
 - A page that you zoomed no longer has the whole screen drawn again when nothing on it changed.

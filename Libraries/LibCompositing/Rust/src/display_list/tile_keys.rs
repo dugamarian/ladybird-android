@@ -231,7 +231,7 @@ pub struct TileKeyingOfList<'a> {
     /// alpha of what is below it, once the coverage of a tile asks.
     nearest_composited_or_alpha_lowering_effect_by_effect_index: OnceCell<Vec<EffectNodeIndex>>,
     /// Per effect, the nearest mask at or around it whose content reads frame state hashed for the list, once the
-    /// binding of a layer asks.
+    /// binning of a tile asks.
     nearest_mask_with_content_reading_frame_state_hashed_for_the_list_by_effect_index: OnceCell<Vec<EffectNodeIndex>>,
 }
 
@@ -262,7 +262,7 @@ impl<'a> TileKeyingOfList<'a> {
                 .visual_animations()
                 .iter()
                 .all(|animation| animation.target_kind == FfiVisualAnimationTargetKind::Transform),
-            frame_state_hash: frame_state_hash_of(display_list, stack, &frame_state),
+            frame_state_hash: frame_state_hash_of(display_list, tree, stack, &frame_state),
             innermost_composited_effect_by_effect_index,
             nearest_composited_or_not_plain_effect_by_effect_index: OnceCell::new(),
             nearest_composited_or_alpha_lowering_effect_by_effect_index: OnceCell::new(),
@@ -284,14 +284,8 @@ impl<'a> TileKeyingOfList<'a> {
         Some((chunk, table.record(record_index)))
     }
 
-    /// Replaying a layer can read frame state in its own records or in the content of an enclosing mask.
-    fn held_runs_read_frame_state_hashed_for_the_list(&self, held_chunks: &[ChunkHeldByLayer]) -> bool {
-        if held_chunks
-            .iter()
-            .any(|held| held.placement.reads_frame_state_hashed_for_the_list)
-        {
-            return true;
-        }
+    /// A mask can draw live content even when its declaration is outside the tile's own records.
+    fn enclosing_mask_reads_live_content(&self, effect: EffectNodeIndex) -> bool {
         if self.display_list.summary().mask_declarations.is_empty() {
             return false;
         }
@@ -305,15 +299,9 @@ impl<'a> TileKeyingOfList<'a> {
                             .is_some_and(|(_, record)| record.reads_frame_state_hashed_for_the_list())
                 })
             });
-        held_chunks.iter().any(|held| {
-            let runs = self.display_list.chunk(held.chunk_index).runs();
-            held.placement.runs.iter().any(|placed| {
-                let effect = runs[placed.run_index.0 as usize].context.effect;
-                nearest_mask_by_effect_index
-                    .get(effect.0 as usize)
-                    .is_some_and(|mask| !mask.is_none())
-            })
-        })
+        nearest_mask_by_effect_index
+            .get(effect.0 as usize)
+            .is_some_and(|mask| !mask.is_none())
     }
 
     fn depth_sorting(&self) -> &DepthSorting {
@@ -407,6 +395,7 @@ fn write_scrollbar_shown_by_frame(hasher: &mut ContentHasher, scrollbar: &Scroll
 // with a layer keys no tile anew.
 fn frame_state_hash_of(
     display_list: &DisplayListStorage,
+    tree: &VisualContextTree,
     stack: &LayerStack,
     frame_state: &FrameStateReadByReplay<'_>,
 ) -> FrameStateHash {
@@ -425,6 +414,11 @@ fn frame_state_hash_of(
             .chunk(position.chunk_index)
             .record_at(position.offset + draw.draw_offset_in_record);
         write_live_content_shown_by_frame(&mut hasher, frame_state, draw.content, header.command_type, payload);
+        // The transform chain can change whether an embedded frame snaps to device pixels. Include that
+        // dependency here so only tiles reading live content have to account for it during an animation.
+        if matches!(draw.content, LiveContent::CompositedContext(_)) && tree.has_visual_animations() {
+            hasher.write_u64(tree.copy.number());
+        }
     }
     debug_assert!(records_with_layers.next().is_none());
     hasher.finish_frame_state()
@@ -675,6 +669,7 @@ pub struct KeyedTile {
     pub coord: TileCoord,
     pub content_hash: ContentHash,
     pub draws_image_with_gain_map: bool,
+    reads_live_content: bool,
     pub raster_margin_in_device_pixels: Option<i32>,
     /// The part of the tile's cell that what it holds can reach.
     pub content_bounds: IntRect,
@@ -710,7 +705,6 @@ struct LayerBoundToListAndGeometry {
     backdrop_reads: BackdropReadsOfLayer,
     /// Only a whole-list fallback that sorts planes by depth needs every record in every tile.
     replays_every_record_into_every_tile: bool,
-    replays_records_reading_frame_state_hashed_for_the_list: bool,
 }
 
 impl LayerBoundToListAndGeometry {
@@ -822,7 +816,7 @@ impl LayerBoundToListAndGeometry {
 
 /// What a painted layer’s tiles hold, kept from frame to frame while the layer is bound to one list and one
 /// geometry: the tiles keyed so far, binned against the list, the geometry and the layer of the stack they are bound to.
-/// Every tile is keyed again where a value of the frame that some tile of the layer can read changed.
+/// Only tiles that read live content need new keys when that content alone changes.
 pub struct LayerTileKeys {
     layer: LayerIndex,
     cells: BTreeMap<TileCoord, Option<KeyedTile>>,
@@ -831,14 +825,13 @@ pub struct LayerTileKeys {
     /// these looks for no cell to key.
     cells_looked_at: CellRange,
     bound_layer: LayerBoundToListAndGeometry,
+    last_frame_state_hash: Option<FrameStateHash>,
     values_of_frame_tiles_were_keyed_with: Option<TileKeyInputs>,
 }
 
-/// What the tiles of a layer read of a frame besides the records they replay. A frame keys every tile of the layer again
-/// where any of these differs from the frame before.
+/// Inputs shared by every tile of the layer. Changes to live content are tracked separately.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct TileKeyInputs {
-    frame_state_hash: Option<FrameStateHash>,
     tree_copy_number: u64,
     raster_settings_hash: ContentHash,
     rect_rasters_of_space_stay_within: Option<IntRect>,
@@ -857,6 +850,7 @@ impl LayerTileKeys {
     pub fn assert_matches_fresh_keys(&self, fresh: &Self, shown_rect: IntRect) {
         assert!(
             self.layer == fresh.layer
+                && self.last_frame_state_hash == fresh.last_frame_state_hash
                 && self.values_of_frame_tiles_were_keyed_with == fresh.values_of_frame_tiles_were_keyed_with,
             "Compositor tile key verification failed: different key inputs for layer {:?}",
             self.layer,
@@ -1685,10 +1679,6 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
                 runs_replayed_whole: HashMap::new(),
                 backdrop_reads: BackdropReadsOfLayer::new(Vec::new()),
                 replays_every_record_into_every_tile: true,
-                replays_records_reading_frame_state_hashed_for_the_list: !display_list
-                    .summary()
-                    .live_content_records
-                    .is_empty(),
             };
         }
         let LayerContent::Painted(runs) = stack.layer(layer_index).content else {
@@ -1709,14 +1699,11 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
         };
         let backdrop_reads = self.backdrop_reads_of_held_runs(stack, layer_index, &held_chunks);
         let runs_replayed_whole = self.runs_replayed_whole(&held_chunks, &backdrop_reads);
-        let held_runs_read_frame_state_hashed_for_the_list =
-            self.list.held_runs_read_frame_state_hashed_for_the_list(&held_chunks);
         let mut bound_layer = LayerBoundToListAndGeometry {
             held_chunks,
             runs_replayed_whole,
             backdrop_reads,
             replays_every_record_into_every_tile: false,
-            replays_records_reading_frame_state_hashed_for_the_list: held_runs_read_frame_state_hashed_for_the_list,
         };
         bound_layer.work_out_reach_of_held_records(display_list);
         bound_layer
@@ -1868,6 +1855,7 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
             cells: BTreeMap::new(),
             cells_looked_at: CellRange::NONE,
             bound_layer: self.bind_layer_to_list_and_geometry(stack, layer_index, previous_chunks),
+            last_frame_state_hash: None,
             values_of_frame_tiles_were_keyed_with: None,
         }
     }
@@ -1902,15 +1890,10 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
         let rect_rasters_of_space_stay_within =
             stack.rect_rasters_of_space_stay_within(layer.placement.raster_space_index);
         let values_of_frame = TileKeyInputs {
-            frame_state_hash: bound_layer
-                .replays_records_reading_frame_state_hashed_for_the_list
-                .then_some(list.frame_state_hash),
-            // A transform outside the raster space moves its tiles as a unit. The samples can still change
-            // depth sorting or whether a nested context snaps to device pixels. Effects such as opacity and
-            // background color can change pixels even where the geometry stays the same.
+            // A transform outside the raster space moves its tiles as a unit. Samples can still change depth
+            // sorting. Opacity and background color can change pixels even where the geometry stays the same.
             tree_copy_number: if list.only_transforms_are_animated
                 && !list.tree_sorts_planes_by_depth
-                && list.display_list.summary().composited_context_ids.is_empty()
                 && !stack.space_holds_content_that_moves_within_it(layer.placement.raster_space_index)
             {
                 list.tree.copy_without_animation_samples()
@@ -1931,8 +1914,15 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
                 &whole_list_hash,
             );
         };
-        if tile_keys.values_of_frame_tiles_were_keyed_with.replace(values_of_frame) != Some(values_of_frame) {
+        let rekey_all =
+            tile_keys.values_of_frame_tiles_were_keyed_with.replace(values_of_frame) != Some(values_of_frame);
+        let live_content_changed =
+            tile_keys.last_frame_state_hash.replace(list.frame_state_hash) != Some(list.frame_state_hash);
+        if rekey_all || live_content_changed {
             for tile in tile_keys.cells.values_mut().flatten() {
+                if !rekey_all && !tile.reads_live_content {
+                    continue;
+                }
                 key_tile(tile);
                 counts.tiles_keyed += 1;
             }
@@ -1973,6 +1963,8 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
             layer_index,
             content_hash: 0,
             draws_image_with_gain_map: false,
+            reads_live_content: replays_nonempty_list
+                && !self.list.display_list.summary().live_content_records.is_empty(),
             content_bounds: if replays_nonempty_list {
                 coord.cell_rect()
             } else {
@@ -1992,9 +1984,13 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
                 return;
             }
             let cells_whose_tile_borders_the_item_reaches = CellRange::touched_by(with_tile_border(reach_in_new_cells));
+            let range = bound_layer.placed_record_range(item.slot, item.range_index);
+            let reads_live_content =
+                range.reads_live_content || self.list.enclosing_mask_reads_live_content(range.context.effect);
             // The new cells can lie far apart, with many more cells between them than they are.
             for_each_entry_within(bins, cells_whose_tile_borders_the_item_reaches, |coord, bin| {
                 let tile = bin.get_or_insert_with(|| empty_tile(coord));
+                tile.reads_live_content |= reads_live_content;
                 tile.content_bounds = tile.content_bounds.united(reach.part_of(coord.cell_rect()));
                 tile.replay_items_in_paint_order.push(item);
             });
@@ -2632,9 +2628,9 @@ mod tests {
         );
     }
 
-    struct CanvasesAtGeneration(u64);
+    struct MediaAtGeneration(u64);
 
-    impl LiveContentVersions for CanvasesAtGeneration {
+    impl LiveContentVersions for MediaAtGeneration {
         fn canvas_content_generation(&self, _: CanvasId) -> u64 {
             self.0
         }
@@ -2642,7 +2638,7 @@ mod tests {
             None
         }
         fn image_frame_pixel_generation(&self, _: ImageFrameResourceId) -> Option<u64> {
-            None
+            Some(self.0)
         }
         fn nested_context_frame_generation(&self, _: CompositorContextId) -> Option<u64> {
             None
@@ -2650,8 +2646,8 @@ mod tests {
     }
 
     // How many tiles each frame keys of the layer that holds the record of `run_index`, under one geometry, as the
-    // canvases of the list are at a new generation in each frame, and the tiles of the layer in the viewport after it.
-    fn tiles_keyed_and_kept_in_frames_with_a_new_canvas_generation(
+    // images and canvases of the list change in each frame, and the tiles of the layer in the viewport after it.
+    fn tiles_keyed_with_new_media(
         list: &ListOfOneChunk,
         tree: &VisualContextTree,
         run_index: usize,
@@ -2664,7 +2660,7 @@ mod tests {
         let mut tile_keys_bound_in_first_frame = None;
         (0..3)
             .map(|generation| {
-                let live_content = CanvasesAtGeneration(generation);
+                let live_content = MediaAtGeneration(generation);
                 let frame_state = FrameStateReadByReplay {
                     live_content: &live_content,
                     ..NO_FRAME_STATE
@@ -2674,9 +2670,42 @@ mod tests {
                 let tile_keys =
                     tile_keys_bound_in_first_frame.get_or_insert_with(|| raster_space.bind_layer(&stack, layer_index));
                 let tiles_keyed = key_layer(&raster_space, tile_keys, &stack, layer_index, VIEWPORT).tiles_keyed;
+                let mut fresh = raster_space.bind_layer(&stack, layer_index);
+                key_layer(&raster_space, &mut fresh, &stack, layer_index, VIEWPORT);
+                tile_keys.assert_matches_fresh_keys(&fresh, VIEWPORT);
                 (tiles_keyed, tiles_within(tile_keys, VIEWPORT))
             })
             .collect()
+    }
+
+    #[test]
+    fn replacing_image_pixels_rekeys_the_tiles_the_image_reaches_including_their_borders() {
+        use crate::display_list::commands::DrawScaledDecodedImageFrame;
+        use crate::display_list::tiles::TILE_HEIGHT_IN_DEVICE_PIXELS;
+        let (tree, root) = tree_with_root_isolation_effect(1.0);
+        for (top, expected_tiles) in [(550, 1), (TILE_HEIGHT_IN_DEVICE_PIXELS, 2)] {
+            let image = DrawScaledDecodedImageFrame {
+                dst_rect: IntRect::new(0, top, 80, 40).to_float(),
+                src_rect: Default::default(),
+                frame_id: ImageFrameResourceId(1),
+                scaling_mode: libgfx_rust::ScalingMode::NearestNeighbor,
+                compositing_and_blending_operator: CompositingAndBlendingOperator::Normal,
+                isolated_backdrop_color: Default::default(),
+                apply_force_dark: false,
+                force_dark_as_fill: false,
+            };
+            let list = ListOfOneChunk::default()
+                .with(fill(VIEWPORT, GREEN), root)
+                .with(image, root);
+            let frames = tiles_keyed_with_new_media(&list, &tree, 0);
+            assert_eq!(frames[0].0, 2);
+            assert_eq!(frames[1].0, expected_tiles);
+            assert_eq!(frames[2].0, expected_tiles);
+            assert_eq!(
+                cells_whose_hashes_differ(&frames[0].1, &frames[1].1).len(),
+                expected_tiles
+            );
+        }
     }
 
     // A caret with a layer of its own is in no painted layer, so its blinking keys no tile anew, even of a layer that holds other
@@ -2711,7 +2740,7 @@ mod tests {
         let layer_index = stack.layer_of_run(1).unwrap();
         let raster_space_index = stack.space_of_layer(layer_index);
         let geometry = geometry_of_space(&tree, &stack, raster_space_index);
-        let live_content = CanvasesAtGeneration(0);
+        let live_content = MediaAtGeneration(0);
         let mut tile_keys_bound_in_first_frame = None;
         // The caret shows, hides and shows again.
         let tiles_keyed: Vec<usize> = [0, 600_000_000, 1_200_000_000]
@@ -2734,7 +2763,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_canvas_frame_keys_again_only_the_layers_whose_records_draw_the_canvas() {
+    fn a_new_canvas_frame_keys_again_only_the_tiles_whose_records_draw_the_canvas() {
         let canvas_rect = IntRect::new(100, 100, 200, 100);
         let (tree, root) = tree_with_root_isolation_effect(1.0);
         let list_with_canvas_in_own_layer = ListOfOneChunk::default()
@@ -2746,8 +2775,7 @@ mod tests {
                 .layers()
                 .any(|layer| matches!(layer.identity, LayerIdentity::Media { .. }))
         );
-        let frames =
-            tiles_keyed_and_kept_in_frames_with_a_new_canvas_generation(&list_with_canvas_in_own_layer, &tree, 0);
+        let frames = tiles_keyed_with_new_media(&list_with_canvas_in_own_layer, &tree, 0);
         assert!(frames[0].0 > 0);
         assert_eq!([frames[1].0, frames[2].0], [0, 0]);
 
@@ -2773,9 +2801,9 @@ mod tests {
                 .layers()
                 .any(|layer| matches!(layer.identity, LayerIdentity::Media { .. }))
         );
-        let frames = tiles_keyed_and_kept_in_frames_with_a_new_canvas_generation(&list_with_canvas_in_filter, &tree, 1);
-        assert!(frames[0].0 > 0);
-        assert_eq!([frames[1].0, frames[2].0], [frames[0].0, frames[0].0]);
+        let frames = tiles_keyed_with_new_media(&list_with_canvas_in_filter, &tree, 1);
+        assert!(frames[0].0 > 1);
+        assert_eq!([frames[1].0, frames[2].0], [1, 1]);
         let cell_drawing_the_canvas = cell_of(canvas_rect);
         assert_eq!(
             cells_whose_hashes_differ(&frames[0].1, &frames[1].1),
@@ -3498,6 +3526,7 @@ mod tests {
             let mut builder = DisplayListBuilder::new();
             let declaration = builder.begin_group::<DeclareMaskContent>(Vec::new());
             builder.append(&fill(IntRect::new(0, 0, 50, 50), color_of_mask_content), &[], root);
+            builder.append(&canvas(IntRect::new(50, 50, 40, 40), 1), &[], root);
             let content = builder.group_content_span(&declaration);
             builder.finish_group(
                 declaration,
@@ -3518,7 +3547,7 @@ mod tests {
                 unreachable!()
             };
             base.runs[0].start = display_list.first_run_of_chunk(ChunkIndexInList(1));
-            let (tile_keys, _) = tile_keys_after_frames_showing(
+            let (mut tile_keys, _) = tile_keys_after_frames_showing(
                 (&display_list, &tree, &masked_box_alone),
                 RasterSpaceIndex::VIEWPORT,
                 LayerIndex(0),
@@ -3533,7 +3562,18 @@ mod tests {
                     .iter()
                     .any(|span| span.contains(declaration_position))
             );
-            tile_of_masked_box.content_hash
+            // The changing canvas belongs to the omitted declaration, but still affects the masked tile.
+            let hash = tile_of_masked_box.content_hash;
+            let next = FrameStateReadByReplay {
+                live_content: &MediaAtGeneration(1),
+                ..NO_FRAME_STATE
+            };
+            let list = TileKeyingOfList::new(&display_list, &tree, &masked_box_alone, next);
+            let geometry = geometry_of_space(&tree, &masked_box_alone, RasterSpaceIndex::VIEWPORT);
+            let space = TileKeyingOfRasterSpace::new(&list, &geometry);
+            key_layer(&space, &mut tile_keys, &masked_box_alone, LayerIndex(0), VIEWPORT);
+            assert_ne!(hash, tile_keys.tile(TileCoord::new(0, 0)).unwrap().content_hash);
+            hash
         };
         assert_eq!(
             content_hash_of_tile_of_masked_box_with_mask_content_of(GREEN),

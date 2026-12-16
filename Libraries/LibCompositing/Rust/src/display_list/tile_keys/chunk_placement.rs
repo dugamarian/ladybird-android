@@ -163,6 +163,8 @@ pub(super) struct PlacedRecordRange {
     pub(super) reach: Reach<IntRect>,
     pub(super) context: ContextRef,
     pub(super) is_spread_by_no_filter: bool,
+    /// Only the records of this range. Their enclosing masks belong to the list.
+    pub(super) reads_live_content: bool,
     pub(super) device_aligned_fill: Option<DeviceAlignedFill>,
 }
 
@@ -184,8 +186,6 @@ pub struct ChunkPlacedInRasterSpace {
     pub(super) record_ranges: Vec<PlacedRecordRange>,
     /// Only the runs this layer holds, in paint order. A canvas can split a chunk across layers.
     pub(super) runs: Vec<PlacedRecordRangesOfRun>,
-    /// Only the records of the selected runs. Their enclosing masks belong to the list.
-    pub(super) reads_frame_state_hashed_for_the_list: bool,
 }
 
 impl ChunkPlacedInRasterSpace {
@@ -219,6 +219,10 @@ impl TileKeyingOfRasterSpace<'_> {
             reach,
             context,
             is_spread_by_no_filter: !is_spread_by_filters,
+            reads_live_content: table
+                .records_in(record_indices.clone())
+                .iter()
+                .any(ChunkRecord::reads_frame_state_hashed_for_the_list),
             device_aligned_fill: is_one_record
                 .then(|| self.device_aligned_fill_of_record(chunk, table.record(record_indices.start), context))
                 .flatten(),
@@ -303,15 +307,9 @@ impl TileKeyingOfRasterSpace<'_> {
         let table = chunk.record_table();
         let mut record_ranges = Vec::new();
         let mut runs = Vec::with_capacity(run_indices.len());
-        let mut reads_frame_state_hashed_for_the_list = false;
         for run_index in run_indices {
             let run = &chunk.runs()[run_index.0 as usize];
             let record_indices_of_run = table.record_indices_of_run(run_index);
-            reads_frame_state_hashed_for_the_list = reads_frame_state_hashed_for_the_list
-                || table
-                    .records_in(record_indices_of_run.clone())
-                    .iter()
-                    .any(ChunkRecord::reads_frame_state_hashed_for_the_list);
             let run_reach = self.reach_of_content_within(run.ink_bounds.to_float(), run.context);
             let first_binned_range_index = PlacedRecordRangeIndex(record_ranges.len() as u32);
             let mut reach_of_binned_ranges = Reach::Nothing;
@@ -361,7 +359,6 @@ impl TileKeyingOfRasterSpace<'_> {
             placement_inputs_hash,
             record_ranges,
             runs,
-            reads_frame_state_hashed_for_the_list,
         }
     }
 
