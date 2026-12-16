@@ -266,10 +266,12 @@ impl VisualContextTree {
         for clip_index in clip_chain {
             let clip = &self.clip_nodes[clip_index.0 as usize];
             let mut clip_walk;
-            let walk = if context_walk.chain.contains(&clip.spatial) {
+            // A viewport clip on a sticky box can follow a clip in scrolled space. Reuse the walk
+            // only for its current node or one it has yet to reach.
+            let current_step = context_walk.applied_steps.saturating_sub(1);
+            let walk = if context_walk.chain[current_step..].contains(&clip.spatial) {
                 &mut context_walk
             } else {
-                // A fixed-background context is rooted above the scroll nodes its clips record in.
                 clip_walk = self.begin_hit_test_walk(world, clip.spatial, screen_point);
                 &mut clip_walk
             };

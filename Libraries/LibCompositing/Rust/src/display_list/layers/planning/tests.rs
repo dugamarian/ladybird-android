@@ -2219,6 +2219,43 @@ fn a_rotation_out_of_the_plane_stays_in_it_only_where_it_keeps_its_angle() {
 }
 
 #[test]
+fn a_hidden_sticky_menu_does_not_cover_the_page_above_the_viewport() {
+    let (mut tree, viewport, document) = tree_with_document_scroll();
+    let mut menu = box_sticking_to_top_of_document(document.spatial, 0.0, 40.0);
+    menu.inset_top = Some(-40.0);
+    let header = ContextRef {
+        spatial: tree.append_spatial(SpatialData::Sticky(menu), document.spatial),
+        ..clipped_context(&mut tree, viewport, VIEWPORT, Default::default())
+    };
+    let list = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(IntRect::new(0, 0, 800, 40), GREEN), header);
+    // The part above the viewport is presented behind Android's status icons.
+    let frame = IntRect::new(0, -60, 800, 660);
+    let mut offsets = vec![FloatPoint::default(); tree.spatial_nodes.len()];
+    offsets[document.spatial.0 as usize].y = -200.0;
+    tree.resolve_sticky_offsets_in_place(&mut offsets);
+    let stack = plan_layer_stack(&LayerStackInputs {
+        list: &list.storage(),
+        tree: &tree,
+        scroll_offsets: &offsets,
+        viewport_rect: frame,
+        scrollers_in_use: &tree.compositor_scroll_table().scrollers_a_wheel_can_scroll(),
+        still_canvases: &[],
+    })
+    .stack;
+    let placement = stack.composite_offsets(&offsets);
+    let visible_part = |run| {
+        stack
+            .composite_clip_of_layer_in_viewport(stack.layer_of_run(run).unwrap(), &placement)
+            .unwrap_or(frame)
+            .intersected(frame)
+    };
+    assert_eq!(visible_part(0), frame);
+    assert_eq!(visible_part(1), VIEWPORT);
+}
+
+#[test]
 fn a_plan_holds_wherever_a_sticky_box_that_anchors_a_space_is_held() {
     let (mut tree, _, document) = tree_with_document_scroll();
     let sticky_data = box_sticking_to_top_of_document(document.spatial, 100.0, 50.0);

@@ -7,7 +7,7 @@
 use super::reconcile::BoxNodeWriter;
 use super::scroll_state::NO_SCROLL_STATE_SLOT;
 use super::*;
-use crate::layout::node_data::{NodeFlag, NodeSlotId};
+use crate::layout::node_data::{NodeFlag, NodeKind, NodeSlotId};
 use crate::painting::paintable_data::*;
 use crate::painting::paintable_geometry;
 use crate::painting::paintable_rows::{PaintableRowsRead, PaintableRowsWrite};
@@ -283,6 +283,15 @@ impl PositionedDescendants {
     }
 }
 
+// Android shows what scrolled past the viewport behind the status icons. A header can hide itself
+// there with a negative sticky inset or a transform. Keep the clip in viewport space, outside both
+// the scroll and the header's own transform, so it stays put even on compositor-only frames.
+fn clip_at_viewport_top(sink: &mut impl VisualContextNodeSink, context: &mut ContextRef) {
+    let extent = crate::css::css_pixels::MAX_INTEGER_VALUE as f32;
+    let rect = libgfx_rust::FloatRect::new(-extent / 2.0, 0.0, extent, extent);
+    context.clip = sink.append_clip_node(ClipNodeData::rect_clip(rect), context.clip, VISUAL_VIEWPORT_NODE_INDEX);
+}
+
 pub(crate) fn build_box_visual_context_nodes<Arena: PaintableRowsRead>(
     env: &BoxBuildEnvironment<'_, Arena>,
     sink: &mut BoxNodeWriter<'_>,
@@ -330,6 +339,21 @@ pub(crate) fn build_box_visual_context_nodes<Arena: PaintableRowsRead>(
     let mut nearest_scroll_like_node_for_descendants = inherited_chain.nearest_scroll_like_node;
     // Build this element's own state from inherited state.
     let mut own_state = inherited_chain.with_effect(inherited.effect);
+
+    if cfg!(target_os = "android") {
+        let fixed_to_viewport = is_fixed && own_state.spatial == VISUAL_VIEWPORT_NODE_INDEX;
+        let sticks_to_viewport_top = is_sticky
+            && matches!(
+                &sink.spatial_node_at(inherited_chain.nearest_scroll_like_node).data,
+                SpatialData::Scroll(scroll) if layout_arena.node_kind_if_live(scroll.owner_paintable) == Some(NodeKind::Viewport)
+            )
+            && layout_arena
+                .node_style_if_live(slot)
+                .is_some_and(|style| !style.surround().inset.top.is_auto());
+        if fixed_to_viewport || sticks_to_viewport_top {
+            clip_at_viewport_top(sink, &mut own_state);
+        }
+    }
 
     own_state = append_anchor_scroll_shift_nodes(env, sink, layout_node, facts.default_scroll_shift_anchor, own_state);
 
@@ -667,4 +691,56 @@ pub(crate) fn build_box_visual_context_nodes<Arena: PaintableRowsRead>(
     };
     assignment.record.output_for_descendants = descendant_contexts;
     assignment
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libgfx_rust::FloatRect;
+
+    #[test]
+    fn a_header_can_hide_above_the_viewport_without_hiding_the_scrolled_page() {
+        let mut tree = VisualContextTree::create_identity();
+        let page = tree.append_spatial_node_under(
+            ContextRef::default(),
+            SpatialData::Scroll(ScrollData {
+                state_slot: NO_SCROLL_STATE_SLOT,
+                owner_paintable: NodeSlotId::new(1, 1),
+            }),
+        );
+        // A clip from the document must still apply after adding one rooted at the viewport.
+        let mut header =
+            tree.append_clip_node_under(page, ClipNodeData::rect_clip(FloatRect::new(0.0, 0.0, 360.0, 1000.0)));
+        clip_at_viewport_top(&mut tree, &mut header);
+        header = tree.append_spatial_node_under(
+            header,
+            SpatialData::Sticky(StickyData::unconstrained(
+                page.spatial,
+                None,
+                NO_SCROLL_STATE_SLOT,
+                NodeSlotId::new(2, 1),
+            )),
+        );
+        let mut fixed = ContextRef::default();
+        clip_at_viewport_top(&mut tree, &mut fixed);
+
+        // At scrollY 200 the sticky offset puts a 40px header at -40px or at the top of the page.
+        for offset in [160.0, 200.0] {
+            let offsets = [
+                FloatPoint::default(),
+                FloatPoint { x: 0.0, y: -200.0 },
+                FloatPoint { x: 0.0, y: offset },
+            ];
+            let world = WorldTransforms::new(&tree, &offsets, None);
+            let hit = |context, x, y| {
+                tree.transform_point_for_hit_test(&world, context, FloatPoint { x, y }, ClipBehavior::Respect)
+            };
+            assert_eq!(hit(page, 180.0, -20.0).unwrap().y, 180.0);
+            assert!(hit(header, 180.0, -20.0).is_none());
+            assert!(hit(fixed, 180.0, -20.0).is_none());
+            assert_eq!(hit(fixed, 180.0, 0.0).unwrap().y, 0.0);
+            assert!(hit(header, 380.0, 1.0).is_none());
+            assert_eq!(hit(header, 180.0, 1.0).unwrap().y, 201.0 - offset);
+        }
+    }
 }

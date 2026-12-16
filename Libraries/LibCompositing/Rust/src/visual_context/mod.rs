@@ -1219,7 +1219,11 @@ impl VisualContextTree {
         if !parent.is_none() {
             assert!(self.clip_is_live(parent), "a clip node's parent must be a live node");
             let parent_node = &self.clip_nodes[parent.0 as usize];
-            debug_assert!(self.spatial_is_ancestor_or_self(parent_node.spatial, spatial));
+            // A viewport clip can bound a sticky box inside an already clipped scroller.
+            // Hit testing checks that clip in viewport space independently of the scroller.
+            debug_assert!(
+                spatial == VISUAL_VIEWPORT_NODE_INDEX || self.spatial_is_ancestor_or_self(parent_node.spatial, spatial)
+            );
         }
         self.clip_nodes.push(ClipNode::new(data, parent, spatial));
         self.clip_slots.live_count += 1;

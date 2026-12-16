@@ -24,6 +24,8 @@ explains how releases are made.
   came into view, about ten times a second.
 
 ### Fixed
+- When a site slides a fixed or sticky header off the top of the page, the menu no longer shows behind the
+  clock and battery. The article can still scroll through that area.
 - A badge that pulses or blinks forever no longer keeps a still page drawing frames. Android leaves these
   CSS decorations still during scrolling too. Videos and animations tied to scrolling keep playing.
 - Scrolling past text and images takes less work when a header icon pulses or a picture updates. The browser
