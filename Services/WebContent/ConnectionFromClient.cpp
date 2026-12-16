@@ -3496,10 +3496,10 @@ void ConnectionFromClient::update_input_method_state(Web::PageId page_id)
     update_autofill_form(page_id);
 }
 
-void ConnectionFromClient::set_content_blocking_policy(Web::PageId page_id, bool enabled, Vector<String> disabled_sites)
+void ConnectionFromClient::set_content_blocking_policy(Web::PageId page_id, bool enabled, Vector<String> disabled_sites, bool hide_cookie_banners)
 {
     if (auto page = this->page(page_id); page.has_value())
-        page->page().set_content_blocking_policy(enabled, disabled_sites);
+        page->page().set_content_blocking_policy(enabled, disabled_sites, hide_cookie_banners);
 }
 
 void ConnectionFromClient::set_content_blockers(Core::AnonymousBuffer patterns_buffer)

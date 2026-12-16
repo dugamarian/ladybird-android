@@ -2581,7 +2581,15 @@ bool Page::content_blocking_enabled_for_url(Optional<URL::URL> const& url) const
     return !host.has_value() || !m_content_blocking_disabled_sites.contains(*host);
 }
 
-void Page::set_content_blocking_policy(bool enabled, ReadonlySpan<String> disabled_sites)
+bool Page::should_hide_cookie_banners_for_url(Optional<URL::URL> const& url) const
+{
+    if (!m_hide_cookie_banners || !url.has_value())
+        return false;
+    auto host = content_blocking_site(*url);
+    return host.has_value() && !m_content_blocking_disabled_sites.contains(*host);
+}
+
+void Page::set_content_blocking_policy(bool enabled, ReadonlySpan<String> disabled_sites, bool hide_cookie_banners)
 {
     HashTable<String> sites;
     sites.ensure_capacity(disabled_sites.size());
@@ -2592,6 +2600,7 @@ void Page::set_content_blocking_policy(bool enabled, ReadonlySpan<String> disabl
     }
 
     m_content_blocking_enabled = enabled;
+    m_hide_cookie_banners = hide_cookie_banners;
     m_content_blocking_disabled_sites = move(sites);
     invalidate_user_style();
 }

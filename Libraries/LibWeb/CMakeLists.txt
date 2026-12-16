@@ -597,6 +597,17 @@ set(GENERATED_SOURCES
     WebExtensions/ExtensionAPISurfaceScriptSource.cpp
 )
 
+if (ANDROID)
+    embed_as_string(
+        "CookieBannerStyleSheetSource.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/CSS/CookieBanners.css"
+        "CSS/CookieBannerStyleSheetSource.cpp"
+        "cookie_banner_stylesheet_source"
+        NAMESPACE "Web::CSS"
+    )
+    list(APPEND GENERATED_SOURCES CSS/CookieBannerStyleSheetSource.cpp)
+endif()
+
 ladybird_lib(LibWeb web EXPLICIT_SYMBOL_EXPORT)
 # LibJS's C++ API is part of this library, over the Rust runtime that the library's crate builds below
 # (Libraries/LibJS/CMakeLists.txt). The API's objects export JS_API, and so does the library's own code that includes

@@ -54,6 +54,9 @@ class EngineSettings(private val readJson: () -> String, private val sendChanges
 
     val contentBlockingEnabled get() = section("contentBlockers").optBoolean("enabled", false)
 
+    // The same switch controls the local banner stylesheet and the optional EasyList Cookie subscription.
+    val hideCookieBanners get() = builtInLists[COOKIE_LIST] == true
+
     /** Which of the built-in filter lists are on, by identifier. */
     val builtInLists: Map<String, Boolean>
         get() {
@@ -84,7 +87,7 @@ class EngineSettings(private val readJson: () -> String, private val sendChanges
             // The filter lists are downloaded and kept up to date only while the browser may update them by itself.
             set("backgroundNetworking.enabled", true)
             set("backgroundNetworking.features.contentBlockerSubscriptionUpdates", true)
-            if (builtInLists.values.none { it } && subscriptions.none { it.enabled }) {
+            if (builtInLists.none { (id, on) -> on && id != COOKIE_LIST } && subscriptions.none { it.enabled }) {
                 set("contentBlockers.builtInLists.easyList", true)
                 set("contentBlockers.builtInLists.easyPrivacy", true)
             }
@@ -95,6 +98,8 @@ class EngineSettings(private val readJson: () -> String, private val sendChanges
     }
 
     fun setBuiltInList(identifier: String, enabled: Boolean) = set("contentBlockers.builtInLists.$identifier", enabled)
+
+    fun setHideCookieBanners(enabled: Boolean) = setBuiltInList(COOKIE_LIST, enabled)
 
     fun setSubscriptions(subscriptions: List<Subscription>) {
         val array = JSONArray()
@@ -170,12 +175,13 @@ class EngineSettings(private val readJson: () -> String, private val sendChanges
 
     companion object {
         private const val RECENT_CHANGE_MILLIS = 5_000L
+        private const val COOKIE_LIST = "easyListCookie"
 
         /** The built-in filter lists, as the engine has them: identifier, name, and whether it's for websites of a language. */
         val BUILT_IN_LISTS = listOf(
             Triple("easyList", "EasyList (ads)", false),
             Triple("easyPrivacy", "EasyPrivacy (trackers)", false),
-            Triple("easyListCookie", "Cookie banners", false),
+            Triple(COOKIE_LIST, "Cookie banners", false),
             Triple("fanboyAnnoyances", "Annoyances (pop-ups, newsletters)", false),
             Triple("fanboySocial", "Social media widgets", false),
             Triple("adblockWarningRemoval", "Ad blocker warnings", false),

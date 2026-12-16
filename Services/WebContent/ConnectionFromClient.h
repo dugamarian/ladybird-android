@@ -271,7 +271,7 @@ private:
     virtual void clone_dom_node(Web::PageId page_id, Web::UniqueNodeID node_id) override;
     virtual void remove_dom_node(Web::PageId page_id, Web::UniqueNodeID node_id) override;
 
-    virtual void set_content_blocking_policy(Web::PageId page_id, bool enabled, Vector<String> disabled_sites) override;
+    virtual void set_content_blocking_policy(Web::PageId page_id, bool enabled, Vector<String> disabled_sites, bool hide_cookie_banners) override;
     virtual void set_content_blockers(Core::AnonymousBuffer patterns) override;
     virtual void set_urls_that_extensions_observe(Vector<String> patterns) override;
 

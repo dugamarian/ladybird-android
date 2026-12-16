@@ -599,6 +599,7 @@ private:
     // Returns whether the combined rules changed.
     ErrorOr<bool> load_content_blocker_lists();
     void install_content_blocker_rules_in_ui_process();
+    bool should_hide_cookie_banners() const;
     void apply_content_blocker_settings();
     void rebuild_content_blocker_list_paths();
     ByteString content_blocker_list_path(StringView identifier) const;

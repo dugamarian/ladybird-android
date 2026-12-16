@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -77,6 +78,52 @@ class SmokeTest {
                     "The page's color didn't show on the screen within $PAINT_TIMEOUT_SECONDS s",
                     waitUntil(PAINT_TIMEOUT_SECONDS) { pageColorCovers(pageArea) },
                 )
+            }
+        }
+    }
+
+    @Test
+    fun cookieBannersAndAdBlockingHaveSeparateSwitches() {
+        val writes = mutableListOf<String>()
+        val settings = EngineSettings({ "{}" }, { writes.add(it) })
+        settings.setHideCookieBanners(true)
+        assertTrue(settings.hideCookieBanners)
+        assertFalse(settings.contentBlockingEnabled)
+        assertEquals(1, writes.size)
+        assertTrue(settings.builtInLists.getValue("easyListCookie"))
+
+        // The cookie list alone must not replace the default ad and tracker lists.
+        settings.setContentBlockingEnabled(true)
+        settings.setHideCookieBanners(false)
+        val saved = settings.json.toString()
+        val restored = EngineSettings({ saved }, {})
+        assertFalse(restored.hideCookieBanners)
+        assertTrue(restored.contentBlockingEnabled)
+        assertTrue(restored.builtInLists.getValue("easyList"))
+        assertTrue(restored.builtInLists.getValue("easyPrivacy"))
+    }
+
+    @Test
+    fun aSiteExceptionRestoresACookieBannerWithoutGivingConsent() {
+        PageServer().use { server ->
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(server.url + "cookies"))
+                .setClass(instrumentation.targetContext, LadybirdActivity::class.java)
+            ActivityScenario.launch<LadybirdActivity>(intent).use {
+                dismissDefaultBrowserPrompt()
+                fun toggleSiteFilter() {
+                    onView(withId(R.id.security_icon)).perform(click())
+                    onView(withText("Hide cookie banners")).inRoot(isDialog()).perform(click())
+                    onView(withText(android.R.string.ok)).inRoot(isDialog()).perform(click())
+                }
+
+                assertTrue("The cookie banner was visible", server.hidden.await(LOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                toggleSiteFilter()
+                try {
+                    assertTrue("The site exception did not restore the banner", server.visible.await(PAINT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                } finally {
+                    toggleSiteFilter()
+                }
+                assertTrue("The banner was clicked or another control was hidden", !server.unexpectedConsent)
             }
         }
     }
@@ -234,6 +281,10 @@ class SmokeTest {
         private val socket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
         val url = "http://127.0.0.1:${socket.localPort}/"
         val scriptRan = CountDownLatch(1)
+        val hidden = CountDownLatch(1)
+        val visible = CountDownLatch(1)
+        @Volatile
+        var unexpectedConsent = false
         @Volatile
         var reportedSum: Int? = null
 
@@ -248,6 +299,24 @@ class SmokeTest {
                     fetch("/ran?sum=" + sum);
                 });
             </script></head><body></body></html>
+        """.trimIndent().toByteArray()
+
+        private val cookies = """
+            <!doctype html>
+            <meta name="viewport" content="width=device-width">
+            <button id="preferences">Cookie settings</button>
+            <script>
+                addEventListener("load", () => {
+                    const banner = document.createElement("div");
+                    banner.id = "onetrust-banner-sdk";
+                    banner.innerHTML = "<button>Accept all</button>";
+                    banner.onclick = () => fetch("/unexpected-consent");
+                    document.body.append(banner);
+                    if (!document.getElementById("preferences").offsetWidth)
+                        fetch("/unexpected-consent");
+                    fetch(banner.offsetWidth ? "/visible" : "/hidden");
+                });
+            </script>
         """.trimIndent().toByteArray()
 
         private val pulse = """
@@ -325,6 +394,15 @@ class SmokeTest {
             val path = requestLine.split(' ').getOrNull(1) ?: return
             val (status, type, body) = when {
                 path == "/" -> Triple("200 OK", "text/html; charset=utf-8", page)
+                path == "/cookies" -> Triple("200 OK", "text/html; charset=utf-8", cookies)
+                path == "/hidden" || path == "/visible" || path == "/unexpected-consent" -> {
+                    when (path) {
+                        "/hidden" -> hidden.countDown()
+                        "/visible" -> visible.countDown()
+                        else -> unexpectedConsent = true
+                    }
+                    Triple("204 No Content", "text/plain", ByteArray(0))
+                }
                 path == "/pulse" -> Triple("200 OK", "text/html; charset=utf-8", pulse)
                 path == "/headers" -> Triple("200 OK", "text/html; charset=utf-8", headers)
                 path.startsWith("/ran?sum=") -> {

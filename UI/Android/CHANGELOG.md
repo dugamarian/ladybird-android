@@ -7,6 +7,11 @@ explains how releases are made.
 
 ## Unreleased
 
+### Added
+- Ladybird hides common cookie banners by default without clicking a consent button. Turn off **Hide cookie
+  banners** in **Settings → Privacy and security** to choose for yourself. To disable filtering just for the
+  current site, tap the icon by the address. This also pauses ad and tracker blocking on that site.
+
 ### Changed
 - The address bar is at the bottom of the screen, in reach of the thumb, as in Safari. The menu opens up from it, and
   the suggestions list up from it too, the best one nearest to it. The keyboard covers it while you type into the page.

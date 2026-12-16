@@ -424,6 +424,17 @@ void StyleScope::build_user_style_sheet_if_needed()
 
     Parser::ParsingParams params(document());
     if (!document().is_decoded_svg()) {
+#if defined(AK_OS_ANDROID)
+        // Use the top-level site's exception for its frames too. User styles follow new DOM
+        // nodes and can be removed from open pages without clicking a consent button.
+        if (document().url().scheme().is_one_of("http"sv, "https"sv)
+            && document().page().should_hide_cookie_banners_for_url(document().relevant_settings_object().top_level_creation_url)) {
+            extern String const& cookie_banner_stylesheet_source;
+            auto cookie_banner_style = Utf16String::from_utf8(cookie_banner_stylesheet_source);
+            source.append_ascii('\n');
+            source.append(cookie_banner_style.utf16_view());
+        }
+#endif
         auto const& origin = document().origin();
         auto top_level_origin = document().relevant_settings_object().top_level_origin.value_or(origin);
         auto selectors = current_loader_config()->config.site_compatibility->data.selectors_to_hide(top_level_origin, origin);

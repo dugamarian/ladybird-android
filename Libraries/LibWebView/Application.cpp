@@ -3941,6 +3941,17 @@ bool Application::content_blocking_enabled() const
     return m_browser_options.enable_content_blocker == EnableContentBlocker::Yes && m_settings->content_blocker_enabled();
 }
 
+bool Application::should_hide_cookie_banners() const
+{
+#if defined(AK_OS_ANDROID)
+    // The local stylesheet works before the list downloads and when ad blocking is off.
+    auto list = m_settings->content_blocker_list("easyListCookie"sv);
+    return m_browser_options.enable_content_blocker == EnableContentBlocker::Yes && list.has_value() && list->enabled;
+#else
+    return false;
+#endif
+}
+
 bool Application::has_content_blocking_rules() const
 {
     return m_content_blocker_list_buffer.has_value() && m_content_blocker_list_buffer->size() > 0;
@@ -3949,7 +3960,7 @@ bool Application::has_content_blocking_rules() const
 void Application::apply_content_blocking_policy(WebContentPage& page)
 {
     auto disabled_sites = m_settings->content_blocker_disabled_sites().values();
-    page.async_set_content_blocking_policy(content_blocking_enabled(), disabled_sites);
+    page.async_set_content_blocking_policy(content_blocking_enabled(), disabled_sites, should_hide_cookie_banners());
 }
 
 void Application::content_blocker_settings_changed(Badge<ApplicationSettingsObserver>)
@@ -3968,11 +3979,12 @@ void Application::apply_content_blocker_settings()
         rules_changed = result.release_value();
 
     auto enabled = content_blocking_enabled();
+    auto hide_cookie_banners = should_hide_cookie_banners();
     auto disabled_sites = m_settings->content_blocker_disabled_sites().values();
 
     WebContentClient::for_each_client([&](WebContentClient& client) {
         client.for_each_page([&](WebContentPage& page) {
-            client.async_set_content_blocking_policy(page.id(), enabled, disabled_sites);
+            client.async_set_content_blocking_policy(page.id(), enabled, disabled_sites, hide_cookie_banners);
             return IterationDecision::Continue;
         });
         if (rules_changed)

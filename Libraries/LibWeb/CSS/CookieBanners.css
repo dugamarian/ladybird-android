@@ -1,0 +1,48 @@
+/* Android user stylesheet. Only target notices and their backdrops. Leave links
+ * to cookie policies and controls for revisiting preferences available. */
+#onetrust-banner-sdk,
+#onetrust-consent-sdk:has(#onetrust-banner-sdk) .onetrust-pc-dark-filter,
+#CybotCookiebotDialog,
+#CybotCookiebotDialogBodyUnderlay,
+#didomi-notice,
+.didomi-popup-notice,
+.fc-consent-root,
+.qc-cmp2-container,
+.cky-consent-container,
+.cky-overlay:has(~ .cky-consent-container),
+#iubenda-cs-banner,
+#truste-consent-track,
+#uc-center-container,
+#uc-banner-centered,
+.osano-cm-dialog,
+#cookie-law-info-bar,
+.cmplz-cookiebanner,
+.cc-window.cc-banner,
+.cc-window.cc-floating,
+#tarteaucitronAlertBig {
+    display: none !important;
+}
+
+/* Use exact names on containers. A link, a preference button or a cookie
+ * policy article may have a similar name. */
+:is(div, section, aside, footer):is(
+    #cookie-banner, .cookie-banner, #cookieBanner, .cookieBanner,
+    #cookies-banner, .cookies-banner, #cookie-consent-banner, .cookie-consent-banner,
+    #cookie-notice, .cookie-notice, #cookieNotice, .cookieNotice,
+    #cookie-bar, .cookie-bar, #cookie-law-banner, .cookie-law-banner,
+    #gdpr-cookie-banner, .gdpr-cookie-banner, #cookie-consent, .cookie-consent,
+    #cookieConsent, .cookieConsent, #cookie-popup, .cookie-popup,
+    [data-testid="cookie-banner"], [data-testid="cookie-consent-banner"]
+) {
+    display: none !important;
+}
+
+/* Only undo scroll locks specific to cookie notices. Generic modal locks
+ * also belong to login forms, menus and other dialogs. */
+html.didomi-popup-open,
+body.didomi-popup-open,
+body.fc-dialog-open:has(.fc-consent-root),
+body.cky-modal-open:has(.cky-consent-container),
+body.ot-overflow-hidden:has(#onetrust-banner-sdk) {
+    overflow: auto !important;
+}

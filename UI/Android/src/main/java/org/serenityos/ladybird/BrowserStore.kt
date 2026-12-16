@@ -125,6 +125,11 @@ class BrowserStore(context: Context) {
         get() = prefs.getBoolean("turnedOnGlobalPrivacyControl", false)
         set(value) = prefs.edit().putBoolean("turnedOnGlobalPrivacyControl", value).apply()
 
+    /** Apply the Android default once. The Hub owns the user's choice from then on. */
+    var appliedCookieBannerDefault: Boolean
+        get() = prefs.getBoolean("appliedCookieBannerDefault", false)
+        set(value) = prefs.edit().putBoolean("appliedCookieBannerDefault", value).apply()
+
     var showFrameRate: Boolean
         get() = prefs.getBoolean("showFrameRate", false)
         set(value) = prefs.edit().putBoolean("showFrameRate", value).apply()

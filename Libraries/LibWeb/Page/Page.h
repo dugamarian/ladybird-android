@@ -616,7 +616,8 @@ public:
     void set_force_dark_for_local_roots(bool);
 
     bool content_blocking_enabled_for_url(Optional<URL::URL> const&) const;
-    void set_content_blocking_policy(bool enabled, ReadonlySpan<String> disabled_sites);
+    bool should_hide_cookie_banners_for_url(Optional<URL::URL> const&) const;
+    void set_content_blocking_policy(bool enabled, ReadonlySpan<String> disabled_sites, bool hide_cookie_banners = false);
 
     bool pdf_viewer_supported() const { return m_pdf_viewer_supported; }
 
@@ -872,6 +873,7 @@ private:
     Optional<Utf16String> m_user_style_sheet_source;
 
     bool m_content_blocking_enabled { true };
+    bool m_hide_cookie_banners { false };
     HashTable<String> m_content_blocking_disabled_sites;
 
     // https://html.spec.whatwg.org/multipage/system-state.html#pdf-viewer-supported

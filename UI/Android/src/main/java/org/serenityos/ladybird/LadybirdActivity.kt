@@ -209,6 +209,11 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             engineSettings.setGlobalPrivacyControl(true)
             store.turnedOnGlobalPrivacyControl = true
         }
+        if (!store.appliedCookieBannerDefault) {
+            if (!engineSettings.hideCookieBanners)
+                engineSettings.setHideCookieBanners(true)
+            store.appliedCookieBannerDefault = true
+        }
         applyNightMode()
         setDarkMode(isNight)
         // The volume keys change how loud pages are, also while nothing plays.
@@ -3452,12 +3457,18 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         if (tab.url == Tab.NEW_TAB_URL)
             return
         val secure = tab.url.startsWith("https://")
-        val host = BrowserStore.hostOf(tab.url)
+        // The engine compares exact host names, including the www prefix.
+        val host = Uri.parse(tab.url).host?.lowercase()?.removeSuffix(".") ?: BrowserStore.hostOf(tab.url)
         val origin = originOf(tab.url)
         val (rows, refresh) = SettingsPage.rows(this) {
             val settings = engineSettings
-            if (origin != null && settings.contentBlockingEnabled) {
-                toggle(R.drawable.ic_shield, "Block ads and trackers", "On this site", host !in settings.allowedSites) { block ->
+            if (origin != null && (settings.contentBlockingEnabled || settings.hideCookieBanners)) {
+                val title = when {
+                    !settings.contentBlockingEnabled -> "Hide cookie banners"
+                    settings.hideCookieBanners -> "Block ads, trackers and cookie banners"
+                    else -> "Block ads and trackers"
+                }
+                toggle(R.drawable.ic_shield, title, "On this site", host !in settings.allowedSites) { block ->
                     val allowed = engineSettings.allowedSites
                     settings.setAllowedSites(if (block) allowed - host else allowed + host)
                     tab.view?.impl?.reload()
@@ -3607,10 +3618,23 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             }
 
             header("Privacy and security")
+            toggle(R.drawable.ic_privacy, "Hide cookie banners",
+                "Hide common notices without accepting cookies. Turn off and reload if a site stops working.", settings.hideCookieBanners) {
+                settings.setHideCookieBanners(it)
+                if (it)
+                    settings.downloadFilterLists()
+                refreshSettingsPages()
+            }
             toggle(R.drawable.ic_shield, "Block ads and trackers", null, settings.contentBlockingEnabled) {
                 settings.setContentBlockingEnabled(it)
+                refreshSettingsPages()
             }
-            link(R.drawable.ic_list, "Filter lists", "${enabledFilterListCount(settings)} on · updated daily") { showFilterLists() }
+            val filterSummary = when {
+                settings.contentBlockingEnabled -> "${enabledFilterListCount(settings)} on · updated daily"
+                settings.hideCookieBanners -> "Using built-in rules for cookie banners"
+                else -> "Choose lists and site exceptions"
+            }
+            link(R.drawable.ic_list, "Filter lists", filterSummary) { showFilterLists() }
             toggle(R.drawable.ic_lock, "Use secure connections first", "Use HTTPS, and ask before going on without it", store.httpsFirst) {
                 store.httpsFirst = it
                 nativeSetUpgradesToHttps(it)
@@ -3781,7 +3805,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                         settings.downloadFilterLists()
                 }
             }
-            note("Downloaded when you turn them on, and updated daily.")
+            note("Lists download and update daily when ad and tracker blocking is on. Cookie banners also use built-in rules.")
 
             header("Your own lists")
             for (subscription in settings.subscriptions) {
