@@ -166,6 +166,7 @@ impl RetainedState {
         crate::css::style_compute::build_computed_animation_list(
             longhands,
             existing_animations,
+            cfg!(target_os = "android"),
             |name| {
                 self.animation_keyframes()
                     .resolve(declaration_scope, element_tree_scope, name, |scope, layer| {

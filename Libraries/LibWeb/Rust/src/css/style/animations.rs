@@ -39,6 +39,57 @@ pub(crate) type AnimationSlot = u8;
 /// The definition that claimed no existing animation and asks for a new one.
 pub(crate) const NO_MATCHED_ANIMATION: i32 = -1;
 
+/// An endlessly pulsing badge can keep an otherwise still page presenting at every refresh. On Android,
+/// leave such decorations at their underlying style, including during a scroll. Keep animations driven by a
+/// scroller, finite transitions, rotating spinners and moving content such as carousels.
+pub(crate) fn is_decorative_loop(
+    keyframes: &KeyframeSet,
+    iterations: f64,
+    timeline: crate::css::style_compute::FfiAnimationTimelineKind,
+) -> bool {
+    use crate::css::property_metadata::property_id as prop;
+    use crate::css::serialize::transform_function;
+    use crate::css::style_compute::FfiAnimationTimelineKind;
+    use crate::css::style_value::is_none_keyword;
+
+    if iterations != f64::INFINITY
+        || timeline != FfiAnimationTimelineKind::Document
+        || keyframes.target_properties().is_empty()
+        || !keyframes.target_custom_properties().is_empty()
+        || keyframes.has_additive_keyframe()
+    {
+        return false;
+    }
+
+    // Scaling just one axis often represents progress. Only match a uniform pulse.
+    let uniform_scale = |value: &StyleValueData| {
+        let StyleValueData::Transformation(operation) = value else {
+            return false;
+        };
+        operation.transform_function == transform_function::SCALE
+            && match operation.values.as_slice() {
+                [_] => true,
+                [x, y] => x == y,
+                _ => false,
+            }
+    };
+    keyframes.keyframes().iter().all(|frame| {
+        keyframes
+            .declarations_of(frame)
+            .iter()
+            .all(|declaration| match declaration.property_id {
+                prop::OPACITY | prop::COLOR | prop::BACKGROUND_COLOR => true,
+                prop::TRANSFORM | prop::SCALE => declaration.value.declared().is_none_or(|value| match value.data() {
+                    StyleValueData::ValueList { values, .. } => {
+                        values.as_slice().iter().all(|item| uniform_scale(item.data()))
+                    }
+                    value => is_none_keyword(value) || uniform_scale(value),
+                }),
+                _ => false,
+            })
+    })
+}
+
 /// What an applied animation definition holds by value, its numbers before its bytes, which pack behind them.
 #[derive(Clone, Copy, PartialEq)]
 struct AppliedAnimationValues {
@@ -682,6 +733,122 @@ impl CompactEffectTiming {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::css::property_metadata::property_id as prop;
+    use crate::css::style_compute::FfiAnimationTimelineKind as Timeline;
+
+    fn parse_value(property: u16, source: &str) -> RetainedStyleValueData {
+        use crate::css::css_tokenizer::TokenizerInput;
+        use crate::css::parser::value_parser::{ParseContext, ParseOutcome, parse_css_value_from_source};
+
+        let ParseOutcome::Parsed(value) = parse_css_value_from_source(
+            &ParseContext::default(),
+            property,
+            TokenizerInput::Latin1(source.as_bytes()),
+        ) else {
+            panic!("Failed to parse {source}");
+        };
+        RetainedStyleValueData::from_arc(value)
+    }
+
+    fn animation_of(property: u16, values: &[&str]) -> KeyframeSet {
+        use crate::animations::keyframes::{CompositeOperationOrAuto, KeyframeEasing, KeyframeProperty, KeyframeValue};
+
+        KeyframeSet::from_keyframes_as_given(
+            values
+                .iter()
+                .enumerate()
+                .map(|(index, source)| {
+                    let declaration = (
+                        KeyframeProperty::Id(property),
+                        KeyframeValue::Declared(parse_value(property, source)),
+                    );
+                    (
+                        index as u64 * 100_000 / (values.len() - 1) as u64,
+                        CompositeOperationOrAuto::Auto,
+                        KeyframeEasing::None,
+                        vec![declaration],
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn only_endless_decorations_on_the_document_timeline_are_suppressed_on_android() {
+        let pulse = animation_of(
+            prop::TRANSFORM,
+            &[
+                "scale(1.05)",
+                "scale(1.25)",
+                "scale(.9)",
+                "scale(1.15)",
+                "scale(1.05)",
+                "scale(1)",
+            ],
+        );
+        let forever = f64::INFINITY;
+        assert!(is_decorative_loop(&pulse, forever, Timeline::Document));
+        assert!(!is_decorative_loop(&pulse, 3.0, Timeline::Document));
+        for timeline in [Timeline::Scroll, Timeline::View, Timeline::Named, Timeline::None] {
+            assert!(!is_decorative_loop(&pulse, forever, timeline));
+        }
+        for (property, values) in [
+            (prop::SCALE, ["1", "1.25", "1"]),
+            (prop::OPACITY, ["1", "0", "1"]),
+            (prop::BACKGROUND_COLOR, ["red", "blue", "red"]),
+        ] {
+            assert!(is_decorative_loop(
+                &animation_of(property, &values),
+                forever,
+                Timeline::Document
+            ));
+        }
+    }
+
+    #[test]
+    fn skipping_a_pulse_preserves_the_timing_and_match_of_the_next_animation() {
+        use crate::css::style_compute::{AnimationPlan, build_computed_animation_list, initial_value_handle};
+
+        let pulse = Arc::new(animation_of(prop::TRANSFORM, &["scale(1)", "scale(1.25)"]));
+        let existing = [CssDefinedAnimation {
+            name: names(&["pulse"])[0].clone(),
+            applied_definition: None,
+        }];
+        let longhand = |property| match property {
+            prop::ANIMATION_NAME => parse_value(property, "pulse, pulse"),
+            prop::ANIMATION_ITERATION_COUNT => parse_value(property, "infinite, 2"),
+            prop::ANIMATION_DURATION => parse_value(property, "1.6s, 500ms"),
+            _ => initial_value_handle(property).clone(),
+        };
+        crate::css::style::ViewLonghands::with_test_record(longhand, |values| {
+            for suppress in [true, false] {
+                let mut plan = AnimationPlan::default();
+                build_computed_animation_list(values, &existing, suppress, |_| Some(&pulse), &mut plan);
+                assert_eq!(plan.definitions.len(), if suppress { 1 } else { 2 });
+                let finite = plan.definitions.last().unwrap();
+                assert_eq!(finite.duration, 500.0);
+                assert_eq!(finite.iteration_count, 2.0);
+                assert_eq!(finite.matched_existing_index, 0);
+            }
+        });
+    }
+
+    #[test]
+    fn movement_spinners_and_progress_are_not_decorative_loops() {
+        for end in [
+            "translateX(40px)",
+            "scale(1.2) rotate(90deg)",
+            "rotate(360deg)",
+            "scaleX(0)",
+            "scale(0, 1)",
+        ] {
+            let keyframes = animation_of(prop::TRANSFORM, &["none", end]);
+            assert!(
+                !is_decorative_loop(&keyframes, f64::INFINITY, Timeline::Document),
+                "{end}"
+            );
+        }
+    }
 
     fn names(names: &[&str]) -> Box<[CssString]> {
         names

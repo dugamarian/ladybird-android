@@ -6,11 +6,13 @@ import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.view.View
+import android.view.ViewGroup
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.NoMatchingRootException
 import androidx.test.espresso.NoMatchingViewException
 import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.action.ViewActions.swipeUp
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
@@ -75,6 +77,45 @@ class SmokeTest {
                     "The page's color didn't show on the screen within $PAINT_TIMEOUT_SECONDS s",
                     waitUntil(PAINT_TIMEOUT_SECONDS) { pageColorCovers(pageArea) },
                 )
+            }
+        }
+    }
+
+    @Test
+    fun pulsingHeaderLetsThePageGoIdleBeforeAndAfterScrolling() {
+        PageServer().use { server ->
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(server.url + "pulse"))
+                .setClass(instrumentation.targetContext, LadybirdActivity::class.java)
+            ActivityScenario.launch<LadybirdActivity>(intent).use { scenario ->
+                dismissDefaultBrowserPrompt()
+                val area = Rect()
+                scenario.onActivity { it.findViewById<View>(R.id.web_container).getGlobalVisibleRect(area) }
+                assertTrue("The pulse test page never painted", waitUntil(LOAD_TIMEOUT_SECONDS) { pageColorCovers(area) })
+
+                // Read the same counter as the FPS overlay. A still page should receive no new frames for a second.
+                fun frames(atTop: Boolean): Long {
+                    var count = 0L
+                    scenario.onActivity {
+                        val page = it.findViewById<ViewGroup>(R.id.web_container).getChildAt(0) as WebView
+                        if (page.isScrolledToTop == atTop) count = page.framesReceived
+                    }
+                    return count
+                }
+
+                fun expectIdle(atTop: Boolean, after: Long): Long {
+                    var count = 0L
+                    assertTrue("The page did not settle after painting", waitUntil(PAINT_TIMEOUT_SECONDS) {
+                        count = frames(atTop)
+                        if (count <= after) return@waitUntil false
+                        Thread.sleep(1000)
+                        frames(atTop) == count
+                    })
+                    return count
+                }
+
+                val before = expectIdle(atTop = true, after = 0L)
+                onView(withId(R.id.web_container)).perform(swipeUp())
+                expectIdle(atTop = false, after = before)
             }
         }
     }
@@ -183,6 +224,22 @@ class SmokeTest {
             </script></head><body></body></html>
         """.trimIndent().toByteArray()
 
+        private val pulse = """
+            <!doctype html>
+            <meta name="viewport" content="width=device-width">
+            <style>
+                body { height: 500vh; background: rgb($PAGE_RED, $PAGE_GREEN, $PAGE_BLUE); }
+                header { position: fixed; top: 0; left: 0; width: 100%; }
+                header::after { content: ''; display: inline-block; width: 20px; height: 20px;
+                    background: red; animation: pulse 1.6s infinite, blink 1s infinite; }
+                @keyframes pulse { from { transform: scale(1.05) } 5% { transform: scale(1.25) }
+                    39% { transform: scale(.9) } to { transform: scale(1) } }
+                @keyframes blink { from, to { opacity: 1 } 50% { opacity: 0 } }
+            </style>
+            <header>Live</header>
+            <p style="margin-top: 40vh">Scroll past this line</p>
+        """.trimIndent().toByteArray()
+
         private val headers = """
             <!doctype html>
             <meta name="viewport" content="width=device-width">
@@ -226,6 +283,7 @@ class SmokeTest {
             val path = requestLine.split(' ').getOrNull(1) ?: return
             val (status, type, body) = when {
                 path == "/" -> Triple("200 OK", "text/html; charset=utf-8", page)
+                path == "/pulse" -> Triple("200 OK", "text/html; charset=utf-8", pulse)
                 path == "/headers" -> Triple("200 OK", "text/html; charset=utf-8", headers)
                 path.startsWith("/ran?sum=") -> {
                     reportedSum = path.substringAfter("=").toIntOrNull()

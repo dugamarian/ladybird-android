@@ -24,6 +24,8 @@ explains how releases are made.
   came into view, about ten times a second.
 
 ### Fixed
+- A badge that pulses or blinks forever no longer keeps a still page drawing frames. Android leaves these
+  CSS decorations still during scrolling too. Videos and animations tied to scrolling keep playing.
 - Scrolling past text and images takes less work when a header icon pulses or a picture updates. The browser
   reuses its calculations for parts of the page that stay the same.
 - A page that hides something that keeps moving, such as a loading indicator, by making it transparent no longer has the
@@ -33,9 +35,9 @@ explains how releases are made.
 - A page that you zoomed follows the finger, rather than move more or less than it.
 - A page at rest is no longer drawn over and over because something moves out of view, such as a carousel that
   scrolls by itself further down the page.
-- Something that moves by itself on a page at rest, such as an icon that pulses or a script that animates, is drawn 60
-  times a second rather than at every refresh of a faster display, so that Android can slow the display down and save
-  the battery. The page is still drawn at every refresh while you scroll, and for a second after.
+- Other motion on a page at rest, such as a script that animates, is drawn up to 60 times a second so Android
+  can slow the display down and save battery. The page is still drawn at every refresh while you scroll, and
+  for a second after.
 - A finger that scrolls right after a tap scrolls the page.
 
 ## 0.3.4.2 (2026-12-15)

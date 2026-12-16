@@ -6151,6 +6151,7 @@ pub(crate) struct AnimationPlan {
 pub(crate) fn build_computed_animation_list<'k>(
     longhands: crate::css::style::ViewLonghands<'_>,
     existing_animations: &[crate::css::style::animations::CssDefinedAnimation],
+    suppress_decorative_loops: bool,
     resolve_keyframes: impl Fn(&[u16]) -> Option<&'k std::sync::Arc<crate::animations::keyframes::KeyframeSet>>,
     plan: &mut AnimationPlan,
 ) {
@@ -6182,9 +6183,6 @@ pub(crate) fn build_computed_animation_list<'k>(
             StyleValueData::String { string, .. } => string,
             _ => unreachable!("computed animation-name must be none or a string"),
         };
-        if !existing_animations.is_empty() {
-            definition_names.push(name);
-        }
         let duration_value = duration_values[index % duration_values.len()].data();
         let (duration_is_auto, duration) = match duration_value {
             StyleValueData::Keyword { keyword } if *keyword == keyword::AUTO => (true, 0.0),
@@ -6200,6 +6198,20 @@ pub(crate) fn build_computed_animation_list<'k>(
             _ => unreachable!("computed animation enum must be a keyword"),
         };
         let timeline = animation_timeline_descriptor(timeline_values[index % timeline_values.len()].data());
+        let keyframes = resolve_keyframes(name.units());
+        if suppress_decorative_loops
+            && keyword_value(play_state_values) == keyword::RUNNING
+            && keyword_value(composition_values) == keyword::REPLACE
+            && keyframes.is_some_and(|set| {
+                crate::css::style::animations::is_decorative_loop(set, iteration_count, timeline.kind)
+            })
+        {
+            continue;
+        }
+        // Match only the definitions we kept, but select their timing from the original CSS list.
+        if !existing_animations.is_empty() {
+            definition_names.push(name);
+        }
         let (range_start_name, range_start_px, range_start_percentage, range_start_calculated) =
             animation_range_edge(range_start_values[index % range_start_values.len()].data(), 0.0);
         let (range_end_name, range_end_px, range_end_percentage, range_end_calculated) =
@@ -6231,7 +6243,7 @@ pub(crate) fn build_computed_animation_list<'k>(
             range_end_percentage,
             range_end_calculated,
             matched_existing_index: crate::css::style::animations::NO_MATCHED_ANIMATION,
-            keyframe_set: resolve_keyframes(name.units()).map_or(std::ptr::null(), |set| {
+            keyframe_set: keyframes.map_or(std::ptr::null(), |set| {
                 keyframe_sets.push(set.clone());
                 std::sync::Arc::as_ptr(set).cast()
             }),
