@@ -36,6 +36,7 @@ use super::tiles::{CellRange, TileCoord, entries_within, for_each_entry_within, 
 use super::window_server_placement::RoundedRect;
 use crate::display_list::commands::{CanvasId, CompositorContextId, ImageFrameResourceId, VideoSinkHandle};
 use crate::fast_hash::FastMap;
+use crate::host::FfiVisualAnimationTargetKind;
 use crate::visual_context::{
     ClipData, ClipNodeData, EffectNode, EffectNodeData, SpatialNodeTransforms, VisualContextTree,
     WorldTransformsWorkedOutAsRead, device_offset_for_index,
@@ -220,6 +221,7 @@ pub struct TileKeyingOfList<'a> {
     filters_of_effects: OnceCell<FiltersOfEffects>,
     filters_inside_composited_effects: OnceCell<FiltersOfEffects>,
     tree_sorts_planes_by_depth: bool,
+    only_transforms_are_animated: bool,
     frame_state_hash: FrameStateHash,
     innermost_composited_effect_by_effect_index: Vec<EffectNodeIndex>,
     /// Per effect, the nearest effect at or around it that the compositor composites or that is not a plain group,
@@ -256,6 +258,10 @@ impl<'a> TileKeyingOfList<'a> {
             filters_of_effects: OnceCell::new(),
             filters_inside_composited_effects: OnceCell::new(),
             tree_sorts_planes_by_depth: stack.layering_obstacles.sorts_planes_by_depth,
+            only_transforms_are_animated: tree
+                .visual_animations()
+                .iter()
+                .all(|animation| animation.target_kind == FfiVisualAnimationTargetKind::Transform),
             frame_state_hash: frame_state_hash_of(display_list, stack, &frame_state),
             innermost_composited_effect_by_effect_index,
             nearest_composited_or_not_plain_effect_by_effect_index: OnceCell::new(),
@@ -1899,7 +1905,18 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
             frame_state_hash: bound_layer
                 .replays_records_reading_frame_state_hashed_for_the_list
                 .then_some(list.frame_state_hash),
-            tree_copy_number: list.tree.copy.number(),
+            // A transform outside the raster space moves its tiles as a unit. The samples can still change
+            // depth sorting or whether a nested context snaps to device pixels. Effects such as opacity and
+            // background color can change pixels even where the geometry stays the same.
+            tree_copy_number: if list.only_transforms_are_animated
+                && !list.tree_sorts_planes_by_depth
+                && list.display_list.summary().composited_context_ids.is_empty()
+                && !stack.space_holds_content_that_moves_within_it(layer.placement.raster_space_index)
+            {
+                list.tree.copy_without_animation_samples()
+            } else {
+                list.tree.copy.number()
+            },
             raster_settings_hash,
             rect_rasters_of_space_stay_within,
         };
@@ -2059,7 +2076,6 @@ mod tests {
         transform_animation_of, tree_with_document_scroll, tree_with_root_isolation_effect,
     };
     use crate::display_list::tiles::TILE_WIDTH_IN_DEVICE_PIXELS;
-    use crate::host::FfiVisualAnimationTargetKind;
     use crate::visual_context::VisualContextTree;
     use crate::visual_context::{EffectsData, SpatialData, TransformData};
     use libgfx_rust::{AffineTransform, CompositingAndBlendingOperator};
@@ -2535,6 +2551,55 @@ mod tests {
                 (counts, tiles_within(tile_keys, VIEWPORT))
             })
             .collect()
+    }
+
+    #[test]
+    fn a_pulsing_icon_in_a_fixed_header_does_not_rekey_the_scrolling_article() {
+        let (mut tree, viewport, document) = tree_with_document_scroll();
+        let icon = tree.append_spatial(
+            SpatialData::Transform(transform(FloatRect::new(0.0, 0.0, 20.0, 20.0))),
+            viewport.spatial,
+        );
+        tree.set_visual_animations(vec![transform_animation_of(
+            icon,
+            crate::host::FfiVisualAnimationTransformOperationKind::Scale,
+            1.0,
+            1.25,
+        )]);
+        let article = IntRect::new(0, 0, VIEWPORT.width, 2400);
+        let list = DisplayListStorage::of_chunks(vec![
+            chunk_of(fill(article, GREEN), document),
+            chunk_of(fill(IntRect::new(0, 0, VIEWPORT.width, 40), BLUE), viewport),
+            chunk_of(
+                fill(IntRect::new(0, 0, 20, 20), RED),
+                ContextRef {
+                    spatial: icon,
+                    ..viewport
+                },
+            ),
+        ])
+        .unwrap();
+        let start = tree.with_visual_animation_samples(0);
+        let halfway = tree.with_visual_animation_samples(500_000_000);
+        let stack = stack_of(&list, &start);
+        let layer = stack.layer_of_run(0).unwrap();
+        let space = stack.space_of_layer(layer);
+        assert_eq!(stack.spaces[space.0].anchor, document.spatial);
+        let geometry = geometry_of_space(&start, &stack, space);
+        let first = TileKeyingOfList::new(&list, &start, &stack, NO_FRAME_STATE);
+        let first = TileKeyingOfRasterSpace::new(&first, &geometry);
+        let mut keys = first.bind_layer(&stack, layer);
+        assert_eq!(key_layer(&first, &mut keys, &stack, layer, VIEWPORT).tiles_keyed, 2);
+
+        // Scrolling into a new row keys just that row, even as the transform changes.
+        let scrolled = VIEWPORT.translated(0, 450);
+        let next = TileKeyingOfList::new(&list, &halfway, &stack, NO_FRAME_STATE);
+        let next = TileKeyingOfRasterSpace::new(&next, &geometry);
+        let counts = key_layer(&next, &mut keys, &stack, layer, scrolled);
+        let mut fresh = next.bind_layer(&stack, layer);
+        key_layer(&next, &mut fresh, &stack, layer, scrolled);
+        keys.assert_matches_fresh_keys(&fresh, scrolled);
+        assert_eq!(counts.tiles_keyed, 1);
     }
 
     #[test]
