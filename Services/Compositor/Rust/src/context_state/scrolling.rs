@@ -182,7 +182,7 @@ impl ContextState {
         let stretch_before_step = presented_stretch_of_latched_scroller(&self.elastic_overscroll_controller);
         // Momentum only arrives once the fingers have lifted, and its first step can be the first sign that they did.
         if step_can_stretch_elastically && scroll_gesture_phase == ScrollGesturePhase::Momentum {
-            self.elastic_overscroll_controller.release_held_by_fingers(now);
+            self.elastic_overscroll_controller.release_held_by_fingers(None, now);
         }
         if momentum_can_bounce_latched_scroller
             && self
@@ -241,8 +241,15 @@ impl ContextState {
                 && self.pull_elastic_overscroll_by(latched_node.as_ref().unwrap(), step_delta, delta_left)
             {
                 // Momentum that carries a scroller into its edge bounces it: the velocity it arrives with takes the
-                // rebound out past the edge before the rebound brings it back.
-                self.elastic_overscroll_controller.release_held_by_fingers(now);
+                // rebound out past the edge before the rebound brings it back. A fling that this compositor runs knows its
+                // velocity, which is in wheel delta units like its steps.
+                let fling_velocity = self.scroll_fling_controller.velocity_at(now).map(|velocity| {
+                    velocity
+                        .scaled(self.async_scroll_tree.device_pixels_per_css_pixel() as f32)
+                        .scaled(1.0 / magnification)
+                });
+                self.elastic_overscroll_controller
+                    .release_held_by_fingers(fling_velocity, now);
                 self.wheel_gesture_routing
                     .set_momentum_of_latched_gesture_has_sprung_scroller_back(true);
             }

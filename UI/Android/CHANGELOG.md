@@ -15,7 +15,14 @@ explains how releases are made.
 - Pages scroll more smoothly. Each frame waits a moment for the finger's newest movement, so that none shows no movement
   and the next one twice as much.
 - A flick scrolls on in the process that draws the page, in step with the display, rather than by steps that the app
-  sends it. Another flick in the same direction while the page still scrolls adds to its speed, as in Chrome.
+  sends it. Another flick in the same direction while the page still scrolls makes it go faster still, more so the
+  faster it went, as in Safari.
+- Scrolling feels as it does in Safari on an iPhone. A flick glides on for longer and slows down gently to a stop.
+- Pages, and the boxes in them that scroll, stretch past their edges as you pull them there, harder the further you
+  pull, and spring back once you let go. A flick that reaches an edge bounces off it. A page only stretches sideways if
+  it scrolls sideways.
+- Pulling down a page at its top to refresh it stretches the page down, with the indicator in the space above it. The
+  phone ticks once you have pulled far enough.
 - The display refreshes as fast as it can while you scroll, and until a flick has come to rest.
 - Scrolling moves evenly from one refresh of the display to the next. Each frame is drawn for one refresh and shown at
   that one, where frames used to be shown as soon as they were ready, some a refresh early and some a refresh late.
@@ -41,6 +48,8 @@ explains how releases are made.
   can slow the display down and save battery. The page is still drawn at every refresh while you scroll, and
   for a second after.
 - A finger that scrolls right after a tap scrolls the page.
+- A tap on a page that still scrolls on from a flick only stops it, rather than also tap what is under the finger, and
+  a finger held there to stop it no longer selects text or opens a menu.
 
 ## 0.3.4.2 (2026-12-15)
 

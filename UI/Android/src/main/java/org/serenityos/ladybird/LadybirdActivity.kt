@@ -1860,9 +1860,13 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val spinner = pullSpinner!!
         indicator.animate().cancel()
         indicator.isVisible = true
-        // The indicator comes down with the finger, more and more slowly past the distance that refreshes.
-        val pulled = if (progress <= 1f) progress else 1f + (1f - 1f / progress) * 0.5f
-        indicator.translationY = -dpf(40f) + pulled * dpf(104f)
+        // The page stretches down past its top as the finger pulls it, by the share of the distance that refreshes it. The
+        // indicator comes down with the page in the gap above it, and stays in the middle of the gap once it fits there,
+        // which it does as the pull is long enough to refresh the page.
+        val gap = progress * dpf(WebView.PULL_TO_REFRESH_DISTANCE_DP)
+        val size = dpf(40f)
+        val margin = (dpf(WebView.PULL_TO_REFRESH_DISTANCE_DP) - size) / 2
+        indicator.translationY = minOf(gap - size - margin, (gap - size) / 2)
         indicator.alpha = (0.3f + progress).coerceAtMost(1f)
         spinner.stop()
         spinner.arrowEnabled = true

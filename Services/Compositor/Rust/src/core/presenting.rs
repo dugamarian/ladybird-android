@@ -24,6 +24,7 @@ use libcompositing_rust::ipc_types::{
     Compositing_RenderingOpportunityFrameTime as RenderingOpportunityFrameTime, compositor_presentation_client,
     compositor_web_content_client,
 };
+use libcompositing_rust::scrolling::ScrollFeel;
 use libcompositing_rust::scrolling::wheel_gesture_identity::TouchpadGestureEnd;
 use libcompositing_rust::time::MonotonicTime;
 use libgfx_rust::{FloatMatrix4x4, FloatRect, IntPoint, IntRect, IntSize};
@@ -1168,7 +1169,8 @@ impl CompositorCore {
 
     // A context scrolls elastically, takes presses on scrollbar tracks, and ends touchpad gestures as the presentation of
     // its root context does. A platform that reports the momentum of a flick reports when the fingers lift for it. Android
-    // reports the lift too, with how fast the finger moved, and leaves the momentum to the compositor.
+    // reports the lift too, with how fast the finger moved, and leaves the momentum to the compositor. There, a page that
+    // scrolls elastically does so as Safari's pages do on a touchscreen, and its flicks glide on as there.
     pub(super) fn update_scroll_capabilities(&self, now: MonotonicTime) {
         for (&context_id, context) in &self.contexts {
             let root = self.root_context_id_of(context_id);
@@ -1192,6 +1194,11 @@ impl CompositorCore {
                     } else {
                         TouchpadGestureEnd::WhenFingersLift
                     };
+                scroll_capabilities.scroll_feel = if cfg!(target_os = "android") && capabilities.scrolls_elastically {
+                    ScrollFeel::Touchscreen
+                } else {
+                    ScrollFeel::Touchpad
+                };
             }
             let visibility_changed = context.borrow_mut().set_scroll_capabilities(&scroll_capabilities, now);
             if visibility_changed {

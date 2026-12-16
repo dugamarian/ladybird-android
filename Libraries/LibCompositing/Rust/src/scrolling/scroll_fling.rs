@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! The momentum of a touchpad flick: its velocity as the fingers lift, and how it decays.
+//! The momentum of a touchpad or touchscreen flick: its velocity as the fingers lift, and how it decays.
 
 // Velocities are in wheel delta units per second. Displacements are in wheel delta units.
 
@@ -32,10 +32,21 @@ const MAXIMUM_FLING_SPEED: f64 = 20000.0;
 const ANDROID_SPLINE_INFLEXION: f64 = 0.35;
 const ANDROID_SPLINE_START_TENSION: f64 = 0.5;
 
+// The scroll views of UIKit, which Safari shows pages in, keep this share of their speed for each millisecond that they
+// fling on (UIScrollView.DecelerationRate.normal): a flick glides on for long, and slows down evenly.
+const UIKIT_SPEED_SHARE_KEPT_PER_MILLISECOND: f64 = 0.998;
+// Slower than this, a fling of UIKit moves by less than a device pixel in several frames, and stops.
+const MINIMUM_UIKIT_FLING_SPEED: f64 = 8.0;
+
 // A boost occurs only if the stopped fling was fast and a fast flick in the same direction starts soon after.
 const MINIMUM_BOOSTED_FLING_SPEED: f64 = 350.0;
 const MINIMUM_BOOSTING_FLICK_SPEED: f64 = 150.0;
 const MAXIMUM_BOOST_DELAY: Duration = Duration::from_milliseconds(500);
+
+// UIKit carries more speed over to such a flick than the fling had once it is fast, about the square of that speed, so
+// that a few flicks in a row race through a long page. Flutter fitted this curve to UIKit's scroll views.
+const UIKIT_CARRIED_SPEED_FACTOR: f64 = 0.000816;
+const UIKIT_CARRIED_SPEED_EXPONENT: f64 = 1.967;
 
 #[derive(Default)]
 pub struct ScrollVelocityTracker {
@@ -50,7 +61,7 @@ struct Step {
 /// Continues to scroll after a touchpad flick, for platforms that do not send momentum scroll events.
 /// The speed decreases by the same fraction per frame as a momentum smooth scroll.
 /// MomentumFlingEstimator uses this decrease to find where the scroll stops.
-/// For a flick that the platform measured, it slows down as the platform's own flings do instead.
+/// For a flick that the platform measured, it slows down as the platform's own flings do instead, or as UIKit's do.
 pub struct ScrollFling {
     initial_velocity: FloatPoint,
     initial_speed: f64,
@@ -66,6 +77,11 @@ enum FlingCurve {
     AndroidSpline {
         // The distance of the whole fling over its initial speed.
         distance_in_seconds_at_initial_speed: f64,
+        duration_in_seconds: f64,
+    },
+    // The speed falls by the same share in each moment, until it is too slow to see.
+    UIKitDeceleration {
+        decay_per_second: f64,
         duration_in_seconds: f64,
     },
 }
@@ -165,6 +181,19 @@ impl FlingCurve {
         }
     }
 
+    fn uikit_deceleration(initial_speed: f64) -> Self {
+        let decay_per_second = -1000.0 * math::log(UIKIT_SPEED_SHARE_KEPT_PER_MILLISECOND);
+        let duration_in_seconds = if initial_speed > MINIMUM_UIKIT_FLING_SPEED {
+            math::log(initial_speed / MINIMUM_UIKIT_FLING_SPEED) / decay_per_second
+        } else {
+            0.0
+        };
+        Self::UIKitDeceleration {
+            decay_per_second,
+            duration_in_seconds,
+        }
+    }
+
     // The share of the distance that the spline covers in a share of its duration. Android tabulates this curve, whose
     // points are those of a cubic Bézier curve.
     fn android_spline_progress_at(time_progress: f64) -> f64 {
@@ -181,6 +210,9 @@ impl FlingCurve {
         match self {
             Self::Decay => MAXIMUM_MOMENTUM_DURATION_IN_SECONDS,
             Self::AndroidSpline {
+                duration_in_seconds, ..
+            }
+            | Self::UIKitDeceleration {
                 duration_in_seconds, ..
             } => *duration_in_seconds,
         }
@@ -207,6 +239,15 @@ impl FlingCurve {
                     / (2.0 * HALF_OF_INTERVAL);
                 slope * distance_in_seconds_at_initial_speed / duration_in_seconds
             }
+            Self::UIKitDeceleration {
+                decay_per_second,
+                duration_in_seconds,
+            } => {
+                if elapsed_seconds >= *duration_in_seconds {
+                    return 0.0;
+                }
+                math::exp(-decay_per_second * elapsed_seconds)
+            }
         }
     }
 
@@ -224,6 +265,13 @@ impl FlingCurve {
             } => {
                 let time_progress = min(elapsed_seconds / duration_in_seconds, 1.0);
                 distance_in_seconds_at_initial_speed * Self::android_spline_progress_at(time_progress)
+            }
+            Self::UIKitDeceleration {
+                decay_per_second,
+                duration_in_seconds,
+            } => {
+                let elapsed_seconds = min(elapsed_seconds, *duration_in_seconds);
+                (1.0 - math::exp(-decay_per_second * elapsed_seconds)) / decay_per_second
             }
         }
     }
@@ -253,6 +301,20 @@ impl ScrollFling {
         }
         let curve = FlingCurve::android_spline(initial_speed, deceleration);
         Some(Self::along(curve, initial_velocity, now))
+    }
+
+    /// The fling of a flick that the platform measured, which slows down as a fling of UIKit's scroll views does.
+    pub fn start_as_uikit_does(velocity: FloatPoint, now: MonotonicTime) -> Option<Self> {
+        let initial_velocity = with_speed_capped(velocity);
+        let initial_speed = speed_of(initial_velocity);
+        if !(initial_speed > MINIMUM_UIKIT_FLING_SPEED && initial_speed.is_finite()) {
+            return None;
+        }
+        Some(Self::along(
+            FlingCurve::uikit_deceleration(initial_speed),
+            initial_velocity,
+            now,
+        ))
     }
 
     fn along(curve: FlingCurve, initial_velocity: FloatPoint, now: MonotonicTime) -> Self {
@@ -314,21 +376,40 @@ impl ScrollFlingBooster {
         });
     }
 
-    pub fn boosted_velocity(&mut self, velocity: FloatPoint, now: MonotonicTime) -> FloatPoint {
-        let Some(interrupted_fling) = self.interrupted_fling.take() else {
-            return velocity;
-        };
+    // The fling that a flick with the velocity boosts, if the flick came soon enough after it stopped, and goes its way.
+    fn take_fling_boosted_by(&mut self, velocity: FloatPoint, now: MonotonicTime) -> Option<InterruptedFling> {
+        let interrupted_fling = self.interrupted_fling.take()?;
         if now - interrupted_fling.interrupted_at > MAXIMUM_BOOST_DELAY {
-            return velocity;
+            return None;
         }
         if speed_of(velocity) < MINIMUM_BOOSTING_FLICK_SPEED {
-            return velocity;
+            return None;
         }
         let direction_agreement = velocity.x * interrupted_fling.velocity.x + velocity.y * interrupted_fling.velocity.y;
         if direction_agreement <= 0.0 {
-            return velocity;
+            return None;
         }
+        Some(interrupted_fling)
+    }
+
+    pub fn boosted_velocity(&mut self, velocity: FloatPoint, now: MonotonicTime) -> FloatPoint {
+        let Some(interrupted_fling) = self.take_fling_boosted_by(velocity, now) else {
+            return velocity;
+        };
         with_speed_capped(velocity + interrupted_fling.velocity)
+    }
+
+    /// The flick gets the speed added that UIKit carries over from the fling, in the direction of the fling.
+    pub fn boosted_velocity_as_uikit_does(&mut self, velocity: FloatPoint, now: MonotonicTime) -> FloatPoint {
+        let Some(interrupted_fling) = self.take_fling_boosted_by(velocity, now) else {
+            return velocity;
+        };
+        let fling_speed = speed_of(interrupted_fling.velocity);
+        let carried_speed = min(
+            UIKIT_CARRIED_SPEED_FACTOR * math::pow(fling_speed, UIKIT_CARRIED_SPEED_EXPONENT),
+            MAXIMUM_FLING_SPEED,
+        );
+        with_speed_capped(velocity + interrupted_fling.velocity.scaled((carried_speed / fling_speed) as f32))
     }
 
     pub fn reset(&mut self) {
@@ -390,5 +471,93 @@ mod tests {
         assert!(android_fling(0.0).is_none());
         let velocity = FloatPoint { x: 0.0, y: 1000.0 };
         assert!(ScrollFling::start_as_android_does(velocity, 0.0, MonotonicTime::from_nanoseconds(0)).is_none());
+        assert!(uikit_fling(0.0).is_none());
+        assert!(uikit_fling(f32::NAN).is_none());
+    }
+
+    fn uikit_fling(speed: f32) -> Option<ScrollFling> {
+        let velocity = FloatPoint { x: 0.0, y: speed };
+        ScrollFling::start_as_uikit_does(velocity, MonotonicTime::from_nanoseconds(0))
+    }
+
+    // A fling of UIKit's scroll views goes as far as its speed times the time constant of its decay, which is about half a
+    // second, and glides on until it would only crawl.
+    #[test]
+    fn a_fling_of_uikit_goes_about_half_a_second_of_its_speed_far() {
+        let time_constant = 1.0 / (-1000.0 * math::log(UIKIT_SPEED_SHARE_KEPT_PER_MILLISECOND));
+        assert!((time_constant - 0.4995).abs() < 0.0001);
+        for speed in [500.0_f32, 2000.0, 8000.0] {
+            let steps = steps_of(uikit_fling(speed).unwrap());
+            let traveled: f64 = steps.iter().sum();
+            let whole_distance = speed as f64 * time_constant;
+            assert!(
+                traveled < whole_distance && traveled > whole_distance - 5.0,
+                "{speed}: {traveled}"
+            );
+            let seconds = steps.len() as f64 / 120.0;
+            let expected_seconds = time_constant * math::log(speed as f64 / MINIMUM_UIKIT_FLING_SPEED);
+            assert!((seconds - expected_seconds).abs() < 0.02, "{speed}: {seconds}");
+        }
+    }
+
+    #[test]
+    fn a_fling_of_uikit_starts_at_the_speed_of_the_flick_and_only_slows_down() {
+        let steps = steps_of(uikit_fling(3000.0).unwrap());
+        assert!((steps[0] * 120.0 / 3000.0 - 1.0).abs() < 0.02, "{}", steps[0] * 120.0);
+        for steps in steps.windows(2) {
+            assert!(steps[1] <= steps[0], "{steps:?}");
+        }
+
+        let fling = uikit_fling(3000.0).unwrap();
+        let velocity = fling.velocity_at(MonotonicTime::from_nanoseconds(0) + Duration::from_milliseconds(500));
+        let expected = 3000.0 * math::pow(UIKIT_SPEED_SHARE_KEPT_PER_MILLISECOND, 500.0);
+        assert!((velocity.y as f64 / expected - 1.0).abs() < 0.001, "{}", velocity.y);
+    }
+
+    #[test]
+    fn flicks_in_a_row_speed_a_fling_of_uikit_up_by_more_than_it_had() {
+        let now = MonotonicTime::from_nanoseconds(0);
+        let soon_after = now + Duration::from_milliseconds(200);
+        let fling_velocity = FloatPoint { x: 0.0, y: 3000.0 };
+        let flick_velocity = FloatPoint { x: 0.0, y: 2000.0 };
+        let mut booster = ScrollFlingBooster::default();
+
+        booster.fling_was_interrupted(fling_velocity, now);
+        let boosted_velocity = booster.boosted_velocity_as_uikit_does(flick_velocity, soon_after);
+        assert!(boosted_velocity.y > 5000.0, "{}", boosted_velocity.y);
+        assert!(
+            boosted_velocity.y <= MAXIMUM_FLING_SPEED as f32,
+            "{}",
+            boosted_velocity.y
+        );
+        assert_eq!(boosted_velocity.x, 0.0);
+
+        // Once fast, a few flicks reach the fastest speed of a fling.
+        booster.fling_was_interrupted(FloatPoint { x: 0.0, y: 15000.0 }, now);
+        let boosted_velocity = booster.boosted_velocity_as_uikit_does(flick_velocity, soon_after);
+        assert!(
+            (boosted_velocity.y as f64 - MAXIMUM_FLING_SPEED).abs() < 0.01,
+            "{}",
+            boosted_velocity.y
+        );
+
+        // A flick the other way, one long after, and one after a slow fling keep their own speed.
+        booster.fling_was_interrupted(fling_velocity, now);
+        let reversed_flick_velocity = FloatPoint { x: 0.0, y: -2000.0 };
+        assert_eq!(
+            booster.boosted_velocity_as_uikit_does(reversed_flick_velocity, soon_after),
+            reversed_flick_velocity
+        );
+        booster.fling_was_interrupted(fling_velocity, now);
+        let long_after = now + Duration::from_milliseconds(1000);
+        assert_eq!(
+            booster.boosted_velocity_as_uikit_does(flick_velocity, long_after),
+            flick_velocity
+        );
+        booster.fling_was_interrupted(FloatPoint { x: 0.0, y: 100.0 }, now);
+        assert_eq!(
+            booster.boosted_velocity_as_uikit_does(flick_velocity, soon_after),
+            flick_velocity
+        );
     }
 }

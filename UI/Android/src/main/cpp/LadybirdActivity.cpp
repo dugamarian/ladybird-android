@@ -569,6 +569,9 @@ Java_org_serenityos_ladybird_LadybirdActivity_initNativeCode(JNIEnv* env, jobjec
     // The app reports how fast the finger moved as it lifted. The Compositor then scrolls on by the momentum of the flick
     // itself, in step with the display, so that no step has to come from here in time for its frame.
     s_ui_info.reports_scroll_momentum = false;
+    // Pages and the boxes in them stretch past their edges under the finger and spring back, and a fling bounces off an
+    // edge, as in Safari. The Compositor's flings glide on as Safari's do too.
+    s_ui_info.scrolls_elastically = true;
     // The languages the user set up Android with, which pages aren't offered translation from.
     s_ui_info.preferred_languages = {};
     if (auto languages = static_cast<jobjectArray>(env->CallObjectMethod(s_java_instance, s_preferred_languages_method))) {

@@ -61,3 +61,15 @@ pub use visual_context_tree::{
 use crate::animation_timing::time_value::{max, min};
 
 pub const USER_SCROLL_SETTLE_DELAY: crate::time::Duration = crate::time::Duration::from_milliseconds(500);
+
+/// How a scroller stretches past its edges and springs back from there, and how a flick that the platform measured slows
+/// down.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScrollFeel {
+    /// As the scroll views of AppKit stretch under the fingers on a touchpad. A flick slows down as the platform's own
+    /// scrollers have it.
+    #[default]
+    Touchpad,
+    /// As the scroll views of UIKit, which Safari shows pages in, stretch and fling under a finger on a touchscreen.
+    Touchscreen,
+}

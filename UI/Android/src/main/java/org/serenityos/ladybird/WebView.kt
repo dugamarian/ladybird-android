@@ -14,6 +14,7 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.graphics.PixelFormat
 import android.hardware.SensorManager
+import android.os.Build
 import android.os.SystemClock
 import android.text.InputType
 import android.util.SparseArray
@@ -37,8 +38,11 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.ln
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /** Receives page events for one WebView. Implemented by Tab. */
@@ -201,6 +205,7 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     /** Called by the native view when a new frame is ready (native code has already presented it). */
     fun onFrameReady() {
         ++framesReceived
+        lastFrameAt = SystemClock.uptimeMillis()
         (client as? Tab)?.onFrameForTiming()
     }
 
@@ -278,23 +283,116 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     /** Set while a touch scroll gesture is open in the Compositor, which it ends when the finger lifts. */
     private var scrollGestureActive = false
 
-    /** Set while the finger pulls down a page at its top: the rest of the gesture pulls to refresh, and scrolls nothing. */
+    /**
+     * Set while the finger pulls down a page from its top. The Compositor stretches the page past its top as Safari does,
+     * and an indicator in the gap above it refreshes the page if the finger lifts once the gap is wide enough for it.
+     */
     private var pulling = false
+    /** How far the finger pulled the page down since it was at its top, less how far it went back up, in device pixels. */
     private var pullDistance = 0f
     private val pullThreshold get() = PULL_TO_REFRESH_DISTANCE_DP * density
+    private var pullReachesThreshold = false
+
+    /**
+     * How far the Compositor stretches the page past its top for a pull of the distance, as UIKit does: by less and less the
+     * further the finger pulls, and never by the height of the viewport, which starts below the bars of the UI.
+     */
+    private fun stretchOfPull(distance: Float): Float {
+        if (distance <= 0f || pageHeight <= 0)
+            return 0f
+        val height = (pageHeight - shownAboveViewport.coerceIn(0, pageHeight - 1)).toFloat()
+        return (1f - 1f / (distance * RUBBER_BAND_COEFFICIENT / height + 1f)) * height
+    }
+
+    private fun pullBy(distance: Float) {
+        pullDistance += distance
+        val progress = stretchOfPull(pullDistance) / pullThreshold
+        client?.onPullToRefresh(progress)
+        // The phone ticks once the page is pulled far enough to refresh, as iPhones do.
+        val reachesThreshold = progress >= 1f
+        if (reachesThreshold && !pullReachesThreshold)
+            performHapticFeedback(if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE else HapticFeedbackConstants.CONTEXT_CLICK)
+        pullReachesThreshold = reachesThreshold
+    }
 
     private fun endPull(refresh: Boolean) {
         if (!pulling)
             return
         pulling = false
+        pullReachesThreshold = false
         client?.onPullToRefreshEnd(refresh)
     }
 
-    // A flick keeps scrolling as Android's own flings do, and as it does in Chrome. The Compositor does that by itself, in
-    // step with the frames that it draws, so that no step of it has to get there from here in time for its frame.
+    // A flick keeps scrolling the page, which glides on and slows down as it does in Safari. The Compositor does that by
+    // itself, in step with the frames that it draws, so that no step of it has to get there from here in time for its frame.
 
     /** Set from a flick to the next touch, as only the Compositor knows whether the page still scrolls on. */
     private var mayBeFlinging = false
+
+    // Only the Compositor knows how fast the page still scrolls on, but this view can tell well enough from the flick that it
+    // sent, as the Compositor's flings slow down as UIKit's do (see LibCompositing's scroll_fling.rs).
+
+    /** The velocity that the last flick sent the page off with, as the Compositor speeds it up, in CSS pixels per second. */
+    private var flingVelocityX = 0.0
+    private var flingVelocityY = 0.0
+    private var flungAt = 0L
+    /** The velocity of the fling that the finger stopped as it touched the page, and when. A flick soon after it goes faster. */
+    private var stoppedFlingVelocityX = 0.0
+    private var stoppedFlingVelocityY = 0.0
+    private var stoppedFlingAt = 0L
+    /** Set while the finger is on a page that it stopped scrolling on from a flick: it only stops it, as in Safari. */
+    private var touchStoppedFling = false
+    /** When the view last showed a new frame (SystemClock.uptimeMillis()), as it does for every step of a fling. */
+    private var lastFrameAt = 0L
+
+    private fun flingSpeedShareAt(time: Long) = FLING_SPEED_SHARE_KEPT_PER_MS.pow((time - flungAt).coerceAtLeast(0L).toDouble())
+
+    /**
+     * Notes the fling that a finger stops as it touches the page, if the page may still scroll on from a flick: it does as
+     * long as it shows new frames, as a fling that ran into an edge stopped there. A page that still visibly scrolls only
+     * stops under the finger: lifting it right away clicks nothing, and holding it selects nothing.
+     */
+    private fun noteFlingStoppedBy(event: MotionEvent) {
+        touchStoppedFling = false
+        if (!mayBeFlinging || event.eventTime - lastFrameAt > LONGEST_FRAME_GAP_OF_A_FLING_MS)
+            return
+        val share = flingSpeedShareAt(event.eventTime)
+        if (hypot(flingVelocityX, flingVelocityY) * share <= SLOWEST_FLING_SPEED)
+            return
+        stoppedFlingVelocityX = flingVelocityX * share
+        stoppedFlingVelocityY = flingVelocityY * share
+        stoppedFlingAt = event.eventTime
+        touchStoppedFling = hypot(stoppedFlingVelocityX, stoppedFlingVelocityY) >= TAP_STOPS_FLING_SPEED
+    }
+
+    /**
+     * Notes the velocity that a flick sends the page off with, in CSS pixels per second. A flick soon after the finger
+     * stopped a fast fling that went the same way gets more of its speed the faster it went, as the Compositor gives it.
+     * The display stays fast for as long as the fling may scroll the page.
+     */
+    private fun noteFling(velocityX: Float, velocityY: Float, time: Long) {
+        var x = velocityX.toDouble()
+        var y = velocityY.toDouble()
+        val stoppedSpeed = hypot(stoppedFlingVelocityX, stoppedFlingVelocityY)
+        if (time - stoppedFlingAt <= LONGEST_BOOST_DELAY_MS
+            && stoppedSpeed >= SLOWEST_BOOSTED_FLING_SPEED
+            && hypot(x, y) >= SLOWEST_BOOSTING_FLICK_SPEED
+            && x * stoppedFlingVelocityX + y * stoppedFlingVelocityY > 0
+        ) {
+            val carriedSpeed = min(CARRIED_SPEED_FACTOR * stoppedSpeed.pow(CARRIED_SPEED_EXPONENT), FASTEST_FLING_SPEED)
+            x += stoppedFlingVelocityX * carriedSpeed / stoppedSpeed
+            y += stoppedFlingVelocityY * carriedSpeed / stoppedSpeed
+        }
+        stoppedFlingVelocityX = 0.0
+        stoppedFlingVelocityY = 0.0
+        val speed = hypot(x, y)
+        val cappedSpeed = min(speed, FASTEST_FLING_SPEED)
+        flingVelocityX = if (speed > 0) x * cappedSpeed / speed else 0.0
+        flingVelocityY = if (speed > 0) y * cappedSpeed / speed else 0.0
+        flungAt = time
+        val flingMs = if (cappedSpeed > SLOWEST_FLING_SPEED) ln(cappedSpeed / SLOWEST_FLING_SPEED) / -ln(FLING_SPEED_SHARE_KEPT_PER_MS) else 0.0
+        keepFastRefreshFor(flingMs.toLong() + FAST_REFRESH_AFTER_TOUCH_MS)
+    }
 
     /** How fast a fling slows down, in device pixels per second squared, as OverScroller has it for this screen. */
     private val flingDeceleration
@@ -319,6 +417,8 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         val scale = pageDensity()
         // NB: The page scrolls against the movement of the finger.
         impl.endScrollGesture(event.x, event.y, event.rawX, event.rawY, -velocityX / scale, -velocityY / scale, flingDeceleration / scale)
+        if (mayBeFlinging)
+            noteFling(-velocityX / scale, -velocityY / scale, event.eventTime)
     }
 
     /** A finger on the page stops a fling, and holds the page until it moves or lifts. */
@@ -341,6 +441,12 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         val surface = surface?.takeIf { it.isValid } ?: return
         prefersFastRefresh = prefer
         surface.setFrameRate(if (prefer) impl.displayRefreshRate() else 0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+    }
+
+    /** Keeps the display fast for a while after the finger lifted, for as long as the page may still move by itself. */
+    private fun keepFastRefreshFor(milliseconds: Long) {
+        removeCallbacks(stopPreferringFastRefresh)
+        postDelayed(stopPreferringFastRefresh, milliseconds)
     }
 
     /** Wheel deltas are in CSS pixels at the zoom level 1; finger movement is in device pixels. */
@@ -374,8 +480,11 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         }
 
         override fun onSingleTapUp(e: MotionEvent): Boolean {
-            requestFocus()
             endScrollGesture(e)
+            // A tap on a page that still scrolled on from a flick only stops it, as in Safari.
+            if (touchStoppedFling)
+                return true
+            requestFocus()
             sendClick(e, WebViewImplementation.BUTTON_PRIMARY)
             // Tapping an input that already has focus doesn't send a focus change, so bring the keyboard back here. The
             // tap moves the caret, or focuses another field of the same type, which sends no focus change either.
@@ -390,14 +499,9 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
             val isFirstStep = !isScrolling
             isScrolling = true
             // A gesture that starts by pulling down a page at its top pulls to refresh. One that scrolled first doesn't.
-            if (isFirstStep && isScrolledToTop && zoomLevel <= 1.01f && distanceY < 0 && -distanceY >= kotlin.math.abs(distanceX)) {
+            if (isFirstStep && isScrolledToTop && zoomLevel <= 1.01f && distanceY < 0 && -distanceY >= abs(distanceX)) {
                 pulling = true
                 pullDistance = 0f
-            }
-            if (pulling) {
-                pullDistance = (pullDistance - distanceY).coerceAtLeast(0f)
-                client?.onPullToRefresh(pullDistance / pullThreshold)
-                return true
             }
             // The finger moves some way before that counts as a scroll, all of which the first step has. The page starts to
             // follow the finger from there, as in Chrome, rather than jump to where it would be without that.
@@ -407,13 +511,17 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
                 val slop = ViewConfiguration.get(context).scaledTouchSlop
                 share = if (distance > slop) (distance - slop) / distance else 0f
             }
+            // NB: The page stretches past its top by what the finger pulls it down by, and scrolls back by what goes back up.
+            if (pulling)
+                pullBy(-distanceY * share)
             sendScrollGestureStep(distanceX * share, distanceY * share, e2)
             return true
         }
 
-        // The finger lifts with a flick: the gesture ends, and the page scrolls on.
+        // The finger lifts with a flick: the gesture ends, and the page scrolls on. A page stretched past an edge springs
+        // back instead, as fast as the finger went.
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-            if (!scrollGestureActive || pulling)
+            if (!scrollGestureActive)
                 return false
             endScrollGesture(e2, velocityX, velocityY)
             return true
@@ -631,11 +739,13 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
                 longPress = null
                 selectionToolbar?.finish()
                 preferFastRefresh(true)
+                // NB: The detector decides whether it waits for a long press as the finger touches the page.
+                noteFlingStoppedBy(event)
+                gestureDetector.setIsLongpressEnabled(!touchStoppedFling)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 fingerDown = false
-                removeCallbacks(stopPreferringFastRefresh)
-                postDelayed(stopPreferringFastRefresh, FAST_REFRESH_AFTER_TOUCH_MS)
+                keepFastRefreshFor(FAST_REFRESH_AFTER_TOUCH_MS)
             }
         }
         if (selectionDragging) {
@@ -660,7 +770,7 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         val handled = gestureDetector.onTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             endScrollGesture(event)
-            endPull(event.actionMasked == MotionEvent.ACTION_UP && pullDistance >= pullThreshold)
+            endPull(event.actionMasked == MotionEvent.ACTION_UP && pullReachesThreshold)
         }
         return handled || super.onTouchEvent(event)
     }
@@ -860,11 +970,32 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         private const val SELECTION_SEARCH = 2
         /** How long after the user touched the page or pressed a key a field that gets the focus counts as theirs. */
         private const val USER_FOCUS_WINDOW_MS = 5000L
-        /** How long the display stays fast after the last touch, which is longer than the fastest flick scrolls on. */
-        private const val FAST_REFRESH_AFTER_TOUCH_MS = 3000L
+        /**
+         * How long the display stays fast after the last touch, which is longer than a page takes to spring back past an
+         * edge. After a flick, it stays fast for this long after the fling has run out.
+         */
+        private const val FAST_REFRESH_AFTER_TOUCH_MS = 1500L
         private const val INCHES_PER_METER = 39.37f
-        /** How far the finger pulls a page down to refresh it. */
-        const val PULL_TO_REFRESH_DISTANCE_DP = 96f
+
+        // The Compositor's flings under a finger, as LibCompositing's scroll_fling.rs has them. A fling keeps this share of its
+        // speed each millisecond, and stops once it is slower than the slowest one. A flick that comes soon after the finger
+        // stopped a fast fling that went the same way gets more of its speed, the more the faster it went.
+        private const val FLING_SPEED_SHARE_KEPT_PER_MS = 0.998
+        private const val SLOWEST_FLING_SPEED = 8.0
+        private const val FASTEST_FLING_SPEED = 20000.0
+        private const val SLOWEST_BOOSTED_FLING_SPEED = 350.0
+        private const val SLOWEST_BOOSTING_FLICK_SPEED = 150.0
+        private const val LONGEST_BOOST_DELAY_MS = 500L
+        private const val CARRIED_SPEED_FACTOR = 0.000816
+        private const val CARRIED_SPEED_EXPONENT = 1.967
+        /** How fast a fling has to scroll a page, in CSS pixels per second, for a tap to only stop it. */
+        private const val TAP_STOPS_FLING_SPEED = 20.0
+        /** How long a fling that still scrolls a page can go without showing a new frame. */
+        private const val LONGEST_FRAME_GAP_OF_A_FLING_MS = 100L
+        /** How hard a page resists a finger that pulls it past an edge, as the Compositor and UIKit have it. */
+        private const val RUBBER_BAND_COEFFICIENT = 0.55f
+        /** How far a page is stretched down past its top to refresh it, which leaves room above it for the indicator. */
+        const val PULL_TO_REFRESH_DISTANCE_DP = 64f
         /** How many CSS pixels wide [desktopLayout] lays pages out, as Chrome does for pages that are for computers. */
         private const val DESKTOP_LAYOUT_WIDTH = 980f
 

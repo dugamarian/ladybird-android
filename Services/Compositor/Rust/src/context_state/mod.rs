@@ -252,6 +252,8 @@ pub struct ScrollCapabilities {
     // Whether user scrolls jump to their destinations rather than animating there, as reduced motion asks.
     pub user_scrolls_jump: bool,
     pub touchpad_gesture_end: TouchpadGestureEnd,
+    // How a scroller stretches past its edges, and how a flick that the platform measured slows down.
+    pub scroll_feel: ScrollFeel,
 }
 
 impl Default for ScrollCapabilities {
@@ -263,6 +265,7 @@ impl Default for ScrollCapabilities {
             scrollbars_always_shown: false,
             user_scrolls_jump: false,
             touchpad_gesture_end: TouchpadGestureEnd::AfterIdleDelay,
+            scroll_feel: ScrollFeel::Touchpad,
         }
     }
 }
@@ -709,7 +712,7 @@ impl ContextState {
         self.wheel_gesture_routing.clear_latch_of_gesture(gesture_id);
     }
     pub fn end_wheel_gesture_stretch(&mut self, now: MonotonicTime) {
-        self.elastic_overscroll_controller.end_gesture(now);
+        self.elastic_overscroll_controller.end_gesture(None, now);
     }
     pub fn pinch_gesture_was_let_through(&self) -> bool {
         self.pinch_gesture_was_let_through

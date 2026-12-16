@@ -96,7 +96,8 @@ impl ContextState {
     pub fn set_scroll_capabilities(&mut self, capabilities: &ScrollCapabilities, now: MonotonicTime) -> bool {
         self.presentation_synthesizes_scroll_momentum = capabilities.synthesizes_scroll_momentum;
         self.elastic_overscroll_controller
-            .set_enabled(capabilities.scrolls_elastically);
+            .set_enabled(capabilities.scrolls_elastically, capabilities.scroll_feel);
+        self.scroll_fling_controller.set_feel(capabilities.scroll_feel);
         self.scrollbar_track_press_jumps = capabilities.scrollbar_track_press_jumps;
         if capabilities.user_scrolls_jump && !self.user_scrolls_jump {
             for running_animation in &mut self.smooth_scroll_animations {

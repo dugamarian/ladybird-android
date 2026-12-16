@@ -165,7 +165,7 @@ impl ContextState {
             now,
         );
         if noted.starts_gesture {
-            self.elastic_overscroll_controller.end_gesture(now);
+            self.elastic_overscroll_controller.end_gesture(None, now);
         }
         NotedWheelEvent {
             wheel_gesture_mark: WheelGestureMark {
@@ -195,15 +195,30 @@ impl ContextState {
         } else {
             self.last_reported_scroll_momentum_step = None;
         }
-        // A stretch is released with the velocity of the steps as they arrived from the UI, not as they were scrolled.
-        // Fling steps are not timed here, which leaves them out of the velocity; no platform both flings and stretches.
+        // A stretch is released with the velocity of the steps as they arrived from the UI, not as they were scrolled,
+        // unless the platform measured how fast the fingers lifted. The fling of a flick that the compositor runs carries a
+        // scroller into its edge with a velocity of its own.
         if self.wheel_step_can_stretch_elastically(event.wheel_delta_precision, phase) {
-            let delta = wheel_delta_in_css_pixels(event)
-                .scaled(self.async_scroll_tree.device_pixels_per_css_pixel() as f32)
-                .scaled(1.0 / self.scene.visual_viewport_magnification());
+            let delta = self.stretch_units_from_wheel_delta(wheel_delta_in_css_pixels(event));
             self.elastic_overscroll_controller.note_step_from_ui(delta, now);
         }
         noted
+    }
+
+    // The pixels of the scroller that a stretch is in, for a wheel delta or for a velocity in wheel delta units.
+    fn stretch_units_from_wheel_delta(&self, delta_in_css_pixels: FloatPoint) -> FloatPoint {
+        delta_in_css_pixels
+            .scaled(self.async_scroll_tree.device_pixels_per_css_pixel() as f32)
+            .scaled(1.0 / self.scene.visual_viewport_magnification())
+    }
+
+    // How fast the fingers of the gesture that the event ends moved as they lifted, as the platform measured it.
+    fn stretch_velocity_of_flick(&self, gesture_end_event: &MouseEvent) -> Option<FloatPoint> {
+        let flick = gesture_end_event.scroll_flick.as_ref()?;
+        Some(self.stretch_units_from_wheel_delta(FloatPoint {
+            x: flick.velocity_x as f32,
+            y: flick.velocity_y as f32,
+        }))
     }
 
     /// Takes note of a wheel event that the main thread has and the UI did not send here, as the UI's events are noted.
@@ -215,6 +230,11 @@ impl ContextState {
     /// Starts a fling if the gesture that the event ends was a flick. Use only on platforms that send no momentum
     /// scroll events.
     pub fn start_scroll_fling_if_flicked(&mut self, gesture_end_event: &MouseEvent, now: MonotonicTime) -> bool {
+        // Fingers that lift from a scroller they hold stretched past an edge let it spring back with the speed they had,
+        // as in UIKit, rather than fling it on.
+        if self.elastic_overscroll_controller.holds_stretch() {
+            return false;
+        }
         self.scroll_fling_controller.start_if_flicked(gesture_end_event, now)
     }
 
@@ -315,7 +335,8 @@ impl ContextState {
         let step = WheelStep::for_wheel_event(event, self.wheel_gesture_routing.gesture_id(), operation_tracking);
         // The end of a gesture lets go of the scroller it stretched even if the context has stopped taking wheel events.
         if step.scroll_gesture_phase == ScrollGesturePhase::Ended {
-            self.elastic_overscroll_controller.end_gesture(now);
+            let flick_velocity = self.stretch_velocity_of_flick(event);
+            self.elastic_overscroll_controller.end_gesture(flick_velocity, now);
         }
         let latch = self.resolve_wheel_scroll_latch(step.scroll_gesture_phase, step.gesture_id);
         if let Some(context_id) = latch.nested_context_id {

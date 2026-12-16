@@ -7,7 +7,7 @@
 use libcompositing_rust::scrolling::elastic_overscroll::ElasticOverscroll;
 use libcompositing_rust::scrolling::scroll_fling::ScrollVelocityTracker;
 use libcompositing_rust::scrolling::{
-    AsyncScrollNode, AsyncScrollNodeStableID, AsyncScrollTree, ScrollGesturePhase, ScrollStateSnapshot,
+    AsyncScrollNode, AsyncScrollNodeStableID, AsyncScrollTree, ScrollFeel, ScrollGesturePhase, ScrollStateSnapshot,
     WheelDeltaPrecision,
 };
 use libcompositing_rust::time::MonotonicTime;
@@ -16,6 +16,7 @@ use libgfx_rust::{FloatPoint, FloatSize};
 #[derive(Default)]
 pub struct ElasticOverscrollController {
     enabled: bool,
+    feel: ScrollFeel,
     active_overscrolls: Vec<ActiveOverscroll>,
     step_velocity_tracker: ScrollVelocityTracker,
 }
@@ -28,9 +29,11 @@ struct ActiveOverscroll {
 }
 
 impl ElasticOverscrollController {
-    pub fn set_enabled(&mut self, enabled: bool) {
+    pub fn set_enabled(&mut self, enabled: bool, feel: ScrollFeel) {
+        let changes_feel = feel != self.feel;
         self.enabled = enabled;
-        if !enabled {
+        self.feel = feel;
+        if !enabled || changes_feel {
             self.forget();
         }
     }
@@ -100,12 +103,18 @@ impl ElasticOverscrollController {
         // a side edge does not creep past that edge.
         let mut overscroll_delta = FloatPoint::default();
         let step_is_mainly_vertical = step_delta.y.abs() >= step_delta.x.abs();
+        // A finger only stretches a scroller along an axis that it has something to scroll along, as in UIKit, except
+        // that a page always stretches vertically, as in Safari.
+        let is_under_a_finger = self.feel == ScrollFeel::Touchscreen;
         if step_is_mainly_vertical {
             let delta_y = delta_the_scroller_did_not_scroll_by.y;
             let is_at_the_edge_the_delta_points_past = (delta_y < 0.0 && scroll_offset.y <= node.min_scroll_offset.y)
                 || (delta_y > 0.0 && scroll_offset.y >= node.max_scroll_offset.y);
+            let finger_can_stretch_vertically =
+                !is_under_a_finger || node.is_viewport || node.max_scroll_offset.y > node.min_scroll_offset.y;
             if node.can_be_wheel_scrolled_vertically
                 && node.shows_overscroll_effect_vertically
+                && finger_can_stretch_vertically
                 && is_at_the_edge_the_delta_points_past
             {
                 overscroll_delta.y = delta_y;
@@ -114,8 +123,11 @@ impl ElasticOverscrollController {
             let delta_x = delta_the_scroller_did_not_scroll_by.x;
             let is_at_the_edge_the_delta_points_past = (delta_x < 0.0 && scroll_offset.x <= node.min_scroll_offset.x)
                 || (delta_x > 0.0 && scroll_offset.x >= node.max_scroll_offset.x);
+            let finger_can_stretch_horizontally =
+                !is_under_a_finger || node.max_scroll_offset.x > node.min_scroll_offset.x;
             if node.can_be_wheel_scrolled_horizontally
                 && node.shows_overscroll_effect_horizontally
+                && finger_can_stretch_horizontally
                 && is_at_the_edge_the_delta_points_past
             {
                 overscroll_delta.x = delta_x;
@@ -151,7 +163,7 @@ impl ElasticOverscrollController {
                 }
                 self.active_overscrolls.push(ActiveOverscroll {
                     stable_node_id: node.stable_node_id,
-                    overscroll: ElasticOverscroll::new(scrollport_size, visual_viewport_magnification),
+                    overscroll: ElasticOverscroll::new(scrollport_size, visual_viewport_magnification, self.feel),
                 });
                 self.active_overscrolls.last_mut().unwrap()
             }
@@ -160,11 +172,23 @@ impl ElasticOverscrollController {
         true
     }
 
-    pub fn release_held_by_fingers(&mut self, now: MonotonicTime) {
-        let velocity = self.step_velocity_tracker.velocity_at_lift(now).unwrap_or_default();
+    // Lets go of what the fingers hold stretched, with the velocity of the steps as they arrived here unless the platform
+    // measured how fast the fingers moved as they lifted, or momentum carried the scroller into its edge with a velocity
+    // of its own. The velocity is in the pixels of the steps per second.
+    pub fn release_held_by_fingers(&mut self, measured_velocity: Option<FloatPoint>, now: MonotonicTime) {
+        let velocity = measured_velocity
+            .or_else(|| self.step_velocity_tracker.velocity_at_lift(now))
+            .unwrap_or_default();
         for active in &mut self.active_overscrolls {
             active.overscroll.release(velocity, now);
         }
+    }
+
+    // Whether fingers hold a scroller stretched past an edge.
+    pub fn holds_stretch(&self) -> bool {
+        self.active_overscrolls
+            .iter()
+            .any(|active| active.overscroll.is_held_stretched())
     }
 
     // A scroller that something else scrolls along an axis it is stretched in lets go of the stretch at once, while one
@@ -185,8 +209,8 @@ impl ElasticOverscrollController {
         }
     }
 
-    pub fn end_gesture(&mut self, now: MonotonicTime) {
-        self.release_held_by_fingers(now);
+    pub fn end_gesture(&mut self, measured_velocity: Option<FloatPoint>, now: MonotonicTime) {
+        self.release_held_by_fingers(measured_velocity, now);
         self.step_velocity_tracker.reset();
     }
 
@@ -257,5 +281,121 @@ impl ElasticOverscrollController {
             );
         }
         stretched_scroll_state_snapshot
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libcompositing_rust::display_list::commands::UniqueNodeId;
+    use libcompositing_rust::scrolling::{AsyncScrollNodeKind, SpatialNodeIndex};
+    use libcompositing_rust::time::Duration;
+    use libgfx_rust::IntRect;
+
+    fn scroller(is_viewport: bool, max_scroll_offset: FloatPoint) -> AsyncScrollNode {
+        AsyncScrollNode {
+            scroll_node_index: SpatialNodeIndex(1),
+            stable_node_id: AsyncScrollNodeStableID {
+                node_id: UniqueNodeId(1),
+                kind: if is_viewport {
+                    AsyncScrollNodeKind::Viewport
+                } else {
+                    AsyncScrollNodeKind::Element
+                },
+                pseudo_element_type: 0,
+            },
+            parent_scroll_node_index: None,
+            scrollport_rect: IntRect::new(0, 0, 1000, 2000),
+            min_scroll_offset: FloatPoint::default(),
+            max_scroll_offset,
+            is_viewport,
+            can_be_wheel_scrolled_horizontally: true,
+            can_be_wheel_scrolled_vertically: true,
+            chains_scroll_to_ancestors_horizontally: true,
+            chains_scroll_to_ancestors_vertically: true,
+            shows_overscroll_effect_horizontally: true,
+            shows_overscroll_effect_vertically: true,
+        }
+    }
+
+    fn controller_for(feel: ScrollFeel) -> ElasticOverscrollController {
+        let mut controller = ElasticOverscrollController::default();
+        controller.set_enabled(true, feel);
+        controller
+    }
+
+    // A step that the scroller cannot scroll by at all, from the top left of its scroll range.
+    fn pulls(controller: &mut ElasticOverscrollController, node: &AsyncScrollNode, step: FloatPoint) -> bool {
+        controller.pull_by(node, FloatPoint::default(), step, step, 1.0)
+    }
+
+    const UP: FloatPoint = FloatPoint { x: 0.0, y: -100.0 };
+    const LEFT: FloatPoint = FloatPoint { x: -100.0, y: 0.0 };
+
+    #[test]
+    fn a_finger_stretches_a_page_down_past_its_top_even_if_it_has_nothing_to_scroll() {
+        let mut controller = controller_for(ScrollFeel::Touchscreen);
+        let short_page = scroller(true, FloatPoint::default());
+        assert!(pulls(&mut controller, &short_page, UP));
+        assert!(controller.stretch_of(short_page.stable_node_id).y < 0.0);
+    }
+
+    #[test]
+    fn a_finger_only_stretches_a_page_sideways_if_it_scrolls_sideways() {
+        let mut controller = controller_for(ScrollFeel::Touchscreen);
+        let narrow_page = scroller(true, FloatPoint { x: 0.0, y: 5000.0 });
+        assert!(!pulls(&mut controller, &narrow_page, LEFT));
+        assert!(controller.stretch_of(narrow_page.stable_node_id).is_zero());
+        let wide_page = scroller(true, FloatPoint { x: 500.0, y: 5000.0 });
+        assert!(pulls(&mut controller, &wide_page, LEFT));
+    }
+
+    #[test]
+    fn a_finger_only_stretches_a_box_along_an_axis_that_it_scrolls_along() {
+        let mut controller = controller_for(ScrollFeel::Touchscreen);
+        let box_without_overflow = scroller(false, FloatPoint::default());
+        assert!(!pulls(&mut controller, &box_without_overflow, UP));
+        assert!(!pulls(&mut controller, &box_without_overflow, LEFT));
+        let tall_box = scroller(false, FloatPoint { x: 0.0, y: 500.0 });
+        assert!(pulls(&mut controller, &tall_box, UP));
+    }
+
+    #[test]
+    fn a_touchpad_stretches_a_box_along_either_axis_as_before() {
+        let box_without_overflow = scroller(false, FloatPoint::default());
+        let mut controller = controller_for(ScrollFeel::Touchpad);
+        assert!(pulls(&mut controller, &box_without_overflow, UP));
+        let mut controller = controller_for(ScrollFeel::Touchpad);
+        assert!(pulls(&mut controller, &box_without_overflow, LEFT));
+    }
+
+    #[test]
+    fn a_stretch_that_fingers_let_go_of_springs_back_with_the_speed_that_the_platform_measured() {
+        let page = scroller(true, FloatPoint { x: 0.0, y: 5000.0 });
+        let start = MonotonicTime::from_nanoseconds(0);
+        let farthest_stretch_after_release = |velocity: FloatPoint| {
+            let mut controller = controller_for(ScrollFeel::Touchscreen);
+            assert!(!controller.holds_stretch());
+            pulls(&mut controller, &page, UP);
+            assert!(controller.holds_stretch());
+            let held_stretch = controller.stretch_of(page.stable_node_id).y;
+            controller.end_gesture(Some(velocity), start);
+            assert!(!controller.holds_stretch());
+            let mut farthest_stretch = held_stretch;
+            let mut frame_time = start;
+            while controller.has_rebound() {
+                frame_time = frame_time + Duration::from_milliseconds(8);
+                assert!(frame_time - start < Duration::from_milliseconds(2000));
+                controller.advance_rebounds(frame_time);
+                farthest_stretch = farthest_stretch.min(controller.stretch_of(page.stable_node_id).y);
+            }
+            assert!(controller.stretch_of(page.stable_node_id).is_zero());
+            (held_stretch, farthest_stretch)
+        };
+        // Fingers that lift still spring the page straight back. Fingers that lift as they pull carry it further first.
+        let (held_stretch, farthest_stretch) = farthest_stretch_after_release(FloatPoint::default());
+        assert_eq!(farthest_stretch, held_stretch);
+        let (held_stretch, farthest_stretch) = farthest_stretch_after_release(FloatPoint { x: 0.0, y: -3000.0 });
+        assert!(farthest_stretch < held_stretch - 10.0, "{farthest_stretch}");
     }
 }
