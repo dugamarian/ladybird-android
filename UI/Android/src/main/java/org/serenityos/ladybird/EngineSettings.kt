@@ -42,6 +42,13 @@ class EngineSettings(private val readJson: () -> String, private val sendChanges
             level = child
         }
         level.put(path.last(), value)
+        send(changes)
+    }
+
+    /** Sets one of the engine's config variables, whose names have dots in them, such as "downloads.maximum_connections_per_download". */
+    private fun setConfigVariable(name: String, value: Any) = send(JSONObject().put(CONFIG_VARIABLES, JSONObject().put(name, value)))
+
+    private fun send(changes: JSONObject) {
         recentChanges.add(SentChange(SystemClock.elapsedRealtime(), changes))
         sendChanges(changes.toString())
     }
@@ -161,6 +168,16 @@ class EngineSettings(private val readJson: () -> String, private val sendChanges
 
     fun setTabProcesses(value: String) = set("tabs.tabProcesses", value)
 
+    // --- Downloads ---
+
+    /**
+     * Over how many connections at once a large file downloads, when its server lets it. Some networks, such as VPNs that
+     * route through two servers, stall some of them, and the download pauses; it goes on over one connection.
+     */
+    val connectionsPerDownload get() = section(CONFIG_VARIABLES).optInt(MAXIMUM_CONNECTIONS_PER_DOWNLOAD, 4)
+
+    fun setConnectionsPerDownload(count: Int) = setConfigVariable(MAXIMUM_CONNECTIONS_PER_DOWNLOAD, count)
+
     // --- Site settings ---
 
     /** "allow-audio-and-video", "block-audio" or "block-audio-and-video". */
@@ -170,6 +187,9 @@ class EngineSettings(private val readJson: () -> String, private val sendChanges
 
     companion object {
         private const val RECENT_CHANGE_MILLIS = 5_000L
+
+        private const val CONFIG_VARIABLES = "configVariables"
+        private const val MAXIMUM_CONNECTIONS_PER_DOWNLOAD = "downloads.maximum_connections_per_download"
 
         /** The built-in filter lists, as the engine has them: identifier, name, and whether it's for websites of a language. */
         val BUILT_IN_LISTS = listOf(

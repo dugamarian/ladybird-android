@@ -3503,7 +3503,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
             header("Advanced")
             if (!showsAdvancedSettings) {
-                link(R.drawable.ic_keyboard_arrow_down, "Show advanced settings", "Sandbox, home network, certificates, new code, tabs") {
+                link(R.drawable.ic_keyboard_arrow_down, "Show advanced settings", "Sandbox, home network, certificates, new code, tabs, downloads") {
                     showsAdvancedSettings = true
                     refreshSettingsPages()
                 }
@@ -3530,6 +3530,11 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 link(R.drawable.ic_tab, "Unload tabs you haven't looked at", "${unloadTabsName(settings.unloadTabsAfterMinutes)}. A tab reloads when you return to it.") {
                     chooseSetting("Unload tabs you haven't looked at", arrayOf("Never", "After 30 minutes", "After 1 hour", "After 2 hours", "After 4 hours", "After 8 hours"),
                         listOf(0, 30, 60, 120, 240, 480), settings.unloadTabsAfterMinutes) { settings.setUnloadTabsAfterMinutes(it) }
+                }
+                val connections = settings.connectionsPerDownload
+                link(R.drawable.ic_download, "Connections per download",
+                    "$connections. If large downloads stall and pause, as over some VPNs, try 1. Applies to new downloads.") {
+                    chooseSetting("Connections per download", arrayOf("1", "2", "4"), listOf(1, 2, 4), connections) { settings.setConnectionsPerDownload(it) }
                 }
             }
 
