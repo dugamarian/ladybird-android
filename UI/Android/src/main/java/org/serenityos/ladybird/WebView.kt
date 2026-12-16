@@ -50,6 +50,8 @@ interface WebViewClient {
     fun onFaviconChange(favicon: Bitmap)
     fun onNavigationButtonsStateChanged(back: Boolean, forward: Boolean)
     fun onThemeColorChange(color: Int)
+    /** The color of the page's canvas, which shows under the status bar above the top of the page. */
+    fun onPageBackgroundColorChange(color: Int)
     /** The finger pulls down a page that is scrolled to its top, by this share of the distance that refreshes it. */
     fun onPullToRefresh(progress: Float)
     /** The pull ended, refreshing the page if it went far enough. */
@@ -104,6 +106,20 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     /** The size the page lays out at, known before the view is on screen (see [presize]). */
     private var pageWidth = 0
     private var pageHeight = 0
+
+    /**
+     * How many device pixels at the top of the view bars of the UI cover, such as the status bar, as in Safari: the
+     * page's viewport starts below them, and what the page scrolls past goes on under them, where they show it through.
+     */
+    var shownAboveViewport = 0
+        set(value) {
+            val height = value.coerceAtLeast(0)
+            if (field == height)
+                return
+            field = height
+            if (impl.isInitialized && pageWidth > 0 && pageHeight > 0)
+                pushGeometry(pageWidth, pageHeight)
+        }
 
     var isFocusedEditable = false
         private set
@@ -537,13 +553,14 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
                     android.R.id.selectAll -> {
                         mode.finish()
                         impl.selectAll()
-                        // The whole page is selected, so the toolbar stays at the top. In a text field, it stays where
-                        // it was.
+                        // The whole page is selected, so the toolbar stays at the top of the viewport. In a text
+                        // field, it stays where it was.
+                        val top = shownAboveViewport.toFloat()
                         if (!editable) {
                             selectionStartX = width / 2f
-                            selectionStartY = 0f
+                            selectionStartY = top
                         }
-                        requestSelectedText(if (editable) selectionEndX else width / 2f, if (editable) selectionEndY else 0f)
+                        requestSelectedText(if (editable) selectionEndX else width / 2f, if (editable) selectionEndY else top)
                         return true
                     }
                     else -> return false
@@ -818,7 +835,7 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         impl.setDevicePixelRatio(pageDensity(w))
         val screen = screenSize()
         impl.setScreenSize(screen.width(), screen.height())
-        impl.setViewportGeometry(w, h)
+        impl.setViewportGeometry(w, h, shownAboveViewport.coerceIn(0, h - 1))
     }
 
     /** The size of the display, which pages read as screen.width and its kin, as it is turned now. */

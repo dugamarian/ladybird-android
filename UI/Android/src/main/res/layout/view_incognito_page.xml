@@ -6,7 +6,9 @@
     android:background="@drawable/bg_brand_band"
     android:fillViewport="true">
 
+    <!-- Starts below the status bar (padding set at runtime), which the band reaches up under. -->
     <LinearLayout
+        android:id="@+id/incognito_ntp_content"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"

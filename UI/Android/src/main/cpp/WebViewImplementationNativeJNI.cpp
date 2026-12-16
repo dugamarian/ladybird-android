@@ -225,9 +225,9 @@ LADYBIRD_JNI(void, nativeDrawIntoBitmap, JNIEnv* env, jobject, jlong instance, j
     AndroidBitmap_unlockPixels(env, bitmap);
 }
 
-LADYBIRD_JNI(void, nativeSetViewportGeometry, JNIEnv*, jobject, jlong instance, jint w, jint h)
+LADYBIRD_JNI(void, nativeSetViewportGeometry, JNIEnv*, jobject, jlong instance, jint w, jint h, jint shown_above_viewport)
 {
-    view_from(instance).set_viewport_size(w, h);
+    view_from(instance).set_viewport_geometry(w, h, shown_above_viewport);
 }
 
 LADYBIRD_JNI(void, nativeSetDevicePixelRatio, JNIEnv*, jobject, jlong instance, jfloat ratio)

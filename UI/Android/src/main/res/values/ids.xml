@@ -2,4 +2,6 @@
 <resources>
     <!-- The switch at the end of a settings row that turns something on and off. -->
     <item name="settings_item_switch" type="id" />
+    <!-- The top padding that a view's layout gives it, which the status bar's height is added to. -->
+    <item name="padding_top_below_status_bar" type="id" />
 </resources>

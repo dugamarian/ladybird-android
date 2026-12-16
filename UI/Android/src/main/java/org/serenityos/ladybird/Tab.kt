@@ -69,6 +69,9 @@ class Tab(
     var favicon: Bitmap? = null
     var thumbnail: Bitmap? = null
     var themeColor: Int? = null
+    /** The color of the page's canvas, which shows under the status bar above the top of the page. */
+    var pageBackgroundColor = android.graphics.Color.WHITE
+        private set
     var canGoBack = false
     var canGoForward = false
     var isLoading = false
@@ -334,6 +337,13 @@ class Tab(
     override fun onThemeColorChange(color: Int) {
         // Pages without <meta name="theme-color"> report a transparent color.
         themeColor = if (android.graphics.Color.alpha(color) < 255) null else color
+        host.onTabStateChanged(this)
+    }
+
+    override fun onPageBackgroundColorChange(color: Int) {
+        if (pageBackgroundColor == color)
+            return
+        pageBackgroundColor = color
         host.onTabStateChanged(this)
     }
 

@@ -93,6 +93,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.core.view.isVisible
+import androidx.core.view.updateLayoutParams
+import androidx.core.view.updatePadding
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -141,6 +143,12 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private val tabAdapter = TabCardAdapter()
     private var isEditingUrl = false
     private var isFinding = false
+    /** The height of the status bar (and of a cutout at the top), which pages show under, or 0 in full screen. */
+    private var statusBarHeight = 0
+    /** Whether the keyboard is up. The address bar stays above it only while it, or find in page, is typed into. */
+    private var keyboardShown = false
+    /** Whether the navigation bar is under the address bar, rather than at a side of the screen. */
+    private var navigationBarUnderToolbar = true
     /** Which tabs the tab switcher shows: normal or incognito. */
     private var switcherShowsIncognito = false
     /** The tab group whose tabs the tab switcher shows, if it shows one. */
@@ -155,11 +163,11 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             val entry = downloads.entryFor(id) ?: return
             val status = downloads.status(entry) ?: return
             if (status.state == Downloads.State.Done) {
-                Snackbar.make(binding.content, "Downloaded ${entry.fileName}", Snackbar.LENGTH_LONG)
+                snackbar("Downloaded ${entry.fileName}", Snackbar.LENGTH_LONG)
                     .setAction("Open") { openDownload(entry) }
                     .show()
             } else if (status.state == Downloads.State.Failed) {
-                Snackbar.make(binding.content, "Couldn't download ${entry.fileName}", Snackbar.LENGTH_LONG)
+                snackbar("Couldn't download ${entry.fileName}", Snackbar.LENGTH_LONG)
                     .setAction(R.string.downloads) { showDownloads() }
                     .show()
             }
@@ -673,24 +681,36 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         pullSpinner = null
         pullRefreshingTab = null
 
+        systemBarAppearance = null
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            val bottom = maxOf(bars.bottom, ime.bottom)
-            // The toolbar reaches under the status bar so its color (theme color, incognito) fills it too. A page in
-            // full screen has all of the screen, the cutout too.
-            if (fullscreenTab != null)
+            val fullscreen = fullscreenTab != null
+            // The page has the screen from its top, and shows under the status bar, as in Safari. The address bar is at
+            // the bottom, and reaches under the navigation bar so its color (theme color, incognito) fills it too. The
+            // keyboard pushes the bar up while it's typed into, and covers it otherwise. A page in full screen has all
+            // of the screen, the cutout too.
+            keyboardShown = ime.bottom > bars.bottom
+            statusBarHeight = if (fullscreen) 0 else bars.top
+            // In landscape, three-button navigation can be at a side of the screen, over the window's background.
+            navigationBarUnderToolbar = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom > 0
+            if (fullscreen)
                 binding.browserColumn.setPadding(0, 0, 0, ime.bottom)
             else
-                binding.browserColumn.setPadding(bars.left, 0, bars.right, bottom)
-            binding.toolbarContainer.setPadding(0, bars.top, 0, 0)
+                binding.browserColumn.setPadding(bars.left, 0, bars.right, if (keyboardShown) ime.bottom else 0)
+            binding.toolbarContainer.setPadding(0, 0, 0, if (keyboardShown) 0 else bars.bottom)
             binding.tabSwitcher.root.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            updateToolbarVisibility()
+            applyStatusBarHeight()
+            applySystemBarAppearance()
             WindowInsetsCompat.CONSUMED
         }
 
         // Android only sends the insets when they change, and AppCompat doesn't ask for them when it sets the content view.
-        // Without them, the toolbar would be under the status bar.
+        // Without them, the address bar would be under the navigation bar, and the page's top under the status bar.
         ViewCompat.requestApplyInsets(binding.root)
+        // The navigation bar's buttons are on the address bar, whose colors they take, rather than on a scrim of their own.
+        window.isNavigationBarContrastEnforced = false
 
         binding.closeButton.setOnClickListener { activeTab?.takeIf { it.customTab != null }?.let { closeCustomTab(it) } }
         // As in Chrome, a new tab of the kind the user is in: normal or incognito.
@@ -711,6 +731,87 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         applyChromeColors()
         updateFrameRateOverlay()
     }
+
+    // --- The status bar, which pages show under ---
+
+    /**
+     * Shows the address bar, at the bottom, unless a page fills the screen or the keyboard is up for the page: the bar
+     * stays above the keyboard only while it, or find in page, is typed into.
+     */
+    private fun updateToolbarVisibility() {
+        binding.toolbarContainer.isVisible = fullscreenTab == null && (!keyboardShown || isEditingUrl || isFinding)
+    }
+
+    /**
+     * Lays the top of the page's area out for the status bar: pages start below it and show under it what they scroll
+     * past, and what else shows there starts below it too.
+     */
+    private fun applyStatusBarHeight() {
+        for (tab in tabs)
+            tab.view?.shownAboveViewport = statusBarHeight
+        padBelowStatusBar(binding.ntp.ntpHero)
+        padBelowStatusBar(binding.incognitoNtp.incognitoNtpContent)
+        padBelowStatusBar(binding.sadTab)
+        padBelowStatusBar(binding.suggestions)
+        binding.frameRate.updateLayoutParams<ViewGroup.MarginLayoutParams> { topMargin = dp(8) + statusBarHeight }
+        pullIndicator?.updateLayoutParams<ViewGroup.MarginLayoutParams> { topMargin = statusBarHeight }
+    }
+
+    /** Moves [view]'s content down by the status bar's height, from where its layout puts it. */
+    private fun padBelowStatusBar(view: View) {
+        val padding = view.getTag(R.id.padding_top_below_status_bar) as? Int
+            ?: view.paddingTop.also { view.setTag(R.id.padding_top_below_status_bar, it) }
+        view.updatePadding(top = padding + statusBarHeight)
+    }
+
+    /** Whether the toolbar is light, so that the navigation bar's buttons on it are dark. */
+    private var toolbarIsLight = false
+    /** The appearance that [applySystemBarAppearance] last gave the status bar and the navigation bar. */
+    private var systemBarAppearance: Pair<Boolean, Boolean>? = null
+
+    /**
+     * Gives the status bar's icons the color that reads on what shows under them, which is the page or the new tab
+     * page's band, and the navigation bar's buttons the one that reads on the address bar.
+     */
+    private fun applySystemBarAppearance() {
+        val switcherVisible = binding.tabSwitcher.root.isVisible
+        val lightStatusBar = when {
+            switcherVisible || isEditingUrl -> !isNight
+            binding.incognitoNtp.root.isVisible -> false
+            // Its band is dark, and what's below it has the page's color.
+            binding.ntp.root.isVisible -> !isNight && ntpHeroIsAboveStatusBar()
+            binding.sadTab.isVisible -> !isNight
+            else -> activeTab?.let { isLightColor(it.pageBackgroundColor) } ?: !isNight
+        }
+        val lightNavigationBar = if (switcherVisible || !navigationBarUnderToolbar) !isNight else toolbarIsLight
+        val appearance = Pair(lightStatusBar, lightNavigationBar)
+        if (appearance == systemBarAppearance)
+            return
+        systemBarAppearance = appearance
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = lightStatusBar
+            isAppearanceLightNavigationBars = lightNavigationBar
+        }
+    }
+
+    /** Whether the new tab page is scrolled so far that its band no longer shows under the status bar. */
+    private fun ntpHeroIsAboveStatusBar(): Boolean {
+        val hero = binding.ntp.ntpHero
+        return hero.isLaidOut && hero.bottom - binding.ntp.root.scrollY < statusBarHeight / 2
+    }
+
+    /** Whether dark icons read on [color], which shows over white if it's see-through, as a page does. */
+    private fun isLightColor(color: Int): Boolean {
+        val opaque = if (Color.alpha(color) == 255) color else ColorUtils.compositeColors(color, Color.WHITE)
+        return ColorUtils.calculateLuminance(opaque) >= 0.4
+    }
+
+    /** A snackbar over the page, which stays above the address bar at the bottom. */
+    private fun snackbar(text: CharSequence, duration: Int): Snackbar =
+        Snackbar.make(binding.content, text, duration).apply {
+            if (binding.toolbarContainer.isVisible)
+                setAnchorView(binding.toolbarContainer)
+        }
 
     // --- Frame rate overlay (Settings › Show frame rate) ---
 
@@ -740,7 +841,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     // --- Toolbar colors ---
 
     /**
-     * Colors the toolbar (and the status bar behind it) for the active tab: Ladybird's own colors, the page's
+     * Colors the toolbar (and the navigation bar behind it) for the active tab: Ladybird's own colors, the page's
      * <meta name="theme-color">, or the indigo of incognito.
      */
     private fun applyChromeColors() {
@@ -814,10 +915,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI
         binding.urlField.imeOptions = if (incognito) imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING else imeOptions
 
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = if (switcherVisible) !isNight else lightBars
-            isAppearanceLightNavigationBars = !isNight
-        }
+        toolbarIsLight = lightBars
+        applySystemBarAppearance()
     }
 
     private var taskDescription: Pair<String?, Int>? = null
@@ -875,7 +974,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             }
         })
 
-        binding.suggestions.layoutManager = LinearLayoutManager(this)
+        // Listed up from the address bar at the bottom, the best suggestion nearest to it, and to the thumb.
+        binding.suggestions.layoutManager = LinearLayoutManager(this, RecyclerView.VERTICAL, true)
         binding.suggestions.adapter = suggestionAdapter
     }
 
@@ -889,6 +989,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         binding.menuButton.isVisible = !editing
         binding.suggestions.isVisible = editing
         if (editing) {
+            updateToolbarVisibility()
             val fullUrl = if (tab == null || tab.url == Tab.NEW_TAB_URL) "" else tab.url
             binding.urlField.setText(fullUrl)
             binding.urlField.selectAll()
@@ -1025,6 +1126,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             return
         stopEditingUrl()
         isFinding = true
+        updateToolbarVisibility()
         binding.toolbar.isVisible = false
         binding.findBar.isVisible = true
         binding.findCount.text = ""
@@ -1063,6 +1165,9 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     private fun setupNewTabPage() {
         binding.ntp.ntpSearch.setOnClickListener { binding.urlField.requestFocus() }
+        // The page scrolls under the status bar, whose icons are for its band, or for what's below once that's gone.
+        binding.ntp.root.setOnScrollChangeListener { _, _, _, _, _ -> applySystemBarAppearance() }
+        binding.ntp.ntpHero.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applySystemBarAppearance() }
     }
 
     private fun refreshNewTabPage() {
@@ -1208,9 +1313,9 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         if (count == 0)
             return
         val message = if (count == 1) getString(R.string.tab_closed, recentlyClosedTabs[0].label) else resources.getQuantityString(R.plurals.tabs_closed, count, count)
-        val snackbar = Snackbar.make(if (binding.tabSwitcher.root.isVisible) binding.tabSwitcher.root else binding.content, message, UNDO_CLOSE_DURATION_MS)
+        val undoBar = (if (binding.tabSwitcher.root.isVisible) Snackbar.make(binding.tabSwitcher.root, message, UNDO_CLOSE_DURATION_MS) else snackbar(message, UNDO_CLOSE_DURATION_MS))
             .setAction(R.string.undo) { undoCloseTabs() }
-        snackbar.addCallback(object : Snackbar.Callback() {
+        undoBar.addCallback(object : Snackbar.Callback() {
             override fun onDismissed(bar: Snackbar, event: Int) {
                 // Another message took its place, or it timed out: the tabs stay closed.
                 if (undoCloseSnackbar === bar) {
@@ -1219,8 +1324,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 }
             }
         })
-        undoCloseSnackbar = snackbar
-        snackbar.show()
+        undoCloseSnackbar = undoBar
+        undoBar.show()
     }
 
     private fun undoCloseTabs() {
@@ -1454,6 +1559,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             (view.parent as? ViewGroup)?.removeView(view)
             container.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
+        view?.shownAboveViewport = statusBarHeight
         val showNtp = tab.isNewTabPage && !tab.isCrashed
         binding.sadTab.isVisible = tab.isCrashed
         binding.ntp.root.isVisible = showNtp && !tab.isIncognito
@@ -1591,6 +1697,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     override fun configureNewView(tab: Tab, view: WebView) {
         view.desktopLayout = store.desktopSiteByDefault
+        view.shownAboveViewport = statusBarHeight
         view.presize(binding.webContainer.width, binding.webContainer.height)
         // A tab gets its view when it first loads a page, after it was shown on the new tab page. The Hub doesn't paint a
         // view it thinks is hidden.
@@ -1726,7 +1833,10 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             setPadding(dp(8), dp(8), dp(8), dp(8))
             isVisible = false
         }
-        binding.content.addView(indicator, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        // It comes down from below the status bar, which the page reaches under.
+        binding.content.addView(indicator, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = statusBarHeight
+        })
         pullIndicator = indicator
         pullSpinner = spinner
         return indicator
@@ -1960,7 +2070,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     private fun openInBackground(opener: Tab, url: String) {
         val tab = createTab(url, activate = false, opener = opener)
-        Snackbar.make(binding.content, if (tab.isIncognito) "Incognito tab opened in background" else "Tab opened in background", Snackbar.LENGTH_LONG)
+        snackbar(if (tab.isIncognito) "Incognito tab opened in background" else "Tab opened in background", Snackbar.LENGTH_LONG)
             .setAction("Switch") { activateTab(tab) }
             .show()
     }
@@ -2537,7 +2647,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val site = tab?.let { BrowserStore.hostOf(it.url) }
         if (tab != null && !byUser && !tab.allowsPageDownloads && tab.pageDownloadCount > 0) {
             if (tab.blocksPageDownloads) {
-                Snackbar.make(binding.content, "Blocked a download of $site", Snackbar.LENGTH_LONG).show()
+                snackbar("Blocked a download of $site", Snackbar.LENGTH_LONG).show()
                 refuse()
                 return
             }
@@ -2585,11 +2695,11 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val userAgent = WebViewImplementation.userAgent(!store.desktopSiteByDefault)
         try {
             val entry = downloads.start(downloadUrl(tab, url), contentDisposition, mimeType, cookies, userAgent, referrer, tab.isIncognito)
-            Snackbar.make(binding.content, "Downloading ${entry.fileName}", Snackbar.LENGTH_LONG)
+            snackbar("Downloading ${entry.fileName}", Snackbar.LENGTH_LONG)
                 .setAction(R.string.downloads) { showDownloads() }
                 .show()
         } catch (e: Exception) {
-            Snackbar.make(binding.content, "Couldn't download: ${e.message ?: url}", Snackbar.LENGTH_LONG).show()
+            snackbar("Couldn't download: ${e.message ?: url}", Snackbar.LENGTH_LONG).show()
         }
     }
 
@@ -3169,7 +3279,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         content.findViewById<ImageButton>(R.id.menu_bookmark).setImageResource(if (store.isBookmarked(tab.url)) R.drawable.ic_star else R.drawable.ic_star_border)
         iconButton(R.id.menu_bookmark, bookmarkable) {
             val added = store.toggleBookmark(tab.url, tab.title)
-            Snackbar.make(binding.content, if (added) "Bookmarked" else "Bookmark removed", Snackbar.LENGTH_SHORT).show()
+            snackbar(if (added) "Bookmarked" else "Bookmark removed", Snackbar.LENGTH_SHORT).show()
         }
         iconButton(R.id.menu_info, hasPage) { showPageInfo() }
         iconButton(R.id.menu_reload, hasPage) { tab.view?.impl?.reload() }
@@ -3287,8 +3397,9 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     /**
-     * Shows the menu over its button. On a short screen, or with a large font or display size, the menu is taller than
-     * the room below the button: it's then given that room's height, and its items scroll under the icon row.
+     * Shows the menu over its button, rising from it, as the address bar is at the bottom. On a short screen, or with a
+     * large font or display size, the menu is taller than the room above the button: it's then given that room's
+     * height, and its items scroll under the icon row.
      */
     private fun showMenuPopup(popup: PopupWindow, content: View) {
         val anchor = binding.menuButton
@@ -3296,12 +3407,14 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         anchor.getWindowVisibleDisplayFrame(frame)
         val location = IntArray(2)
         anchor.getLocationOnScreen(location)
-        val top = location[1] + dp(4)
-        val room = frame.bottom - top - dp(8)
-        content.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
-        if (content.measuredHeight > room)
-            popup.height = room
-        popup.showAsDropDown(anchor, 0, -anchor.height + dp(4), Gravity.END)
+        val bottom = location[1] + anchor.height - dp(4)
+        val room = bottom - frame.top - dp(8)
+        val padding = android.graphics.Rect()
+        popup.background?.getPadding(padding)
+        content.measure(View.MeasureSpec.makeMeasureSpec(frame.width(), View.MeasureSpec.AT_MOST), View.MeasureSpec.UNSPECIFIED)
+        // NB: The height is given, rather than measured by the popup, so that the menu ends where it was placed to.
+        popup.height = minOf(content.measuredHeight + padding.top + padding.bottom, room)
+        popup.showAsDropDown(anchor, 0, -dp(4) - popup.height, Gravity.END)
     }
 
     private fun menuRow(icon: Int, label: String, action: () -> Unit): View {
@@ -3884,7 +3997,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     private fun applyFullscreenChrome(fullscreen: Boolean) {
-        binding.toolbarContainer.isVisible = !fullscreen
+        updateToolbarVisibility()
         WindowCompat.getInsetsController(window, window.decorView).apply {
             if (fullscreen) {
                 systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -3939,7 +4052,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private fun openReaderView(tab: Tab) {
         tab.requestPageContent { content ->
             if (content == null || content.html.isEmpty() || !BrowserStore.isRecordable(content.url)) {
-                Snackbar.make(binding.content, "This page can't be shown in reader view", Snackbar.LENGTH_LONG).show()
+                snackbar("This page can't be shown in reader view", Snackbar.LENGTH_LONG).show()
                 return@requestPageContent
             }
             if (isDestroyed)
@@ -3960,7 +4073,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private fun addToHomeScreen(tab: Tab) {
         val shortcuts = getSystemService(android.content.pm.ShortcutManager::class.java)
         if (shortcuts?.isRequestPinShortcutSupported != true) {
-            Snackbar.make(binding.content, "Your home screen doesn't take shortcuts", Snackbar.LENGTH_LONG).show()
+            snackbar("Your home screen doesn't take shortcuts", Snackbar.LENGTH_LONG).show()
             return
         }
         tab.requestPageContent { content ->
@@ -4094,7 +4207,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val impl = tab.view?.impl?.takeIf { it.isInitialized } ?: return
         val id = nextScreenshotRequest++
         screenshotRequests[id] = tab
-        Snackbar.make(binding.content, "Preparing the page…", Snackbar.LENGTH_SHORT).show()
+        snackbar("Preparing the page…", Snackbar.LENGTH_SHORT).show()
         impl.takeFullScreenshot(id)
     }
 
@@ -4110,7 +4223,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         if (requested == null || file == null || !file.exists()) {
             file?.delete()
             if (requested != null)
-                Snackbar.make(binding.content, "Couldn't prepare the page for printing", Snackbar.LENGTH_LONG).show()
+                snackbar("Couldn't prepare the page for printing", Snackbar.LENGTH_LONG).show()
             return
         }
         val name = tab.title.ifBlank { BrowserStore.hostOf(tab.url) }
@@ -4118,7 +4231,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         // No print job where Android can't show its print dialog, such as when its Print Spooler is turned off.
         if (runCatching { printManager.print(name, PagePrintAdapter(this, file, name), null) }.getOrNull() == null) {
             file.delete()
-            Snackbar.make(binding.content, "Android's printing is turned off. Turn on Print Spooler in Settings › Apps.", Snackbar.LENGTH_LONG).show()
+            snackbar("Android's printing is turned off. Turn on Print Spooler in Settings › Apps.", Snackbar.LENGTH_LONG).show()
         }
     }
 
@@ -4171,7 +4284,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 }
                 if (history.isChecked || siteData.isChecked || cache.isChecked) {
                     nativeClearBrowsingData(since, history.isChecked, cache.isChecked, siteData.isChecked)
-                    Snackbar.make(binding.content, "Browsing data cleared", Snackbar.LENGTH_SHORT).show()
+                    snackbar("Browsing data cleared", Snackbar.LENGTH_SHORT).show()
                     onCleared()
                 }
             }
@@ -4273,7 +4386,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                     return@setSingleChoiceItems
                 store.cpuPainting = cpu
                 refreshSettingsPages()
-                Snackbar.make(binding.content, "Pages render on the ${if (cpu) "CPU" else "GPU"} once the app is closed and opened again", Snackbar.LENGTH_LONG).show()
+                snackbar("Pages render on the ${if (cpu) "CPU" else "GPU"} once the app is closed and opened again", Snackbar.LENGTH_LONG).show()
             }
             .showAsScreen { chooseRenderer() }
     }
@@ -4531,7 +4644,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             hubDownloadsAnnounced.add(id)
             // The Hub doesn't say which page started the download: take it for the one on screen.
             activeTab?.let { hubDownloadTabs[id] = it }
-            Snackbar.make(binding.content, "Downloading ${File(destination).name}", Snackbar.LENGTH_SHORT).show()
+            snackbar("Downloading ${File(destination).name}", Snackbar.LENGTH_SHORT).show()
         }
         when (status) {
             2 -> {
@@ -4542,11 +4655,11 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 askBeforeDownload(tab, file.name, "", byUser = false, refuse = { file.delete() }) {
                     try {
                         val entry = downloads.importFile(file, url, isPrivate)
-                        Snackbar.make(binding.content, "Downloaded ${entry.fileName}", Snackbar.LENGTH_LONG)
+                        snackbar("Downloaded ${entry.fileName}", Snackbar.LENGTH_LONG)
                             .setAction("Open") { openDownload(entry) }
                             .show()
                     } catch (e: Exception) {
-                        Snackbar.make(binding.content, "Couldn't save ${file.name}: ${e.message}", Snackbar.LENGTH_LONG).show()
+                        snackbar("Couldn't save ${file.name}: ${e.message}", Snackbar.LENGTH_LONG).show()
                     }
                 }
             }
@@ -4554,7 +4667,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 hubDownloadsAnnounced.remove(id)
                 hubDownloadTabs.remove(id)
                 if (status == 4)
-                    Snackbar.make(binding.content, "Couldn't download ${File(destination).name}", Snackbar.LENGTH_LONG).show()
+                    snackbar("Couldn't download ${File(destination).name}", Snackbar.LENGTH_LONG).show()
             }
         }
     }
@@ -4787,7 +4900,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 .show()
         }
         when (targets.size) {
-            0 -> Snackbar.make(binding.content, "Android can't translate this page's language", Snackbar.LENGTH_LONG).show()
+            0 -> snackbar("Android can't translate this page's language", Snackbar.LENGTH_LONG).show()
             1 -> translate(targets[0])
             else -> menuDialog()
                 .setTitle(R.string.translate_page)
@@ -4833,7 +4946,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             return
         }
         if (ExternalApps.intentFor(this, url) != null)
-            Snackbar.make(binding.content, "No app on this phone opens this link", Snackbar.LENGTH_LONG).show()
+            snackbar("No app on this phone opens this link", Snackbar.LENGTH_LONG).show()
     }
 
     private fun onConfirmExternalUrl(viewId: Long, answerId: Long, url: String, initiator: String, applicationName: String, isPrivate: Boolean) {

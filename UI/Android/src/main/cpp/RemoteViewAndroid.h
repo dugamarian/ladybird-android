@@ -77,7 +77,10 @@ public:
 
     void set_surface(ANativeWindow*);
     void set_presentation_paused(bool);
-    void set_viewport_size(int width, int height);
+    // The view is `width` by `height` device pixels, of which the page's viewport is all but the top
+    // `shown_above_viewport`: there, bars of the UI that the user sees the page through cover the view, such as the
+    // status bar, and the frames show what the page scrolled past.
+    void set_viewport_geometry(int width, int height, int shown_above_viewport);
     void set_device_pixel_ratio(double);
     void set_screen_size(int width, int height);
     void set_has_focus(bool);
@@ -156,6 +159,8 @@ private:
     // Gives the backing store back to the Compositor to paint into, once the system's compositor no longer reads it.
     void release_backing_store_once_not_shown(u64 page_id, i32 bitmap_id);
     void did_stop_showing(SurfaceControlPresenter::BufferID);
+    // Where a point of the view is in the page's viewport, which starts below the bars the view shows the page under.
+    Gfx::IntPoint viewport_position(float x, float y) const;
     void call_java(jmethodID, ...) const;
     void call_java_with_string(jmethodID, StringView) const;
     void call_java_with_autofill_form(WebView::AutofillFormOfSite const&, bool is_submitted) const;
@@ -173,7 +178,11 @@ private:
     SurfacePresenter m_presenter;
     // The size of the frame last copied into the window, which its own buffer has.
     Gfx::IntSize m_window_buffer_size;
+    // The size of the view, whose window the frames are shown in, and of the page's viewport, which is all of the view
+    // below the top `m_shown_above_viewport` device pixels.
+    Gfx::IntSize m_window_size;
     Gfx::IntSize m_viewport_size;
+    int m_shown_above_viewport { 0 };
     Gfx::IntSize m_screen_size;
     double m_device_pixel_ratio { 1.0 };
     bool m_presentation_paused { false };

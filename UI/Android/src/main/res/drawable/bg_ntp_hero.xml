@@ -1,5 +1,5 @@
-<!-- The top of the new tab page: ladybird.org's brand band, from the toolbar's indigo down to the deeper indigo, with
-     the band's slate light (here from the bottom right, so that it meets the toolbar without a seam). -->
+<!-- The top of the new tab page, under the status bar: ladybird.org's brand band, from the toolbar's indigo down to the
+     deeper indigo, with the band's slate light (here from the bottom right, so that its top is plain indigo). -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item>
         <shape android:shape="rectangle">

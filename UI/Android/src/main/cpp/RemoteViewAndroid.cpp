@@ -33,6 +33,7 @@ static struct {
     jmethodID on_favicon_change;
     jmethodID on_navigation_buttons_state_changed;
     jmethodID on_theme_color_change;
+    jmethodID on_page_background_color_change;
     jmethodID on_scrolled_to_top_change;
     jmethodID on_focused_editable_change;
     jmethodID on_autofill_form;
@@ -81,6 +82,7 @@ void RemoteViewAndroid::cache_java_methods(JNIEnv* env, jclass clazz)
     s_methods.on_favicon_change = get("onFaviconChange", "([III)V");
     s_methods.on_navigation_buttons_state_changed = get("onNavigationButtonsStateChanged", "(ZZ)V");
     s_methods.on_theme_color_change = get("onThemeColorChange", "(I)V");
+    s_methods.on_page_background_color_change = get("onPageBackgroundColorChange", "(I)V");
     s_methods.on_scrolled_to_top_change = get("onScrolledToTopChange", "(Z)V");
     s_methods.on_focused_editable_change = get("onFocusedEditableChange", "(ZLjava/lang/String;)V");
     s_methods.on_autofill_form = get("onAutofillForm", "(JJLjava/lang/String;Ljava/lang/String;[J[Ljava/lang/String;[IIZ)V");
@@ -191,6 +193,9 @@ RemoteViewAndroid::RemoteViewAndroid(jobject java_instance, WebView::IsPrivate i
     // shared memory into the tab's Surface.
     hub.async_view_set_presents_from_cpu_memory(m_view_id, !presents_hardware_buffers());
     hub.async_view_set_current_tab_of_window(m_view_id, true);
+
+    // NB: The bars that the page shows under take their colors after its background from the start.
+    call_java(s_methods.on_page_background_color_change, static_cast<jint>(m_state.page_background_color.value()));
 }
 
 RemoteViewAndroid::~RemoteViewAndroid()
@@ -267,7 +272,7 @@ void RemoteViewAndroid::zoom(int direction)
 void RemoteViewAndroid::pinch(float focus_x, float focus_y, float scale_delta, bool continues_gesture)
 {
     Web::PinchEvent event {
-        .position = Gfx::IntPoint { static_cast<int>(focus_x), static_cast<int>(focus_y) }.to_type<Web::DevicePixels>(),
+        .position = viewport_position(focus_x, focus_y).to_type<Web::DevicePixels>(),
         .scale_delta = scale_delta,
         .continues_gesture = continues_gesture,
     };
@@ -412,12 +417,25 @@ void RemoteViewAndroid::set_presentation_paused(bool paused)
         present();
 }
 
-void RemoteViewAndroid::set_viewport_size(int width, int height)
+void RemoteViewAndroid::set_viewport_geometry(int width, int height, int shown_above_viewport)
 {
     if (width <= 0 || height <= 0)
         return;
-    m_viewport_size = { width, height };
-    HubConnection::the().async_view_set_viewport(m_view_id, Web::DevicePixelSize { width, height }, m_device_pixel_ratio);
+    shown_above_viewport = clamp(shown_above_viewport, 0, height - 1);
+    m_window_size = { width, height };
+    m_viewport_size = { width, height - shown_above_viewport };
+    auto& hub = HubConnection::the();
+    // NB: The Compositor hears of the bars first, so that the frames it presents of the new viewport fill the view.
+    if (m_shown_above_viewport != shown_above_viewport) {
+        m_shown_above_viewport = shown_above_viewport;
+        hub.async_view_set_shown_above_viewport(m_view_id, shown_above_viewport);
+    }
+    hub.async_view_set_viewport(m_view_id, Web::DevicePixelSize { m_viewport_size.width(), m_viewport_size.height() }, m_device_pixel_ratio);
+}
+
+Gfx::IntPoint RemoteViewAndroid::viewport_position(float x, float y) const
+{
+    return { static_cast<int>(x), static_cast<int>(y) - m_shown_above_viewport };
 }
 
 void RemoteViewAndroid::set_device_pixel_ratio(double device_pixel_ratio)
@@ -460,7 +478,7 @@ void RemoteViewAndroid::mouse_event(Web::MouseEvent::Type type, float x, float y
 
     Web::MouseEvent event {
         .type = type,
-        .position = Gfx::IntPoint { static_cast<int>(x), static_cast<int>(y) }.to_type<Web::DevicePixels>(),
+        .position = viewport_position(x, y).to_type<Web::DevicePixels>(),
         .screen_position = Gfx::IntPoint { static_cast<int>(screen_x), static_cast<int>(screen_y) }.to_type<Web::DevicePixels>(),
         .button = button,
         .buttons = buttons,
@@ -492,7 +510,7 @@ void RemoteViewAndroid::scroll_gesture_step(float x, float y, float screen_x, fl
 {
     Web::MouseEvent event {
         .type = Web::MouseEvent::Type::MouseWheel,
-        .position = Gfx::IntPoint { static_cast<int>(x), static_cast<int>(y) }.to_type<Web::DevicePixels>(),
+        .position = viewport_position(x, y).to_type<Web::DevicePixels>(),
         .screen_position = Gfx::IntPoint { static_cast<int>(screen_x), static_cast<int>(screen_y) }.to_type<Web::DevicePixels>(),
         .wheel_delta_x = delta_x,
         .wheel_delta_y = delta_y,
@@ -508,7 +526,7 @@ void RemoteViewAndroid::end_scroll_gesture(float x, float y, float screen_x, flo
 {
     Web::MouseEvent event {
         .type = Web::MouseEvent::Type::MouseWheel,
-        .position = Gfx::IntPoint { static_cast<int>(x), static_cast<int>(y) }.to_type<Web::DevicePixels>(),
+        .position = viewport_position(x, y).to_type<Web::DevicePixels>(),
         .screen_position = Gfx::IntPoint { static_cast<int>(screen_x), static_cast<int>(screen_y) }.to_type<Web::DevicePixels>(),
         .wheel_delta_precision = Web::WheelDeltaPrecision::Precise,
         .scroll_gesture_phase = Web::ScrollGesturePhase::Ended,
@@ -670,14 +688,14 @@ bool RemoteViewAndroid::copy_frame_to_rgba(u8* destination, size_t destination_p
 // the presenter to put into the tab's window.
 void RemoteViewAndroid::present()
 {
-    if (!m_window || m_presentation_paused || m_viewport_size.is_empty())
+    if (!m_window || m_presentation_paused || m_window_size.is_empty())
         return;
     auto frame = m_backing_stores.displayed_frame();
     if (frame.has_value() && frame->shared_image_buffer) {
         if (auto const* hardware_buffer = frame->shared_image_buffer->android_hardware_buffer()) {
             auto visible_size = Gfx::IntSize {
-                min(min(frame->size.width(), hardware_buffer->size().width()), m_viewport_size.width()),
-                min(min(frame->size.height(), hardware_buffer->size().height()), m_viewport_size.height()),
+                min(min(frame->size.width(), hardware_buffer->size().width()), m_window_size.width()),
+                min(min(frame->size.height(), hardware_buffer->size().height()), m_window_size.height()),
             };
             SurfaceControlPresenter::BufferID buffer { m_backing_stores_page_id.value_or(0), frame->bitmap_id.value_or(-1) };
             // NB: The system's compositor waits for the GPU to finish painting the frame, rather than the frame waiting.
@@ -687,7 +705,7 @@ void RemoteViewAndroid::present()
             // NB: The system's compositor scales a window whose own buffer is of another size than the window to fit it,
             //     and the layer of the frame on top with it, as when the window shrinks to picture-in-picture. So the
             //     window gets a buffer of its new size, under the frame.
-            if (m_window_buffer_size != m_viewport_size)
+            if (m_window_buffer_size != m_window_size)
                 copy_frame_into_window();
             m_surface_control_presenter.show(buffer, hardware_buffer->buffer(), visible_size, move(acquire_fence.fence), acquire_fence.frame_timeline);
             return;
@@ -699,10 +717,10 @@ void RemoteViewAndroid::present()
 
 void RemoteViewAndroid::copy_frame_into_window()
 {
-    auto* pixels = m_presenter.begin_frame(m_viewport_size);
-    copy_frame_to_rgba(reinterpret_cast<u8*>(pixels), m_viewport_size.width() * sizeof(u32), m_viewport_size.width(), m_viewport_size.height());
+    auto* pixels = m_presenter.begin_frame(m_window_size);
+    copy_frame_to_rgba(reinterpret_cast<u8*>(pixels), m_window_size.width() * sizeof(u32), m_window_size.width(), m_window_size.height());
     m_presenter.submit_frame();
-    m_window_buffer_size = m_viewport_size;
+    m_window_buffer_size = m_window_size;
 }
 
 // Hub -> Kotlin
@@ -722,6 +740,8 @@ void RemoteViewAndroid::did_change_state(Hub::ViewState state)
     }
     if (targets_changed || previous.translation_offered != m_state.translation_offered || previous.is_translated != m_state.is_translated || previous.translation_target_language != m_state.translation_target_language)
         did_change_translation_state();
+    if (previous.page_background_color != m_state.page_background_color)
+        call_java(s_methods.on_page_background_color_change, static_cast<jint>(m_state.page_background_color.value()));
 }
 
 void RemoteViewAndroid::did_change_translation_state()
@@ -872,8 +892,10 @@ void RemoteViewAndroid::call_java_with_autofill_form(WebView::AutofillFormOfSite
     for (jsize i = 0; i < count; ++i) {
         auto const& field = fields[i];
         ids.append(field.id.value());
-        for (auto side : { field.rect.left(), field.rect.top(), field.rect.right(), field.rect.bottom() })
-            rects.append(static_cast<jint>(side.value()));
+        auto top = static_cast<jint>(field.rect.top().value()) + m_shown_above_viewport;
+        auto bottom = static_cast<jint>(field.rect.bottom().value()) + m_shown_above_viewport;
+        for (auto side : { static_cast<jint>(field.rect.left().value()), top, static_cast<jint>(field.rect.right().value()), bottom })
+            rects.append(side);
         if (field.is_focused)
             focused_index = i;
         jsize index = i * 6;
@@ -956,7 +978,7 @@ void RemoteViewAndroid::did_request_context_menu(WebView::ContextMenuRequest con
         url_string = env.jstring_from_ak_string(url->to_string());
     else if (kind == 3 && request.selected_text.has_value())
         url_string = env.jstring_from_ak_string(*request.selected_text);
-    env.get()->CallVoidMethod(m_java_instance, s_methods.on_context_menu, kind, url_string, request.widget_position.x(), request.widget_position.y(), static_cast<jboolean>(has_image));
+    env.get()->CallVoidMethod(m_java_instance, s_methods.on_context_menu, kind, url_string, request.widget_position.x(), request.widget_position.y() + m_shown_above_viewport, static_cast<jboolean>(has_image));
     if (url_string)
         env.get()->DeleteLocalRef(url_string);
 }

@@ -13,7 +13,9 @@
         android:orientation="vertical"
         android:paddingBottom="32dp">
 
+        <!-- Its band reaches up under the status bar, and its content starts below it (padding set at runtime). -->
         <LinearLayout
+            android:id="@+id/ntp_hero"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_ntp_hero"
