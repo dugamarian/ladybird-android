@@ -10,9 +10,8 @@ explains how releases are made.
 ### Changed
 - The address bar is at the bottom of the screen, in reach of the thumb, as in Safari. The menu opens up from it, and
   the suggestions list up from it too, the best one nearest to it. The keyboard covers it while you type into the page.
-- Pages reach the top of the screen: a page starts below the status bar, and what it scrolls past goes on under the
-  clock and the battery. A page's bar that stays at its top stays below the status bar. The status bar's icons are dark
-  on a light page and light on a dark one.
+- Pages start below the clock and battery. When a site's header stays pinned to the top, its background color fills
+  the status bar. When there's no pinned header, content scrolls under the clock and battery.
 - Pages scroll more smoothly. Each frame waits a moment for the finger's newest movement, so that none shows no movement
   and the next one twice as much.
 - A flick scrolls on in the process that draws the page, in step with the display, rather than by steps that the app

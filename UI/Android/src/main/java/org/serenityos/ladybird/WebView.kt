@@ -52,6 +52,8 @@ interface WebViewClient {
     fun onThemeColorChange(color: Int)
     /** The color of the page's canvas, which shows under the status bar above the top of the page. */
     fun onPageBackgroundColorChange(color: Int)
+    /** Opaque when the page has a bar pinned to the top, transparent otherwise. */
+    fun onTopBarColorChange(color: Int)
     /** The finger pulls down a page that is scrolled to its top, by this share of the distance that refreshes it. */
     fun onPullToRefresh(progress: Float)
     /** The pull ended, refreshing the page if it went far enough. */

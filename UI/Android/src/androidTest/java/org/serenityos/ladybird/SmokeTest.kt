@@ -3,6 +3,7 @@ package org.serenityos.ladybird
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.view.View
 import androidx.test.core.app.ActivityScenario
@@ -78,6 +79,45 @@ class SmokeTest {
         }
     }
 
+    @Test
+    fun statusBarFollowsOnlyPinnedHeaders() {
+        PageServer().use { server ->
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(server.url + "headers"))
+                .setClass(instrumentation.targetContext, LadybirdActivity::class.java)
+            ActivityScenario.launch<LadybirdActivity>(intent).use { scenario ->
+                dismissDefaultBrowserPrompt()
+
+                fun expectBar(color: Int) {
+                    assertTrue("Expected status bar fill 0x${color.toUInt().toString(16)}", waitUntil(PAINT_TIMEOUT_SECONDS) {
+                        var matches = false
+                        scenario.onActivity { activity ->
+                            val bar = activity.findViewById<View>(R.id.status_bar_background)
+                            val page = activity.findViewById<View>(R.id.web_container)
+                            val insets = bar.rootWindowInsets ?: return@onActivity
+                            val top = insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout()).top
+                            matches = (bar.background as? ColorDrawable)?.color == color &&
+                                bar.height == top && bar.top == page.top && bar.width == page.width
+                        }
+                        matches
+                    })
+                }
+
+                // A fixed div with a child covering it. The next header starts further down the document.
+                expectBar(Color.rgb(0x17, 0x39, 0x69))
+                onView(withId(R.id.web_container)).perform(click())
+                expectBar(Color.TRANSPARENT)
+                // Scroll the sticky header to the top, then change its color without changing icon contrast.
+                onView(withId(R.id.web_container)).perform(click())
+                expectBar(Color.rgb(0x18, 0x63, 0x36))
+                onView(withId(R.id.web_container)).perform(click())
+                expectBar(Color.rgb(0x54, 0x25, 0x41))
+                // Scroll it away from the top again, leaving a regular header and a floating button.
+                onView(withId(R.id.web_container)).perform(click())
+                expectBar(Color.TRANSPARENT)
+            }
+        }
+    }
+
     /** Every start of the app asks to be the default browser, until it is, in a dialog that covers the page. */
     private fun dismissDefaultBrowserPrompt() {
         try {
@@ -143,6 +183,35 @@ class SmokeTest {
             </script></head><body></body></html>
         """.trimIndent().toByteArray()
 
+        private val headers = """
+            <!doctype html>
+            <meta name="viewport" content="width=device-width">
+            <meta name="theme-color" content="#801020">
+            <style>
+                body { margin: 0; height: 300vh; background: white; }
+                header { height: 120px; background: orange; }
+                #fixed { position: fixed; inset: 0 0 auto; height: 48px; background: #173969; z-index: 1; }
+                #fixed div { height: 100%; }
+                #sticky { position: sticky; top: 0; height: 48px; background: #186336; }
+                button { position: fixed; top: 0; left: 45%; width: 10%; height: 24px; }
+            </style>
+            <header></header>
+            <button></button>
+            <nav id="sticky"></nav>
+            <div id="fixed"><div></div></div>
+            <script>
+                let step = 0;
+                addEventListener("click", () => {
+                    switch (++step) {
+                        case 1: document.getElementById("fixed").remove(); break;
+                        case 2: scrollTo(0, 200); break;
+                        case 3: document.getElementById("sticky").style.background = "#542541"; break;
+                        case 4: scrollTo(0, 0); break;
+                    }
+                });
+            </script>
+        """.trimIndent().toByteArray()
+
         init {
             thread(isDaemon = true, name = "SmokeTest page server") {
                 while (!socket.isClosed) {
@@ -157,6 +226,7 @@ class SmokeTest {
             val path = requestLine.split(' ').getOrNull(1) ?: return
             val (status, type, body) = when {
                 path == "/" -> Triple("200 OK", "text/html; charset=utf-8", page)
+                path == "/headers" -> Triple("200 OK", "text/html; charset=utf-8", headers)
                 path.startsWith("/ran?sum=") -> {
                     reportedSum = path.substringAfter("=").toIntOrNull()
                     scriptRan.countDown()

@@ -9,6 +9,7 @@ package org.serenityos.ladybird
 import android.content.Context
 import android.content.MutableContextWrapper
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -17,6 +18,7 @@ import android.view.ViewGroup
 /** What the browser UI needs to hear from a tab. Implemented by LadybirdActivity. */
 interface TabHost {
     fun onTabStateChanged(tab: Tab)
+    fun onTabTopBarColorChanged(tab: Tab)
     fun onTabNavigated(tab: Tab, url: String, title: String)
     /** The tab shows an error page for the address in [Tab.url]. */
     fun onTabLoadFailed(tab: Tab)
@@ -70,7 +72,9 @@ class Tab(
     var thumbnail: Bitmap? = null
     var themeColor: Int? = null
     /** The color of the page's canvas, which shows under the status bar above the top of the page. */
-    var pageBackgroundColor = android.graphics.Color.WHITE
+    var pageBackgroundColor = Color.WHITE
+        private set
+    var topBarColor = Color.TRANSPARENT
         private set
     var canGoBack = false
     var canGoForward = false
@@ -183,6 +187,7 @@ class Tab(
             thumbnail = v.captureThumbnail(THUMBNAIL_WIDTH)
         v.dispose()
         view = null
+        topBarColor = Color.TRANSPARENT
         failPageContentRequests()
         isLoading = false
         canGoForward = false
@@ -271,6 +276,7 @@ class Tab(
         pendingResources = 0
         peakResources = 0
         themeColor = null
+        topBarColor = Color.TRANSPARENT
         favicon = null
         host.onTabStateChanged(this)
     }
@@ -336,7 +342,7 @@ class Tab(
 
     override fun onThemeColorChange(color: Int) {
         // Pages without <meta name="theme-color"> report a transparent color.
-        themeColor = if (android.graphics.Color.alpha(color) < 255) null else color
+        themeColor = if (Color.alpha(color) < 255) null else color
         host.onTabStateChanged(this)
     }
 
@@ -345,6 +351,13 @@ class Tab(
             return
         pageBackgroundColor = color
         host.onTabStateChanged(this)
+    }
+
+    override fun onTopBarColorChange(color: Int) {
+        if (topBarColor == color)
+            return
+        topBarColor = color
+        host.onTabTopBarColorChanged(this)
     }
 
     override fun onNewWebView(activate: Boolean, pageIndex: Long): String? {
@@ -391,6 +404,7 @@ class Tab(
         if (isCrashed)
             return
         isCrashed = true
+        topBarColor = Color.TRANSPARENT
         isLoading = false
         failPageContentRequests()
         view?.let {

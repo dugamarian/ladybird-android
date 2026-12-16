@@ -749,6 +749,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private fun applyStatusBarHeight() {
         for (tab in tabs)
             tab.view?.shownAboveViewport = statusBarHeight
+        binding.statusBarBackground.updateLayoutParams<FrameLayout.LayoutParams> { height = statusBarHeight }
         padBelowStatusBar(binding.ntp.ntpHero)
         padBelowStatusBar(binding.incognitoNtp.incognitoNtpContent)
         padBelowStatusBar(binding.sadTab)
@@ -764,6 +765,11 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         view.updatePadding(top = padding + statusBarHeight)
     }
 
+    override fun onTabTopBarColorChanged(tab: Tab) {
+        if (tab === activeTab)
+            applySystemBarAppearance()
+    }
+
     /** Whether the toolbar is light, so that the navigation bar's buttons on it are dark. */
     private var toolbarIsLight = false
     /** The appearance that [applySystemBarAppearance] last gave the status bar and the navigation bar. */
@@ -775,12 +781,17 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
      */
     private fun applySystemBarAppearance() {
         val switcherVisible = binding.tabSwitcher.root.isVisible
+        // Leave the viewport and touch coordinates alone as a sticky header pins or releases. Only cover the
+        // strip above the viewport. Update its fill even when the new color uses the same icons.
+        val topBarColor = activeTab?.topBarColor ?: Color.TRANSPARENT
+        binding.statusBarBackground.setBackgroundColor(topBarColor)
         val lightStatusBar = when {
             switcherVisible || isEditingUrl -> !isNight
             binding.incognitoNtp.root.isVisible -> false
             // Its band is dark, and what's below it has the page's color.
             binding.ntp.root.isVisible -> !isNight && ntpHeroIsAboveStatusBar()
             binding.sadTab.isVisible -> !isNight
+            topBarColor != Color.TRANSPARENT -> isLightColor(topBarColor)
             else -> activeTab?.let { isLightColor(it.pageBackgroundColor) } ?: !isNight
         }
         val lightNavigationBar = if (switcherVisible || !navigationBarUnderToolbar) !isNight else toolbarIsLight

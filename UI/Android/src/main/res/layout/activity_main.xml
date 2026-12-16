@@ -31,6 +31,13 @@
                 android:layout_height="match_parent"
                 android:background="@android:color/white" />
 
+            <!-- Continues a pinned page header behind the clock. Its height follows the top system inset. -->
+            <View
+                android:id="@+id/status_bar_background"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:importantForAccessibility="no" />
+
             <include
                 android:id="@+id/ntp"
                 layout="@layout/view_new_tab_page"

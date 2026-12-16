@@ -223,6 +223,10 @@ class WebViewImplementation(private val view: WebView) {
         view.client?.onPageBackgroundColorChange(color)
     }
 
+    fun onTopBarColorChange(color: Int) {
+        view.client?.onTopBarColorChange(color)
+    }
+
     fun onScrolledToTopChange(scrolledToTop: Boolean) {
         view.isScrolledToTop = scrolledToTop
     }

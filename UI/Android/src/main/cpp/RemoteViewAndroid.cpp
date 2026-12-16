@@ -34,6 +34,7 @@ static struct {
     jmethodID on_navigation_buttons_state_changed;
     jmethodID on_theme_color_change;
     jmethodID on_page_background_color_change;
+    jmethodID on_top_bar_color_change;
     jmethodID on_scrolled_to_top_change;
     jmethodID on_focused_editable_change;
     jmethodID on_autofill_form;
@@ -83,6 +84,7 @@ void RemoteViewAndroid::cache_java_methods(JNIEnv* env, jclass clazz)
     s_methods.on_navigation_buttons_state_changed = get("onNavigationButtonsStateChanged", "(ZZ)V");
     s_methods.on_theme_color_change = get("onThemeColorChange", "(I)V");
     s_methods.on_page_background_color_change = get("onPageBackgroundColorChange", "(I)V");
+    s_methods.on_top_bar_color_change = get("onTopBarColorChange", "(I)V");
     s_methods.on_scrolled_to_top_change = get("onScrolledToTopChange", "(Z)V");
     s_methods.on_focused_editable_change = get("onFocusedEditableChange", "(ZLjava/lang/String;)V");
     s_methods.on_autofill_form = get("onAutofillForm", "(JJLjava/lang/String;Ljava/lang/String;[J[Ljava/lang/String;[IIZ)V");
@@ -843,6 +845,11 @@ void RemoteViewAndroid::did_change_favicon(Optional<Gfx::ShareableBitmap> const&
 void RemoteViewAndroid::did_change_scrolled_to_top(bool scrolled_to_top)
 {
     call_java(s_methods.on_scrolled_to_top_change, static_cast<jboolean>(scrolled_to_top));
+}
+
+void RemoteViewAndroid::did_change_top_bar_color(Gfx::Color color)
+{
+    call_java(s_methods.on_top_bar_color_change, static_cast<jint>(color.value()));
 }
 
 void RemoteViewAndroid::did_change_theme_color(Gfx::Color color)
