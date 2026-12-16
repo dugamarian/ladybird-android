@@ -10,6 +10,7 @@
 #include <AK/Function.h>
 #include <AK/Noncopyable.h>
 #include <AK/Optional.h>
+#include <AK/StringView.h>
 #include <LibCore/Timer.h>
 #include <LibGfx/GpuDeviceIdentity.h>
 #include <LibGfx/Size.h>
@@ -56,6 +57,10 @@ public:
     // Lets Skia pick the raster pipelines for the CPU's instruction set, such as AVX2 or AVX-512 over the SSE2 baseline.
     static void initialize_cpu_raster_for_this_cpu();
 
+    // Keeps the shaders that the GPU compiles in a file in the directory, so that the next run does not compile them
+    // again. Called before the GPU backend is initialized, and before the sandbox keeps the process from opening the
+    // file. Only Vulkan on Android keeps them so far.
+    static void keep_compiled_shaders_in(StringView directory);
     // The preferred GPU is used when there is one, so that the backing stores can be shared with the presentation.
     static void initialize_gpu_backend(Optional<GpuDeviceIdentity> const& preferred_device = {});
     static RefPtr<SkiaBackendContext> create_independent_gpu_backend(Optional<GpuDeviceIdentity> const& preferred_device = {});

@@ -127,8 +127,11 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     // Test results must not depend on which of Skia's raster pipelines the CPU that runs them gets.
     if (!enable_test_mode)
         Gfx::SkiaBackendContext::initialize_cpu_raster_for_this_cpu();
-    if (features.is_enabled(PlatformFeatures::Feature::GpuPainting))
+    if (features.is_enabled(PlatformFeatures::Feature::GpuPainting)) {
+        if (!cache_path.is_empty() && !enable_test_mode)
+            Gfx::SkiaBackendContext::keep_compiled_shaders_in(cache_path);
         Gfx::SkiaBackendContext::initialize_gpu_backend(preferred_gpu_device);
+    }
     auto skia_backend_context = Gfx::SkiaBackendContext::the_main_thread_context();
 
     auto& event_loop = Core::EventLoop::initialize_for_current_thread();

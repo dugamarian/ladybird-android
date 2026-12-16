@@ -29,6 +29,9 @@
 
 #ifdef USE_VULKAN
 #    include <Compositor/SkiaVulkanMemoryAllocator.h>
+#    ifdef AK_OS_ANDROID
+#        include <Compositor/PersistentShaderCache.h>
+#    endif
 #    include <gpu/MutableTextureState.h>
 #    include <gpu/ganesh/GrBackendSemaphore.h>
 #    include <gpu/ganesh/vk/GrVkBackendSemaphore.h>
@@ -222,6 +225,10 @@ void SkiaBackendContext::purge_unused_resources_once_idle()
         m_idle_cleanup_timer = Core::Timer::create_single_shot(skia_idle_cleanup_delay, [this] {
             auto& context = *sk_context();
             context.checkAsyncWorkCompletion();
+#if defined(AK_OS_ANDROID) && defined(USE_VULKAN)
+            if (auto* shader_cache = PersistentShaderCache::the())
+                shader_cache->write_if_changed(context, PersistentShaderCache::WhileDrawing::No);
+#endif
             context.purgeUnlockedResources(GrPurgeResourceOptions::kAllResources);
         });
     }
@@ -246,6 +253,12 @@ void SkiaBackendContext::perform_post_flush_cleanup()
 
     s_last_deferred_cleanup = now;
     context->performDeferredCleanup(skia_deferred_cleanup_resource_age);
+#if defined(AK_OS_ANDROID) && defined(USE_VULKAN)
+    // NB: A page whose videos or animations never stop keeps the idle timer from firing, so the shaders that it needed
+    //     are written while it draws too.
+    if (auto* shader_cache = PersistentShaderCache::the())
+        shader_cache->write_if_changed(*context, PersistentShaderCache::WhileDrawing::Yes);
+#endif
 
     if (s_last_aggressive_cleanup.has_value() && now - *s_last_aggressive_cleanup < skia_aggressive_cleanup_interval)
         return;
@@ -290,6 +303,14 @@ bool SkiaBackendContext::can_hold_texture_of_size(IntSize size) const
 void SkiaBackendContext::initialize_cpu_raster_for_this_cpu()
 {
     SkGraphics::Init();
+}
+
+void SkiaBackendContext::keep_compiled_shaders_in([[maybe_unused]] StringView directory)
+{
+    VERIFY(!main_thread_context());
+#if defined(AK_OS_ANDROID) && defined(USE_VULKAN)
+    PersistentShaderCache::open_in(directory);
+#endif
 }
 
 void SkiaBackendContext::initialize_gpu_backend(Optional<GpuDeviceIdentity> const& preferred_device)
@@ -453,7 +474,13 @@ RefPtr<SkiaBackendContext> SkiaBackendContext::create_vulkan_context(VulkanConte
     backend_context.fMemoryAllocator = create_skia_vulkan_memory_allocator(vulkan_context);
     VERIFY(backend_context.fMemoryAllocator);
 
-    sk_sp<GrDirectContext> ctx = GrDirectContexts::MakeVulkan(backend_context);
+    GrContextOptions options;
+#    ifdef AK_OS_ANDROID
+    // Shaders that an earlier run compiled are not compiled again, so that what a page draws first does not wait for them.
+    options.fPersistentCache = PersistentShaderCache::the();
+#    endif
+
+    sk_sp<GrDirectContext> ctx = GrDirectContexts::MakeVulkan(backend_context, options);
     VERIFY(ctx);
     ctx->setResourceCacheLimit(skia_resource_cache_limit);
     return adopt_ref(*new SkiaVulkanBackendContext(ctx, vulkan_context, move(extensions)));

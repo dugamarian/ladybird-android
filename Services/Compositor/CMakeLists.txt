@@ -64,6 +64,8 @@ target_link_libraries(compositorservice PRIVATE LibCore LibGfx LibImageDecoderCl
 if (ANDROID)
     # The Choreographer times frames to the display.
     target_sources(compositorservice PRIVATE VSyncSchedulerAndroid.cpp)
+    # Shaders that the GPU compiled are kept from one run to the next.
+    target_sources(compositorservice PRIVATE PersistentShaderCache.cpp)
     target_link_libraries(compositorservice PRIVATE android)
     # ANGLE's EGL and GLES functions have the names of the system's, which Skia links in too, and a program exports
     # what a library it links also defines. Exported, ANGLE's would stand in for the system's in the whole process,

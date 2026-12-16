@@ -58,6 +58,8 @@ explains how releases are made.
 - Effects and videos on pages with many large images, such as apple.com, no longer stutter. The images used to take up
   all the room that the GPU keeps for the textures it reuses, so it made the textures of effects and video frames anew
   for every frame.
+- An effect or a video that a page shows for the first time since Ladybird started no longer stutters as it appears,
+  once Ladybird has shown it before. The code that the GPU compiles for it is kept between runs.
 
 ## 0.3.4.2 (2026-12-15)
 
