@@ -410,6 +410,15 @@ impl EffectNodeData {
         matches!(self, Self::Effects(_) | Self::Mask(_))
     }
 
+    /// Only these groups are known to leave pixels outside their content untouched. A filter can
+    /// produce output from transparent pixels, and a mask can draw a filtered backdrop.
+    pub fn draws_only_its_content(&self) -> bool {
+        matches!(self, Self::Effects(effects)
+            if effects.filter.is_none()
+                && effects.backdrop_filter.is_none()
+                && effects.blend_mode == CompositingAndBlendingOperator::Normal)
+    }
+
     /// An empty mask leaves nothing of the content it wraps.
     pub fn culls_everything(&self) -> bool {
         matches!(self, Self::Mask(mask) if mask.rect.is_empty())
