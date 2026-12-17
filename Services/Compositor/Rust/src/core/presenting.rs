@@ -11,7 +11,10 @@ use crate::backing_stores::{StorePublication, StoreResizeOutcome};
 use crate::context_state::ContextState;
 use crate::host::{PendingFrame, PresentScheduling, WebContentClientId};
 use crate::layer_plan::StackPreparationTask;
-use crate::presenting::pacing::{PacedTickRequest, ambient_frame_is_due, ambient_maximum_frames_per_second};
+use crate::presenting::pacing::{
+    ObservedRefreshes, PacedTickRequest, ambient_frame_is_due, ambient_maximum_frames_per_second,
+    frame_between_ticks_waits_for_next_tick,
+};
 use crate::presenting::{ContextPresenting, LayerPlanRequest, NestedContexts, PresentingEnvironment};
 use crate::raster_host::{FrameHandOff, RasterHost};
 use crate::remote_layers::{RemoteLayer, ResizeNotice};
@@ -450,11 +453,45 @@ impl CompositorCore {
             return;
         }
         self.add_backing_store_for_pending_frame_if_needed(context_id);
+        if self.frame_between_ticks_waits_for_next_tick(context_id, now) {
+            self.schedule_pending_present_frame(context_id, now);
+            self.finish_entry(now);
+            return;
+        }
         let pending_frame = presenting.borrow_mut().take_pending_present_frame_if_unblocked();
         if let Some(pending_frame) = pending_frame {
             self.present_frame(context_id, pending_frame, now);
         }
         self.finish_entry(now);
+    }
+
+    fn latest_tick_time_of(&self, display_id: Option<u64>) -> Option<MonotonicTime> {
+        self.observed_refreshes
+            .borrow()
+            .get(&display_id)
+            .and_then(ObservedRefreshes::latest_tick_time)
+    }
+
+    // Whether a frame of the context that is ready between two display ticks waits for the next one. See
+    // frame_between_ticks_waits_for_next_tick() in pacing.rs.
+    fn frame_between_ticks_waits_for_next_tick(&self, context_id: CompositorContextId, now: MonotonicTime) -> bool {
+        let Some(presenting) = self.presenting_of(context_id) else {
+            return false;
+        };
+        let (display_id, tick_of_latest_submitted_frame, display_refresh_rate) = {
+            let presenting = presenting.borrow();
+            (
+                presenting.display_id,
+                presenting.tick_of_latest_submitted_frame,
+                presenting.display_refresh_rate,
+            )
+        };
+        frame_between_ticks_waits_for_next_tick(
+            self.latest_tick_time_of(display_id),
+            tick_of_latest_submitted_frame,
+            self.observed_refresh_rate(display_id, display_refresh_rate),
+            now,
+        )
     }
 
     pub(super) fn try_present_frame_during_resize(&self, context_id: CompositorContextId, now: MonotonicTime) -> bool {
@@ -467,7 +504,9 @@ impl CompositorCore {
                 return false;
             }
         }
-        if !self.context_is_effectively_visible_inner(context_id) {
+        if !self.context_is_effectively_visible_inner(context_id)
+            || self.frame_between_ticks_waits_for_next_tick(context_id, now)
+        {
             return false;
         }
         let pending_frame = presenting.borrow_mut().take_pending_present_frame_if_unblocked();
@@ -666,6 +705,7 @@ impl CompositorCore {
             },
         });
         presenting.did_submit_prepared_frame(pending_frame.viewport_rect);
+        presenting.tick_of_latest_submitted_frame = self.latest_tick_time_of(presenting.display_id);
         // Handing the frame to the client before its GPU work finishes keeps it ahead of the window server's deadline for
         // the next refresh. A client that reads frames from CPU memory does not wait for that work, so it gets each frame
         // once it is done.
@@ -1551,6 +1591,15 @@ impl CompositorCore {
             self.add_backing_store_for_pending_frame_if_needed(context_id);
             let pending_frame = presenting.borrow_mut().take_pending_present_frame_if_unblocked();
             let Some(pending_frame) = pending_frame else {
+                let _trace = crate::trace::section_named(|| {
+                    let presenting = presenting.borrow();
+                    let reason = if presenting.has_pending_present_frame() {
+                        presenting.why_present_is_blocked().unwrap_or("unknown")
+                    } else {
+                        "nothing changed"
+                    };
+                    format!("Compositor: no frame at this tick, as {reason}")
+                });
                 let present_is_scheduled = {
                     let presenting = presenting.borrow();
                     presenting.pending_present_frame_scheduled() && presenting.display_id == display_id

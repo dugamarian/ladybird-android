@@ -324,6 +324,8 @@ pub struct ContextPresenting {
     /// The display tick that the context last presented a frame at, from which the frames that only move what animates by
     /// itself keep their pace.
     pub latest_frame_tick_time: Option<MonotonicTime>,
+    /// The latest display tick when the context last submitted a frame, as the frame that goes with that tick.
+    pub tick_of_latest_submitted_frame: Option<MonotonicTime>,
 
     viewport_size: IntSize,
     device_pixel_ratio: f64,
@@ -391,6 +393,7 @@ impl ContextPresenting {
             rendering_opportunity_request: PacedTickRequest::default(),
             clock_tick_request: PacedTickRequest::default(),
             latest_frame_tick_time: None,
+            tick_of_latest_submitted_frame: None,
             viewport_size: IntSize::default(),
             device_pixel_ratio: 1.0,
             window_resize_in_progress: false,
@@ -1151,10 +1154,22 @@ impl ContextPresenting {
     }
 
     fn is_present_blocked(&self) -> bool {
-        self.backing_stores.is_rendering()
-            || self.frame_without_store_in_flight
-            || !self.backing_stores.has_available_store()
-            || self.is_waiting_for_stack_preparation()
+        self.why_present_is_blocked().is_some()
+    }
+
+    /// What keeps the pending frame from being presented now, if anything does, as a system trace names it.
+    pub fn why_present_is_blocked(&self) -> Option<&'static str> {
+        if self.backing_stores.is_rendering() {
+            Some("a store is being rendered into")
+        } else if self.frame_without_store_in_flight {
+            Some("a frame without a store is in flight")
+        } else if !self.backing_stores.has_available_store() {
+            Some("no store is free")
+        } else if self.is_waiting_for_stack_preparation() {
+            Some("the stack of layers is being prepared")
+        } else {
+            None
+        }
     }
 
     fn can_render_frame(&self, display_list: Option<&Rc<DisplayList>>) -> bool {

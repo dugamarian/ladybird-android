@@ -60,6 +60,32 @@ pub fn ambient_frame_is_due(
     elapsed + refresh_interval / 2.0 >= interval
 }
 
+/// Whether a frame that is ready between two ticks of a display waits for the next tick, rather than be presented right
+/// away, where `latest_tick_time` is the display's latest tick and `tick_of_latest_submitted_frame` the latest tick when
+/// the frame before it was submitted. While the display ticks, as while a page scrolls on from a flick, each frame goes
+/// with a tick: Android names the refresh that a frame is for after the tick that it started with (see
+/// VSyncSchedulerAndroid.cpp), and shows only the last of two frames named after the same refresh. A frame between two
+/// ticks therefore stands in for the frame of the tick before it only where that tick had none, as when the tick waited
+/// for the layers of a new display list to be planned. Otherwise, it waits for the next tick, which comes within a
+/// refresh. A frame presented right away was dropped, and the work that it took often made the frame of the next tick
+/// late, as on pages whose scripts change them as they scroll.
+pub fn frame_between_ticks_waits_for_next_tick(
+    latest_tick_time: Option<MonotonicTime>,
+    tick_of_latest_submitted_frame: Option<MonotonicTime>,
+    refresh_rate: f64,
+    now: MonotonicTime,
+) -> bool {
+    let Some(latest_tick_time) = latest_tick_time else {
+        return false;
+    };
+    if tick_of_latest_submitted_frame != Some(latest_tick_time) || refresh_rate.is_nan() || refresh_rate <= 0.0 {
+        return false;
+    }
+    // NB: Once the display has stopped ticking for a while, nothing is gained by waiting for its next tick.
+    let refresh_interval = 1000.0 / refresh_rate;
+    milliseconds_between(latest_tick_time, now) < 2.0 * refresh_interval
+}
+
 fn milliseconds_between(earlier: MonotonicTime, later: MonotonicTime) -> f64 {
     (later - earlier).nanoseconds() as f64 / 1_000_000.0
 }
@@ -83,6 +109,10 @@ impl ObservedRefreshes {
             }
         }
         self.latest_tick_time = Some(frame_time);
+    }
+
+    pub fn latest_tick_time(&self) -> Option<MonotonicTime> {
+        self.latest_tick_time
     }
 
     /// How many times a second the display refreshes now, of the `display_refresh_rate` times at its fastest.
@@ -416,5 +446,70 @@ mod tests {
         assert!(!recency.keeps_frames_at_display_rate(at_milliseconds(1100.0)));
         recency.note_input(at_milliseconds(1500.0));
         assert!(recency.keeps_frames_at_display_rate(at_milliseconds(2000.0)));
+    }
+
+    #[test]
+    fn a_frame_between_ticks_waits_for_the_next_tick_where_the_tick_before_it_had_a_frame() {
+        let tick = Some(at_milliseconds(100.0));
+        assert!(frame_between_ticks_waits_for_next_tick(
+            tick,
+            tick,
+            120.0,
+            at_milliseconds(103.0)
+        ));
+        // A tick that comes late, as after a frame that took long, still comes.
+        assert!(frame_between_ticks_waits_for_next_tick(
+            tick,
+            tick,
+            120.0,
+            at_milliseconds(116.0)
+        ));
+    }
+
+    #[test]
+    fn a_frame_between_ticks_stands_in_for_that_of_a_tick_that_had_none() {
+        // The frame before it went with an earlier tick, so the latest tick has no frame yet.
+        assert!(!frame_between_ticks_waits_for_next_tick(
+            Some(at_milliseconds(108.3)),
+            Some(at_milliseconds(100.0)),
+            120.0,
+            at_milliseconds(110.0)
+        ));
+        // No frame was submitted yet.
+        assert!(!frame_between_ticks_waits_for_next_tick(
+            Some(at_milliseconds(100.0)),
+            None,
+            120.0,
+            at_milliseconds(101.0)
+        ));
+    }
+
+    #[test]
+    fn a_frame_between_ticks_is_presented_right_away_once_the_display_stopped_ticking() {
+        let tick = Some(at_milliseconds(100.0));
+        assert!(!frame_between_ticks_waits_for_next_tick(
+            tick,
+            tick,
+            120.0,
+            at_milliseconds(117.0)
+        ));
+        assert!(!frame_between_ticks_waits_for_next_tick(
+            tick,
+            tick,
+            60.0,
+            at_milliseconds(1000.0)
+        ));
+        assert!(!frame_between_ticks_waits_for_next_tick(
+            None,
+            None,
+            120.0,
+            at_milliseconds(100.0)
+        ));
+        assert!(!frame_between_ticks_waits_for_next_tick(
+            tick,
+            tick,
+            0.0,
+            at_milliseconds(101.0)
+        ));
     }
 }

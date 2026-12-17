@@ -75,6 +75,10 @@ explains how releases are made.
   Ladybird tells Android how long the compositor may take for each frame and how long it took, as Android's own apps
   do. Android then runs the compositor fast enough to keep up. It used to run it at about two thirds of its speed,
   and many frames missed their refresh.
+- A flick on pages whose scripts change them as they scroll, such as apple.com/airpods-pro, stutters less. Each change
+  that such a page made while it scrolled on got a frame of its own between two refreshes of the display. Android
+  dropped those frames, and drawing them often made the frame for the next refresh late. A change now waits for the
+  next refresh.
 
 ## 0.3.4.2 (2026-12-15)
 
