@@ -7,6 +7,8 @@ explains how releases are made.
 
 ## Unreleased
 
+## 0.3.5 (2026-12-17)
+
 This release brings the changes of the 0.3.4.1, 0.3.4.2, 0.3.4.3 and 0.3.4.4 prereleases.
 
 ### Added
