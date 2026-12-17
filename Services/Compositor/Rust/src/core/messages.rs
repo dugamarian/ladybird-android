@@ -229,6 +229,7 @@ impl MessagesFromWebContent<'_> {
         let started_at = Instant::now();
         match completed.result? {
             PreparedWebContentMessage::DisplayList(message) => {
+                let _trace = crate::trace::section(c"Compositor: commit display list");
                 let timing = DisplayListTiming {
                     started_at,
                     prepare: completed.prepare_time,
@@ -236,7 +237,10 @@ impl MessagesFromWebContent<'_> {
                 };
                 commit_display_list_update(self, &self.core.display_list_chunk_stores, *message, Some(timing))?;
             }
-            PreparedWebContentMessage::VisualContextTree(message) => self.commit_visual_context_update(*message)?,
+            PreparedWebContentMessage::VisualContextTree(message) => {
+                let _trace = crate::trace::section(c"Compositor: commit visual context update");
+                self.commit_visual_context_update(*message)?;
+            }
             PreparedWebContentMessage::RasterizeDisplayList(message) => {
                 let response = RasterizeDisplayListResponse {
                     success: self.commit_staged_rasterization(*message)?,
@@ -244,6 +248,7 @@ impl MessagesFromWebContent<'_> {
                 return Ok(Some(response.encode_message()?));
             }
             PreparedWebContentMessage::Canvas2dStream(message) => {
+                let _trace = crate::trace::section(c"Compositor: play canvas stream");
                 let canvases_that_presented = self
                     .core
                     .canvas_2d_contexts()

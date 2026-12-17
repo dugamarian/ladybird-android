@@ -946,6 +946,7 @@ impl LayerTiles {
                 Some(largest.max(tile.raster_margin_in_device_pixels?))
             });
             let was_rastered = if largest_raster_margin_if_every_one_is_known == Some(0) && batch_tiles.len() == 1 {
+                let _trace = crate::trace::section(c"Compositor: raster a tile");
                 let TileRasterTarget {
                     surface,
                     rect_in_layer_space,
@@ -965,6 +966,15 @@ impl LayerTiles {
                     None => shown.iter().collect(),
                 };
                 let raster_margin = largest_raster_margin_if_every_one_is_known.unwrap_or(0);
+                let _trace = crate::trace::section_named(|| {
+                    format!(
+                        "Compositor: raster {} tiles through a scratch surface, replaying {} tiles with a margin of {}",
+                        batch_tiles.len(),
+                        tiles_replayed.len(),
+                        largest_raster_margin_if_every_one_is_known
+                            .map_or("unknown".into(), |margin| margin.to_string()),
+                    )
+                });
                 let mut scratch_rect_in_space = bounds_held_by(&self.pool, &tiles_replayed).inflated_edges(
                     raster_margin,
                     raster_margin,

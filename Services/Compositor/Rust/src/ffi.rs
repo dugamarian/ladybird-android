@@ -73,6 +73,7 @@ pub extern "C" fn compositor_core_create_context(
     web_content_client_id: u64,
     now_nanoseconds: i64,
 ) {
+    let _trace = crate::trace::section(c"Compositor: create context");
     core.create_context(
         CompositorContextId(context_id),
         has_page_id.then_some(page_id),
@@ -83,6 +84,7 @@ pub extern "C" fn compositor_core_create_context(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn compositor_core_destroy_context(core: &mut CompositorCore, context_id: u64, now_nanoseconds: i64) {
+    let _trace = crate::trace::section(c"Compositor: destroy context");
     core.destroy_context(CompositorContextId(context_id), time(now_nanoseconds));
 }
 
@@ -156,6 +158,7 @@ pub extern "C" fn compositor_core_unregister_presentation(
     presentation_id: u64,
     now_nanoseconds: i64,
 ) {
+    let _trace = crate::trace::section(c"Compositor: unregister presentation");
     core.unregister_presentation(PresentationId(presentation_id), time(now_nanoseconds));
 }
 
@@ -166,6 +169,7 @@ pub extern "C" fn compositor_core_presented_store_released(
     bitmap_id: i32,
     now_nanoseconds: i64,
 ) {
+    let _trace = crate::trace::section(c"Compositor: store released");
     core.presented_store_released(CompositorContextId(context_id), bitmap_id, time(now_nanoseconds));
 }
 
@@ -177,6 +181,7 @@ pub extern "C" fn compositor_core_vsync(
     frame_time_nanoseconds: i64,
     now_nanoseconds: i64,
 ) {
+    let _trace = crate::trace::section(c"Compositor: vsync");
     core.vsync(
         has_display_id.then_some(display_id),
         time(frame_time_nanoseconds),
@@ -186,11 +191,13 @@ pub extern "C" fn compositor_core_vsync(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn compositor_core_gpu_work_finished(core: &CompositorCore, token: u64, now_nanoseconds: i64) {
+    let _trace = crate::trace::section(c"Compositor: GPU work finished");
     core.gpu_work_finished(token, time(now_nanoseconds));
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn compositor_core_frame_ready_for_hand_off(core: &CompositorCore, token: u64, now_nanoseconds: i64) {
+    let _trace = crate::trace::section(c"Compositor: frame ready for hand-off");
     core.frame_ready_for_hand_off(token, time(now_nanoseconds));
 }
 
@@ -200,6 +207,7 @@ pub extern "C" fn compositor_core_context_content_changed(
     context_id: u64,
     now_nanoseconds: i64,
 ) {
+    let _trace = crate::trace::section(c"Compositor: context content changed");
     core.context_content_changed(CompositorContextId(context_id), time(now_nanoseconds));
 }
 
@@ -210,6 +218,7 @@ pub extern "C" fn compositor_core_canvas_content_changed(
     canvas_id: u64,
     now_nanoseconds: i64,
 ) {
+    let _trace = crate::trace::section(c"Compositor: canvas content changed");
     core.canvas_content_changed(
         WebContentClientId(web_content_client_id),
         canvas_id,
@@ -240,6 +249,7 @@ pub unsafe extern "C" fn compositor_core_paint_screenshot(
     origin_y: i32,
     now_nanoseconds: i64,
 ) -> bool {
+    let _trace = crate::trace::section(c"Compositor: paint screenshot");
     // SAFETY: The caller lends a live surface, which the painting holds while it lasts.
     let surface = unsafe { PaintingSurface::retained_from_ffi(surface) };
     let origin = IntPoint {
@@ -258,6 +268,7 @@ pub extern "C" fn compositor_core_presented_frame_for_snapshot(
     now_nanoseconds: i64,
     frame_size: &mut IntSize,
 ) -> *const PaintingSurface {
+    let _trace = crate::trace::section(c"Compositor: frame for snapshot");
     let Some((source, size)) =
         core.presented_frame_for_snapshot(CompositorContextId(context_id), time(now_nanoseconds))
     else {
@@ -335,6 +346,14 @@ pub unsafe extern "C" fn compositor_core_commit_web_content_message(
     core.finish_message(now);
 }
 
+/// The ID of the message whose bytes start with its header, which names it in system traces.
+fn message_id_of(bytes: &[u8]) -> i32 {
+    bytes
+        .get(4..8)
+        .and_then(|id| id.try_into().ok())
+        .map_or(-1, i32::from_le_bytes)
+}
+
 /// Takes a message of the CompositorWebContentServer endpoint that is marked [RustReceiver].
 ///
 /// # Safety
@@ -354,7 +373,11 @@ pub unsafe extern "C" fn compositor_core_handle_web_content_message(
     };
     // SAFETY: The caller hands over a message of that endpoint.
     unsafe {
-        message.hand_to(|bytes, attachments| compositor_web_content_server::dispatch(&mut stub, bytes, attachments));
+        message.hand_to(|bytes, attachments| {
+            let _trace =
+                crate::trace::section_named(|| format!("Compositor: WebContent message {}", message_id_of(bytes)));
+            compositor_web_content_server::dispatch(&mut stub, bytes, attachments)
+        });
     };
     core.finish_message(time(now_nanoseconds));
 }
@@ -372,6 +395,7 @@ pub unsafe extern "C" fn compositor_core_handle_render_clock_message(
     message: RawMessage<'_>,
     now_nanoseconds: i64,
 ) {
+    let _trace = crate::trace::section(c"Compositor: render clock message");
     let mut stub = MessagesFromWebContent {
         core,
         client_id: WebContentClientId(web_content_client_id),
@@ -396,6 +420,7 @@ pub unsafe extern "C" fn compositor_core_handle_presentation_message(
     message: RawMessage<'_>,
     now_nanoseconds: i64,
 ) {
+    let _trace = crate::trace::section(c"Compositor: presentation message");
     let mut stub = MessagesFromPresentation {
         core,
         presentation_id: PresentationId(presentation_id),
@@ -419,6 +444,7 @@ pub unsafe extern "C" fn compositor_core_handle_control_message(
     message: RawMessage<'_>,
     now_nanoseconds: i64,
 ) {
+    let _trace = crate::trace::section(c"Compositor: control message");
     let mut stub = MessagesFromControl {
         core,
         now: time(now_nanoseconds),
@@ -437,6 +463,7 @@ pub extern "C" fn compositor_core_set_visibility(
     is_visible: bool,
     now_nanoseconds: i64,
 ) -> bool {
+    let _trace = crate::trace::section(c"Compositor: set visibility");
     let visibility = if is_visible {
         ContextVisibility::Visible
     } else {
@@ -451,6 +478,7 @@ pub extern "C" fn compositor_core_set_visibility(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn compositor_core_timer_fired(core: &CompositorCore, timer_number: u64, now_nanoseconds: i64) {
+    let _trace = crate::trace::section(c"Compositor: timer fired");
     core.timer_fired(timer_number, MonotonicTime::from_nanoseconds(now_nanoseconds));
 }
 
@@ -471,6 +499,7 @@ pub extern "C" fn compositor_core_stack_preparation_completed(
     context_id: u64,
     now_nanoseconds: i64,
 ) {
+    let _trace = crate::trace::section(c"Compositor: stack preparation completed");
     core.stack_preparation_completed(
         WebContentClientId(web_content_client_id),
         CompositorContextId(context_id),

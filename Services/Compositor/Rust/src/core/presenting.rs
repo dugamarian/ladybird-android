@@ -566,8 +566,10 @@ impl CompositorCore {
         let Some(presenting) = self.presenting_of(context_id) else {
             return;
         };
+        let _trace = crate::trace::section(c"Compositor: present frame");
         let mut presenting = presenting.borrow_mut();
         let (display_list, frame_inputs, bound_presentation, client) = {
+            let _trace = crate::trace::section(c"Compositor: layer plan and frame inputs");
             let mut context = context.borrow_mut();
             let client = context.web_content_client_id();
             let layer_plan =
@@ -597,6 +599,7 @@ impl CompositorCore {
         let held_previous_list = display_list
             .as_ref()
             .is_some_and(|list| presenting.previous_display_list(list).is_some());
+        let prepare_frame_trace = crate::trace::section(c"Compositor: prepare frame");
         let prepared_frame = presenting.prepare_frame(
             &environment,
             pending_frame,
@@ -604,6 +607,7 @@ impl CompositorCore {
             frame_inputs,
             &|task| self.submit_stack_work(client, context_id, task),
         );
+        drop(prepare_frame_trace);
         if let Some(presentation_id) = bound_presentation
             && let Some(layers) = presenting.take_description_of_layers_to_publish(now)
         {
@@ -637,9 +641,11 @@ impl CompositorCore {
 
         // A frame without a store still waits for what was drawn into the surfaces that the window server shows above
         // the store, such as a canvas that presented.
+        let submit_trace = crate::trace::section(c"Compositor: submit frame");
         let token = self
             .raster
             .submit_frame(context_id, prepared_frame.rendered_surface.as_ref());
+        drop(submit_trace);
         let shows_in_remote_layer = presenting.store_publication() == StorePublication::ShownInRemoteLayer;
         self.async_presents.borrow_mut().push(PendingAsyncPresent {
             token,
@@ -725,6 +731,7 @@ impl CompositorCore {
     }
 
     fn deliver_rendered_frame(&self, mut delivery: Delivery, token: u64, now: MonotonicTime) {
+        let _trace = crate::trace::section(c"Compositor: deliver frame");
         let context_id = delivery.context_id;
         let (Some(context), Some(presenting)) = (self.context_if_present(context_id), self.presenting_of(context_id))
         else {
@@ -802,6 +809,7 @@ impl CompositorCore {
 
     // With the frame on its way, what is left of the refresh goes into a tile that the next frames are about to show.
     fn raster_tile_ahead_of_scroll(&self, context_id: CompositorContextId, now: MonotonicTime) {
+        let _trace = crate::trace::section(c"Compositor: raster tile ahead of scroll");
         let Some(presenting) = self.presenting_of(context_id) else {
             return;
         };
@@ -1448,8 +1456,11 @@ impl CompositorCore {
             .entry(display_id)
             .or_default()
             .note_tick(frame_time);
-        for context_id in self.raster.update_video_sinks() {
-            self.present_changed_live_content(context_id, now);
+        {
+            let _trace = crate::trace::section(c"Compositor: update video sinks");
+            for context_id in self.raster.update_video_sinks() {
+                self.present_changed_live_content(context_id, now);
+            }
         }
         let context_ids = self.context_ids_nested_before_their_parents();
 
@@ -1508,6 +1519,7 @@ impl CompositorCore {
                 deliver_requested_tick(&mut presenting.borrow_mut().clock_tick_request);
             let ambient_frame_waits =
                 self.ambient_frame_waits(context_id, frame_time, context_display_id, display_refresh_rate, now);
+            let display_tick_trace = crate::trace::section(c"Compositor: display tick");
             let tick = self.display_tick_inner(
                 context_id,
                 frame_time,
@@ -1520,6 +1532,7 @@ impl CompositorCore {
                 },
             );
             self.finish_entry(now);
+            drop(display_tick_trace);
             if !tick.presents_on_display {
                 continue;
             }

@@ -2293,6 +2293,14 @@ impl ContextPresenting {
             layer_update.work_counts.tiles_rastered += rastered.tile_count;
         }
         layer_update.work_counts.tile_surfaces_made += self.layers.tiles.surfaces_made() - tile_surfaces_made_before;
+        crate::trace::counter(
+            c"Compositor: tiles rastered",
+            layer_update.work_counts.tiles_rastered as i64,
+        );
+        crate::trace::counter(
+            c"Compositor: layers composited",
+            layer_update.layers.compositing_of_layers.len() as i64,
+        );
         rects_painted_straight
     }
 

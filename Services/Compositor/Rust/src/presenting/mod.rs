@@ -1256,6 +1256,7 @@ impl ContextPresenting {
                 }
                 None => TileKeyingAttempt::MaySubmit(submit_stack_work),
             };
+            let _trace = crate::trace::section(c"Compositor: damage of frame");
             self.damage_for_present_frame(env, &pending_frame, &display_list, &frame_inputs, &mut attempt)
         };
         let draws_live_stack_while_pending = scene_damage.is_none();
@@ -1320,6 +1321,7 @@ impl ContextPresenting {
             .expect("a frame that is not blocked has a store to render into");
         let frame_changes_nothing_it_holds_if_window_server_is_given_its_layers =
             frame_changes_nothing_it_holds(&frame_damage);
+        let raster_trace = crate::trace::section(c"Compositor: raster layers");
         let (sublayers, rects_painted_straight) = self.raster_and_present_layers(
             env,
             &surface_tiles_are_made_like,
@@ -1329,6 +1331,7 @@ impl ContextPresenting {
             frame_changes_nothing_it_holds_if_window_server_is_given_its_layers,
             overlays_draw_same_as_in_latest_frame,
         );
+        drop(raster_trace);
         let window_server_shows_every_layer = frame_damage.layers.window_server_shows_every_layer();
         let presents_frame_in_full = std::mem::take(&mut self.presents_next_frame_in_full);
         let painted_store = if frame_changes_nothing_it_holds(&frame_damage) {
@@ -1342,6 +1345,7 @@ impl ContextPresenting {
             let repaint_rect = self
                 .store_damage
                 .take(bitmap_id, damage_rect, rect_of_size(store.size()));
+            let composite_trace = crate::trace::section(c"Compositor: composite frame");
             let painted_rect = self.composite_frame_from_layers(
                 env,
                 &store,
@@ -1351,6 +1355,7 @@ impl ContextPresenting {
                 &rects_painted_straight,
                 true,
             );
+            drop(composite_trace);
             // The other stores miss all of what this one now holds.
             if painted_rect != repaint_rect {
                 damage_rect = rect_of_size(size_of(self.rect_shown_by_frame(pending_frame.viewport_rect)));
@@ -1359,6 +1364,7 @@ impl ContextPresenting {
             Some((bitmap_id, store, damage_rect))
         };
         let only_media_shown_by_window_server_changed = frame_damage.layers.media_shown_by_window_server_changed;
+        let _remember_trace = crate::trace::section(c"Compositor: remember painted frame");
         self.remember_painted_frame(
             env,
             pending_frame.viewport_rect,

@@ -14,6 +14,8 @@ explains how releases are made.
 - The developer tools can show the compositor's layers. **Show compositor layers** outlines each layer on the page and
   flashes the parts that each frame draws again. A box in the corner says why a page has a single layer and which
   layers were drawn again most often, and names the elements that made them.
+- A system trace, such as one recorded with **System Tracing** in Android's developer options, shows what the
+  compositor does for each frame, and which refresh of the display each frame is for.
 
 ### Changed
 - The address bar is at the bottom of the screen, in reach of the thumb, as in Safari. The menu opens up from it, and
@@ -69,6 +71,10 @@ explains how releases are made.
   page says will move, with `will-change: transform`, is drawn apart from the page, as in Safari and Chrome. Moving it
   or fading it in only moves or fades what was drawn of it, where the part of the page around it used to be drawn again
   at each step.
+- A flick on a display that refreshes 120 times a second, on pages such as apple.com/airpods-pro, stutters less.
+  Ladybird tells Android how long the compositor may take for each frame and how long it took, as Android's own apps
+  do. Android then runs the compositor fast enough to keep up. It used to run it at about two thirds of its speed,
+  and many frames missed their refresh.
 
 ## 0.3.4.2 (2026-12-15)
 

@@ -6,6 +6,7 @@
 
 #include <AK/Atomic.h>
 #include <AK/AtomicRefCounted.h>
+#include <AK/ByteString.h>
 #include <AK/Mutex.h>
 #include <AK/NonnullRefPtr.h>
 #include <Compositor/VSyncScheduler.h>
@@ -13,9 +14,12 @@
 #include <LibCore/Timer.h>
 #include <android/choreographer.h>
 #include <android/looper.h>
+#include <android/trace.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <sched.h>
+#include <time.h>
+#include <unistd.h>
 
 namespace Compositor {
 
@@ -93,6 +97,101 @@ struct FrameTimelineFunctions {
     }
 };
 
+// Android raises the clock of the core that a thread runs on, or moves the thread to a faster core, as it sees the thread
+// keep busy, and lowers it as soon as the thread rests. The Compositor's thread works a few milliseconds a refresh while a
+// page scrolls, and rests in between, so Android ran it at about two thirds of the speed of its cores: on a display that
+// refreshes 120 times a second, frames that took a little more work than others missed their refresh. Apps that draw a
+// frame for each refresh therefore tell Android how long a frame may take and how long each took, in a performance hint
+// session, as Android's own views do for the thread that draws them, and Android keeps the thread fast enough for that.
+// The Compositor tells it how long its thread worked between the starts of two frames, which is all that the thread does
+// for a frame. The time it may take is three quarters of a refresh, so that a frame that takes more work than the others
+// still makes its refresh.
+// NB: The app runs on older versions of Android too, so what came with API level 33 is looked up.
+class PerformanceHint {
+public:
+    // Runs on the thread that the session is for, as each frame starts.
+    void did_start_frame(double refresh_rate)
+    {
+        if (m_unavailable)
+            return;
+        auto now = MonotonicTime::now();
+        auto thread_time = time_this_thread_worked();
+        auto last_frame_start = exchange(m_last_frame_start, now);
+        auto last_thread_time = exchange(m_thread_time_at_last_frame_start, thread_time);
+        if (refresh_rate < 10 || refresh_rate > 1000)
+            return;
+        auto refresh_interval = static_cast<i64>(1'000'000'000.0 / refresh_rate);
+        auto target = refresh_interval * 3 / 4;
+        if (!m_session && !create_session(target))
+            return;
+        if (target != m_target) {
+            m_target = target;
+            m_functions.update_target_work_duration(m_session, target);
+        }
+        // NB: After a pause, the thread did not work for one frame alone.
+        if (!last_frame_start.has_value() || !last_thread_time.has_value() || (now - *last_frame_start).to_nanoseconds() > refresh_interval * 3)
+            return;
+        auto worked = thread_time - *last_thread_time;
+        if (worked > 0)
+            m_functions.report_actual_work_duration(m_session, worked);
+    }
+
+    ~PerformanceHint()
+    {
+        if (m_session)
+            m_functions.close_session(m_session);
+    }
+
+private:
+    struct Functions {
+        void* (*get_manager)() { nullptr };
+        void* (*create_session)(void*, int32_t const*, size_t, int64_t) { nullptr };
+        int (*update_target_work_duration)(void*, int64_t) { nullptr };
+        int (*report_actual_work_duration)(void*, int64_t) { nullptr };
+        void (*close_session)(void*) { nullptr };
+    };
+
+    static i64 time_this_thread_worked()
+    {
+        timespec time {};
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time);
+        return static_cast<i64>(time.tv_sec) * 1'000'000'000 + time.tv_nsec;
+    }
+
+    bool create_session(i64 target)
+    {
+        auto* library = dlopen("libandroid.so", RTLD_NOW);
+        if (library) {
+            auto look_up = [&]<typename T>(T& function, char const* name) {
+                function = reinterpret_cast<T>(dlsym(library, name));
+            };
+            look_up(m_functions.get_manager, "APerformanceHint_getManager");
+            look_up(m_functions.create_session, "APerformanceHint_createSession");
+            look_up(m_functions.update_target_work_duration, "APerformanceHint_updateTargetWorkDuration");
+            look_up(m_functions.report_actual_work_duration, "APerformanceHint_reportActualWorkDuration");
+            look_up(m_functions.close_session, "APerformanceHint_closeSession");
+        }
+        auto* manager = m_functions.get_manager && m_functions.create_session && m_functions.update_target_work_duration && m_functions.report_actual_work_duration && m_functions.close_session
+            ? m_functions.get_manager()
+            : nullptr;
+        int32_t const thread_id = gettid();
+        m_session = manager ? m_functions.create_session(manager, &thread_id, 1, target) : nullptr;
+        if (!m_session) {
+            m_unavailable = true;
+            return false;
+        }
+        m_target = target;
+        return true;
+    }
+
+    Functions m_functions;
+    void* m_session { nullptr };
+    bool m_unavailable { false };
+    i64 m_target { 0 };
+    Optional<MonotonicTime> m_last_frame_start;
+    Optional<i64> m_thread_time_at_last_frame_start;
+};
+
 class ChoreographerState final : public AtomicRefCounted<ChoreographerState> {
 public:
     ChoreographerState(Core::EventLoop& event_loop, Function<void(MonotonicTime)>&& tick_callback)
@@ -106,7 +205,7 @@ public:
 
     // These run on the event loop's thread.
     void invalidate();
-    void request_tick();
+    void request_tick(double refresh_rate);
     void did_reach_refresh();
     void did_receive_input_that_next_frame_shows();
     void start_frame_that_has_not_started();
@@ -144,6 +243,8 @@ public:
     Optional<i64> frame_timeline_of_last_frame;
     Optional<MonotonicTime> time_input_last_arrived;
     bool input_arrived_since_last_frame_started { false };
+    double refresh_rate { 0 };
+    PerformanceHint performance_hint;
 
 private:
     Mutex m_most_recent_refresh_mutex;
@@ -201,8 +302,9 @@ void ChoreographerState::invalidate()
     wait_for_input_timer->stop();
 }
 
-void ChoreographerState::request_tick()
+void ChoreographerState::request_tick(double refresh_rate)
 {
+    this->refresh_rate = refresh_rate;
     tick_requested.store(true);
     keep_choreographer_running();
 }
@@ -269,9 +371,18 @@ void ChoreographerState::start_frame_that_has_not_started()
     if (!refresh_whose_frame_has_not_started.has_value() || !tick_requested.exchange(false))
         return;
     auto refresh = refresh_whose_frame_has_not_started.release_value();
+    performance_hint.did_start_frame(refresh_rate);
     refresh_of_last_frame = refresh.time;
     frame_timeline_of_last_frame = refresh.frame_timeline.map([](auto const& frame_timeline) { return frame_timeline.id; });
     input_arrived_since_last_frame_started = false;
+    // NB: A system trace names the refresh that the frame is for, which the frame timeline of the app's layer is named by.
+    if (ATrace_isEnabled()) {
+        auto name = ByteString::formatted("Compositor: frame of refresh {} after {} µs", refresh.frame_timeline.map([](auto const& frame_timeline) { return frame_timeline.id; }).value_or(-1), (MonotonicTime::now() - refresh.time).to_microseconds());
+        ATrace_beginSection(name.characters());
+        tick_callback(refresh.time);
+        ATrace_endSection();
+        return;
+    }
     tick_callback(refresh.time);
 }
 
@@ -365,9 +476,9 @@ public:
         pthread_join(m_thread, nullptr);
     }
 
-    virtual void schedule(double) override
+    virtual void schedule(double refresh_rate) override
     {
-        m_state->request_tick();
+        m_state->request_tick(refresh_rate);
     }
 
     virtual void did_receive_input_that_next_frame_shows() override

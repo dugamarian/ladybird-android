@@ -5,6 +5,7 @@
  */
 
 #include "SurfaceControlPresenter.h"
+#include <AK/ByteString.h>
 #include <AK/Format.h>
 #include <AK/OwnPtr.h>
 #include <AK/kmalloc.h>
@@ -13,6 +14,7 @@
 #include <android/hardware_buffer.h>
 #include <android/native_window.h>
 #include <android/surface_control.h>
+#include <android/trace.h>
 #include <dlfcn.h>
 #include <unistd.h>
 
@@ -147,6 +149,12 @@ void SurfaceControlPresenter::show(BufferID buffer_id, AHardwareBuffer* buffer, 
         ASurfaceTransaction_setBufferTransparency(transaction, m_surface_control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
         ASurfaceTransaction_setBufferDataSpace(transaction, m_surface_control, ADATASPACE_SRGB);
         ASurfaceTransaction_setVisibility(transaction, m_surface_control, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
+    }
+    // NB: A system trace shows when the frame for each refresh went to the system's compositor.
+    if (ATrace_isEnabled()) {
+        auto name = ByteString::formatted("Ladybird: show frame of refresh {}", frame_timeline.value_or(-1));
+        ATrace_beginSection(name.characters());
+        ATrace_endSection();
     }
     auto* completion = new TransactionCompletion { m_shared_state, {} };
     if (replaces_buffer) {
