@@ -568,6 +568,7 @@ endpoint HubClient
     // Whether the page is scrolled to its top, which a UI may start pull-to-refresh at.
     view_scrolled_to_top_change(u64 view_id, bool scrolled_to_top) =|
     view_top_bar_color_change(u64 view_id, Gfx::Color color) =|
+    view_address_bar_visibility_change(u64 view_id, bool visible) =|
     view_autofill_form_change(u64 view_id, Optional<WebView::AutofillFormOfSite> form) =|
     view_autofill_form_submit(u64 view_id, WebView::AutofillFormOfSite form) =|
 }

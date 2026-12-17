@@ -1140,6 +1140,8 @@ void LocalNavigable::set_active_document(GC::Ptr<DOM::Document> document)
     // The UI may have heard of the scroll position of the document before, so it hears of this one's afresh.
     if (document && document_changes) {
         m_reported_top_bar_color.clear();
+        m_address_bar_scroll_distance = 0;
+        m_reported_address_bar_visibility.clear();
         report_whether_scrolled_to_top(true);
     }
 
@@ -3661,6 +3663,16 @@ void LocalNavigable::note_user_scroll_gesture_of(Web::AsyncScrollNodeStableID st
     if (moved_box == UserScrollMovedBox::Yes)
         mark_scroll_sequence_moved(*sequence);
 
+#if defined(AK_OS_ANDROID)
+    // Only count actual user movement of the page. A nested scroller, a script or the resize caused by
+    // showing the address bar must not drive it. The caller supplies the offset before this step.
+    if (moved_box == UserScrollMovedBox::Yes && stable_node_id.kind == Web::AsyncScrollNodeKind::Viewport
+        && is_top_level_traversable() && scroll_offset_at_gesture_start.has_value()) {
+        auto distance = m_address_bar_scroll_distance + (m_viewport_scroll_offset.y() - scroll_offset_at_gesture_start->y());
+        m_address_bar_scroll_distance = m_reported_address_bar_visibility.value_or(true) ? max(CSSPixels {}, distance) : min(CSSPixels {}, distance);
+    }
+#endif
+
     if (!sequence->user_gesture.has_value())
         sequence->user_gesture = UserScrollGesture {};
     auto& gesture = sequence->user_gesture.value();
@@ -5506,7 +5518,7 @@ bool LocalNavigable::commit_frame(PaintConfig paint_config)
 #if defined(AK_OS_ANDROID)
     // A scroll alone can pin or unpin a sticky bar, even when it reuses the display list.
     if (is_top_level_traversable() && !paint_config.records_whole_document)
-        report_top_bar_color(read, *document, paint_config);
+        report_viewport_bars(read, *document, paint_config);
 #endif
 
     auto const& compositor_display_list_paint_config = presenter().compositor_display_list_paint_config();

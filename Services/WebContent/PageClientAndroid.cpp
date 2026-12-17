@@ -41,4 +41,9 @@ void PageClient::page_did_change_top_bar_color(Gfx::Color color)
     client().async_did_change_top_bar_color(m_id, color);
 }
 
+void PageClient::page_did_change_address_bar_visibility(bool visible)
+{
+    client().async_did_change_address_bar_visibility(m_id, visible);
+}
+
 }

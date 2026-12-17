@@ -412,6 +412,11 @@ void HubConnection::view_top_bar_color_change(u64 view_id, Gfx::Color color)
     FOR_VIEW(view_id, did_change_top_bar_color(color));
 }
 
+void HubConnection::view_address_bar_visibility_change(u64 view_id, bool visible)
+{
+    FOR_VIEW(view_id, did_change_address_bar_visibility(visible));
+}
+
 void HubConnection::view_autofill_form_change(u64 view_id, Optional<WebView::AutofillFormOfSite> form)
 {
     FOR_VIEW(view_id, did_change_autofill_form(form));

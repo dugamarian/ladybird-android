@@ -58,6 +58,7 @@ interface WebViewClient {
     fun onPageBackgroundColorChange(color: Int)
     /** Opaque when the page has a bar pinned to the top, transparent otherwise. */
     fun onTopBarColorChange(color: Int)
+    fun onAddressBarVisibilityChange(visible: Boolean)
     /** The finger pulls down a page that is scrolled to its top, by this share of the distance that refreshes it. */
     fun onPullToRefresh(progress: Float)
     /** The pull ended, refreshing the page if it went far enough. */

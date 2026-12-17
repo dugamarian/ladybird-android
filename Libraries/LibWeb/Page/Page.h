@@ -1229,6 +1229,7 @@ public:
     // change, and whenever a new document becomes active.
     virtual void page_did_change_scrolled_to_top(bool) { }
     virtual void page_did_change_top_bar_color(Gfx::Color) { }
+    virtual void page_did_change_address_bar_visibility(bool) { }
     virtual void page_will_submit_form(HTML::HTMLFormElement&) { }
     virtual void page_did_change_background_color(Gfx::Color) { }
 

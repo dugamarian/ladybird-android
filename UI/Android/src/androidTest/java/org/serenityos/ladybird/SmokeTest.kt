@@ -12,6 +12,7 @@ import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.NoMatchingRootException
 import androidx.test.espresso.NoMatchingViewException
 import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.action.ViewActions.swipeDown
 import androidx.test.espresso.action.ViewActions.swipeUp
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
@@ -163,6 +164,76 @@ class SmokeTest {
                 val before = expectIdle(atTop = true, after = 0L)
                 onView(withId(R.id.web_container)).perform(swipeUp())
                 expectIdle(atTop = false, after = before)
+            }
+        }
+    }
+
+    @Test
+    fun addressBarFollowsScrollingUnlessThePageHasABottomBarOrFitsTheScreen() {
+        PageServer().use { server ->
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(server.url + "toolbar"))
+                .setClass(instrumentation.targetContext, LadybirdActivity::class.java)
+            ActivityScenario.launch<LadybirdActivity>(intent).use { scenario ->
+                dismissDefaultBrowserPrompt()
+                val area = Rect()
+                scenario.onActivity { it.findViewById<View>(R.id.web_container).getGlobalVisibleRect(area) }
+                assertTrue("The toolbar test page never painted", waitUntil(LOAD_TIMEOUT_SECONDS) { pageColorCovers(area) })
+
+                var originalHeight = 0
+                var toolbarHeight = 0
+                scenario.onActivity {
+                    originalHeight = it.findViewById<View>(R.id.web_container).height
+                    toolbarHeight = it.findViewById<View>(R.id.toolbar_container).height
+                }
+                assertTrue(toolbarHeight > 0)
+
+                fun expectToolbar(visibility: Int, atTop: Boolean? = null) {
+                    val expectedHeight = if (visibility == View.GONE) originalHeight + toolbarHeight else originalHeight
+                    fun matchingFrame(): Long? {
+                        var frame: Long? = null
+                        scenario.onActivity {
+                            val page = it.findViewById<ViewGroup>(R.id.web_container).getChildAt(0) as WebView
+                            if (it.findViewById<View>(R.id.toolbar_container).visibility == visibility &&
+                                page.height == expectedHeight && (atTop == null || page.isScrolledToTop == atTop)
+                            ) {
+                                frame = page.framesReceived
+                            }
+                        }
+                        return frame
+                    }
+                    // Let the fling and any viewport resize settle before the next gesture.
+                    assertTrue("Expected toolbar visibility=$visibility, atTop=$atTop", waitUntil(PAINT_TIMEOUT_SECONDS) {
+                        val frame = matchingFrame() ?: return@waitUntil false
+                        Thread.sleep(500)
+                        matchingFrame() == frame
+                    })
+                }
+
+                val page = onView(withId(R.id.web_container))
+                page.perform(swipeUp())
+                expectToolbar(View.GONE, atTop = false)
+                page.perform(swipeDown())
+                expectToolbar(View.VISIBLE)
+                page.perform(swipeUp())
+                expectToolbar(View.GONE, atTop = false)
+
+                // The site adds a purchase bar while scrolled, then returns to the top with the bar still pinned.
+                page.perform(click())
+                expectToolbar(View.VISIBLE, atTop = false)
+                page.perform(click())
+                expectToolbar(View.VISIBLE, atTop = true)
+                page.perform(swipeUp())
+                expectToolbar(View.VISIBLE, atTop = false)
+
+                // Remove the purchase bar. Shrinking the page while the toolbar is hidden must bring it back.
+                page.perform(click())
+                expectToolbar(View.VISIBLE, atTop = true)
+                page.perform(swipeUp())
+                expectToolbar(View.GONE, atTop = false)
+                page.perform(click())
+                expectToolbar(View.VISIBLE, atTop = true)
+                page.perform(swipeUp())
+                expectToolbar(View.VISIBLE, atTop = true)
             }
         }
     }
@@ -335,6 +406,29 @@ class SmokeTest {
             <p style="margin-top: 40vh">Scroll past this line</p>
         """.trimIndent().toByteArray()
 
+        private val toolbar = """
+            <!doctype html>
+            <meta name="viewport" content="width=device-width">
+            <style>
+                body { margin: 0; height: 2000vh; background: rgb($PAGE_RED, $PAGE_GREEN, $PAGE_BLUE); }
+                footer { position: fixed; inset: auto 0 0; padding: 12px; background: white; }
+                button { width: 100%; height: 44px; }
+            </style>
+            <footer hidden><button>Add to cart</button></footer>
+            <script>
+                const footer = document.querySelector("footer");
+                let step = 0;
+                addEventListener("click", () => {
+                    switch (++step) {
+                        case 1: footer.hidden = false; break;
+                        case 2: scrollTo(0, 0); break;
+                        case 3: footer.remove(); scrollTo(0, 0); break;
+                        case 4: document.body.style.height = "100vh"; break;
+                    }
+                });
+            </script>
+        """.trimIndent().toByteArray()
+
         private val headers = """
             <!doctype html>
             <meta name="viewport" content="width=device-width">
@@ -404,6 +498,7 @@ class SmokeTest {
                     Triple("204 No Content", "text/plain", ByteArray(0))
                 }
                 path == "/pulse" -> Triple("200 OK", "text/html; charset=utf-8", pulse)
+                path == "/toolbar" -> Triple("200 OK", "text/html; charset=utf-8", toolbar)
                 path == "/headers" -> Triple("200 OK", "text/html; charset=utf-8", headers)
                 path.startsWith("/ran?sum=") -> {
                     reportedSum = path.substringAfter("=").toIntOrNull()
