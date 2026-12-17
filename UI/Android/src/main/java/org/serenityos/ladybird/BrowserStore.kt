@@ -134,6 +134,11 @@ class BrowserStore(context: Context) {
         get() = prefs.getBoolean("showFrameRate", false)
         set(value) = prefs.edit().putBoolean("showFrameRate", value).apply()
 
+    /** Whether the developer tools outline the compositor's layers on the page, and say what the frames drew again. */
+    var showCompositorLayers: Boolean
+        get() = prefs.getBoolean("showCompositorLayers", false)
+        set(value) = prefs.edit().putBoolean("showCompositorLayers", value).apply()
+
     /** Whether the settings show the developer tools, which tapping the version five times turns on. */
     var developerTools: Boolean
         get() = prefs.getBoolean("developerTools", false)

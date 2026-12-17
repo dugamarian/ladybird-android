@@ -11,6 +11,9 @@ explains how releases are made.
 - Ladybird hides common cookie banners by default without clicking a consent button. Turn off **Hide cookie
   banners** in **Settings → Privacy and security** to choose for yourself. To disable filtering just for the
   current site, tap the icon by the address. This also pauses ad and tracker blocking on that site.
+- The developer tools can show the compositor's layers. **Show compositor layers** outlines each layer on the page and
+  flashes the parts that each frame draws again. A box in the corner says why a page has a single layer and which
+  layers were drawn again most often, and names the elements that made them.
 
 ### Changed
 - The address bar is at the bottom of the screen, in reach of the thumb, as in Safari. The menu opens up from it, and

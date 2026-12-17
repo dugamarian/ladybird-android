@@ -466,6 +466,7 @@ extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeClearBrowsingData(JNIEnv*, jobject, jlong, jboolean, jboolean, jboolean);
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativePauseAllMedia(JNIEnv*, jobject, jboolean);
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeSetUpgradesToHttps(JNIEnv*, jobject, jboolean);
+extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeSetShowsCompositorLayers(JNIEnv*, jobject, jboolean);
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeResumePausedMedia(JNIEnv*, jobject);
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeMediaSessionAction(JNIEnv*, jclass, jint, jdouble, jdouble);
 
@@ -806,6 +807,14 @@ Java_org_serenityos_ladybird_LadybirdActivity_nativeSetUpgradesToHttps(JNIEnv*, 
 {
     if (s_hub_connection)
         s_hub_connection->async_set_upgrades_to_https(upgrades);
+}
+
+// The developer tools have the compositor outline the layers of every page, and tell each view what it drew of them.
+extern "C" JNIEXPORT void JNICALL
+Java_org_serenityos_ladybird_LadybirdActivity_nativeSetShowsCompositorLayers(JNIEnv*, jobject, jboolean shows)
+{
+    if (s_hub_connection)
+        s_hub_connection->async_set_shows_compositor_layers(shows);
 }
 
 // Whether the CPU tags memory, and the system lets processes use it.

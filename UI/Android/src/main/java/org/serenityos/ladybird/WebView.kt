@@ -209,6 +209,14 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         (client as? Tab)?.onFrameForTiming()
     }
 
+    /** What the compositor last said of the page's layers while the developer tools showed them, for the overlay. */
+    var compositorLayers = ""
+        private set
+
+    fun onCompositorLayersChange(description: String) {
+        compositorLayers = description
+    }
+
     /**
      * Gives the page its size before the view is on screen, so a tab opened in the background
      * lays out and paints at the size it will be shown at.

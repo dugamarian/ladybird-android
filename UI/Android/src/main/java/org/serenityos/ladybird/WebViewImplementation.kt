@@ -356,6 +356,11 @@ class WebViewImplementation(private val view: WebView) {
         view.client?.onPageContent(requestId, url, manifestUrl, title, html)
     }
 
+    // Called from native code, while the developer tools show the compositor's layers.
+    fun onCompositorLayersChange(description: String) {
+        view.onCompositorLayersChange(description)
+    }
+
     // Functions implemented in native code
     private external fun nativeObjectInit(isPrivate: Boolean, existingViewId: Long, devicePixelRatio: Float, refreshRate: Float): Long
     private external fun nativeObjectDispose(instance: Long)

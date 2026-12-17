@@ -9,6 +9,9 @@
 #include "HardwareBufferReader.h"
 #include "JNIHelpers.h"
 #include <AK/HashMap.h>
+#include <AK/InsertionSort.h>
+#include <AK/StringBuilder.h>
+#include <AK/Utf8View.h>
 #include <LibCore/Resource.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/SharedImageBuffer.h>
@@ -62,6 +65,7 @@ static struct {
     jmethodID on_selected_text;
     jmethodID on_page_content;
     jmethodID on_translation_state_change;
+    jmethodID on_compositor_layers_change;
 } s_methods;
 
 void RemoteViewAndroid::cache_java_methods(JNIEnv* env, jclass clazz)
@@ -112,6 +116,7 @@ void RemoteViewAndroid::cache_java_methods(JNIEnv* env, jclass clazz)
     s_methods.on_selected_text = get("onSelectedText", "(JLjava/lang/String;)V");
     s_methods.on_translation_state_change = get("onTranslationStateChange", "(ZZ[Ljava/lang/String;[Z[ZLjava/lang/String;)V");
     s_methods.on_page_content = get("onPageContent", "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+    s_methods.on_compositor_layers_change = get("onCompositorLayersChange", "(Ljava/lang/String;)V");
 }
 
 RemoteViewAndroid* RemoteViewAndroid::find(u64 view_id)
@@ -1235,6 +1240,68 @@ void RemoteViewAndroid::did_receive_page_content(u64 request_id, Optional<URL::U
         if (ref)
             env.get()->DeleteLocalRef(ref);
     }
+}
+
+// The developer tools show this over the page, beside the layers the compositor outlines on it: how many layers there
+// are, what the last frame and those since the layers were shown drew, the notes on the stack, such as why the page is
+// a single layer, and the layers rastered most since then, with the elements that made them.
+void RemoteViewAndroid::did_change_compositor_layers(Compositing::CompositorLayersDescription const& layers)
+{
+    static constexpr size_t maximum_line_count = 24;
+    static constexpr size_t maximum_layer_line_count = 8;
+    static constexpr size_t maximum_code_points_per_line = 160;
+    StringBuilder builder;
+    size_t line_count = 0;
+    auto append_line = [&](StringView line) {
+        if (line.is_empty() || line_count == maximum_line_count)
+            return;
+        if (line_count++ != 0)
+            builder.append('\n');
+        size_t code_point_count = 0;
+        for (auto code_point : Utf8View { line }) {
+            if (code_point_count++ == maximum_code_points_per_line) {
+                builder.append("…"sv);
+                break;
+            }
+            builder.append_code_point(code_point);
+        }
+    };
+    auto layer_count = ByteString::formatted("{} {}", layers.layers.size(), layers.layers.size() == 1 ? "layer"sv : "layers"sv);
+    append_line(layer_count);
+    append_line(layers.summary_of_last_frame.bytes_as_string_view());
+    append_line(layers.summary_since_reset.bytes_as_string_view());
+    for (auto const& note : layers.notes)
+        append_line(note.bytes_as_string_view());
+
+    // The layers the page keeps drawing again are what makes it slow, so those come first, and the rest from the base up.
+    Vector<Compositing::CompositorLayerDescription const*> layers_by_tiles_rastered;
+    layers_by_tiles_rastered.ensure_capacity(layers.layers.size());
+    for (auto const& layer : layers.layers)
+        layers_by_tiles_rastered.unchecked_append(&layer);
+    insertion_sort(layers_by_tiles_rastered, [](auto const* a, auto const* b) { return a->tiles_rastered_since_reset > b->tiles_rastered_since_reset; });
+    for (size_t position = 0; position < min(layers_by_tiles_rastered.size(), maximum_layer_line_count); ++position) {
+        auto const& layer = *layers_by_tiles_rastered[position];
+        StringBuilder line;
+        line.appendff("L{} {}", layer.index, layer.name);
+        Vector<StringView> elements;
+        for (auto const& node : layer.nodes) {
+            auto element = node.element.bytes_as_string_view();
+            if (!element.is_empty() && !elements.contains_slow(element))
+                elements.append(element);
+        }
+        if (!elements.is_empty())
+            line.appendff(" · {}", ByteString::join(", "sv, elements));
+        if (layer.tiles_rastered_since_reset != 0)
+            line.appendff(" · {} rastered", layer.tiles_rastered_since_reset);
+        if (!layer.raster_causes_since_reset.is_empty())
+            line.appendff(" ({})", layer.raster_causes_since_reset);
+        append_line(line.string_view());
+    }
+    if (layers_by_tiles_rastered.size() > maximum_layer_line_count) {
+        auto more = ByteString::formatted("and {} more", layers_by_tiles_rastered.size() - maximum_layer_line_count);
+        append_line(more);
+    }
+    call_java_with_string(s_methods.on_compositor_layers_change, builder.string_view());
 }
 
 void RemoteViewAndroid::did_request_discard()

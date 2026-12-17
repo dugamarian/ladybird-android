@@ -148,6 +148,8 @@ public:
     void download_translation_languages(String const& language);
     void did_change_translation_state();
     void did_receive_page_content(u64 request_id, Optional<URL::URL> const& url, Optional<URL::URL> const& manifest_url, String const& title, String const& html);
+    // What the compositor says of the page's layers while the developer tools show them, which the app shows as text.
+    void did_change_compositor_layers(Compositing::CompositorLayersDescription const&);
 
     // The answers to that. Keeping the state has the Hub check once more that the user would miss nothing.
     Optional<u64> keep_state_for_discarding();

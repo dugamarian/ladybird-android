@@ -29,6 +29,7 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.drawable.Icon
 import android.util.Rational
+import android.util.TypedValue
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -204,6 +205,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
         downloads = Downloads(this)
         nativeSetUpgradesToHttps(store.httpsFirst)
+        if (showsCompositorLayers)
+            nativeSetShowsCompositorLayers(true)
         WebViewImplementation.setMobileUserAgent(!store.desktopSiteByDefault)
         if (!store.turnedOnGlobalPrivacyControl) {
             engineSettings.setGlobalPrivacyControl(true)
@@ -829,29 +832,48 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 setAnchorView(binding.toolbarContainer)
         }
 
-    // --- Frame rate overlay (Settings › Show frame rate) ---
+    // --- Frame rate and compositor layers overlay (Settings › Developer tools) ---
+
+    /** The compositor outlines the layers on the page, and the overlay says what it drew of them. */
+    private val showsCompositorLayers get() = store.developerTools && store.showCompositorLayers
 
     private var frameRateView: WebView? = null
     private var frameRateLastCount = 0L
     private val frameRateTicker = object : Runnable {
         override fun run() {
-            if (!store.showFrameRate)
+            if (!store.showFrameRate && !showsCompositorLayers)
                 return
             val view = activeTab?.view
-            val count = view?.framesReceived ?: 0L
-            val fps = if (view != null && view === frameRateView) count - frameRateLastCount else 0L
-            frameRateView = view
-            frameRateLastCount = count
-            binding.frameRate.text = "$fps fps · ${if (store.cpuPainting) "CPU" else "GPU"}"
+            val lines = mutableListOf<String>()
+            if (store.showFrameRate) {
+                val count = view?.framesReceived ?: 0L
+                val fps = if (view != null && view === frameRateView) count - frameRateLastCount else 0L
+                frameRateView = view
+                frameRateLastCount = count
+                lines += "$fps fps · ${if (store.cpuPainting) "CPU" else "GPU"}"
+            }
+            if (showsCompositorLayers)
+                lines += view?.compositorLayers?.ifEmpty { null } ?: "Waiting for the compositor's layers…"
+            binding.frameRate.text = lines.joinToString("\n")
             binding.frameRate.postDelayed(this, 1000)
         }
     }
 
     private fun updateFrameRateOverlay() {
         binding.frameRate.removeCallbacks(frameRateTicker)
-        binding.frameRate.isVisible = store.showFrameRate
-        if (store.showFrameRate)
+        // The first second counts from when the overlay is shown again, not from when it was hidden.
+        frameRateView = null
+        val shown = store.showFrameRate || showsCompositorLayers
+        binding.frameRate.isVisible = shown
+        // The layers take many lines, which smaller text keeps off most of the page.
+        binding.frameRate.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (showsCompositorLayers) 9f else 12f)
+        if (shown)
             binding.frameRate.post(frameRateTicker)
+    }
+
+    private fun applyCompositorLayersOverlay() {
+        nativeSetShowsCompositorLayers(showsCompositorLayers)
+        updateFrameRateOverlay()
     }
 
     // --- Toolbar colors ---
@@ -3701,8 +3723,14 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                     store.showFrameRate = it
                     updateFrameRateOverlay()
                 }
+                toggle(R.drawable.ic_list, "Show compositor layers", "Outlines the layers, and flashes what each frame draws again",
+                    store.showCompositorLayers) {
+                    store.showCompositorLayers = it
+                    applyCompositorLayersOverlay()
+                }
                 link(R.drawable.ic_close, "Hide developer tools") {
                     store.developerTools = false
+                    applyCompositorLayersOverlay()
                     refreshSettingsPages()
                 }
             }
@@ -3730,6 +3758,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         when {
             versionTaps >= 5 -> {
                 store.developerTools = true
+                if (showsCompositorLayers)
+                    applyCompositorLayersOverlay()
                 say("The developer tools are on")
                 refreshSettingsPages()
             }
@@ -5047,6 +5077,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private external fun nativeClearBrowsingData(sinceMilliseconds: Long, history: Boolean, cachedFiles: Boolean, siteData: Boolean)
     private external fun nativePauseAllMedia(resumeLater: Boolean)
     private external fun nativeSetUpgradesToHttps(upgrades: Boolean)
+    private external fun nativeSetShowsCompositorLayers(shows: Boolean)
     private external fun nativeResumePausedMedia()
     private external fun nativeGeolocationAuthorizationChanged(authorization: Int)
     private external fun nativeCaptureAuthorizationChanged(device: Int, authorization: Int)

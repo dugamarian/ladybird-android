@@ -55,6 +55,7 @@ private:
     virtual void view_did_take_full_screenshot(u64, u64, Optional<ByteString>) override;
     virtual void view_selected_text(u64, u64, Optional<ByteString>) override;
     virtual void view_page_content(u64, u64, Optional<URL::URL>, Optional<URL::URL>, String, String) override;
+    virtual void view_compositor_layers_change(u64, Compositing::CompositorLayersDescription) override;
     virtual void view_exit_fullscreen_window(u64) override;
     virtual void did_upgrade_to_https(String, bool) override;
     virtual void notification_show(u64, u64, Optional<u64>, Web::NotificationsAPI::NotificationData, String, Optional<Gfx::ShareableBitmap>) override;

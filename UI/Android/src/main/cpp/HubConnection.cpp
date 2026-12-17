@@ -649,4 +649,9 @@ void HubConnection::view_page_content(u64 view_id, u64 request_id, Optional<URL:
     FOR_VIEW(view_id, did_receive_page_content(request_id, url, manifest_url, title, html));
 }
 
+void HubConnection::view_compositor_layers_change(u64 view_id, Compositing::CompositorLayersDescription layers)
+{
+    FOR_VIEW(view_id, did_change_compositor_layers(layers));
+}
+
 }
