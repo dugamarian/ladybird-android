@@ -167,6 +167,11 @@ impl CompositorCore {
             if starts_fling {
                 consume(InputRoutingDecision::FlingStarted);
                 context.borrow_mut().request_display_ticks_if_needed(now);
+                // The refresh that is still waiting for the finger can already show the first momentum step.
+                if cfg!(target_os = "android") && event.scroll_flick.is_some() {
+                    self.raster
+                        .did_receive_input_that_next_frame_shows(self.display_of(context_id).0);
+                }
                 return;
             }
         }

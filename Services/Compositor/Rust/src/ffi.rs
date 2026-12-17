@@ -175,11 +175,14 @@ pub extern "C" fn compositor_core_vsync(
     has_display_id: bool,
     display_id: u64,
     frame_time_nanoseconds: i64,
+    expected_presentation_time_nanoseconds: i64,
     now_nanoseconds: i64,
 ) {
     core.vsync(
         has_display_id.then_some(display_id),
         time(frame_time_nanoseconds),
+        (expected_presentation_time_nanoseconds > frame_time_nanoseconds)
+            .then(|| time(expected_presentation_time_nanoseconds)),
         time(now_nanoseconds),
     );
 }

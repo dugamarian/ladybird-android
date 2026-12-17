@@ -25,6 +25,7 @@ pub struct ScrollFlingController {
 
 struct ActiveFling {
     fling: ScrollFling,
+    from_touchscreen: bool,
     // The fling steps use the position, modifiers and gesture of the gesture end event.
     position: DevicePixelPoint,
     screen_position: DevicePixelPoint,
@@ -91,6 +92,7 @@ impl ScrollFlingController {
         };
         self.active_fling = Some(ActiveFling {
             fling,
+            from_touchscreen: gesture_end_event.scroll_flick.is_some() && self.feel == ScrollFeel::Touchscreen,
             position: gesture_end_event.position,
             screen_position: gesture_end_event.screen_position,
             modifiers: gesture_end_event.modifiers,
@@ -110,13 +112,20 @@ impl ScrollFlingController {
     }
 
     // The next momentum step of the fling, or the end of its gesture once the fling has run out or was told to end.
-    pub fn take_step(&mut self, frame_time: MonotonicTime) -> Option<MouseEvent> {
+    pub fn take_step(&mut self, frame_time: MonotonicTime, presentation_time: MonotonicTime) -> Option<MouseEvent> {
         let active = self.active_fling.as_mut()?;
         if active.ends_on_next_step {
             return self.end();
         }
 
-        let Some(delta) = active.fling.step(frame_time) else {
+        // Android can report the lift after the tick that starts this frame. Sample the known trajectory at
+        // the refresh that can show it, so the first frame already moves and later steps use the same clock.
+        let sample_time = if active.from_touchscreen {
+            presentation_time
+        } else {
+            frame_time
+        };
+        let Some(delta) = active.fling.step(sample_time) else {
             return self.end();
         };
         if delta.is_zero() {
@@ -228,7 +237,7 @@ mod tests {
         loop {
             frame_time = frame_time + Duration::from_nanoseconds(8_333_333);
             assert!(frame_time - start < Duration::from_milliseconds(10_000));
-            let Some(step) = controller.take_step(frame_time) else {
+            let Some(step) = controller.take_step(frame_time, frame_time) else {
                 continue;
             };
             if step.scroll_gesture_phase == ScrollGesturePhase::Ended {
@@ -236,6 +245,48 @@ mod tests {
             }
             traveled += step.wheel_delta_y;
         }
+    }
+
+    #[test]
+    fn a_touchscreen_fling_moves_on_the_frame_that_receives_the_lift() {
+        let tick = MonotonicTime::from_nanoseconds(1_000_000_000);
+        let lift = tick + Duration::from_milliseconds(3);
+        for rate in [60.0, 90.0, 120.0, 144.0] {
+            let interval = Duration::from_seconds_f64(1.0 / rate);
+            let mut controller = ScrollFlingController::default();
+            controller.set_feel(ScrollFeel::Touchscreen);
+            assert!(controller.start_if_flicked(&end_of_flick(2000.0, 4000.0), lift));
+            let mut trajectory = ScrollFling::start_as_uikit_does(FloatPoint { x: 0.0, y: 2000.0 }, lift).unwrap();
+            let at = |step: i64| tick + Duration::from_nanoseconds(interval.nanoseconds() * step);
+            // Android can pick the same presentation time twice or move it several refreshes ahead.
+            // Each step must cover just the distance since the last presentation.
+            for (frame, presentation) in [(0, 1), (1, 3), (2, 3), (3, 5), (5, 7)] {
+                let expected = trajectory.step(at(presentation)).unwrap();
+                let event = controller.take_step(at(frame), at(presentation));
+                if expected.is_zero() {
+                    assert!(event.is_none());
+                } else {
+                    let event = event.unwrap();
+                    assert_eq!(event.scroll_gesture_phase, ScrollGesturePhase::Momentum);
+                    assert_eq!(event.wheel_delta_y, expected.y as f64);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_touchpad_fling_keeps_sampling_at_the_tick() {
+        let mut controller = ScrollFlingController::default();
+        let tick = MonotonicTime::default();
+        let lift = tick + Duration::from_milliseconds(3);
+        assert!(controller.start_if_flicked(&end_of_flick(2000.0, 4000.0), lift));
+        let next = tick + Duration::from_milliseconds(16);
+        assert!(controller.take_step(tick, next).is_none());
+        assert!(
+            controller
+                .take_step(next, next + Duration::from_milliseconds(16))
+                .is_some()
+        );
     }
 
     #[test]

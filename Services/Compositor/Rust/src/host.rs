@@ -10,7 +10,7 @@
 use crate::cpp_object::{CppObject, FfiCppObject};
 use crate::overlays::{OverlayLabel, OverlayLabelShaper};
 use libcompositing_rust::scrolling::CompositorContextId;
-use libcompositing_rust::time::Duration;
+use libcompositing_rust::time::{Duration, MonotonicTime};
 use libgfx_rust::IntRect;
 use libipc_rust::cpp_connection::RawAttachment;
 use libipc_rust::wire::EndpointMessage;
@@ -148,6 +148,8 @@ pub struct DisplayTickInputs {
     /// Set when WebContent is due a rendering opportunity on this tick.
     pub rendering_opportunity_interval_in_milliseconds: Option<f64>,
     pub display_refresh_rate: f64,
+    /// When the display expects to show this frame, if the platform supplies a frame timeline.
+    pub expected_presentation_time: Option<MonotonicTime>,
     /// Set when a frame that would only move what animates by itself waits for a later tick, at the slower pace of such
     /// frames.
     pub ambient_frame_waits: bool,

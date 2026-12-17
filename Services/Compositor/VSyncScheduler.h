@@ -26,6 +26,7 @@ public:
     // The refresh that Android would have the frame of the latest tick shown at, by the name that it gives it. Nothing
     // elsewhere, or where Android doesn't say. See VSyncSchedulerAndroid.cpp.
     virtual Optional<i64> frame_timeline_of_latest_tick() const { return {}; }
+    virtual Optional<MonotonicTime> expected_presentation_time_of_latest_tick() const { return {}; }
 
 protected:
     VSyncScheduler() = default;

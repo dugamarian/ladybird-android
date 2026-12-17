@@ -1412,7 +1412,13 @@ impl CompositorCore {
         );
     }
 
-    pub fn vsync(&self, display_id: Option<u64>, frame_time: MonotonicTime, now: MonotonicTime) {
+    pub fn vsync(
+        &self,
+        display_id: Option<u64>,
+        frame_time: MonotonicTime,
+        expected_presentation_time: Option<MonotonicTime>,
+        now: MonotonicTime,
+    ) {
         let _entered = self.enter();
 
         self.observed_refreshes
@@ -1480,6 +1486,7 @@ impl CompositorCore {
                     clock_tick_interval_in_milliseconds,
                     rendering_opportunity_interval_in_milliseconds: rendering_opportunity,
                     display_refresh_rate,
+                    expected_presentation_time,
                     ambient_frame_waits,
                 },
             );
