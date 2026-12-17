@@ -1058,11 +1058,19 @@ mod tests {
         let mut decoder = Decoder::new(bytes.as_slice(), []);
         let header = decode_message_header(&mut decoder).unwrap();
         type Updates = compositor_web_content_client::messages::AsyncScrollUpdates;
-        if header == (Updates::ENDPOINT_MAGIC, Updates::MESSAGE_ID) {
+        type Opportunity = compositor_web_content_client::messages::RenderingOpportunity;
+        // SAFETY: The fixture retains the receiver until after its context and host are dropped.
+        let recorded = unsafe { &*host.cast::<RefCell<RecordedAsyncScrollUpdates>>() };
+        if header == (Opportunity::ENDPOINT_MAGIC, Opportunity::MESSAGE_ID) {
+            let mut recorded = recorded.borrow_mut();
+            let offset = recorded
+                .scroll_offsets
+                .last()
+                .map(|update| update.compositor_scroll_offset);
+            recorded.offsets_at_rendering_opportunities.push(offset);
+        } else if header == (Updates::ENDPOINT_MAGIC, Updates::MESSAGE_ID) {
             decoder.decode::<CompositorContextId>().unwrap();
             let updates = decoder.decode::<PendingAsyncScrollUpdates>().unwrap();
-            // SAFETY: The fixture retains the receiver until after its context and host are dropped.
-            let recorded = unsafe { &*host.cast::<RefCell<RecordedAsyncScrollUpdates>>() };
             let mut recorded = recorded.borrow_mut();
             recorded.completed_operation_ids.extend(updates.completed_operation_ids);
             recorded.scroll_offsets.extend(updates.scroll_offsets);
@@ -1089,6 +1097,7 @@ mod tests {
     struct RecordedAsyncScrollUpdates {
         completed_operation_ids: Vec<AsyncScrollOperationID>,
         scroll_offsets: Vec<AsyncScrollOffset>,
+        offsets_at_rendering_opportunities: Vec<Option<FloatPoint>>,
     }
 
     struct WheelTest {
@@ -1418,6 +1427,37 @@ mod tests {
         assert_eq!(updates.context_user_input_scroll_count, 1);
         assert!(!test.context.sticky_offsets_are_stale);
         assert!(test.context.async_scroll_tree.cached_viewport_rects_are_stale());
+    }
+
+    #[test]
+    fn rendering_opportunities_follow_the_scroll_offsets_they_sample() {
+        for kind in [AsyncScrollNodeKind::Viewport, AsyncScrollNodeKind::Element] {
+            let mut test = WheelTest::new(kind);
+            let mut expected = Vec::new();
+            for (step, frame_time_kind) in [
+                (1, RenderingOpportunityFrameTime::DisplayTick),
+                (2, RenderingOpportunityFrameTime::BetweenDisplayTicks),
+            ] {
+                let now = MonotonicTime::default() + Duration::from_milliseconds(16 * step);
+                test.context.scroll_node_by_wheel_delta(
+                    test.node_index,
+                    FloatPoint { x: 0.0, y: 40.0 },
+                    WheelDeltaPrecision::Precise,
+                    ScrollGesturePhase::Ongoing,
+                    AsyncScrollOperationTracking::No,
+                    ScrollChaining::None,
+                    now,
+                );
+                assert!(test.context.has_pending_async_scroll_updates());
+                expected.push(Some(test.offset()));
+                test.context
+                    .post_rendering_opportunity(now, 1000.0 / 60.0, 60.0, frame_time_kind);
+                assert!(!test.context.has_pending_async_scroll_updates());
+                let recorded = test.recorded_updates.borrow();
+                assert_eq!(recorded.offsets_at_rendering_opportunities, expected);
+                assert_eq!(recorded.scroll_offsets.len(), expected.len());
+            }
+        }
     }
 
     #[test]

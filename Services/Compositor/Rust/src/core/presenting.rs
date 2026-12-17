@@ -8,7 +8,6 @@
 
 use super::CompositorCore;
 use crate::backing_stores::{StorePublication, StoreResizeOutcome};
-use crate::context_state::ContextState;
 use crate::host::{PendingFrame, PresentScheduling, WebContentClientId};
 use crate::layer_plan::StackPreparationTask;
 use crate::presenting::pacing::{PacedTickRequest, ambient_frame_is_due, ambient_maximum_frames_per_second};
@@ -22,7 +21,6 @@ use libcompositing_rust::display_list::replay::{CompositedContexts, NoComposited
 use libcompositing_rust::ipc_types::{
     Compositing_ContextVisibility as ContextVisibility,
     Compositing_RenderingOpportunityFrameTime as RenderingOpportunityFrameTime, compositor_presentation_client,
-    compositor_web_content_client,
 };
 use libcompositing_rust::scrolling::ScrollFeel;
 use libcompositing_rust::scrolling::wheel_gesture_identity::TouchpadGestureEnd;
@@ -1335,28 +1333,6 @@ impl CompositorCore {
         self.present_current_frame(parent_context_id, now);
     }
 
-    fn post_rendering_opportunity(
-        &self,
-        context: &RefCell<ContextState>,
-        context_id: CompositorContextId,
-        frame_time: MonotonicTime,
-        frame_interval: f64,
-        display_refresh_rate: f64,
-        frame_time_kind: RenderingOpportunityFrameTime,
-    ) {
-        let web_content_client_id = context.borrow().web_content_client_id();
-        self.host.post_to_web_content(
-            web_content_client_id,
-            compositor_web_content_client::messages::RenderingOpportunity {
-                context_id,
-                frame_time_nanoseconds: frame_time.nanoseconds(),
-                frame_interval_milliseconds: frame_interval,
-                display_interval_milliseconds: 1000.0 / display_refresh_rate,
-                frame_time_kind,
-            },
-        );
-    }
-
     pub fn request_rendering_opportunity(
         &self,
         context_id: CompositorContextId,
@@ -1393,9 +1369,7 @@ impl CompositorCore {
                 .rendering_opportunity_request
                 .deliver_if_due(frame_time, display_refresh_rate);
             if let Some(frame_interval) = delivery {
-                self.post_rendering_opportunity(
-                    context,
-                    context_id,
+                context.borrow_mut().post_rendering_opportunity(
                     frame_time,
                     frame_interval,
                     display_refresh_rate,
@@ -1430,9 +1404,7 @@ impl CompositorCore {
             presenting.rendering_opportunity_request.did_deliver(now);
             frame_interval
         };
-        self.post_rendering_opportunity(
-            context,
-            context_id,
+        context.borrow_mut().post_rendering_opportunity(
             now,
             frame_interval,
             display_refresh_rate,
@@ -1489,17 +1461,6 @@ impl CompositorCore {
             };
             let rendering_opportunity =
                 deliver_requested_tick(&mut presenting.borrow_mut().rendering_opportunity_request);
-            if let Some(frame_interval) = rendering_opportunity {
-                self.post_rendering_opportunity(
-                    context,
-                    context_id,
-                    frame_time,
-                    frame_interval,
-                    display_refresh_rate,
-                    RenderingOpportunityFrameTime::DisplayTick,
-                );
-            }
-
             let present_is_scheduled_on_tick_display = {
                 let presenting = presenting.borrow();
                 presenting.pending_present_frame_scheduled() && presenting.display_id == display_id
@@ -1510,12 +1471,15 @@ impl CompositorCore {
                 self.ambient_frame_waits(context_id, frame_time, context_display_id, display_refresh_rate, now);
             let tick = self.display_tick_inner(
                 context_id,
+                context,
                 frame_time,
                 now,
                 &crate::host::DisplayTickInputs {
                     context_is_on_tick_display,
                     present_is_scheduled_on_tick_display,
                     clock_tick_interval_in_milliseconds,
+                    rendering_opportunity_interval_in_milliseconds: rendering_opportunity,
+                    display_refresh_rate,
                     ambient_frame_waits,
                 },
             );

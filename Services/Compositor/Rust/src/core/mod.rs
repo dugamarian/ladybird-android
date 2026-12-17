@@ -32,7 +32,10 @@ use crate::surfaces::painting_surface::PaintingSurface;
 use crate::wheel_gesture_routing::WheelGestureIdAllocator;
 use libcompositing_rust::display_list::commands::CanvasId;
 use libcompositing_rust::display_list::summary::DisplayListSummary;
-use libcompositing_rust::ipc_types::Compositing_ContextVisibility as ContextVisibility;
+use libcompositing_rust::ipc_types::{
+    Compositing_ContextVisibility as ContextVisibility,
+    Compositing_RenderingOpportunityFrameTime as RenderingOpportunityFrameTime,
+};
 use libcompositing_rust::scrolling::{CompositorContextId, KeyboardScrollState, ScrollStateSnapshot};
 use libcompositing_rust::time::MonotonicTime;
 use libgfx_rust::{FloatPoint, IntPoint, IntSize};
@@ -1029,12 +1032,11 @@ impl CompositorCore {
     pub(super) fn display_tick_inner(
         &self,
         context_id: CompositorContextId,
+        context: &RefCell<ContextState>,
         frame_time: MonotonicTime,
         now: MonotonicTime,
         inputs: &DisplayTickInputs,
     ) -> DisplayTickResult {
-        let context = self.context_if_present(context_id).expect("context exists");
-
         let has_active_animation_on_display =
             context.borrow_mut().needs_animation_frames(now) && inputs.context_is_on_tick_display;
         let presents_on_display = inputs.present_is_scheduled_on_tick_display || has_active_animation_on_display;
@@ -1071,8 +1073,20 @@ impl CompositorCore {
             context.borrow().post_clock_tick(frame_time, interval);
         }
 
-        if presents_on_display {
+        // Give the main thread the same scroll position as the render clock, after this tick's fling and smooth
+        // scroll steps. A page can request a rendering opportunity even when there is no frame to present yet.
+        if let Some(interval) = inputs.rendering_opportunity_interval_in_milliseconds {
+            context.borrow_mut().post_rendering_opportunity(
+                frame_time,
+                interval,
+                inputs.display_refresh_rate,
+                RenderingOpportunityFrameTime::DisplayTick,
+            );
+        } else if presents_on_display {
             self.publish_pending_async_scroll_updates(context);
+        }
+
+        if presents_on_display {
             // The animations move with each frame that the tick has anyway. Until a frame that only they would need is due,
             // they ask for the next tick and show as they are.
             let needs_frame = context.borrow_mut().visual_animations_need_frame(now)

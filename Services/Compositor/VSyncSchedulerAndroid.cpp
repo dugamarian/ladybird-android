@@ -380,6 +380,10 @@ public:
         auto refresh = m_state->most_recent_refresh();
         if (!refresh.has_value() || refresh->time > now)
             return {};
+        // A refresh may still be on its way from Choreographer or waiting for the touch sample of this frame.
+        // Let the scheduled tick deliver the rendering opportunity with the scroll offset for that sample.
+        if (m_state->tick_requested.load() && (m_state->previous_refresh != refresh->time || m_state->wait_for_input_timer->is_active()))
+            return {};
         auto frame_interval = AK::Duration::from_nanoseconds(static_cast<i64>((1'000'000'000.0 / refresh_rate) + 0.5));
         if (now - refresh->time >= frame_interval)
             return {};
