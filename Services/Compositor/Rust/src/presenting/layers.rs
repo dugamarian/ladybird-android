@@ -63,11 +63,11 @@ use libcompositing_rust::display_list::tiles::{TILE_HEIGHT_IN_DEVICE_PIXELS, TIL
 use libcompositing_rust::host::FfiRasterPainter;
 use libcompositing_rust::scrolling::DisplayList;
 use libcompositing_rust::visual_context::{
-    EntriesWorkedOutAsRead, SpatialNodeTransforms, VisualContextTree, WorldTransformsWorkedOutAsRead,
+    EffectNodeData, EntriesWorkedOutAsRead, SpatialNodeTransforms, VisualContextTree, WorldTransformsWorkedOutAsRead,
 };
 use libgfx_rust::{
-    AffineTransform, Color, CornerRadii, FloatMatrix4x4, FloatPoint, FloatRect, IntPoint, IntRect, affine_to_matrix,
-    enclosing_int_rect, multiply_affine,
+    AffineTransform, Color, CompositingAndBlendingOperator, CornerRadii, FloatMatrix4x4, FloatPoint, FloatRect,
+    IntPoint, IntRect, affine_to_matrix, enclosing_int_rect, multiply_affine,
 };
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -1059,7 +1059,15 @@ fn layer_reaches_into_frame(
     }
     stack.groups_around_layer(compositing.layer_index).any(|group_index| {
         let group = stack.group(group_index);
-        if tree.effect_nodes[group.effect.0 as usize].data.draws_only_its_content() {
+        let draws_only_what_it_holds = match &tree.effect_nodes[group.effect.0 as usize].data {
+            EffectNodeData::Effects(effects) => {
+                effects.filter.is_none()
+                    && effects.backdrop_filter.is_none()
+                    && effects.blend_mode == CompositingAndBlendingOperator::Normal
+            }
+            _ => false,
+        };
+        if draws_only_what_it_holds {
             return false;
         }
         let composite_clip = stack.composite_clip_of_node_in_viewport(group.placement, composite_offsets);
@@ -2694,7 +2702,7 @@ mod tests {
     use libcompositing_rust::display_list::storage::DisplayListStorage;
     use libcompositing_rust::display_list::tiles::TileCoord;
     use libcompositing_rust::visual_context::{SpatialData, TransformData, TransformDataRole};
-    use libgfx_rust::{AffineTransform, CompositingAndBlendingOperator, FloatRect};
+    use libgfx_rust::{AffineTransform, FloatRect};
     use std::sync::Arc;
 
     const VIEWPORT: IntRect = IntRect::new(0, 0, 800, 600);

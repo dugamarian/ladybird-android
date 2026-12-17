@@ -1932,94 +1932,43 @@ impl<'a, Painter: ReplayPainter + ?Sized> ReplayDriver<'a, Painter> {
     }
 }
 
-struct EnteredEffect {
-    effect: EffectNodeIndex,
-    hidden: bool,
-    canvas_stack_length: usize,
-}
-
 /// The compositing of rasters of a frame inside the effects the compositor applies to them as it composites them,
 /// which it enters and leaves through the same context switches a replay of the list makes, so that every effect
 /// composites as a replay of the list composites it.
 pub struct CompositingInsideEffects<'d, 'a, Painter: ReplayPainter + ?Sized> {
     driver: &'d mut ReplayDriver<'a, Painter>,
     canvas_matrix_of_raster_pixels: FloatMatrix4x4,
-    entered_effects: Vec<EnteredEffect>,
-    // Only this prefix has a corresponding canvas stack length. The rest can be discarded on exit.
-    applied_effect_count: usize,
+    canvas_stack_lengths_inside_entered_effects: Vec<usize>,
 }
 
 impl<Painter: ReplayPainter + ?Sized> CompositingInsideEffects<'_, '_, Painter> {
     /// Enters `effect` from the innermost effect entered so far, which is one of the effects around it.
     pub fn enter_effect(&mut self, effect: EffectNodeIndex) {
         let node = &self.driver.tree.effect_nodes[effect.0 as usize];
-        // A video frame can damage only a small part of the surface. Defer opening opacity and
-        // isolation layers until a draw reaches them. A context switch that also enters unvisited
-        // ancestors may draw a backdrop, even when the innermost effect is empty.
-        let parent = self.entered_effects.last();
-        let parent_effect = parent
-            .map(|entered| entered.effect)
-            .or(self.driver.tree.root_isolation_effect)
-            .unwrap_or(EffectNodeIndex::NONE);
-        let can_defer = node.parent == parent_effect && node.data.draws_only_its_content();
-        // An animated group stays in the layer plan even when this sample is fully transparent.
-        // Leave the plan intact so the next visible sample can draw the current video frame.
-        let transparent = can_defer
-            && self.driver.tree.effects_opacity(effect) == Some(0.0)
-            && !self.driver.effect_is_left_to_composite(effect)
-            && self.driver.effect_layer_is_pushed(effect);
-        let hidden = transparent || parent.is_some_and(|entered| entered.hidden);
-        self.entered_effects.push(EnteredEffect {
+        let context = ContextRef {
+            spatial: node.spatial,
+            clip: node.output_clip,
             effect,
-            hidden,
-            canvas_stack_length: 0,
-        });
-        if !can_defer && !hidden {
-            self.apply_pending_effects();
-        }
-    }
-
-    fn apply_pending_effects(&mut self) {
-        for entered in &mut self.entered_effects[self.applied_effect_count..] {
-            let node = &self.driver.tree.effect_nodes[entered.effect.0 as usize];
-            let context = ContextRef {
-                spatial: node.spatial,
-                clip: node.output_clip,
-                effect: entered.effect,
-            };
-            self.driver.switch_to_context(context, false);
-            entered.canvas_stack_length = self.driver.canvas_stack.len();
-        }
-        self.applied_effect_count = self.entered_effects.len();
+        };
+        self.driver.switch_to_context(context, false);
+        self.canvas_stack_lengths_inside_entered_effects
+            .push(self.driver.canvas_stack.len());
     }
 
     /// Leaves the innermost effect entered, which composites what was drawn inside it.
     pub fn leave_effect(&mut self) {
-        self.entered_effects.pop();
-        if self.applied_effect_count <= self.entered_effects.len() {
-            return;
-        }
-        self.applied_effect_count -= 1;
+        self.canvas_stack_lengths_inside_entered_effects.pop();
         self.return_to_innermost_entered_effect();
     }
 
     fn return_to_innermost_entered_effect(&mut self) {
-        let length = self
-            .entered_effects
+        let canvas_stack_length_inside_innermost_effect = self
+            .canvas_stack_lengths_inside_entered_effects
             .last()
-            .map_or(0, |entered| entered.canvas_stack_length);
-        self.driver.restore_canvas_stack_to_length(length);
-    }
-
-    fn prepare_to_draw(&mut self) -> bool {
-        if self.applied_effect_count < self.entered_effects.len() {
-            if self.entered_effects.last().is_some_and(|entered| entered.hidden) {
-                return false;
-            }
-            self.apply_pending_effects();
-        }
-        self.return_to_innermost_entered_effect();
-        true
+            .copied()
+            .unwrap_or(0);
+        self.driver
+            .restore_canvas_stack_to_length(canvas_stack_length_inside_innermost_effect);
     }
 
     /// Draws the pixels of `source_rect` of a raster over `target_rect` of the surface, within `clips` of the surface,
@@ -2071,9 +2020,7 @@ impl<Painter: ReplayPainter + ?Sized> CompositingInsideEffects<'_, '_, Painter> 
         drawn_to_raster_pixels: Option<FloatMatrix4x4>,
         draw: impl FnOnce(&mut Painter),
     ) {
-        if !self.prepare_to_draw() {
-            return;
-        }
+        self.return_to_innermost_entered_effect();
         self.driver
             .canvas
             .set_matrix(&self.canvas_matrix_of_raster_pixels, None);
@@ -2128,9 +2075,8 @@ impl<Painter: ReplayPainter + ?Sized> CompositingInsideEffects<'_, '_, Painter> 
 
     /// Replays the records within `span` inside the innermost effect entered, which they are recorded within.
     pub fn replay_records(&mut self, span: ListSpan) {
-        if self.prepare_to_draw() {
-            self.driver.execute_record_span(span);
-        }
+        self.return_to_innermost_entered_effect();
+        self.driver.execute_record_span(span);
     }
 
     /// The plan that sorts the rasters of planes of 3D rendering contexts by depth as a replay of the list sorts the
@@ -2157,15 +2103,13 @@ impl<Painter: ReplayPainter + ?Sized> CompositingInsideEffects<'_, '_, Painter> 
     /// Clips what is composited from now on to the polygon of `vertices`, in the pixels of the surface, until
     /// `pop_plane_clip`, inside the innermost effect entered, which is left only after that.
     pub fn push_plane_clip(&mut self, vertices: &[FloatVector3]) {
-        if self.prepare_to_draw() {
-            self.driver.canvas.push_device_space_plane_clip(vertices);
-        }
+        self.return_to_innermost_entered_effect();
+        self.driver.canvas.push_device_space_plane_clip(vertices);
     }
 
     pub fn pop_plane_clip(&mut self) {
-        if self.prepare_to_draw() {
-            self.driver.canvas.pop();
-        }
+        self.return_to_innermost_entered_effect();
+        self.driver.canvas.pop();
     }
 }
 
@@ -2234,8 +2178,7 @@ pub fn composite_inside_effects<Painter: ReplayPainter + ?Sized>(
     let mut compositing = CompositingInsideEffects {
         driver: &mut driver,
         canvas_matrix_of_raster_pixels,
-        entered_effects: Vec::new(),
-        applied_effect_count: 0,
+        canvas_stack_lengths_inside_entered_effects: Vec::new(),
     };
     composite(&mut compositing);
     driver.restore_canvas_stack_to_length(0);
@@ -3440,134 +3383,6 @@ mod tests {
             },
         );
         assert_eq!(painter.masks_drawing_backdrop, vec![true]);
-    }
-
-    fn composite_under(
-        tree: &VisualContextTree,
-        effect: EffectNodeIndex,
-        composite: impl FnOnce(&mut CompositingInsideEffects<'_, '_, RecordingPainter>, ListSpan),
-    ) -> RecordingPainter {
-        let runs = [run(
-            VISUAL_VIEWPORT_NODE_INDEX,
-            context_of(ClipNodeIndex::NONE, effect),
-            visible_bounds(),
-        )];
-        let list = list_of_runs(&runs);
-        let mut painter = RecordingPainter::new();
-        composite_inside_effects(
-            tree,
-            &list,
-            Color::TRANSPARENT,
-            &ReplayFrame::unscrolled(0),
-            CompositedInto::SurfaceOfFrame,
-            painter.start(),
-            &mut painter,
-            |compositing| composite(compositing, list.whole_span()),
-        );
-        painter
-    }
-
-    #[test]
-    fn compositing_only_opens_opacity_layers_that_have_something_to_draw() {
-        let mut tree = identity_tree();
-        let root = effect_under(&mut tree, effects(1.0), EffectNodeIndex::NONE, ClipNodeIndex::NONE);
-        tree.root_isolation_effect = Some(root);
-        let outer = effect_under(&mut tree, effects(0.75), root, ClipNodeIndex::NONE);
-        let inner = effect_under(&mut tree, effects(0.5), outer, ClipNodeIndex::NONE);
-        let painter = composite_under(&tree, inner, |compositing, records| {
-            // A video frame damages only part of the surface. The other groups are still visited.
-            compositing.enter_effect(outer);
-            compositing.enter_effect(inner);
-            compositing.leave_effect();
-            compositing.leave_effect();
-
-            compositing.enter_effect(outer);
-            compositing.enter_effect(inner);
-            compositing.replay_records(records);
-            compositing.leave_effect();
-            compositing.enter_effect(inner);
-            compositing.leave_effect();
-            compositing.leave_effect();
-        });
-        assert_eq!(
-            painter.events,
-            [
-                PainterEvent::SetMatrix(painter.base_matrix),
-                PainterEvent::PushLayer(0.75),
-                PainterEvent::PushLayer(0.5),
-                PainterEvent::Run(0),
-                PainterEvent::Pop,
-                PainterEvent::Pop,
-                PainterEvent::SetMatrix(painter.base_matrix),
-            ]
-        );
-    }
-
-    #[test]
-    fn compositing_skips_transparent_content_only_at_zero_opacity() {
-        let mut tree = identity_tree();
-        let group = effect_under(&mut tree, effects(0.0), EffectNodeIndex::NONE, ClipNodeIndex::NONE);
-        let child = effect_under(&mut tree, blurring(2.0), group, ClipNodeIndex::NONE);
-        let white = Color::from_rgb(255, 255, 255);
-        let sibling = IntRect::new(1, 1, 2, 2);
-        let triangle = [(0.0, 0.0), (2000.0, 0.0), (0.0, 2000.0)].map(|(x, y)| FloatVector3 { x, y, z: 0.0 });
-        for opacity in [0.0, 0.01, 0.0] {
-            tree.effect_nodes[group.0 as usize].data = effects(opacity);
-            let painter = composite_under(&tree, child, |compositing, records| {
-                compositing.enter_effect(group);
-                compositing.push_plane_clip(&triangle);
-                compositing.enter_effect(child);
-                compositing.replay_records(records);
-                compositing.leave_effect();
-                compositing.pop_plane_clip();
-                compositing.fill_rect(visible_bounds(), white, CompositeClipsOfRaster::default(), None);
-                compositing.leave_effect();
-                compositing.fill_rect(sibling, white, CompositeClipsOfRaster::default(), None);
-            });
-            let visible = opacity > 0.0;
-            assert_eq!(painter.layer_content_bounds.len(), if visible { 2 } else { 0 });
-            assert_eq!(painter.events.contains(&PainterEvent::PushPlaneClip(3)), visible);
-            assert_eq!(painter.events.contains(&PainterEvent::Run(0)), visible);
-            assert_eq!(painter.filled_rects.contains(&visible_bounds()), visible);
-            assert_eq!(painter.filled_rects.last(), Some(&sibling));
-        }
-    }
-
-    #[test]
-    fn compositing_still_opens_layers_that_can_draw_without_content() {
-        let mut tree = identity_tree();
-        let outer = effect_under(&mut tree, effects(0.75), EffectNodeIndex::NONE, ClipNodeIndex::NONE);
-        let backdrop = effect_under(
-            &mut tree,
-            with_backdrop_filter(libgfx_rust::filter::Filter::blur(2.0, 2.0, None).serialize()),
-            outer,
-            ClipNodeIndex::NONE,
-        );
-        let inner = effect_under(&mut tree, effects(0.5), backdrop, ClipNodeIndex::NONE);
-        for effect in [backdrop, inner] {
-            let painter = composite_under(&tree, inner, |compositing, _| {
-                compositing.enter_effect(outer);
-                compositing.enter_effect(effect);
-                compositing.leave_effect();
-                compositing.leave_effect();
-            });
-            assert_eq!(painter.backdrop_base_colors.len(), 1);
-            assert!(painter.events.contains(&PainterEvent::PushLayer(0.75)));
-        }
-
-        let copy = effect_under(
-            &mut tree,
-            EffectNodeData::layer_blending_with(CompositingAndBlendingOperator::Copy),
-            outer,
-            ClipNodeIndex::NONE,
-        );
-        let painter = composite_under(&tree, copy, |compositing, _| {
-            compositing.enter_effect(outer);
-            compositing.enter_effect(copy);
-            compositing.leave_effect();
-            compositing.leave_effect();
-        });
-        assert_eq!(painter.layer_content_bounds.len(), 2);
     }
 
     #[test]
