@@ -37,7 +37,7 @@ use libcompositing_rust::ipc_types::{
     Compositing_RenderingOpportunityFrameTime as RenderingOpportunityFrameTime,
 };
 use libcompositing_rust::scrolling::{CompositorContextId, KeyboardScrollState, ScrollStateSnapshot};
-use libcompositing_rust::time::MonotonicTime;
+use libcompositing_rust::time::{Duration, MonotonicTime};
 use libgfx_rust::{FloatPoint, IntPoint, IntSize};
 use presenting::{GpuBackend, PendingAsyncPresent, PresentationCapabilities};
 use std::borrow::Cow;
@@ -1054,7 +1054,9 @@ impl CompositorCore {
                 let event = context.borrow_mut().take_scroll_fling_step(frame_time);
                 self.dispatch_scroll_fling_step(context_id, context, event, frame_time);
             }
-            let animation_frame = context.borrow_mut().advance_smooth_scroll_animations(frame_time);
+            // The earliest this frame can reach the display is the next refresh.
+            let next_refresh_time = frame_time + Duration::from_seconds_f64(1.0 / inputs.display_refresh_rate);
+            let animation_frame = context.borrow_mut().advance_smooth_scroll_animations(next_refresh_time);
             if animation_frame.is_some() {
                 present_with_this_tick(animation_frame);
             }
