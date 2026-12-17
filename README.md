@@ -36,6 +36,11 @@ To get updates on your phone, use one of these. Both install the same APKs, sign
 
 The [changelog](UI/Android/CHANGELOG.md) lists what each release brings and what doesn't work yet.
 
+## Known problems
+
+- Large downloads that keep pausing over a VPN (such as ProtonVPN Secure Core): set Settings › Show advanced settings ›
+  Connections per download to 2, or 1.
+
 ## How it compares
 
 These numbers are a reference point to measure later releases against, not a verdict. They come from a Samsung Galaxy
