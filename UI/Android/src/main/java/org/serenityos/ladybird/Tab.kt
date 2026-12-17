@@ -19,6 +19,7 @@ import android.view.ViewGroup
 interface TabHost {
     fun onTabStateChanged(tab: Tab)
     fun onTabTopBarColorChanged(tab: Tab)
+    fun onTabAddressBarVisibilityChanged(tab: Tab)
     fun onTabNavigated(tab: Tab, url: String, title: String)
     /** The tab shows an error page for the address in [Tab.url]. */
     fun onTabLoadFailed(tab: Tab)
@@ -73,6 +74,8 @@ class Tab(
     var themeColor: Int? = null
     /** The color of the page's canvas, which shows under the status bar above the top of the page. */
     var pageBackgroundColor = Color.WHITE
+        private set
+    var addressBarVisible = true
         private set
     var topBarColor = Color.TRANSPARENT
         private set
@@ -187,6 +190,7 @@ class Tab(
             thumbnail = v.captureThumbnail(THUMBNAIL_WIDTH)
         v.dispose()
         view = null
+        addressBarVisible = true
         topBarColor = Color.TRANSPARENT
         failPageContentRequests()
         isLoading = false
@@ -353,6 +357,13 @@ class Tab(
         host.onTabStateChanged(this)
     }
 
+    override fun onAddressBarVisibilityChange(visible: Boolean) {
+        if (addressBarVisible == visible)
+            return
+        addressBarVisible = visible
+        host.onTabAddressBarVisibilityChanged(this)
+    }
+
     override fun onTopBarColorChange(color: Int) {
         if (topBarColor == color)
             return
@@ -404,6 +415,7 @@ class Tab(
         if (isCrashed)
             return
         isCrashed = true
+        addressBarVisible = true
         topBarColor = Color.TRANSPARENT
         isLoading = false
         failPageContentRequests()

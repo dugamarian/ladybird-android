@@ -105,6 +105,7 @@ private:
     virtual void view_theme_color_change(u64, Gfx::Color) override;
     virtual void view_scrolled_to_top_change(u64, bool) override;
     virtual void view_top_bar_color_change(u64, Gfx::Color) override;
+    virtual void view_address_bar_visibility_change(u64, bool) override;
     virtual void view_input_method_state_change(u64) override;
     virtual void view_autofill_form_change(u64, Optional<WebView::AutofillFormOfSite>) override;
     virtual void view_autofill_form_submit(u64, WebView::AutofillFormOfSite) override;

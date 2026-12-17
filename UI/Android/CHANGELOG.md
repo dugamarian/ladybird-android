@@ -18,6 +18,8 @@ explains how releases are made.
 ### Changed
 - The address bar is at the bottom of the screen, in reach of the thumb, as in Safari. The menu opens up from it, and
   the suggestions list up from it too, the best one nearest to it. The keyboard covers it while you type into the page.
+- The address bar slides away as you scroll down and returns when you scroll up. It stays in view on pages that
+  fit the screen or have a bar pinned to the bottom, such as a checkout panel.
 - Pages start below the clock and battery. When a site's header stays pinned to the top, its background color fills
   the status bar. When there's no pinned header, content scrolls under the clock and battery.
 - Pages scroll more smoothly. Each frame waits a moment for the finger's newest movement, so that none shows no movement

@@ -227,6 +227,10 @@ class WebViewImplementation(private val view: WebView) {
         view.client?.onTopBarColorChange(color)
     }
 
+    fun onAddressBarVisibilityChange(visible: Boolean) {
+        view.client?.onAddressBarVisibilityChange(visible)
+    }
+
     fun onScrolledToTopChange(scrolledToTop: Boolean) {
         view.isScrolledToTop = scrolledToTop
     }

@@ -77,6 +77,12 @@ void WebContentPage::did_change_top_bar_color(Gfx::Color color)
         view().on_top_bar_color_change(color);
 }
 
+void WebContentPage::did_change_address_bar_visibility(bool visible)
+{
+    if (displays_tab() && view().on_address_bar_visibility_change)
+        view().on_address_bar_visibility_change(visible);
+}
+
 void WebContentPage::did_get_page_content(u64 request_id, Optional<URL::URL> url, Optional<URL::URL> manifest_url, String title, String html)
 {
     // NB: Whoever asked waits for an answer, so the page answers even if another one is showing by now.

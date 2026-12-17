@@ -148,6 +148,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private var statusBarHeight = 0
     /** Whether the keyboard is up. The address bar stays above it only while it, or find in page, is typed into. */
     private var keyboardShown = false
+    private var toolbarTargetVisible = true
     /** Whether the navigation bar is under the address bar, rather than at a side of the screen. */
     private var navigationBarUnderToolbar = true
     /** Which tabs the tab switcher shows: normal or incognito. */
@@ -677,6 +678,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun buildUi() {
+        toolbarTargetVisible = true
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         builtChromeConfiguration = chromeConfiguration()
@@ -706,7 +708,9 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 binding.browserColumn.setPadding(0, 0, 0, ime.bottom)
             else
                 binding.browserColumn.setPadding(bars.left, 0, bars.right, if (keyboardShown) ime.bottom else 0)
-            binding.toolbarContainer.setPadding(0, 0, 0, if (keyboardShown) 0 else bars.bottom)
+            binding.navigationBarBackground.updateLayoutParams<LinearLayout.LayoutParams> {
+                height = if (fullscreen || keyboardShown) 0 else bars.bottom
+            }
             binding.tabSwitcher.root.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             updateToolbarVisibility()
             applyStatusBarHeight()
@@ -742,12 +746,48 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     // --- The status bar, which pages show under ---
 
-    /**
-     * Shows the address bar, at the bottom, unless a page fills the screen or the keyboard is up for the page: the bar
-     * stays above the keyboard only while it, or find in page, is typed into.
-     */
-    private fun updateToolbarVisibility() {
-        binding.toolbarContainer.isVisible = fullscreenTab == null && (!keyboardShown || isEditingUrl || isFinding)
+    override fun onTabAddressBarVisibilityChanged(tab: Tab) {
+        if (tab === activeTab)
+            updateToolbarVisibility(animate = true)
+    }
+
+    private fun updateToolbarVisibility(animate: Boolean = false) {
+        val tab = activeTab
+        // Custom tabs and installed sites keep their own identity and close controls. While typing in the
+        // page, the keyboard takes the bar's place, but the address and find fields stay above it.
+        val keepBar = tab == null || tab.view == null || tab.webApp != null || tab.customTab != null ||
+            tab.isErrorPage || tab.addressBarVisible || menuPopup?.isShowing == true
+        val visible = fullscreenTab == null && (isEditingUrl || isFinding || (!keyboardShown && keepBar))
+        if (visible == toolbarTargetVisible)
+            return
+        toolbarTargetVisible = visible
+        val bar = binding.toolbarContainer
+        bar.animate().cancel()
+
+        fun finish() {
+            bar.isVisible = visible
+            bar.translationY = 0f
+            bar.updateLayoutParams<LinearLayout.LayoutParams> { topMargin = 0 }
+        }
+
+        val height = bar.height
+        if (!animate || height == 0 || !bar.isAttachedToWindow) {
+            finish()
+            return
+        }
+
+        // Slide over the expanded page. Resize its SurfaceView only once per transition, never on every
+        // animation frame. A reversal starts at the translation the previous animation reached.
+        bar.updateLayoutParams<LinearLayout.LayoutParams> { topMargin = -height }
+        if (!bar.isVisible) {
+            bar.translationY = height.toFloat()
+            bar.isVisible = true
+        }
+        bar.animate()
+            .translationY(if (visible) 0f else height.toFloat())
+            .setDuration(160)
+            .withEndAction { finish() }
+            .start()
     }
 
     /**
@@ -931,6 +971,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         }
 
         binding.toolbarContainer.setBackgroundColor(background)
+        binding.navigationBarBackground.setBackgroundColor(background)
         // Every toolbar is colored now, so none needs a line between it and the page.
         binding.toolbarDivider.isVisible = false
         // An installed site's bar (and a custom tab's) has its name or address, but nothing to type in.
@@ -1185,6 +1226,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         binding.root.requestFocus()
         binding.findBar.isVisible = false
         binding.toolbar.isVisible = true
+        updateToolbarVisibility()
         applyChromeColors()
     }
 
@@ -1623,6 +1665,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     private fun updateToolbar() {
         val tab = activeTab ?: return
+        updateToolbarVisibility()
         // An installed site has its own bar: its name while on its pages, else the address it went to.
         val webApp = tab.webApp
         // A custom tab's bar has the site, which can't be changed, and a button that closes it.
@@ -3303,6 +3346,12 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         popup.elevation = dp(10).toFloat()
         popup.setBackgroundDrawable(getDrawable(R.drawable.bg_menu))
         menuPopup = popup
+        popup.setOnDismissListener {
+            if (menuPopup === popup) {
+                menuPopup = null
+                updateToolbarVisibility(animate = true)
+            }
+        }
 
         fun iconButton(id: Int, enabled: Boolean, action: () -> Unit) {
             content.findViewById<ImageButton>(id).apply {
