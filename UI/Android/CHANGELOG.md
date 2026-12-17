@@ -65,6 +65,10 @@ explains how releases are made.
   for every frame.
 - An effect or a video that a page shows for the first time since Ladybird started no longer stutters as it appears,
   once Ladybird has shown it before. The code that the GPU compiles for it is kept between runs.
+- Pages that fade and slide boxes into view as you scroll, such as apple.com/iphone, no longer stutter. A box that the
+  page says will move, with `will-change: transform`, is drawn apart from the page, as in Safari and Chrome. Moving it
+  or fading it in only moves or fades what was drawn of it, where the part of the page around it used to be drawn again
+  at each step.
 
 ## 0.3.4.2 (2026-12-15)
 

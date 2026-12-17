@@ -171,8 +171,10 @@ impl VisualContextTreeDump for VisualContextTree {
                 text.push(']');
             }
             SpatialData::Transform(transform) => {
+                // NB: Whether the compositor rasters what a transform that will change transforms apart shows in the
+                //     layers of the plan.
                 let keyword = match transform.role {
-                    TransformDataRole::CssTransform => "transform",
+                    TransformDataRole::CssTransform | TransformDataRole::CssTransformThatWillChange => "transform",
                     TransformDataRole::SvgViewportTransform => "svg-viewport-transform",
                 };
                 push_transform_matrix(&mut text, keyword, &transform.matrix);

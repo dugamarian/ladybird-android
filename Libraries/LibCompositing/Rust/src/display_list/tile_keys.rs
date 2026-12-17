@@ -2069,7 +2069,7 @@ mod tests {
     use crate::display_list::test_fixtures::{
         GREEN, ListOfOneChunk, NO_FRAME_STATE, VIEWPORT, animation_of, canvas, caret, chunk_of, effects,
         element_with_filter, fill, frosted_glass, opacity_animation_of, raster_settings_hash_by_layer, transform,
-        transform_animation_of, tree_with_document_scroll, tree_with_root_isolation_effect,
+        transform_animation_of, transform_that_will_change, tree_with_document_scroll, tree_with_root_isolation_effect,
     };
     use crate::display_list::tiles::TILE_WIDTH_IN_DEVICE_PIXELS;
     use crate::visual_context::VisualContextTree;
@@ -2355,6 +2355,43 @@ mod tests {
         let (chunks_placed, _, hashes) = &turns[1];
         assert_eq!(*chunks_placed, 0);
         assert_eq!(hashes, &turns[0].2);
+    }
+
+    // A page that moves a card whose transform will change from frame to frame, as a fade-in that slides it up does.
+    #[test]
+    fn moving_a_box_whose_transform_will_change_keys_no_tile_anew() {
+        let page_with_card_moved_down_by = |offset_y: f32| {
+            let (mut tree, _, document) = tree_with_document_scroll();
+            let card = ContextRef {
+                spatial: tree.append_spatial(
+                    SpatialData::Transform(TransformData {
+                        matrix: libgfx_rust::translation_matrix(0.0, offset_y, 0.0),
+                        ..transform_that_will_change(FloatRect::new(100.0, 300.0, 200.0, 100.0))
+                    }),
+                    document.spatial,
+                ),
+                ..document
+            };
+            let display_list = ListOfOneChunk::default()
+                .with(fill(VIEWPORT, GREEN), document)
+                .with(fill(IntRect::new(100, 300, 200, 100), BLUE), card)
+                .with(fill(IntRect::new(500, 300, 100, 100), RED), document)
+                .storage();
+            let stack = stack_of(&display_list, &tree);
+            (tree, display_list, stack)
+        };
+        let (tree_at_start, display_list, stack_at_start) = page_with_card_moved_down_by(30.0);
+        let (moved_tree, _, moved_stack) = page_with_card_moved_down_by(12.5);
+        // The card is rastered in a space of its own, and the fill beside it in the tiles of the document.
+        assert_eq!(stack_at_start.layers().len(), 2);
+        assert_eq!(
+            moved_stack.layers().collect::<Vec<_>>(),
+            stack_at_start.layers().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            tile_hashes_of_each_layer(&display_list, &moved_tree, &moved_stack, &[]),
+            tile_hashes_of_each_layer(&display_list, &tree_at_start, &stack_at_start, &[])
+        );
     }
 
     // A page that scrolls, with a 3D rendering context of two planes that sort by depth: a card that `card_matrix` turns,

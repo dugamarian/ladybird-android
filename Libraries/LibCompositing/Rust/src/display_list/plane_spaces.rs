@@ -147,6 +147,13 @@ pub(crate) fn raster_scale_of_plane(
     else {
         return earlier_raster_scale.unwrap_or(1.0);
     };
+    raster_scale_in_steps(magnification, earlier_raster_scale)
+}
+
+/// The scale content magnified `magnification` times is rastered at in a space of its own: the magnification rounded up
+/// to a step of a half octave unless it is just past one, or `earlier_raster_scale`, the scale the content was rastered
+/// at, while that is at least the step and at most twice it.
+pub(crate) fn raster_scale_in_steps(magnification: f32, earlier_raster_scale: Option<f32>) -> f32 {
     let needed = scale_of_step(step_at_or_above(
         magnification / MAGNIFICATION_A_STEP_TAKES_PAST_ITS_SCALE,
     ));

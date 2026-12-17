@@ -26,8 +26,8 @@ use crate::display_list::summary::LiveContent;
 use crate::display_list::test_fixtures::{
     GREEN, ListOfOneChunk, VIEWPORT, animation_of, box_sticking_to_top_of_document, canvas, caret, chunk_of, effects,
     element_with_filter, fill, frosted_glass, nested_context, opacity_animation_of, scroll_bar, scroll_node,
-    scroll_record, spinner_in, spinning, transform, transform_animation_of, tree_with_document_scroll,
-    tree_with_document_scroller, tree_with_root_isolation_effect,
+    scroll_record, spinner_in, spinning, transform, transform_animation_of, transform_that_will_change,
+    tree_with_document_scroll, tree_with_document_scroller, tree_with_root_isolation_effect,
 };
 use crate::display_list::tiles::{CellRange, TILE_HEIGHT_IN_DEVICE_PIXELS};
 use crate::node_slot_id::NodeSlotId;
@@ -3451,10 +3451,203 @@ fn anchors_are_chosen_shallowest_first_and_past_candidates_that_are_turned_away(
     let mut expected_anchors = vec![document, first, scroller_in_document, second, third, fourth, fifth];
     expected_anchors.extend(&spinners);
     assert_eq!(anchors, expected_anchors);
-    let parent_indices: Vec<usize> = RasterSpaces::spaces_at_anchors(&tree, &anchors, |_| None, VIEWPORT)
+    let parent_indices: Vec<usize> = RasterSpaces::spaces_at_anchors(&tree, &anchors, |_| None, |_| None, VIEWPORT)
         .iter()
         .skip(1)
         .map(|space| space.parent_index.0)
         .collect();
     assert_eq!(parent_indices, [0, 1, 1, 2, 4, 5, 6, 1, 1, 1]);
+}
+
+// A box whose will-change names a transform, inside `parent`, which LibWeb gives a transform node of that role.
+fn moved_by_transform_that_will_change(
+    tree: &mut VisualContextTree,
+    parent: ContextRef,
+    bounds: FloatRect,
+    matrix: FloatMatrix4x4,
+) -> ContextRef {
+    let spatial = tree.append_spatial(
+        SpatialData::Transform(TransformData {
+            matrix,
+            ..transform_that_will_change(bounds)
+        }),
+        parent.spatial,
+    );
+    ContextRef { spatial, ..parent }
+}
+
+fn raster_scales_of_animated_spaces(stack: &LayerStack) -> Vec<f32> {
+    stack
+        .spaces
+        .iter()
+        .filter_map(|space| match space.anchor_kind {
+            RasterSpaceAnchorKind::AnimatedTransform { raster_scale } => Some(raster_scale),
+            _ => None,
+        })
+        .collect()
+}
+
+// The page of LibWeb's test of the nodes will-change gives boxes: each box whose transform will change is rastered in a
+// space of its own at the scale of its content, and what is painted after them where they can show is above them.
+#[test]
+fn boxes_whose_transform_will_change_are_rastered_in_spaces_of_their_own() {
+    let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
+    let document = ContextRef {
+        spatial: scroll_node(&mut tree, viewport.spatial),
+        ..viewport
+    };
+    let identity = FloatMatrix4x4::identity();
+    let transform_box =
+        moved_by_transform_that_will_change(&mut tree, document, FloatRect::new(0.0, 0.0, 50.0, 50.0), identity);
+    let translate_box =
+        moved_by_transform_that_will_change(&mut tree, document, FloatRect::new(0.0, 50.0, 50.0, 50.0), identity);
+    let opacity_box = tree.append_effect_node_under(document, effects(1.0, CompositingAndBlendingOperator::Normal));
+    let filter_box = tree.append_effect_node_under(document, effects(1.0, CompositingAndBlendingOperator::Normal));
+    let planned = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 200, 50, 50), GREEN), document)
+        .with(fill(IntRect::new(0, 0, 50, 50), GREEN), transform_box)
+        .with(fill(IntRect::new(0, 50, 50, 50), GREEN), translate_box)
+        .with(fill(IntRect::new(0, 100, 50, 50), GREEN), opacity_box)
+        .with(fill(IntRect::new(0, 150, 50, 50), GREEN), filter_box)
+        .planned(&tree, &[]);
+    assert_eq!(
+        layer_lines_without_window_server(&planned),
+        [
+            "[L0] base space=viewport",
+            "[L1] painted space=animated@s2 in viewport",
+            "[L2] painted space=animated@s3 in viewport",
+            "[L3] painted space=viewport",
+        ]
+    );
+    assert_eq!(
+        (0..5).map(|run| planned.stack.layer_of_run(run)).collect::<Vec<_>>(),
+        [0, 1, 2, 3, 3].map(|layer| Some(LayerIndex(layer)))
+    );
+    assert_eq!(raster_scales_of_animated_spaces(&planned.stack), [1.0, 1.0]);
+}
+
+// A card that a page grows past its size, as a spring does, and then lets settle and shrinks.
+#[test]
+fn a_transform_that_will_change_keeps_the_step_of_its_scale_it_was_rastered_at_while_that_suits_it() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let card = moved_by_transform_that_will_change(
+        &mut tree,
+        document,
+        FloatRect::new(100.0, 100.0, 200.0, 200.0),
+        FloatMatrix4x4::identity(),
+    );
+    let list = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(IntRect::new(100, 100, 200, 200), GREEN), card);
+    let storage = list.storage();
+    let inputs_at = |earlier: Option<&InputsOfLayerPlan>, scale: f32| {
+        let mut tree = tree.clone();
+        let SpatialData::Transform(transform) = &mut tree.spatial_nodes[card.spatial.0 as usize].data else {
+            unreachable!()
+        };
+        transform.matrix = libgfx_rust::scale_matrix(scale, scale, 1.0);
+        InputsOfLayerPlan::new_after(earlier, storage.clone(), Arc::new(tree), Arc::default(), &[], VIEWPORT)
+    };
+    let raster_scales = |inputs: &InputsOfLayerPlan| raster_scales_of_animated_spaces(&inputs.plan().stack);
+    assert_eq!(raster_scales(&inputs_at(None, 1.0)), [1.0]);
+    let grown = inputs_at(None, 1.3);
+    assert_eq!(raster_scales(&grown), [std::f32::consts::SQRT_2]);
+    // At its size again, it needs at most half of the scale it grew to, which it keeps.
+    let settled = inputs_at(Some(&grown), 1.0);
+    assert_eq!(raster_scales(&settled), [std::f32::consts::SQRT_2]);
+    let shrunk = inputs_at(Some(&settled), 0.4);
+    assert_eq!(raster_scales(&shrunk), [0.5]);
+}
+
+// A panel whose transform will change, holding a spinner, and a card whose transform will change below it.
+#[test]
+fn a_box_whose_transform_will_change_leaves_its_space_to_an_animation_inside_it() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let identity = FloatMatrix4x4::identity();
+    let panel =
+        moved_by_transform_that_will_change(&mut tree, document, FloatRect::new(0.0, 0.0, 400.0, 400.0), identity);
+    let spinner = spinner_in(&mut tree, panel, FloatRect::new(50.0, 50.0, 40.0, 40.0));
+    let card =
+        moved_by_transform_that_will_change(&mut tree, document, FloatRect::new(0.0, 500.0, 200.0, 100.0), identity);
+    let stack = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(IntRect::new(0, 0, 400, 400), GREEN), panel)
+        .with(fill(IntRect::new(50, 50, 40, 40), GREEN), spinner)
+        .with(fill(IntRect::new(0, 500, 200, 100), GREEN), card)
+        .stack(&tree, &[]);
+    assert_eq!(
+        space_names(&stack),
+        [
+            "viewport".to_string(),
+            "document".to_string(),
+            format!("animated@s{} in document", spinner.spatial.0),
+            format!("animated@s{} in document", card.spatial.0),
+        ]
+    );
+}
+
+// A carousel whose transform will change, holding slides whose transforms will change too.
+#[test]
+fn a_box_whose_transform_will_change_inside_another_is_rastered_in_the_space_of_the_outer_one() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let identity = FloatMatrix4x4::identity();
+    let carousel =
+        moved_by_transform_that_will_change(&mut tree, document, FloatRect::new(0.0, 0.0, 800.0, 300.0), identity);
+    let slide =
+        moved_by_transform_that_will_change(&mut tree, carousel, FloatRect::new(0.0, 0.0, 400.0, 300.0), identity);
+    let stack = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(IntRect::new(0, 0, 800, 300), GREEN), carousel)
+        .with(fill(IntRect::new(0, 0, 400, 300), GREEN), slide)
+        .stack(&tree, &[]);
+    assert_eq!(
+        space_names(&stack),
+        [
+            "viewport".to_string(),
+            "document".to_string(),
+            format!("animated@s{} in document", carousel.spatial.0),
+        ]
+    );
+}
+
+// A card that fades in as it slides up, as pages do while will-change names its opacity and transform: the compositor
+// composites its opacity, so that no frame of the fade draws its tiles again.
+#[test]
+fn the_opacity_of_a_box_whose_transform_will_change_is_composited() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let card = moved_by_transform_that_will_change(
+        &mut tree,
+        document,
+        FloatRect::new(100.0, 300.0, 200.0, 100.0),
+        libgfx_rust::translation_matrix(0.0, 30.0, 0.0),
+    );
+    let fading_card = element_with_own_effect(&mut tree, card, document, 0.5);
+    let planned = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(IntRect::new(100, 300, 200, 100), GREEN), fading_card)
+        .planned(&tree, &[]);
+    assert!(
+        whys_of_composited_effects(&planned)
+            .contains(&(fading_card.effect, WhyEffectIsComposited::ItHoldsContentInAnotherSpace))
+    );
+}
+
+// More boxes whose transform will change than get spaces, before a spinner in tree order.
+#[test]
+fn boxes_whose_transform_will_change_take_no_space_from_an_animation() {
+    use crate::display_list::animated_transform_spaces::{
+        MAXIMUM_ANIMATED_TRANSFORM_SPACE_COUNT, animated_transform_anchors,
+    };
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let cards: Vec<SpatialNodeIndex> = (0..MAXIMUM_ANIMATED_TRANSFORM_SPACE_COUNT)
+        .map(|index| {
+            let bounds = FloatRect::new(0.0, 60.0 * index as f32, 50.0, 50.0);
+            moved_by_transform_that_will_change(&mut tree, document, bounds, FloatMatrix4x4::identity()).spatial
+        })
+        .collect();
+    let spinner = spinner_in(&mut tree, document, FloatRect::new(600.0, 50.0, 40.0, 40.0));
+    let anchors = animated_transform_anchors(&tree);
+    assert_eq!(anchors.len(), MAXIMUM_ANIMATED_TRANSFORM_SPACE_COUNT);
+    assert_eq!(anchors[0], spinner.spatial);
+    assert_eq!(anchors[1..], cards[..MAXIMUM_ANIMATED_TRANSFORM_SPACE_COUNT - 1]);
 }

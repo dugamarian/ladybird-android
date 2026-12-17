@@ -11,11 +11,14 @@ AccumulatedVisualContext Tree:
 
 Layers (for a window server that shows tiles and filters what is below layers):
   [L0] base space=viewport
+  [L1] painted space=animated@s2 in viewport
+  [L2] painted space=animated@s3 in viewport
+  [L3] painted space=viewport
 
 DisplayList:
 L0 FillRect@s1/e0 rect=[0,200 50x50] color=rgb(128, 128, 128) owner=BlockContainer<DIV>#other phase=background
-L0 FillRect@s2/e0 rect=[0,0 50x50] color=rgb(0, 128, 0) owner=BlockContainer<DIV>#transform phase=background
-L0 FillRect@s3/e0 rect=[0,50 50x50] color=rgb(0, 0, 255) owner=BlockContainer<DIV>#translate phase=background
-L0 FillRect@s1/e1 rect=[0,100 50x50] color=rgb(255, 0, 0) owner=BlockContainer<DIV>#opacity phase=background
-L0 FillRect@s1/e2 rect=[0,150 50x50] color=rgb(255, 255, 0) owner=BlockContainer<DIV>#filter phase=background
+L1 FillRect@s2/e0 rect=[0,0 50x50] color=rgb(0, 128, 0) owner=BlockContainer<DIV>#transform phase=background
+L2 FillRect@s3/e0 rect=[0,50 50x50] color=rgb(0, 0, 255) owner=BlockContainer<DIV>#translate phase=background
+L3 FillRect@s1/e1 rect=[0,100 50x50] color=rgb(255, 0, 0) owner=BlockContainer<DIV>#opacity phase=background
+L3 FillRect@s1/e2 rect=[0,150 50x50] color=rgb(255, 255, 0) owner=BlockContainer<DIV>#filter phase=background
 

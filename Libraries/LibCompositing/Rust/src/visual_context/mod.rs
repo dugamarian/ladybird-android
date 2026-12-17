@@ -41,6 +41,17 @@ pub use world_transforms::{
 pub enum TransformDataRole {
     CssTransform,
     SvgViewportTransform,
+    /// A CSS transform that the page says will change, as `will-change` or an animation of it does: the compositor
+    /// rasters what it transforms in a space of its own, so that a change of it moves those rasters rather than
+    /// having what it transforms drawn again.
+    CssTransformThatWillChange,
+}
+
+impl TransformDataRole {
+    /// Whether the node holds the transform of a box, as CSS gives it, which the compositor can animate.
+    pub fn is_css_transform(self) -> bool {
+        matches!(self, Self::CssTransform | Self::CssTransformThatWillChange)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Encode, Decode)]

@@ -9,9 +9,11 @@ AccumulatedVisualContext Tree:
 
 Layers (for a window server that shows tiles and filters what is below layers):
   [L0] base space=viewport
+  [L1] painted space=animated@s2 in viewport inside e0
+  composited e0 space=viewport: it holds content in another raster space, can be composited by the window server
 
 DisplayList:
-L0 FillRect@s2/e0 rect=[8,8 100x100] color=rgb(0, 128, 0) owner=BlockContainer<DIV>#box phase=background
+L1 FillRect@s2/e0 rect=[8,8 100x100] color=rgb(0, 128, 0) owner=BlockContainer<DIV>#box phase=background
 
 After animation update:
 AccumulatedVisualContext Tree:
@@ -24,7 +26,9 @@ AccumulatedVisualContext Tree:
 
 Layers (for a window server that shows tiles and filters what is below layers):
   [L0] base space=viewport
+  [L1] painted space=animated@s2 in viewport inside e0
+  composited e0 space=viewport: it holds content in another raster space, can be composited by the window server
 
 DisplayList:
-L0 FillRect@s2/e0 rect=[8,8 100x100] color=rgb(0, 128, 0) owner=BlockContainer<DIV>#box phase=background
+L1 FillRect@s2/e0 rect=[8,8 100x100] color=rgb(0, 128, 0) owner=BlockContainer<DIV>#box phase=background
 

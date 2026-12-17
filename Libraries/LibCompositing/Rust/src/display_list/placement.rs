@@ -713,12 +713,14 @@ pub(crate) fn enclosing_int_rect_within_extent_limit(rect: FloatRect) -> IntRect
 }
 
 // The space anchored at `anchor` inside the space at `parent`, unless the anchor is a scroller the compositor does not
-// scroll. A plane is rastered as `raster_of_plane` says.
+// scroll. A plane is rastered as `raster_of_plane` says, and a transform that will change at
+// `raster_scale_of_transform_that_will_change` where that gives one.
 fn space_at_anchor(
     tree: &VisualContextTree,
     anchor: SpatialNodeIndex,
     parent: RasterSpaceIndex,
     raster_of_plane: Option<RasterOfPlane>,
+    raster_scale_of_transform_that_will_change: Option<f32>,
 ) -> Option<RasterSpace> {
     if let Some(raster) = raster_of_plane {
         let raster_scale_in_identity = match raster {
@@ -736,7 +738,7 @@ fn space_at_anchor(
         });
     }
     if let SpatialData::Transform(_) = &tree.spatial_nodes[anchor.0 as usize].data {
-        let raster_scale = raster_scale_of(tree, anchor);
+        let raster_scale = raster_scale_of_transform_that_will_change.unwrap_or_else(|| raster_scale_of(tree, anchor));
         return Some(RasterSpace {
             anchor,
             identity: identity_of_transformed_anchor(ANIMATED_TRANSFORM_ANCHOR_IDENTITY_SEED, anchor, raster_scale),
@@ -803,11 +805,14 @@ pub struct RasterSpaces {
 
 impl RasterSpaces {
     /// The spaces at `anchors`, without what `of_spaces` works out of every node of the tree for them, where
-    /// `raster_of_plane` gives how each anchor that is a plane is rastered.
+    /// `raster_of_plane` gives how each anchor that is a plane is rastered, and
+    /// `raster_scale_of_transform_that_will_change` the scale of each anchor whose transform the page says will change
+    /// that it gives one for.
     pub fn spaces_at_anchors(
         tree: &VisualContextTree,
         anchors: &[SpatialNodeIndex],
         raster_of_plane: impl Fn(SpatialNodeIndex) -> Option<RasterOfPlane>,
+        raster_scale_of_transform_that_will_change: impl Fn(SpatialNodeIndex) -> Option<f32>,
         viewport_rect: IntRect,
     ) -> Vec<RasterSpace> {
         let mut spaces = vec![RasterSpace::of_viewport(viewport_rect)];
@@ -835,7 +840,13 @@ impl RasterSpaces {
                 }
                 ancestor = tree.spatial_nodes[nearest_anchor.0 as usize].parent;
             }
-            let Some(space) = space_at_anchor(tree, anchor, parent, raster_of_plane(anchor)) else {
+            let Some(space) = space_at_anchor(
+                tree,
+                anchor,
+                parent,
+                raster_of_plane(anchor),
+                raster_scale_of_transform_that_will_change(anchor),
+            ) else {
                 continue;
             };
             spaces.push(space);

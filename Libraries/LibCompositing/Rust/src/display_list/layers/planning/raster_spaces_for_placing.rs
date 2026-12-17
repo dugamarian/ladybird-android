@@ -9,6 +9,9 @@
 //! spread their content farther on their own, the bounds of the clip chains fixed in a space, and the extent of each
 //! space.
 
+use crate::display_list::animated_transform_spaces::{
+    anchors_space_of_transform_that_will_change, raster_scale_of_transform_that_will_change,
+};
 use crate::display_list::commands::{EffectNodeIndex, SpatialNodeIndex, VISUAL_VIEWPORT_NODE_INDEX};
 use crate::display_list::effect_geometry::filter_may_spread_at_some_sample;
 use crate::display_list::placement::{
@@ -133,15 +136,16 @@ pub(super) struct RasterSpaceAnchorsOfTree {
     pub(super) scrollers_in_use: Arc<[SpatialNodeIndex]>,
     pub(super) anchors: Vec<SpatialNodeIndex>,
     raster_by_plane: HashMap<u32, RasterOfPlane>,
+    raster_scale_by_transform_that_will_change: HashMap<u32, f32>,
     spatial_node_moves_on_its_own: Arc<[bool]>,
     pub(super) leaves_out_scroll_offset_of_node: Vec<bool>,
 }
 
 impl RasterSpaceAnchorsOfTree {
-    /// The anchors of `tree`, where a plane that `earlier` anchors of a tree with the same nodes rastered at a scale
-    /// keeps that scale while it suits the plane. A plane is rastered in its own coordinates where the tree shows it
-    /// in perspective, where the plane around it is rastered so, and where the compositor animates a plane; any other
-    /// plane is rastered as content of the space around the planes.
+    /// The anchors of `tree`, where a plane or a transform that will change that `earlier` anchors of a tree with the
+    /// same nodes rastered at a scale keeps that scale while it suits it. A plane is rastered in its own coordinates
+    /// where the tree shows it in perspective, where the plane around it is rastered so, and where the compositor
+    /// animates a plane; any other plane is rastered as content of the space around the planes.
     pub(super) fn of(
         tree: &VisualContextTree,
         scrollers_in_use: Arc<[SpatialNodeIndex]>,
@@ -180,10 +184,29 @@ impl RasterSpaceAnchorsOfTree {
             };
             raster_by_plane.insert(plane.0, raster);
         }
+        let raster_scale_by_transform_that_will_change = anchors
+            .iter()
+            .filter(|&&anchor| {
+                !raster_by_plane.contains_key(&anchor.0) && anchors_space_of_transform_that_will_change(tree, anchor)
+            })
+            .map(|&anchor| {
+                let earlier_raster_scale = earlier.and_then(|earlier| {
+                    earlier
+                        .raster_scale_by_transform_that_will_change
+                        .get(&anchor.0)
+                        .copied()
+                });
+                (
+                    anchor.0,
+                    raster_scale_of_transform_that_will_change(tree, anchor, earlier_raster_scale),
+                )
+            })
+            .collect();
         let spatial_node_moves_on_its_own =
             spatial_nodes_that_move_on_their_own_relative_to_spaces_at(tree, &scrollers_in_use, &anchors);
         Self {
             raster_by_plane,
+            raster_scale_by_transform_that_will_change,
             leaves_out_scroll_offset_of_node: spatial_nodes_whose_scroll_offset_placement_leaves_out(
                 tree,
                 &scrollers_in_use,
@@ -221,6 +244,12 @@ impl RasterSpacesForPlacing {
                 tree,
                 &anchors_of_tree.anchors,
                 |anchor| anchors_of_tree.raster_by_plane.get(&anchor.0).copied(),
+                |anchor| {
+                    anchors_of_tree
+                        .raster_scale_by_transform_that_will_change
+                        .get(&anchor.0)
+                        .copied()
+                },
                 viewport_rect,
             ),
         );

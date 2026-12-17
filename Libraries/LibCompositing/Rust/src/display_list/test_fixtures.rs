@@ -94,6 +94,14 @@ pub fn transform(bounds: FloatRect) -> TransformData {
     }
 }
 
+/// A transform of a box within `bounds` that the page says will change, as `will-change: transform` does.
+pub fn transform_that_will_change(bounds: FloatRect) -> TransformData {
+    TransformData {
+        role: TransformDataRole::CssTransformThatWillChange,
+        ..transform(bounds)
+    }
+}
+
 /// A tree whose root isolation effect has `root_opacity`, and the context of the viewport inside that effect.
 pub fn tree_with_root_isolation_effect(root_opacity: f32) -> (VisualContextTree, ContextRef) {
     let mut tree = VisualContextTree::create_identity();

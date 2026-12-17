@@ -8,8 +8,7 @@ use super::world_transforms::MINIMUM_PROJECTION_W;
 use super::{
     ClipData, ClipMode, ClipNode, ClipNodeData, ClipNodeIndex, ContextRef, EffectNodeData, EffectNodeIndex,
     IncludeVisualViewportTransform, SpatialData, SpatialNodeIndex, SpatialNodeTransforms, StickyData,
-    TransformDataRole, VISUAL_VIEWPORT_NODE_INDEX, VisualContextNodeSink, VisualContextTree, WorldTransforms,
-    device_offset_for_index,
+    VISUAL_VIEWPORT_NODE_INDEX, VisualContextNodeSink, VisualContextTree, WorldTransforms, device_offset_for_index,
 };
 use libgfx_rust::{CompositingAndBlendingOperator, FloatMatrix4x4, FloatPoint, FloatRect, IntPoint, IntRect};
 
@@ -758,7 +757,7 @@ impl VisualContextTree {
             ),
             FfiVisualAnimationTargetKind::Transform => matches!(
                 self.spatial_nodes.get(target as usize).map(|node| &node.data),
-                Some(SpatialData::Transform(transform)) if transform.role == TransformDataRole::CssTransform && !transform.synthetic_plane
+                Some(SpatialData::Transform(transform)) if transform.role.is_css_transform() && !transform.synthetic_plane
             ),
         }
     }

@@ -141,9 +141,9 @@ pub(crate) fn compute_transform_against(
 
     let transform_values = style.transform();
     let style_has_transform = transform_values.resolved_transforms.length != 0 || transform_values.has_offset_path;
-    let has_transform_node_input = style_has_transform
-        || additional_element_transform.is_some()
-        || style_queries::will_change_promotes_transform_node(style);
+    let transform_will_change = style_queries::will_change_promotes_transform_node(style);
+    let has_transform_node_input =
+        style_has_transform || additional_element_transform.is_some() || transform_will_change;
     if !has_transform_node_input || !style_queries::is_transformable(layout_arena, node) {
         return None;
     }
@@ -183,7 +183,13 @@ pub(crate) fn compute_transform_against(
             origin: device_origin,
             sorting_context_root_index: None,
             flattens_inherited_transform: false,
-            role: TransformDataRole::CssTransform,
+            // NB: The compositor rasters what a transform that will change transforms apart, so that a change of the
+            //     transform moves those rasters.
+            role: if transform_will_change {
+                TransformDataRole::CssTransformThatWillChange
+            } else {
+                TransformDataRole::CssTransform
+            },
             synthetic_plane: false,
             establishes_sorting_context: false,
             bounds: libgfx_rust::FloatRect {
