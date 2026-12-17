@@ -60,9 +60,10 @@ explains how releases are made.
 - A finger that scrolls right after a tap scrolls the page.
 - A tap on a page that still scrolls on from a flick only stops it, rather than also tap what is under the finger, and
   a finger held there to stop it no longer selects text or opens a menu.
-- Effects and videos on pages with many large images, such as apple.com, no longer stutter. The images used to take up
-  all the room that the GPU keeps for the textures it reuses, so it made the textures of effects and video frames anew
-  for every frame.
+- On pages with large image galleries, the browser draws independent parts of the page directly into their tiles,
+  saving a temporary texture and a copy. When a picture fades on a separate layer, the browser can reuse the
+  tile calculations for the picture and the page underneath.
+- Decoded images leave more room in the GPU cache for textures that effects and video frames reuse.
 - An effect or a video that a page shows for the first time since Ladybird started no longer stutters as it appears,
   once Ladybird has shown it before. The code that the GPU compiles for it is kept between runs.
 - Pages that fade and slide boxes into view as you scroll, such as apple.com/iphone, no longer stutter. A box that the

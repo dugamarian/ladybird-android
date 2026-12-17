@@ -8,11 +8,19 @@ use libgfx_rust::IntRect;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-pub const TILE_WIDTH_IN_DEVICE_PIXELS: i32 = 1024;
-pub const TILE_HEIGHT_IN_DEVICE_PIXELS: i32 = 512;
 /// How far past its part of a cell a tile holds what lies around it, so that a tile shown scaled or at a fraction of a
 /// pixel blends its edges with the pixels of the tiles beside it instead of repeating its own edge.
 pub const TILE_BORDER_IN_DEVICE_PIXELS: i32 = 1;
+
+// On Android, fit the sampling border inside a 1024 by 512 texture. Going just past either dimension can
+// cost an extra row or column of hardware tiles. Leave the desktop grid and its sampling origins unchanged.
+const SPACE_FOR_BORDERS: i32 = if cfg!(target_os = "android") {
+    2 * TILE_BORDER_IN_DEVICE_PIXELS
+} else {
+    0
+};
+pub const TILE_WIDTH_IN_DEVICE_PIXELS: i32 = 1024 - SPACE_FOR_BORDERS;
+pub const TILE_HEIGHT_IN_DEVICE_PIXELS: i32 = 512 - SPACE_FOR_BORDERS;
 
 /// A cell of the tile grid of a layer's raster space, which starts at the space's origin.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
