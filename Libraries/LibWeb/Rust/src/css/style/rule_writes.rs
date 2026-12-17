@@ -338,19 +338,28 @@ pub(crate) fn publish_native_rule_declarations(
 }
 
 /// Adds a sheet to the document's style engine, which cascades in `origin`, and answers the number the host gave it.
-#[unsafe(no_mangle)]
-pub extern "C" fn style_engine_add_sheet(host: &crate::render_state::DocumentHost, origin: FfiCascadeOrigin) -> u32 {
+pub(crate) fn add_sheet(host: &crate::render_state::DocumentHost, origin: FfiCascadeOrigin) -> u32 {
     let sheet = host.published_rules().mint_sheet();
     host.write_rules(RuleWrite::AddSheet { sheet, origin });
     sheet
 }
 
-/// Publishes `rules`, compiled from the native user agent sheet `source_identity`, as the process's. Each rule's
+/// Publishes `rules`, compiled from the native user agent sheet `source`, as the process's. Each rule's
 /// conditions are its document's, which the document notes where they do not hold.
-pub(crate) fn publish_user_agent_sheet(source_identity: u64, rules: Vec<CompiledRule>) {
-    crate::render_state::process_style().publish_user_agent_sheet(source_identity, |engine, sheet| {
+pub(crate) fn publish_user_agent_sheet(source: &NativeStyleSheet, rules: Vec<CompiledRule>) {
+    crate::render_state::process_style().publish_user_agent_sheet(source.identity(), |engine, sheet| {
+        if rules.iter().any(|rule| rule.in_a_layer) {
+            assert!(
+                !engine.rules.layer_order_is_initialized(TreeScopeID::DOCUMENT),
+                "only one user agent sheet defines the layer order"
+            );
+            RuleWrite::LayerOrder {
+                tree_scope: TreeScopeID::DOCUMENT.0,
+                names: crate::css::style_sheet::cascade_layer_order([source]),
+            }
+            .apply(engine);
+        }
         for mut rule in rules {
-            assert!(!rule.in_a_layer, "no user agent rule cascades in a layer");
             rule.conditions_hold = true;
             rule.publish(engine, sheet.0 + 1, 0);
         }
@@ -359,11 +368,7 @@ pub(crate) fn publish_user_agent_sheet(source_identity: u64, rules: Vec<Compiled
 
 /// Adds a sheet to the document's style engine standing for the user agent sheet the process published from the native
 /// sheet `source_identity`, and answers the number the host gave it.
-#[unsafe(no_mangle)]
-pub extern "C" fn style_engine_add_user_agent_sheet(
-    host: &crate::render_state::DocumentHost,
-    source_identity: u64,
-) -> u32 {
+pub(crate) fn add_user_agent_sheet(host: &crate::render_state::DocumentHost, source_identity: u64) -> u32 {
     let sheet = host.published_rules().mint_sheet();
     host.write_rules(RuleWrite::AddUserAgentSheet { sheet, source_identity });
     sheet
@@ -376,8 +381,7 @@ pub extern "C" fn style_engine_stream_rule_writes(host: &crate::render_state::Do
 }
 
 /// Begins to replace the rules of the sheet `sheet`, whose rules the host compiles again, or none.
-#[unsafe(no_mangle)]
-pub extern "C" fn style_engine_begin_sheet_rules_replacement(host: &crate::render_state::DocumentHost, sheet: u32) {
+pub(crate) fn begin_sheet_rules_replacement(host: &crate::render_state::DocumentHost, sheet: u32) {
     host.published_rules().forget(sheet);
     host.write_rules(RuleWrite::BeginSheetRulesReplacement(sheet));
 }

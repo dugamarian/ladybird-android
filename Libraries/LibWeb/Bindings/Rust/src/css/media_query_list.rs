@@ -26,8 +26,18 @@ use crate::css::media_query_list_event::{MediaQueryListEvent, MediaQueryListEven
 use crate::dom::event::EventInit;
 
 unsafe extern "C" {
-    fn web_css_media_query_list_evaluate(document: *mut c_void, media: *const c_void) -> bool;
+    fn web_css_media_query_list_evaluate(
+        document: *mut c_void,
+        media: *const c_void,
+        is_media_query_list: bool,
+    ) -> bool;
     fn web_css_media_query_list_update_container_layout(document: *mut c_void) -> bool;
+}
+
+/// https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#matches-the-environment
+pub(crate) fn matches_the_environment(media: &NativeMediaList, document: *mut c_void) -> bool {
+    // SAFETY: The callers pass a live document, and the media query list is lent for the call.
+    unsafe { web_css_media_query_list_evaluate(document, core::ptr::from_ref(media).cast(), false) }
 }
 
 const CHANGE: &str = "change";
@@ -77,8 +87,10 @@ impl MediaQueryList {
     }
 
     fn evaluate(&self) -> bool {
-        // SAFETY: The document is live, and the media query list is lent for the call.
-        unsafe { web_css_media_query_list_evaluate(self.document.as_ptr(), (&raw const self.media).cast()) }
+        // SAFETY: The list keeps its document alive and lends its media for the call.
+        unsafe {
+            web_css_media_query_list_evaluate(self.document.as_ptr(), core::ptr::from_ref(&self.media).cast(), true)
+        }
     }
 
     fn current_matches(&self) -> bool {

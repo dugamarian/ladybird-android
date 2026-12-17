@@ -383,6 +383,11 @@ unsafe fn destroy<T: ElementLayoutObject>(object: &T) {
             .event_target
             .wrappable
             .release_main_world_wrapper(objects.null_weak_impl);
+        if has_payload
+            && NodeClassId::of_cell(core::ptr::from_ref(object).cast::<c_void>()) == NodeClassId::HTMLLinkElement
+        {
+            crate::html::link::release(&main_thread, object.node());
+        }
         if has_payload || element.needs_cxx_destroy() {
             (objects.hooks.destroy)(object.node());
         }
@@ -632,7 +637,7 @@ pub(super) fn create_element(
         vtable: vtables.vtable.addr() as u64,
         null_weak_impl: objects.null_weak_impl,
     };
-    let document_pointer = document.pointer();
+    let document_pointer = document.core().document();
     let element = move |node| {
         let element = ElementPrefix::new(
             ParentNodePrefix::new(NodePrefix::new(

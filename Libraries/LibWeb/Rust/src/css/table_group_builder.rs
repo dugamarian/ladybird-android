@@ -200,20 +200,13 @@ impl<'a> LonghandSource<'a> {
         }
     }
 
-    fn effective_zoom(&self) -> f32 {
-        match self {
-            Self::Longhands { longhands, .. } => longhands.effective_zoom(),
-            Self::Values { values, .. } => values.facts().effective_zoom(),
-        }
-    }
-
     /// What a style holding these values holds as bits beside its groups.
     pub(crate) fn style_bits(&self) -> crate::css::computed_value_types::StyleBits {
         match self {
-            Self::Longhands { .. } => crate::css::computed_value_types::StyleBits::of_values(
-                |property| self.handle(property),
-                self.effective_zoom(),
-            ),
+            Self::Longhands {
+                longhands,
+                animated_overlay,
+            } => longhands.style_bits(*animated_overlay),
             Self::Values { values, .. } => values.style_bits(),
         }
     }
@@ -1062,6 +1055,11 @@ fn length_to_px_unrounded(data: &StyleValueData) -> f64 {
 
 /// The C++ Length::absolute_length_to_px: the unrounded pixels quantized to
 /// CSSPixels.
+/// A length in pixels for a transform matrix, unsnapped and clamped to the finite range of a float.
+fn transform_length_px(data: &StyleValueData) -> f32 {
+    length_to_px_unrounded(data).clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32
+}
+
 fn length_to_css_pixels(data: &StyleValueData) -> CssPixels {
     CssPixels::nearest_value_for(length_to_px_unrounded(data))
 }
@@ -1163,7 +1161,7 @@ pub(crate) fn transformation_to_matrix(
         match parameters[index] {
             TRANSFORM_PARAMETER_ANGLE => transform_angle_radians(data) as f32,
             TRANSFORM_PARAMETER_LENGTH | TRANSFORM_PARAMETER_LENGTH_NONE | TRANSFORM_PARAMETER_LENGTH_PERCENTAGE => {
-                length_to_css_pixels(data).to_float()
+                transform_length_px(data)
             }
             TRANSFORM_PARAMETER_NUMBER | TRANSFORM_PARAMETER_NUMBER_PERCENTAGE => transform_number(data) as f32,
             _ => unreachable!("the parameter table holds only known parameter types"),
@@ -1467,10 +1465,7 @@ fn lower_transformation(data: &StyleValueData) -> ComputedResolvedTransform {
         if axis_needs_reference_box(index) {
             return (0.0, ComputedStyleValueHandle::from_retained(value));
         }
-        (
-            length_to_css_pixels(value.data()).to_float(),
-            ComputedStyleValueHandle::empty(),
-        )
+        (transform_length_px(value.data()), ComputedStyleValueHandle::empty())
     };
     let translate_entry =
         |x: (f32, ComputedStyleValueHandle), y: (f32, ComputedStyleValueHandle), z: f32| ComputedResolvedTransform {
@@ -1492,7 +1487,7 @@ fn lower_transformation(data: &StyleValueData) -> ComputedResolvedTransform {
         }
         functions::TRANSLATE3D => {
             if values.len() == 3 && (axis_needs_reference_box(0) || axis_needs_reference_box(1)) {
-                let z = length_to_css_pixels(values[2].data()).to_float();
+                let z = transform_length_px(values[2].data());
                 return translate_entry(lower_axis(0), lower_axis(1), z);
             }
         }
@@ -2033,13 +2028,13 @@ fn build_border_group(
     used_color_scheme: u8,
     parent: GroupShares<'_>,
 ) -> *const c_void {
-    let generic = build_generic_group(group_index::BORDER, values, input, used_color_scheme, parent);
-    if !generic.is_null() {
-        return generic;
-    }
     let Some(entries) = gather_group_entries(group_index::BORDER, values, input, used_color_scheme) else {
         return std::ptr::null();
     };
+    let generic = build_style_group(group_index::BORDER, &entries, parent);
+    if !generic.is_null() {
+        return generic;
+    }
     let retained = |property| ComputedStyleValueHandle::from_retained(values.handle(property));
     let has_noninitial_border_radii = [
         property_id::BORDER_BOTTOM_LEFT_RADIUS,
@@ -2284,8 +2279,13 @@ fn build_inherited_svg_group(
         group_index::INHERITED_SVG,
         &entries,
         |payload: &mut InheritedSVGValues| {
+            let retained = |property| ComputedStyleValueHandle::from_retained(values.handle(property));
+
             payload.fill = lower_svg_paint(values, property_id::FILL, input);
             payload.stroke = lower_svg_paint(values, property_id::STROKE, input);
+            payload.marker_start = retained(property_id::MARKER_START);
+            payload.marker_mid = retained(property_id::MARKER_MID);
+            payload.marker_end = retained(property_id::MARKER_END);
             payload.stroke_dasharray = RetainedComputedSvgDashList::from_vec(dashes);
             payload.stroke_dashoffset = lower_svg_length_percentage_or_number(values, property_id::STROKE_DASHOFFSET);
             payload.stroke_width = lower_svg_length_percentage_or_number(values, property_id::STROKE_WIDTH);
@@ -2307,20 +2307,14 @@ fn build_inherited_list_table_group(
     used_color_scheme: u8,
     parent: GroupShares<'_>,
 ) -> *const c_void {
-    let generic = build_generic_group(
-        group_index::INHERITED_LIST_TABLE,
-        values,
-        input,
-        used_color_scheme,
-        parent,
-    );
-    if !generic.is_null() {
-        return generic;
-    }
     let Some(entries) = gather_group_entries(group_index::INHERITED_LIST_TABLE, values, input, used_color_scheme)
     else {
         return std::ptr::null();
     };
+    let generic = build_style_group(group_index::INHERITED_LIST_TABLE, &entries, parent);
+    if !generic.is_null() {
+        return generic;
+    }
 
     crate::css::computed_values::build_group_payload_with_rust_fill(
         group_index::INHERITED_LIST_TABLE,
@@ -2357,13 +2351,13 @@ fn build_content_group(
     used_color_scheme: u8,
     parent: GroupShares<'_>,
 ) -> *const c_void {
-    let generic = build_generic_group(group_index::CONTENT, values, input, used_color_scheme, parent);
-    if !generic.is_null() {
-        return generic;
-    }
     let Some(entries) = gather_group_entries(group_index::CONTENT, values, input, used_color_scheme) else {
         return std::ptr::null();
     };
+    let generic = build_style_group(group_index::CONTENT, &entries, parent);
+    if !generic.is_null() {
+        return generic;
+    }
 
     crate::css::computed_values::build_group_payload_with_rust_fill(
         group_index::CONTENT,
@@ -2661,18 +2655,17 @@ fn build_misc_layout_group(
     let native_appearance_disabled = values.native_appearance_disabled();
     let user_agent_margin_sides = values.user_agent_margin_sides();
 
+    let Some(entries) = gather_group_entries(group_index::MISC_LAYOUT, values, input, used_color_scheme) else {
+        return std::ptr::null();
+    };
     // NB: The generic builder only decodes property values, which leaves native_appearance_disabled and
     //     user_agent_margin_sides at their defaults.
     if !native_appearance_disabled && user_agent_margin_sides == 0 {
-        let generic = build_generic_group(group_index::MISC_LAYOUT, values, input, used_color_scheme, parent);
+        let generic = build_style_group(group_index::MISC_LAYOUT, &entries, parent);
         if !generic.is_null() {
             return generic;
         }
     }
-
-    let Some(entries) = gather_group_entries(group_index::MISC_LAYOUT, values, input, used_color_scheme) else {
-        return std::ptr::null();
-    };
 
     let resolve_length = |data: &StyleValueData| -> Option<CssPixels> {
         let pixels = match data {
@@ -2792,17 +2785,16 @@ fn build_misc_interaction_group(
         .animated_overlay()
         .map_or(&[][..], |overlay| overlay.implicit_will_change.as_slice());
 
+    let Some(entries) = gather_group_entries(group_index::MISC_INTERACTION, values, input, used_color_scheme) else {
+        return std::ptr::null();
+    };
     // NB: The generic builder only decodes property values, which leaves implicit_will_change empty.
     if implicit_will_change.is_empty() {
-        let generic = build_generic_group(group_index::MISC_INTERACTION, values, input, used_color_scheme, parent);
+        let generic = build_style_group(group_index::MISC_INTERACTION, &entries, parent);
         if !generic.is_null() {
             return generic;
         }
     }
-
-    let Some(entries) = gather_group_entries(group_index::MISC_INTERACTION, values, input, used_color_scheme) else {
-        return std::ptr::null();
-    };
 
     let Some(StyleValueData::ScrollbarGutter {
         value: scrollbar_gutter,
@@ -2997,13 +2989,13 @@ fn build_anchor_group(
     used_color_scheme: u8,
     parent: GroupShares<'_>,
 ) -> *const c_void {
-    let generic = build_generic_group(group_index::ANCHOR, values, input, used_color_scheme, parent);
-    if !generic.is_null() {
-        return generic;
-    }
     let Some(entries) = gather_group_entries(group_index::ANCHOR, values, input, used_color_scheme) else {
         return std::ptr::null();
     };
+    let generic = build_style_group(group_index::ANCHOR, &entries, parent);
+    if !generic.is_null() {
+        return generic;
+    }
 
     let custom_idents = |property| {
         let mut names = Vec::new();

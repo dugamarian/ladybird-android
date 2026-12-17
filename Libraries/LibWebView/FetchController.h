@@ -66,6 +66,9 @@ struct ExtensionNavigationAccess {
     String extension_uuid;
     // The source document of the navigation, which web_accessible_resources may name, if it has one.
     ExtensionResourceRequester requester;
+    // The tab and the frame of the navigable, as extensions see them in the webRequest events of the navigation.
+    Optional<u64> tab_id;
+    NavigationFrame frame;
 };
 
 // Loads each request through a RequestServer client bound to its network partition key's sites.
@@ -76,17 +79,20 @@ public:
     enum class ContentBlocking : u8 {
         Disabled,
         Enabled,
+        EnabledWithoutRedirects,
     };
 
     static NonnullRefPtr<NetworkLoader> create(ClientProvider, ContentBlocking, MayReadLocalFile);
 
-    static ClientProvider client_provider_for(BrowsingSession&, Optional<u64> performance_owner);
+    static ClientProvider client_provider_for(BrowsingSession&, Optional<u64> performance_owner, Optional<NavigationFrame> = {}, RefPtr<PartitionedRequestServerClient> previous_client = {});
 
     void set_disk_cache_enabled_for_testing() { m_disk_cache_enabled_for_testing = true; }
 
     void set_uses_proxy_autoconfig() { m_uses_proxy_autoconfig = true; }
 
     void set_extension_access(ExtensionNavigationAccess access) { m_extension_access = move(access); }
+    // The fetch of the loader ended, so a load that starts after it waits for nothing.
+    void requester_did_close();
 
     // The content blocker does not filter a request whose top-level creation URL's site is one of these hosts.
     void set_sites_without_content_blocking(HashTable<String> sites) { m_sites_without_content_blocking = move(sites); }
@@ -94,6 +100,9 @@ public:
     // The settings its fetches read: the UI process's, with the site compatibility data a test gave, if any.
     NonnullRefPtr<Web::LoaderConfigSnapshot const> loader_config() const;
     void set_site_compatibility_data_for_testing(NonnullRefPtr<Web::SharedSiteCompatibilityData const> data) { m_site_compatibility_data_for_testing = move(data); }
+
+    // Whether the embedder canceled a request that it loaded, as a blocking listener does.
+    bool canceled_a_load() const { return m_canceled_a_load; }
 
     // The client of the request it loaded last over the network.
     RefPtr<PartitionedRequestServerClient> const& client() const { return m_client; }
@@ -104,7 +113,8 @@ public:
 private:
     NetworkLoader(ClientProvider, ContentBlocking, MayReadLocalFile);
 
-    bool content_blocking_applies_to(Web::Fetch::Engine::NetworkLoadRequest const&) const;
+    virtual bool content_blocking_enabled_for_url(Optional<URL::URL> const&) const override;
+    virtual bool allows_content_blocker_redirects() const override { return m_content_blocking == ContentBlocking::Enabled; }
     RefPtr<Web::Fetch::Engine::NetworkTransportHandle> load_over_the_network(Web::Fetch::Engine::NetworkLoadRequest&, OnHeadersReceived, OnDataReceived, OnCachedBodyAvailable, OnComplete, Requests::RequestClient::TransferLease);
     void load_local_file(Web::Fetch::Engine::NetworkLoadRequest&, OnHeadersReceived, OnDataReceived, OnComplete);
     void load_local_resource(Web::Fetch::Engine::NetworkLoadRequest&, OnHeadersReceived, OnDataReceived, OnComplete);
@@ -114,6 +124,9 @@ private:
     ContentBlocking m_content_blocking { ContentBlocking::Disabled };
     MayReadLocalFile m_may_read_local_file { MayReadLocalFile::No };
     ExtensionNavigationAccess m_extension_access;
+    ResourceRequesterID m_resource_requester_id { next_resource_requester_id() };
+    bool m_requester_closed { false };
+    bool m_canceled_a_load { false };
     RefPtr<PartitionedRequestServerClient> m_client;
     bool m_disk_cache_enabled_for_testing { false };
     bool m_uses_proxy_autoconfig { false };
@@ -187,6 +200,8 @@ private:
     NonnullRefPtr<BiDiObservedFetch> m_bidi_observation;
     Optional<Web::Fetch::Engine::Event::ObservedRequest> m_observed_request;
     bool m_cancelled { false };
+    // The requester of the extension files that the fetch loads.
+    RefPtr<NetworkLoader> m_network_loader;
 };
 
 // https://fetch.spec.whatwg.org/#concept-fetch

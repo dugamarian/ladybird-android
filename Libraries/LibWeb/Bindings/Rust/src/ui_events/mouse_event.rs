@@ -15,10 +15,12 @@
 
 use core::cell::Cell;
 use core::ffi::c_void;
+use core::mem::offset_of;
 use core::ptr::NonNull;
 
 use ak::Utf16String;
 use libjs_rust::api::{Gc, Realm, Trace, Vm};
+use libweb_rust::dom::direct_getters::{Field, FieldKind, flag16};
 
 use super::event_modifier::EventModifierInit;
 use super::pointer_event::PointerEvent;
@@ -29,6 +31,7 @@ use crate::bindings::cpp_cell::{LentCppCell, cpp_class};
 use crate::bindings::dom_node::wrap_wrappable;
 use crate::bindings::event_target::{CppEvent, UIEventKind};
 use crate::bindings::interface::{Inherits, InterfaceCell, Ref, Wrappable, allocate};
+use crate::bindings::realm_data::wrapper_world_if_set_up;
 use crate::bindings::world::BrandedCallContext;
 use crate::html::drag_event::DragEvent;
 
@@ -79,6 +82,8 @@ pub(crate) struct MouseEventData {
     button: i16,
     buttons: u16,
     modifiers: u16,
+    /// Whether script of a world other than the main one created the event.
+    created_in_isolated_world: bool,
 }
 
 impl MouseEventData {
@@ -165,6 +170,7 @@ impl MouseEventInit {
                 .iter()
                 .filter(|(set, _)| *set)
                 .fold(0, |flags, (_, flag)| flags | flag),
+            created_in_isolated_world: false,
         }
     }
 
@@ -210,6 +216,21 @@ unsafe extern "C" fn mouse_event_which(owner: &InterfaceCell) -> u32 {
 }
 
 impl MouseEvent {
+    const DATA: usize = offset_of!(Self, data);
+    const MODIFIERS: usize = Self::DATA + offset_of!(MouseEventData, modifiers);
+    pub(crate) const MOVEMENT_X_GETTER: Field =
+        Field::new(Self::DATA + offset_of!(MouseEventData, movement_x), FieldKind::Float64);
+    pub(crate) const MOVEMENT_Y_GETTER: Field =
+        Field::new(Self::DATA + offset_of!(MouseEventData, movement_y), FieldKind::Float64);
+    pub(crate) const CTRL_KEY_GETTER: Field = flag16(Self::MODIFIERS, MODIFIER_CTRL);
+    pub(crate) const SHIFT_KEY_GETTER: Field = flag16(Self::MODIFIERS, MODIFIER_SHIFT);
+    pub(crate) const ALT_KEY_GETTER: Field = flag16(Self::MODIFIERS, MODIFIER_ALT);
+    pub(crate) const META_KEY_GETTER: Field = flag16(Self::MODIFIERS, MODIFIER_META);
+    pub(crate) const BUTTON_GETTER: Field =
+        Field::new(Self::DATA + offset_of!(MouseEventData, button), FieldKind::Int16);
+    pub(crate) const BUTTONS_GETTER: Field =
+        Field::new(Self::DATA + offset_of!(MouseEventData, buttons), FieldKind::Uint16);
+
     /// The MouseEvent that the object of `event`, a RustUIEvent of the mouse event kind, is.
     pub(crate) fn new(event: CppEvent, data: MouseEventData, is_pointer_event: bool) -> Self {
         Self {
@@ -237,7 +258,12 @@ impl MouseEvent {
         event_init_dict: MouseEventInit,
     ) -> WebIdlResult<Ref<Self>> {
         let event = event_init_dict.create_event(cx.realm(), &r#type, UIEventKind::MouseEvent);
-        Ok(Self::create(cx.vm(), event, event_init_dict.data()))
+        let mut data = event_init_dict.data();
+        // NB: Unlike a click that the page's own script dispatches, one that script of another world dispatches may open
+        //     a link in a background tab.
+        data.created_in_isolated_world =
+            wrapper_world_if_set_up(cx.vm(), cx.realm()).is_some_and(|world| !world.is_main_world());
+        Ok(Self::create(cx.vm(), event, data))
     }
 
     /// The state of a new MouseEvent that the dictionary describes.

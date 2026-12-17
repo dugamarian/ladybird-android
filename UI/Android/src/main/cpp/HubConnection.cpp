@@ -462,7 +462,7 @@ void HubConnection::view_request_prompt(u64 view_id, Utf16String message, Utf16S
     FOR_VIEW(view_id, did_request_prompt(message, default_value));
 }
 
-void HubConnection::view_request_select_dropdown(u64 view_id, u64 request_id, Gfx::IntPoint, i32, Vector<Web::HTML::SelectItem> items)
+void HubConnection::view_request_select_dropdown(u64 view_id, u64 request_id, Gfx::IntRect, float, Vector<Web::HTML::SelectItem> items)
 {
     FOR_VIEW(view_id, did_request_select_dropdown(request_id, items));
 }

@@ -17,7 +17,6 @@
 #include <LibCompositing/DisplayList/RegisteredImageFrames.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/ColorSpace.h>
-#include <LibMediaCodecs/VideoFrame.h>
 #include <core/SkImage.h>
 
 namespace Compositor {
@@ -27,7 +26,7 @@ struct CanvasHost::VideoFrameImage {
 
     u64 generation { 0 };
     // Kept until replaced, since the GPU samples the image after the commands are played.
-    RefPtr<Media::VideoFrame> frame;
+    RetainedVideoFrame frame;
     sk_sp<SkImage> image_on_gpu;
     // NB: A canvas that draws in memory does not read back image_on_gpu instead: Skia caches readbacks by image ID,
     //     and the image of a video surface keeps its ID while the surface shows new frames.
@@ -128,21 +127,20 @@ bool CanvasHost::create_2d_context(Compositing::CanvasId canvas_id, Gfx::IntSize
     if (!command_player)
         return false;
 
-    // NB: A canvas that draws in memory still presents onto the GPU, if there is one. A present then uploads it once,
-    //     instead of every composited frame uploading a fresh snapshot of it.
-    PresentableSurfacePool presented_surfaces;
-    auto presented_surface_or_error = present_into_surface_of_pool(presented_surfaces, command_player->surface(), m_skia_backend_context);
-    if (presented_surface_or_error.is_error()) {
-        dbgln("Unable to create the presented surface of a {}x{} 2D canvas context: {}", size.width(), size.height(), presented_surface_or_error.error());
-        return false;
-    }
-    auto presented_surface = presented_surface_or_error.release_value();
-    m_canvas_surface_registry.set_canvas_surface(m_canvas_surface_owner_id, canvas_id, *presented_surface);
+    auto draw_surface = command_player->surface();
     Canvas2DContext context {
         .command_player = command_player.release_nonnull(),
-        .presented_surfaces = move(presented_surfaces),
-        .presented_surface = presented_surface->painting_surface(),
+        .presented_surfaces = {},
+        .presented_surface = draw_surface,
     };
+    if (will_read_frequently) {
+        // NB: A canvas that draws in memory still presents onto the GPU, if there is one. A present then uploads it
+        //     once, instead of every composited frame uploading a fresh snapshot of it.
+        if (!present_copy_of_2d_context(canvas_id, context, true))
+            return false;
+    } else {
+        m_canvas_surface_registry.set_canvas_surface(m_canvas_surface_owner_id, canvas_id, move(draw_surface));
+    }
     m_contexts.set(canvas_id, move(context));
     return true;
 }
@@ -278,22 +276,23 @@ sk_sp<SkImage> CanvasHost::held_video_frame_image(Media::VideoSinkHandle handle,
     auto* video_frame_image = m_video_frame_images.get(handle).value_or(nullptr);
     if (!video_frame_image || video_frame_image->generation != generation) {
         auto frame = m_video_frame_holds.held_frame(handle, generation);
-        if (!frame)
+        if (!frame.has_value())
             return nullptr;
-        auto new_video_frame_image = make<VideoFrameImage>(generation, move(frame), sk_sp<SkImage> {}, sk_sp<SkImage> {});
+        auto new_video_frame_image = make<VideoFrameImage>(generation, frame.release_value(), sk_sp<SkImage> {}, sk_sp<SkImage> {});
         video_frame_image = new_video_frame_image.ptr();
         m_video_frame_images.set(handle, move(new_video_frame_image));
     }
-    picture_size = video_frame_image->frame->size().to_type<int>();
+    auto const& frame = video_frame_image->frame.view();
+    picture_size = size_of(frame);
 
     if (!skia_backend_context_of_canvas) {
         if (!video_frame_image->image_in_memory)
-            video_frame_image->image_in_memory = sk_image_in_memory_from_video_frame(*video_frame_image->frame, m_skia_backend_context);
+            video_frame_image->image_in_memory = sk_image_in_memory_from_video_frame(frame, m_skia_backend_context);
         return video_frame_image->image_in_memory;
     }
 
     if (!video_frame_image->image_on_gpu) {
-        video_frame_image->image_on_gpu = sk_image_from_video_frame(*video_frame_image->frame, skia_backend_context_of_canvas);
+        video_frame_image->image_on_gpu = sk_image_from_video_frame(frame, skia_backend_context_of_canvas);
         if (video_frame_image->image_on_gpu)
             m_painting_sampled_video_frame_on_gpu = true;
     }
@@ -342,7 +341,7 @@ Optional<Gfx::IntSize> CanvasHost::read_back_webgl_drawing_buffer(Compositing::C
     return read_back_surface_into(*surface, rect, Gfx::AlphaType::Premultiplied, {}, pixels);
 }
 
-RefPtr<Media::VideoFrame> CanvasHost::held_video_frame(Media::VideoSinkHandle handle, u64 generation) const
+Optional<RetainedVideoFrame> CanvasHost::held_video_frame(Media::VideoSinkHandle handle, u64 generation) const
 {
     return m_video_frame_holds.held_frame(handle, generation);
 }
@@ -364,8 +363,8 @@ RustFFI::FfiImageConversionOutcome CanvasHost::convert_image_for_webgl_upload(Ru
         if (!image_frame)
             return RustFFI::FfiImageConversionOutcome::UnknownImageFrame;
         bitmap = BitmapInColorSpace { image_frame->frame().bitmap_sharing_pixels(), image_frame->frame().color_space() };
-    } else if (auto video_frame = held_video_frame(Media::VideoSinkHandle { source.id }, source.generation)) {
-        auto video_bitmap = bitmap_from_video_frame(*video_frame, m_skia_backend_context);
+    } else if (auto video_frame = held_video_frame(Media::VideoSinkHandle { source.id }, source.generation); video_frame.has_value()) {
+        auto video_bitmap = bitmap_from_video_frame(video_frame.value().view(), m_skia_backend_context);
         if (video_bitmap.is_error())
             return RustFFI::FfiImageConversionOutcome::Failed;
         bitmap = video_bitmap.release_value();

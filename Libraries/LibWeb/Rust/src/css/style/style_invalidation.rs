@@ -10,6 +10,7 @@ use super::{RetainedState, StyleNodeID};
 use crate::css::animated_overlay::{AnimatedOverlay, overlay_wins};
 use crate::css::computed_value_types::{ComputedFilter, SVG_PAINT_NONE};
 use crate::css::computed_value_views::ComputedValuesView;
+use crate::css::computed_values::{LonghandMask, longhand_mask};
 use crate::css::property_metadata::{
     self, FIRST_LONGHAND_PROPERTY_ID, LAST_LONGHAND_PROPERTY_ID, NUMBER_OF_LONGHAND_PROPERTIES, property_id,
 };
@@ -55,7 +56,7 @@ pub(crate) struct PseudoElementRecordMove<'a> {
 
 /// The facts the engine holds of an element and its place in the tree that what moving it, or one
 /// of its pseudo-elements, between records damages depends on.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ElementDamageFacts {
     is_pseudo_element: bool,
     is_svg_graphics_element: bool,
@@ -81,6 +82,7 @@ struct StyleInvalidation {
     repaint_highlights: bool,
     white_space_collapse_changed: bool,
     cursor_changed: bool,
+    background_visibility_changed: bool,
 }
 
 impl StyleInvalidation {
@@ -133,6 +135,7 @@ impl StyleInvalidation {
         self.repaint_highlights |= other.repaint_highlights;
         self.white_space_collapse_changed |= other.white_space_collapse_changed;
         self.cursor_changed |= other.cursor_changed;
+        self.background_visibility_changed |= other.background_visibility_changed;
     }
 
     /// Whether the damage stays in the box of its element: no layout tree, stacking context, visual context, scroll
@@ -169,6 +172,7 @@ impl StyleInvalidation {
             repaint_highlights: has(FfiStyleInvalidationField::RepaintHighlights),
             white_space_collapse_changed: has(FfiStyleInvalidationField::WhiteSpaceCollapseChanged),
             cursor_changed: has(FfiStyleInvalidationField::CursorChanged),
+            background_visibility_changed: has(FfiStyleInvalidationField::BackgroundVisibilityChanged),
         }
     }
 
@@ -191,6 +195,8 @@ impl StyleInvalidation {
         packed |=
             u32::from(self.white_space_collapse_changed) * FfiStyleInvalidationField::WhiteSpaceCollapseChanged as u32;
         packed |= u32::from(self.cursor_changed) * FfiStyleInvalidationField::CursorChanged as u32;
+        packed |= u32::from(self.background_visibility_changed)
+            * FfiStyleInvalidationField::BackgroundVisibilityChanged as u32;
         packed
     }
 }
@@ -541,6 +547,13 @@ fn property_invalidation(property: u16, old: ComputedValuesView<'_>, new: Comput
     if property == property_id::FLOAT && old.is_floating() != new.is_floating() {
         return StyleInvalidation::full();
     }
+    // A multi-column container keeps the anonymous blocks that hold empty lines
+    // with static position markers, as they take part in fragmentation.
+    if matches!(property, property_id::COLUMN_COUNT | property_id::COLUMN_WIDTH)
+        && old.establishes_multi_column_container() != new.establishes_multi_column_container()
+    {
+        return StyleInvalidation::rebuild_layout_tree_from(REBUILD_ROOT_SELF);
+    }
     if matches!(
         property,
         property_id::DISPLAY | property_id::FLOAT | property_id::POSITION
@@ -759,6 +772,9 @@ fn property_invalidation(property: u16, old: ComputedValuesView<'_>, new: Comput
             && !result.recompute_descendants
         {
             needs_repaint = false;
+            // With will-change, a box can become opaque or lose its transform or filter without a repaint.
+            result.background_visibility_changed = will_change_covers_property
+                && value_creates_stacking_context(property, old) != value_creates_stacking_context(property, new);
         }
     }
     if needs_repaint || result.affects_hit_testing {
@@ -807,8 +823,25 @@ fn effective_value<'a>(
     longhands.value(property)
 }
 
+/// The records agree on writing mode and direction, so a change to an animated physical
+/// property can affect only its logical alias in that flow.
+fn include_animated_aliases(
+    mask: &mut LonghandMask,
+    properties: impl Iterator<Item = u16>,
+    writing_mode: u8,
+    direction: u8,
+) {
+    for property in properties {
+        let alias = crate::css::style_compute::map_physical_to_logical_alias(property, writing_mode, direction);
+        if alias != property {
+            let index = usize::from(alias - FIRST_LONGHAND_PROPERTY_ID);
+            mask[index / 64] |= 1 << (index % 64);
+        }
+    }
+}
+
 /// The indices of the longhands whose bits are set in `words`, one bit per longhand from the first.
-fn longhand_indices(words: [u64; crate::css::property_metadata::LONGHAND_WORD_COUNT]) -> impl Iterator<Item = usize> {
+fn longhand_indices(words: LonghandMask) -> impl Iterator<Item = usize> {
     words
         .into_iter()
         .enumerate()
@@ -945,6 +978,8 @@ impl RetainedState {
                     | property_id::BORDER_IMAGE_SOURCE
                     | property_id::MASK_IMAGE
                     | property_id::MASK_BORDER_SOURCE
+                    | property_id::LIST_STYLE_IMAGE
+                    | property_id::CURSOR
             ) {
                 ffi_result.requires_style_resource_update = true;
             }
@@ -1104,19 +1139,18 @@ impl RetainedState {
         element_record_damage_of_views(facts, RecordMove { old, new })
     }
 
-    /// What moving `node` from the installed record `old_style_record` to `new`, which the record it comes to install
-    /// holds the values of, damages.
+    /// What moving an element with `facts` from its installed record to `new` damages.
     pub(super) fn element_record_damage_to(
         &self,
-        node: StyleNodeID,
-        old_style_record: u64,
+        facts: ElementDamageFacts,
+        old_style_record: super::computed::FinalStyleRecordID,
         new: &std::sync::Arc<super::pipeline::Record>,
     ) -> u32 {
-        let Some(old) = self.computed_group_sets.style_record_view(old_style_record) else {
+        let Some(old) = self.computed_group_sets.style_record_view(old_style_record.raw()) else {
             return unreadable_record_damage();
         };
         let new = new.view();
-        element_record_damage_of_views(self.element_damage_facts(node, false), RecordMove { old, new })
+        element_record_damage_of_views(facts, RecordMove { old, new })
     }
 
     /// What moving `node`'s pseudo-element of `pseudo_kind` from one installed record to another
@@ -1227,18 +1261,19 @@ fn compare_record_views(
     .pack();
     // The damage takes the longhands of the groups both records share as unmoved: each of them
     // must read the very same value from both records.
-    if verifies_reads
-        && let Some(shared) = old_longhands.shared_with(new_longhands)
-        && (crate::css::property_metadata::FIRST_LONGHAND_PROPERTY_ID
+    if verifies_reads {
+        let shared = old_longhands.shared_with(new_longhands);
+        if (crate::css::property_metadata::FIRST_LONGHAND_PROPERTY_ID
             ..=crate::css::property_metadata::LAST_LONGHAND_PROPERTY_ID)
             .any(|property| {
                 shared.holds(property)
                     && old_longhands.handle(property).map(RetainedStyleValueData::pointer)
                         != new_longhands.handle(property).map(RetainedStyleValueData::pointer)
             })
-    {
-        ak::warnln!("the engine records that share a group read different values of a longhand it holds");
-        std::process::abort();
+        {
+            ak::warnln!("the engine records that share a group read different values of a longhand it holds");
+            std::process::abort();
+        }
     }
     packed
 }
@@ -1256,12 +1291,13 @@ fn record_move_damage(
     let old_values = record_move.old.computed_values();
     let new_values = record_move.new.computed_values();
 
-    let all_groups_equal = old_record.payloads.holds_equal_payloads_as(new_record.payloads);
-    let can_skip = all_groups_equal
-        && old_table.same_record_as(new_table)
+    // A view without an animated overlay reads the payloads of its base record. Comparing
+    // them can't tell us anything more once we know whether the records are the same.
+    let can_skip = old_table.same_record_as(new_table)
         && font_lists_equal
         && old_record.animated_overlay.is_none()
         && new_record.animated_overlay.is_none();
+    debug_assert!(!can_skip || std::ptr::eq(old_record.payloads, new_record.payloads));
     let mut result = StyleInvalidation::default();
     if !font_lists_equal
         || ((old_values.continue_() != crate::css::css_enums::continue_value::AUTO
@@ -1284,28 +1320,30 @@ fn record_move_damage(
         }
         // Equal resolved values can still inherit differently: currentcolor and an RGB color
         // may paint the same here, but resolve to different colors in an inheriting child.
-        for (property, _) in old_table
-            .inheritance_dependent_values()
-            .chain(new_table.inheritance_dependent_values())
-        {
-            let (old, new) = (
-                old_table.inheritance_dependent_value(property),
-                new_table.inheritance_dependent_value(property),
-            );
-            // NB: Equal resolved colors can retain specified values that inherit differently.
-            if old.map(RetainedStyleValueData::pointer) == new.map(RetainedStyleValueData::pointer)
-                || old.map(RetainedStyleValueData::data) == new.map(RetainedStyleValueData::data)
+        if !old_record.record.has_identical_inheritance_sources(new_record.record) {
+            for (property, _) in old_table
+                .inheritance_dependent_values()
+                .chain(new_table.inheritance_dependent_values())
             {
-                continue;
-            }
-            result.any_computed_value_changed = true;
-            if property_metadata::property_is_inherited(property) {
-                match property_metadata::property_style_group_index(property) {
-                    Some(group) if group < 7 => result.inherited_groups |= 1 << group,
-                    _ => result.inherited_groups = ALL_INHERITED_STYLE_GROUPS,
+                let (old, new) = (
+                    old_table.inheritance_dependent_value(property),
+                    new_table.inheritance_dependent_value(property),
+                );
+                // NB: Equal resolved colors can retain specified values that inherit differently.
+                if old.map(RetainedStyleValueData::pointer) == new.map(RetainedStyleValueData::pointer)
+                    || old.map(RetainedStyleValueData::data) == new.map(RetainedStyleValueData::data)
+                {
+                    continue;
                 }
-            } else {
-                result.non_inherited_inheritance_source = true;
+                result.any_computed_value_changed = true;
+                if property_metadata::property_is_inherited(property) {
+                    match property_metadata::property_style_group_index(property) {
+                        Some(group) if group < 7 => result.inherited_groups |= 1 << group,
+                        _ => result.inherited_groups = ALL_INHERITED_STYLE_GROUPS,
+                    }
+                } else {
+                    result.non_inherited_inheritance_source = true;
+                }
             }
         }
         let old_writing_mode = old_values.writing_mode();
@@ -1314,64 +1352,45 @@ fn record_move_damage(
         let new_direction = new_values.direction();
         // A longhand whose value both records hold in a group they share computes the same in
         // both, which only an animated value or a writing mode mapping it elsewhere would change.
-        let shared = old_table
-            .shared_with(new_table)
-            .filter(|_| old_writing_mode == new_writing_mode && old_direction == new_direction);
+        let shared = (old_writing_mode == new_writing_mode && old_direction == new_direction)
+            .then(|| old_table.shared_with(new_table));
         let old_overlay = old_record.animated_overlay;
         let new_overlay = new_record.animated_overlay;
         // OPTIMIZATION: An animated value only changes the longhand its overlay entry names, so the shared groups
         //               still compute the same in both records apart from the longhands either overlay holds.
-        let mut animated = [0u64; crate::css::property_metadata::LONGHAND_WORD_COUNT];
-        for entry in old_overlay
+        let animated_properties = old_overlay
             .into_iter()
             .chain(new_overlay)
             .flat_map(|overlay| overlay.entries())
-        {
-            if let Some(index) = entry.property.checked_sub(FIRST_LONGHAND_PROPERTY_ID)
-                && usize::from(index) < NUMBER_OF_LONGHAND_PROPERTIES
-            {
-                animated[usize::from(index) / 64] |= 1 << (index % 64);
-            }
-        }
-        let is_animated = |property: u16| {
-            property
-                .checked_sub(FIRST_LONGHAND_PROPERTY_ID)
-                .is_some_and(|index| animated[usize::from(index) / 64] & (1 << (index % 64)) != 0)
-        };
-        let mut effective_changed = [false; NUMBER_OF_LONGHAND_PROPERTIES];
-        let mut to_compare = shared.map_or(
+            .map(|entry| entry.property);
+        let mut animated = longhand_mask(animated_properties.clone());
+        let to_compare = shared.map_or(
             [u64::MAX; crate::css::property_metadata::LONGHAND_WORD_COUNT],
-            super::computed::SharedLonghands::longhands_to_compare,
+            |shared| {
+                let mut compare = shared.longhands_to_compare(animated);
+                include_animated_aliases(&mut compare, animated_properties, old_writing_mode, old_direction);
+                compare
+            },
         );
-        for (word, animated_word) in to_compare.iter_mut().zip(animated) {
-            *word |= animated_word;
-        }
         for index in longhand_indices(to_compare) {
-            let changed = &mut effective_changed[index];
             let property = FIRST_LONGHAND_PROPERTY_ID + index as u16;
-            let old_physical = if property_metadata::longhand_is_logical_alias(property) {
-                crate::css::style_compute::map_logical_alias_to_physical(property, old_writing_mode, old_direction)
+            let (old_physical, new_physical) = if property_metadata::longhand_is_logical_alias(property) {
+                use crate::css::style_compute::map_logical_alias_to_physical;
+                (
+                    map_logical_alias_to_physical(property, old_writing_mode, old_direction),
+                    map_logical_alias_to_physical(property, new_writing_mode, new_direction),
+                )
             } else {
-                property
+                (property, property)
             };
-            let new_physical = if property_metadata::longhand_is_logical_alias(property) {
-                crate::css::style_compute::map_logical_alias_to_physical(property, new_writing_mode, new_direction)
-            } else {
-                property
-            };
-            if shared.is_some_and(|shared| shared.holds(new_physical))
-                && !is_animated(property)
-                && !is_animated(old_physical)
-                && !is_animated(new_physical)
-            {
-                continue;
-            }
             let old_value = effective_value(&old_record, old_table, old_physical);
             let new_value = effective_value(&new_record, new_table, new_physical);
             if same_value(old_value, new_value) {
                 continue;
             }
-            *changed = true;
+            // Only the animated longhands whose effective values stayed the same
+            // still need their underlying values compared below.
+            animated[index / 64] &= !(1 << (index % 64));
             result.any_computed_value_changed = true;
             if property_metadata::property_is_inherited(property) {
                 match property_metadata::property_style_group_index(new_physical) {
@@ -1399,9 +1418,6 @@ fn record_move_damage(
         result.merge(baked_filter_color_damage(old_values, new_values));
         if old_overlay.is_some() || new_overlay.is_some() {
             for index in longhand_indices(animated) {
-                if effective_changed[index] {
-                    continue;
-                }
                 let property = FIRST_LONGHAND_PROPERTY_ID + index as u16;
                 let old_physical =
                     crate::css::style_compute::map_logical_alias_to_physical(property, old_writing_mode, old_direction);
@@ -1629,6 +1645,34 @@ mod tests {
     use super::super::{StyleEngine, computed};
     use super::*;
     use crate::css::table_group_builder::group_index;
+
+    #[test]
+    fn animated_properties_include_just_their_aliases_in_the_current_flow() {
+        use crate::css::style_compute::{DIRECTION_COUNT, WRITING_MODE_COUNT, map_logical_alias_to_physical};
+
+        for mode in 0..WRITING_MODE_COUNT as u8 {
+            for direction in 0..DIRECTION_COUNT as u8 {
+                for property in FIRST_LONGHAND_PROPERTY_ID..=LAST_LONGHAND_PROPERTY_ID {
+                    let physical = map_logical_alias_to_physical(property, mode, direction);
+                    if physical == property {
+                        continue;
+                    }
+                    let mut mask = LonghandMask::default();
+                    include_animated_aliases(&mut mask, std::iter::once(physical), mode, direction);
+                    assert_eq!(mask, longhand_mask(std::iter::once(property)));
+                }
+
+                let mut mask = LonghandMask::default();
+                include_animated_aliases(
+                    &mut mask,
+                    [property_id::OPACITY, property_id::TRANSFORM].into_iter(),
+                    mode,
+                    direction,
+                );
+                assert_eq!(mask, LonghandMask::default());
+            }
+        }
+    }
 
     #[test]
     fn a_color_change_repaints_a_decoration_of_current_color() {

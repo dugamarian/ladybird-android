@@ -1109,6 +1109,14 @@
                                 </label>
                             </div>
                         </div>
+                        <div class="card-group inline-container control-row">
+                            <label for="horizontal-tab-min-width-preset">Minimum tab width</label>
+                            <select id="horizontal-tab-min-width-preset">
+                                <option value="small">Small</option>
+                                <option value="medium">Medium</option>
+                                <option value="large">Large</option>
+                            </select>
+                        </div>
                         <div class="card-group inline-container control-row hidden">
                             <label for="vertical-tabs-expand-on-hover">
                                 Expand vertical tabs on hover when collapsed
@@ -1306,6 +1314,13 @@
                                 <option value="perOrigin">Same subdomain</option>
                                 <option value="perSite">Same site</option>
                             </select>
+                        </div>
+                        <div class="card-group inline-container control-row">
+                            <label for="keep-spare-web-content-process">
+                                Keep a process ready for new tabs
+                                <p class="description">Opens new tabs faster, but uses more memory.</p>
+                            </label>
+                            <input id="keep-spare-web-content-process" type="checkbox" switch />
                         </div>
                     </div>
                 </div>

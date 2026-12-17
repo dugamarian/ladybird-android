@@ -15,6 +15,7 @@ use libjs_abi::value as nan_box;
 
 use crate::ast::BinaryOp;
 use crate::ast::UnaryOp;
+use crate::parser::literals::parse_bigint;
 use crate::utf16::Utf16StringBuilder;
 use crate::utf16::Utf16View;
 use ak::Utf16String;
@@ -35,22 +36,6 @@ pub fn constant_to_boolean(value: &ConstantValue) -> Option<bool> {
         ConstantValue::BigInt(s) => parse_bigint(s).map(|bi| bi != num_bigint::BigInt::ZERO),
         ConstantValue::WellKnownSymbol(_) | ConstantValue::AbstractOperation(_) => None,
     }
-}
-
-/// Parse a BigInt string to an arbitrary-precision BigInt.
-/// Handles decimal, 0b binary, 0o octal, and 0x hex prefixes.
-pub fn parse_bigint(s: &str) -> Option<num_bigint::BigInt> {
-    use num_bigint::BigInt;
-    if s.len() > 2 {
-        let (prefix, rest) = s.split_at(2);
-        match prefix {
-            "0b" | "0B" => return BigInt::parse_bytes(rest.as_bytes(), 2),
-            "0o" | "0O" => return BigInt::parse_bytes(rest.as_bytes(), 8),
-            "0x" | "0X" => return BigInt::parse_bytes(rest.as_bytes(), 16),
-            _ => {}
-        }
-    }
-    s.parse::<BigInt>().ok()
 }
 
 /// JS ToInt32 conversion (ECMA-262 7.1.6).
@@ -339,45 +324,16 @@ pub(super) fn try_constant_fold_binary(
     }
 
     match op {
-        BinaryOp::Addition => {
-            // If either operand is a string, do string concatenation using ToString.
-            if matches!(lhs_const, ConstantValue::String(_)) || matches!(rhs_const, ConstantValue::String(_)) {
-                let a = constant_to_string(lhs_const)?;
-                let b = constant_to_string(rhs_const)?;
-                let mut result = Utf16StringBuilder::new();
-                result.append(Utf16View::of_string(&a));
-                result.append(Utf16View::of_string(&b));
-                return Some(constants.add_string(result.to_utf16_string()));
-            }
-            // Numeric addition: both operands coerced to number
-            let a = constant_to_number(lhs_const)?;
-            let b = constant_to_number(rhs_const)?;
-            Some(constants.add_number(a + b))
-        }
-        BinaryOp::Subtraction => {
-            let a = constant_to_number(lhs_const)?;
-            let b = constant_to_number(rhs_const)?;
-            Some(constants.add_number(a - b))
-        }
-        BinaryOp::Multiplication => {
-            let a = constant_to_number(lhs_const)?;
-            let b = constant_to_number(rhs_const)?;
-            Some(constants.add_number(a * b))
-        }
-        BinaryOp::Division => {
-            let a = constant_to_number(lhs_const)?;
-            let b = constant_to_number(rhs_const)?;
-            Some(constants.add_number(a / b))
-        }
-        BinaryOp::Modulo => {
-            let a = constant_to_number(lhs_const)?;
-            let b = constant_to_number(rhs_const)?;
-            Some(constants.add_number(a % b))
-        }
-        BinaryOp::Exponentiation => {
-            let a = constant_to_number(lhs_const)?;
-            let b = constant_to_number(rhs_const)?;
-            Some(constants.add_number(crate::host::exponentiate(a, b)))
+        // If either operand is a string, do string concatenation using ToString.
+        BinaryOp::Addition
+            if matches!(lhs_const, ConstantValue::String(_)) || matches!(rhs_const, ConstantValue::String(_)) =>
+        {
+            let a = constant_to_string(lhs_const)?;
+            let b = constant_to_string(rhs_const)?;
+            let mut result = Utf16StringBuilder::new();
+            result.append(Utf16View::of_string(&a));
+            result.append(Utf16View::of_string(&b));
+            return Some(constants.add_string(result.to_utf16_string()));
         }
         BinaryOp::StrictlyEquals | BinaryOp::StrictlyInequals => {
             let equal = match (lhs_const, rhs_const) {
@@ -395,7 +351,7 @@ pub(super) fn try_constant_fold_binary(
             } else {
                 equal
             };
-            Some(constants.add_boolean(result))
+            return Some(constants.add_boolean(result));
         }
         BinaryOp::GreaterThan | BinaryOp::GreaterThanEquals | BinaryOp::LessThan | BinaryOp::LessThanEquals => {
             // String-string comparison is lexicographic (by UTF-16 code units).
@@ -472,48 +428,38 @@ pub(super) fn try_constant_fold_binary(
                 BinaryOp::LessThanEquals => a <= b,
                 _ => unreachable!("outer match arm only matches comparison operators"),
             };
-            Some(constants.add_boolean(result))
+            return Some(constants.add_boolean(result));
         }
         BinaryOp::LooselyEquals => {
             let result = try_constant_loosely_equals(lhs_const, rhs_const)?;
-            Some(constants.add_boolean(result))
+            return Some(constants.add_boolean(result));
         }
         BinaryOp::LooselyInequals => {
             let result = try_constant_loosely_equals(lhs_const, rhs_const)?;
-            Some(constants.add_boolean(!result))
+            return Some(constants.add_boolean(!result));
         }
-        BinaryOp::BitwiseAnd => {
-            let a = constant_to_number(lhs_const)?;
-            let b = constant_to_number(rhs_const)?;
-            Some(constants.add_number((to_int32(a) & to_int32(b)) as f64))
-        }
-        BinaryOp::BitwiseOr => {
-            let a = constant_to_number(lhs_const)?;
-            let b = constant_to_number(rhs_const)?;
-            Some(constants.add_number((to_int32(a) | to_int32(b)) as f64))
-        }
-        BinaryOp::BitwiseXor => {
-            let a = constant_to_number(lhs_const)?;
-            let b = constant_to_number(rhs_const)?;
-            Some(constants.add_number((to_int32(a) ^ to_int32(b)) as f64))
-        }
-        BinaryOp::LeftShift => {
-            let a = constant_to_number(lhs_const)?;
-            let b = constant_to_number(rhs_const)?;
-            Some(constants.add_number((to_int32(a) << (to_u32(b) & 0x1f)) as f64))
-        }
-        BinaryOp::RightShift => {
-            let a = constant_to_number(lhs_const)?;
-            let b = constant_to_number(rhs_const)?;
-            Some(constants.add_number((to_int32(a) >> (to_u32(b) & 0x1f)) as f64))
-        }
-        BinaryOp::UnsignedRightShift => {
-            let a = constant_to_number(lhs_const)?;
-            let b = constant_to_number(rhs_const)?;
-            Some(constants.add_number((to_u32(a) >> (to_u32(b) & 0x1f)) as f64))
-        }
-        _ => None,
+        _ => {}
     }
+
+    // Every other operator converts both operands to numbers.
+    let a = constant_to_number(lhs_const)?;
+    let b = constant_to_number(rhs_const)?;
+    let result = match op {
+        BinaryOp::Addition => a + b,
+        BinaryOp::Subtraction => a - b,
+        BinaryOp::Multiplication => a * b,
+        BinaryOp::Division => a / b,
+        BinaryOp::Modulo => a % b,
+        BinaryOp::Exponentiation => crate::host::exponentiate(a, b),
+        BinaryOp::BitwiseAnd => (to_int32(a) & to_int32(b)) as f64,
+        BinaryOp::BitwiseOr => (to_int32(a) | to_int32(b)) as f64,
+        BinaryOp::BitwiseXor => (to_int32(a) ^ to_int32(b)) as f64,
+        BinaryOp::LeftShift => (to_int32(a) << (to_u32(b) & 0x1f)) as f64,
+        BinaryOp::RightShift => (to_int32(a) >> (to_u32(b) & 0x1f)) as f64,
+        BinaryOp::UnsignedRightShift => (to_u32(a) >> (to_u32(b) & 0x1f)) as f64,
+        _ => return None,
+    };
+    Some(constants.add_number(result))
 }
 
 // =============================================================================

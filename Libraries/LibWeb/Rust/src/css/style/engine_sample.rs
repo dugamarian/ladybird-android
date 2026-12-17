@@ -183,7 +183,8 @@ impl RetainedState {
                 bases.apply_to(context);
             }
             let inline_axis_is_horizontal = contexts.remaining.subject_inline_axis_is_horizontal;
-            self.note_container_unit_reads_for_host(node, unit_mask, inline_axis_is_horizontal, pseudo_kind.is_some());
+            let axes = crate::css::style_compute::container_relative_axes_read(unit_mask, inline_axis_is_horizontal);
+            self.note_length_reads_for_host(node, axes, pseudo_kind.is_some(), false);
         }
         contexts
     }
@@ -446,6 +447,7 @@ impl super::StyleEngine {
             {
                 Some(current_key) => {
                     composed.push(anim::SampledAnimationEffect {
+                        accumulated_iterations: timing.accumulated_iterations(effect.keyframe_set.as_deref(), samples),
                         description: effect.description().clone(),
                         current_key,
                     });
@@ -669,7 +671,6 @@ impl super::StyleEngine {
                 // A sample that animates a custom property is the host's, so none composes over the element's own.
                 base: store,
                 inheritance: inheritance_store,
-                element_declares_custom_properties: false,
             },
             custom_property_environments,
             inheritance_parent_record,
@@ -1145,7 +1146,12 @@ impl super::StyleEngine {
         scope: TreeScopeID,
     ) -> Option<(bridge::FfiFontResolutionRequest, bridge::FfiResolvedFont)> {
         let values = |property| Some(longhands.effective_value(overlay, property));
-        let request = font_resolution_request(values, &self.document_style_computation_inputs, || scope);
+        let request = font_resolution_request(
+            values,
+            &self.document_style_computation_inputs,
+            self.generic_font_language(node),
+            || scope,
+        );
         let lookup = |engine: &Self| engine.font_resolution.as_ref()?.lookup(request);
         if let Some(resolved) = lookup(self) {
             return Some((request, resolved));
@@ -1371,6 +1377,7 @@ fn length_resolution_context(
 pub(super) fn font_resolution_request<'a>(
     values: impl Fn(u16) -> Option<&'a RetainedStyleValueData>,
     inputs: &bridge::FfiDocumentStyleComputationInputs,
+    language: bridge::GenericFontLanguage,
     feature_values_scope: impl FnOnce() -> TreeScopeID,
 ) -> bridge::FfiFontResolutionRequest {
     let value_of = |property| values(property).and_then(RetainedStyleValueData::optional_data);
@@ -1458,6 +1465,7 @@ pub(super) fn font_resolution_request<'a>(
         .unwrap_or(TreeScopeID::DOCUMENT);
     bridge::FfiFontResolutionRequest {
         font_family: handle_of(prop::FONT_FAMILY),
+        generic_font_language: language.for_family(value_of(prop::FONT_FAMILY)),
         font_feature_values,
         font_size_raw,
         font_slope,

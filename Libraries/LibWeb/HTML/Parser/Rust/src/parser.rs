@@ -307,6 +307,8 @@ struct AdjustedInsertionLocation {
 /// The offset of an insertion location that appends to the children of its parent.
 pub const APPEND_CHILD_OFFSET: usize = usize::MAX;
 
+const MAX_NESTING_DEPTH: usize = 512;
+
 struct FragmentParsingContext {
     root: usize,
     root_insertion_target: usize,
@@ -3654,7 +3656,7 @@ impl TreeBuilder {
     ) {
         // 1. Let (targetParent, referenceChild) be the adjusted insertion location given overrideLocation.
         // NB: The implementation names overrideLocation insertion_location.
-        let insertion_location = self.adjusted_insertion_location(insertion_location);
+        let insertion_location = self.limit_nesting_depth(self.adjusted_insertion_location(insertion_location));
 
         // 2. If any of the following are true:
         //    - element's parent is non-null;
@@ -4000,7 +4002,7 @@ impl TreeBuilder {
         self.flush_character_insertions();
 
         // 3. Let (targetParent, referenceChild) be the adjusted insertion location given insertionLocation.
-        let insertion_location = self.adjusted_insertion_location(insertion_location);
+        let insertion_location = self.limit_nesting_depth(self.adjusted_insertion_location(insertion_location));
 
         // 4. Let comment be the result of creating a comment node given targetParent's node document and data.
         // NB: The host creates the comment in the parser document; insertion adopts it into targetParent's document.
@@ -4364,7 +4366,12 @@ impl TreeBuilder {
     fn appropriate_place_for_inserting_node(&self, override_target: Option<usize>) -> AdjustedInsertionLocation {
         // 1. Let targetParent be overrideTarget if it is not null; otherwise the current node.
         let target = override_target.unwrap_or_else(|| self.current_node_handle());
-        let Some(target_node) = self.stack_of_open_elements.iter().find(|node| node.handle == target) else {
+        // OPTIMIZATION: Without an override the target is already at the top of the stack.
+        let target_node = match override_target {
+            None => self.stack_of_open_elements.last(),
+            Some(_) => self.stack_of_open_elements.iter().find(|node| node.handle == target),
+        };
+        let Some(target_node) = target_node else {
             return AdjustedInsertionLocation {
                 parent: target,
                 offset: if target == 0 { 0 } else { APPEND_CHILD_OFFSET },
@@ -4461,12 +4468,16 @@ impl TreeBuilder {
         //           return (patchInsertionTarget, targetParent's insertion end marker).
         // FIXME: 8. Return (patchInsertionTarget, null).
         // NB: Templates currently always use their template contents; content-patching insertion targets are not stored.
-        if let Some(node) = self
-            .stack_of_open_elements
-            .iter()
-            .find(|node: &&StackNode| node.handle == adjusted_insertion_location.parent)
-            && let Some(template_content) = node.template_content
-        {
+        let parent = adjusted_insertion_location.parent;
+        let template_content = if parent == target {
+            target_node.template_content
+        } else {
+            self.stack_of_open_elements
+                .iter()
+                .find(|node| node.handle == parent)
+                .and_then(|node| node.template_content)
+        };
+        if let Some(template_content) = template_content {
             adjusted_insertion_location.parent = template_content;
             adjusted_insertion_location.offset = APPEND_CHILD_OFFSET;
         }
@@ -4525,6 +4536,27 @@ impl TreeBuilder {
             adjusted_insertion_location.offset = APPEND_CHILD_OFFSET;
         }
         adjusted_insertion_location
+    }
+
+    fn limit_nesting_depth(&self, location: AdjustedInsertionLocation) -> AdjustedInsertionLocation {
+        // AD-HOC: Once the stack of open elements holds more than 512 elements, elements and comments are inserted into
+        //         the parent of targetParent instead, so that parsing does not nest elements any deeper. Only a parent
+        //         that has a parent of its own takes them, so nothing goes into a document, template contents or a
+        //         shadow root this way, and what goes into an element the sanitizer removed stays there.
+        if self.stack_of_open_elements.len() <= MAX_NESTING_DEPTH
+            || location.offset != APPEND_CHILD_OFFSET
+            || location.parent == self.root_insertion_target
+        {
+            return location;
+        }
+        let parent = self.parent_node(location.parent);
+        if parent == 0 || self.parent_node(parent) == 0 {
+            return location;
+        }
+        AdjustedInsertionLocation {
+            parent,
+            offset: APPEND_CHILD_OFFSET,
+        }
     }
 
     fn adjusted_insertion_location_for_text(&self) -> AdjustedInsertionLocation {
@@ -5048,7 +5080,7 @@ impl TreeBuilder {
             let node = &self.stack_of_open_elements[index];
             // 1. Initialize node to be the current node (the bottommost node of the stack).
             // 2. If node is an HTML element with the same tag name as the token, then:
-            if tag_name.matches(&node.local_name) {
+            if node.namespace_ == RustFfiHtmlNamespace::Html && tag_name.matches(&node.local_name) {
                 let node_handle = node.handle;
                 // 1. Generate implied end tags, except for HTML elements with the same tag name as the token.
                 self.generate_implied_end_tags_except(tag_name);
@@ -5273,7 +5305,7 @@ fn adjusted_foreign_tag_name(tag_name: &HtmlName, namespace_: RustFfiHtmlNamespa
     // If the adjusted current node is an element in the SVG namespace, and the token's tag name is one of the ones in
     // the first column of the following table, change the tag name to the name given in the corresponding cell in the
     // second column.
-    let adjustments = [
+    static ADJUSTMENTS: &[(&str, &str)] = &[
         ("altglyph", "altGlyph"),
         ("altglyphdef", "altGlyphDef"),
         ("altglyphitem", "altGlyphItem"),
@@ -5312,7 +5344,7 @@ fn adjusted_foreign_tag_name(tag_name: &HtmlName, namespace_: RustFfiHtmlNamespa
         ("radialgradient", "radialGradient"),
         ("textpath", "textPath"),
     ];
-    adjustments
+    ADJUSTMENTS
         .iter()
         .find_map(|(name, adjusted_name)| tag_name.equals(name).then(|| HtmlName::from_utf8(adjusted_name)))
         .unwrap_or_else(|| tag_name.clone())
@@ -5333,7 +5365,7 @@ fn adjusted_foreign_attribute_name(
     let adjusted_name = if namespace_ == RustFfiHtmlNamespace::MathMl && attribute_name.equals("definitionurl") {
         HtmlName::from_utf8("definitionURL")
     } else if namespace_ == RustFfiHtmlNamespace::Svg {
-        let adjustments = [
+        static ADJUSTMENTS: &[(&str, &str)] = &[
             ("attributename", "attributeName"),
             ("attributetype", "attributeType"),
             ("basefrequency", "baseFrequency"),
@@ -5393,7 +5425,7 @@ fn adjusted_foreign_attribute_name(
             ("ychannelselector", "yChannelSelector"),
             ("zoomandpan", "zoomAndPan"),
         ];
-        adjustments
+        ADJUSTMENTS
             .iter()
             .find_map(|(name, adjusted_name)| attribute_name.equals(name).then(|| HtmlName::from_utf8(adjusted_name)))
             .unwrap_or_else(|| attribute_name.clone())

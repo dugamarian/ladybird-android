@@ -10,7 +10,7 @@
 //! `Libraries/LibJS/JIT/Rust/build.rs` (the JIT's bytecode decoder) generate
 //! Rust code from interpreter.flap. The pieces they have in common live here so
 //! that there is exactly one implementation of the instruction set loading, the
-//! `Instruction` enum, the encoder and the field readers.
+//! opcode definitions, the encoder and the field readers.
 //!
 //! The generated code expects the including module to provide the operand types
 //! named by `field_type_info()` (`Operand`, `Label`, `IdentifierTableIndex`,
@@ -38,8 +38,8 @@ pub struct InstructionSet {
     /// Every opcode, in opcode order. The specialized instructions follow the
     /// handlers they were derived from.
     pub ops: Vec<InstructionDefinition>,
-    pub specializations: Vec<Specialization>,
-    pub specialized_ops: Vec<SpecializedInstruction>,
+    /// Each specialization declaration paired with the instruction derived from it.
+    pub specializations: Vec<(Specialization, SpecializedInstruction)>,
 }
 
 impl InstructionSet {
@@ -59,8 +59,7 @@ impl InstructionSet {
         );
         Ok(Self {
             ops,
-            specializations,
-            specialized_ops,
+            specializations: specializations.into_iter().zip(specialized_ops).collect(),
         })
     }
 }
@@ -99,7 +98,7 @@ pub fn read_expr_for_type(ty: &str, offset: &str, reader: &str) -> String {
         "u8" => format!("u32::from(bytes[{offset}])"),
         "u16" => format!("{reader}read_u16(bytes, {offset})"),
         "i32" => format!("{reader}read_u32(bytes, {offset}) as i32"),
-        "u32" | "TemplateObjectCacheIndex" | "ObjectPropertyIteratorCacheIndex" | "EnvironmentShapeCacheIndex" => {
+        "u32" | "TemplateObjectCacheIndex" | "ObjectPropertyIteratorCacheIndex" => {
             format!("{reader}read_u32(bytes, {offset})")
         }
         "PropertyLookupCacheIndex"
@@ -116,9 +115,6 @@ pub fn read_expr_for_type(ty: &str, offset: &str, reader: &str) -> String {
             format!("match bytes[{offset}] {{ u8::MAX => None, raw => Some(Operand::from_raw(u32::from(raw))) }}")
         }
         "Label" => format!("Label({reader}read_u32(bytes, {offset}))"),
-        "Optional<Label>" => {
-            format!("if bytes[{offset} + 4] != 0 {{ Some(Label({reader}read_u32(bytes, {offset}))) }} else {{ None }}")
-        }
         "IdentifierTableIndex" => format!("IdentifierTableIndex({reader}read_name_index(bytes, {offset}))"),
         "Optional<IdentifierTableIndex>" => {
             format!("{reader}read_optional_name_index(bytes, {offset}).map(IdentifierTableIndex)")
@@ -131,8 +127,9 @@ pub fn read_expr_for_type(ty: &str, offset: &str, reader: &str) -> String {
         "EnvironmentCoordinate" => format!(
             "EnvironmentCoordinate {{ hops: u32::from(bytes[{offset}]), index: u32::from({reader}read_u16(bytes, {offset} + 1)) }}"
         ),
-        "Builtin" | "Completion::Type" | "IteratorHint" | "EnvironmentMode" | "PutKind" | "ArgumentsKind"
-        | "FunctionNamePrefix" => format!("bytes[{offset}]"),
+        "Builtin" | "Completion::Type" | "GetIteratorMode" | "PutKind" | "ArgumentsKind" | "FunctionNamePrefix" => {
+            format!("bytes[{offset}]")
+        }
         other => unreachable!("Unknown field type: {other}"),
     }
 }
@@ -280,31 +277,14 @@ pub fn generate_instruction_length_from_bytes(
     Ok(())
 }
 
-/// How the `Instruction` enum holds the trailing array of an instruction.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ArrayFields {
-    /// A `Vec` of the elements: `Instruction` owns them.
-    Owned,
-    /// A slice of the elements: `Instruction<'a>` borrows them for `'a`.
-    Borrowed,
-}
-
 /// Emit the `Instruction` enum with one variant per opcode. `derives` is the
 /// list of traits to derive, for example `"Debug, Clone"`.
-pub fn generate_instruction_enum(
-    mut w: impl Write,
-    ops: &[InstructionDefinition],
-    derives: &str,
-    arrays: ArrayFields,
-) -> GeneratorResult {
+pub fn generate_instruction_enum(mut w: impl Write, ops: &[InstructionDefinition], derives: &str) -> GeneratorResult {
     writeln!(w, "/// A bytecode instruction with typed fields.")?;
     writeln!(w, "///")?;
     writeln!(w, "/// Each variant corresponds to one instruction definition.")?;
     writeln!(w, "#[derive({derives})]")?;
-    match arrays {
-        ArrayFields::Owned => writeln!(w, "pub enum Instruction {{")?,
-        ArrayFields::Borrowed => writeln!(w, "pub enum Instruction<'a> {{")?,
-    }
+    writeln!(w, "pub enum Instruction<'a> {{")?;
     for op in ops {
         let fields = &op.fields;
         if fields.is_empty() {
@@ -314,9 +294,7 @@ pub fn generate_instruction_enum(
             for f in fields {
                 let info = field_type_info(&f.ty);
                 let r_name = rust_field_name(&f.name);
-                if f.is_array && arrays == ArrayFields::Owned {
-                    writeln!(w, "        {}: Vec<{}>,", r_name, info.rust_type)?;
-                } else if f.is_array {
+                if f.is_array {
                     writeln!(w, "        {}: &'a [{}],", r_name, info.rust_type)?;
                 } else {
                     writeln!(w, "        {}: {},", r_name, info.rust_type)?;
@@ -347,21 +325,6 @@ pub fn generate_opcode_method(mut w: impl Write, ops: &[InstructionDefinition]) 
         writeln!(w, "            {} => OpCode::{},", wildcard_pattern(op), op.name)?;
     }
     writeln!(w, "        }}")?;
-    writeln!(w, "    }}")?;
-    writeln!(w)?;
-    Ok(())
-}
-
-/// Emit `Instruction::is_terminator()`. Must be called inside an `impl Instruction`.
-pub fn generate_is_terminator_method(mut w: impl Write, ops: &[InstructionDefinition]) -> GeneratorResult {
-    writeln!(w, "    pub fn is_terminator(&self) -> bool {{")?;
-    writeln!(w, "        matches!(self, ")?;
-    let terminators: Vec<&InstructionDefinition> = ops.iter().filter(|op| op.is_terminator).collect();
-    for (i, op) in terminators.iter().enumerate() {
-        let sep = if i + 1 < terminators.len() { " |" } else { "" };
-        writeln!(w, "            {}{}", wildcard_pattern(op), sep)?;
-    }
-    writeln!(w, "        )")?;
     writeln!(w, "    }}")?;
     writeln!(w)?;
     Ok(())
@@ -473,7 +436,6 @@ pub fn generate_encode_method(
     ops: &[InstructionDefinition],
     method_name: &str,
     encoder_type: &str,
-    arrays: ArrayFields,
 ) -> GeneratorResult {
     writeln!(
         w,
@@ -496,11 +458,9 @@ pub fn generate_encode_method(
                 op.name,
                 bindings.join(", ")
             )?;
-            if arrays == ArrayFields::Borrowed {
-                for f in fields.iter().filter(|f| f.is_array) {
-                    let name = rust_field_name(&f.name);
-                    writeln!(w, "                let {name} = *{name};")?;
-                }
+            for f in fields.iter().filter(|f| f.is_array) {
+                let name = rust_field_name(&f.name);
+                writeln!(w, "                let {name} = *{name};")?;
             }
         }
 
@@ -618,29 +578,23 @@ fn generate_encode_body(mut w: impl Write, op: &InstructionDefinition) -> Genera
     Ok(())
 }
 
-/// Emit a module with a plain struct for every instruction, for code that knows which instruction it writes: the fields
-/// are those of `Instruction`, with a slice for a trailing array, so writing one takes no allocation and no enum.
-/// `specializable_operands` names the operands of an instruction whose value may select a specialized form.
+/// Emit a module with a plain struct for every instruction, for code that knows which instruction it writes. A trailing
+/// array is a slice, so writing one takes no allocation and no enum.
 pub fn generate_typed_instructions(
     mut w: impl Write,
     ops: &[InstructionDefinition],
     module_name: &str,
     encoder_type: &str,
-    specializable_operands: &dyn Fn(&str) -> Vec<String>,
+    generate_specializations: impl Fn(&mut dyn Write, &InstructionDefinition) -> GeneratorResult,
 ) -> GeneratorResult {
     writeln!(w, "pub mod {module_name} {{")?;
     writeln!(w, "use super::*;")?;
     writeln!(w)?;
     writeln!(w, "pub trait TypedInstruction {{")?;
-    writeln!(w, "    const OPCODE: OpCode;")?;
-    writeln!(w, "    const IS_TERMINATOR: bool;")?;
-    writeln!(
-        w,
-        "    /// Whether an operand that is a constant may select a specialized form."
-    )?;
-    writeln!(w, "    fn may_specialize(&self) -> bool;")?;
+    writeln!(w, "    const CAN_FALL_THROUGH: bool;")?;
+    writeln!(w, "    #[inline(always)]")?;
+    writeln!(w, "    fn for_each_label(&self, _visit: impl FnMut(Label)) {{}}")?;
     writeln!(w, "    fn encode(&self, encoder: &mut {encoder_type});")?;
-    writeln!(w, "    fn to_instruction(&self) -> Instruction;")?;
     writeln!(w, "}}")?;
     writeln!(w)?;
     for op in ops {
@@ -665,21 +619,24 @@ pub fn generate_typed_instructions(
             writeln!(w, "}}")?;
         }
         writeln!(w, "impl TypedInstruction for {}{anonymous_lifetime} {{", op.name)?;
-        writeln!(w, "    const OPCODE: OpCode = OpCode::{};", op.name)?;
-        writeln!(w, "    const IS_TERMINATOR: bool = {};", op.is_terminator)?;
-        let operands = specializable_operands(&op.name);
-        writeln!(w, "    #[inline(always)]")?;
-        if operands.is_empty() {
-            writeln!(w, "    fn may_specialize(&self) -> bool {{ false }}")?;
-        } else {
-            let tests = operands
-                .iter()
-                .map(|operand| format!("self.{operand}.is_constant()"))
-                .collect::<Vec<_>>();
-            writeln!(w, "    fn may_specialize(&self) -> bool {{ {} }}", tests.join(" || "))?;
+        writeln!(w, "    const CAN_FALL_THROUGH: bool = {};", op.can_fall_through())?;
+        let mut labels = fields.iter().filter(|field| field.ty == "Label").peekable();
+        if labels.peek().is_some() {
+            writeln!(w, "    #[inline(always)]")?;
+            writeln!(w, "    fn for_each_label(&self, mut visit: impl FnMut(Label)) {{")?;
+            for field in labels {
+                let name = rust_field_name(&field.name);
+                if field.is_array {
+                    writeln!(w, "        self.{name}.iter().copied().for_each(&mut visit);")?;
+                } else {
+                    writeln!(w, "        visit(self.{name});")?;
+                }
+            }
+            writeln!(w, "    }}")?;
         }
         writeln!(w, "    #[inline(always)]")?;
         writeln!(w, "    fn encode(&self, encoder: &mut {encoder_type}) {{")?;
+        generate_specializations(&mut w, op)?;
         if !fields.is_empty() {
             let bindings: Vec<String> = fields.iter().map(|f| rust_field_name(&f.name)).collect();
             writeln!(w, "                let Self {{ {} }} = self;", bindings.join(", "))?;
@@ -689,25 +646,6 @@ pub fn generate_typed_instructions(
             }
         }
         generate_encode_body(&mut w, op)?;
-        writeln!(w, "    }}")?;
-        writeln!(w, "    #[inline(always)]")?;
-        writeln!(w, "    fn to_instruction(&self) -> Instruction {{")?;
-        if fields.is_empty() {
-            writeln!(w, "        Instruction::{}", op.name)?;
-        } else {
-            let values: Vec<String> = fields
-                .iter()
-                .map(|f| {
-                    let name = rust_field_name(&f.name);
-                    if f.is_array {
-                        format!("{name}: self.{name}.to_vec()")
-                    } else {
-                        format!("{name}: self.{name}")
-                    }
-                })
-                .collect();
-            writeln!(w, "        Instruction::{} {{ {} }}", op.name, values.join(", "))?;
-        }
         writeln!(w, "    }}")?;
         writeln!(w, "}}")?;
     }
@@ -748,14 +686,6 @@ fn emit_field_store(mut w: impl Write, name: &str, kind: &str, offset: usize) ->
         "label" => {
             writeln!(w, "{prefix}encoder.note_label({offset});")?;
             writeln!(w, "{prefix}{}", store(&format!("{name}.0.to_ne_bytes()"), 4))?;
-        }
-        "optional_label" => {
-            // Optional<Label> layout: u32 value, then bool has_value.
-            writeln!(w, "{prefix}if let Some(lbl) = {name} {{")?;
-            writeln!(w, "{prefix}    encoder.note_label({offset});")?;
-            writeln!(w, "{prefix}    {}", store("lbl.0.to_ne_bytes()", 4))?;
-            writeln!(w, "{prefix}    out[{}] = 1;", offset + 4)?;
-            writeln!(w, "{prefix}}}")?;
         }
         "cache_index" => writeln!(
             w,

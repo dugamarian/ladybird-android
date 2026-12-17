@@ -14,7 +14,7 @@ use super::StyleEngine;
 use super::atoms::{AtomKey, AtomLease};
 use super::bridge::{
     FfiDemandedPseudoElement, FfiElementDeclarationDelta, FfiLocalFeatureDelta, FfiPseudoElementRecordDemand,
-    FfiRecordDemand, FfiRecordDemandAnswer, FfiStateDelta, borrow,
+    FfiRecordDemand, FfiRecordDemandAnswer, borrow,
 };
 use super::font_resolution::{FontResolverHost, PublishedFontFaces};
 use super::inputs::RetainedCustomPropertyData;
@@ -22,7 +22,7 @@ use super::instrumentation::Counter;
 use super::pipeline::projection::ProjectionPublication;
 use super::publication::RecordDemand;
 use super::random_bases::ParkedBaseValues;
-use super::tree::{StyleNodeID, TreeScopeID};
+use super::tree::{StyleNodeID, TextArrival, TreeScopeID};
 use super::{HashMap, StyleAtomID};
 use crate::css::transition::{FfiTransitionAction, FfiTransitionInput, TransitionDecision};
 use crate::render_state::{ArenaChange, BegunRead, DocumentHost};
@@ -57,7 +57,7 @@ pub(crate) enum EngineWrite {
     MintStyleNodes(Box<[u32]>),
     /// The unique node ids the document names the elements of an arriving subtree by.
     ElementUniqueNodeIds(Box<[(StyleNodeID, i64)]>),
-    /// The text nodes of an arriving subtree, with what each holds.
+    /// Newly minted text identities of an arriving subtree, with what each holds.
     TextArrivals(Box<[TextArrival]>),
     /// Elements and text nodes take their places in their parents' child sequences, as (node, parent, previous
     /// sibling) triples in tree order, each previous sibling taking its place first.
@@ -229,9 +229,7 @@ impl EngineWrite {
             Self::DomOrderLinks(links) => engine.link_style_nodes_in_dom_order(&links),
             Self::TextArrivals(texts) => {
                 for text in texts {
-                    engine.set_text_is_in_user_agent_shadow_tree(text.node, text.is_in_user_agent_shadow_tree);
-                    engine.set_text_is_password_input(text.node, text.is_password_input);
-                    engine.set_text_data(text.node, text.data);
+                    engine.retained.tree.mint_arriving_text(text);
                 }
             }
             Self::Publish(publication) => {
@@ -326,19 +324,6 @@ impl EngineWrite {
             }
         }
     }
-}
-
-/// The parts the element `node` exposes, each with the shadow host it is exposed to, or none for no element.
-fn element_parts(node: u32, names: &[u32], hosts: &[u32]) -> Option<(StyleNodeID, Vec<(StyleAtomID, StyleNodeID)>)> {
-    let node = StyleNodeID::from_raw(node)?;
-    let pairs = names
-        .iter()
-        .zip(hosts)
-        .filter_map(|(name, part_host)| {
-            StyleNodeID::from_raw(*part_host).map(|part_host| (StyleAtomID(*name), part_host))
-        })
-        .collect();
-    Some((node, pairs))
 }
 
 /// Queues `write` for the render state of `host`'s document.
@@ -461,14 +446,6 @@ pub(crate) fn mint_style_nodes(host: &DocumentHost, text: bool, nodes: &mut [u32
     host.queue_change(ArenaChange::Engine(EngineWrite::MintStyleNodes((&*nodes).into())));
 }
 
-/// A text node of an arriving subtree, with what it holds.
-pub(crate) struct TextArrival {
-    pub(super) node: StyleNodeID,
-    pub(super) data: ak::Utf16String,
-    pub(super) is_in_user_agent_shadow_tree: bool,
-    pub(super) is_password_input: bool,
-}
-
 /// Whether the host's projection row of `node` holds the attribute `name`.
 #[unsafe(no_mangle)]
 pub extern "C" fn style_engine_row_holds_attribute(host: &DocumentHost, node: u32, name: u32) -> bool {
@@ -490,16 +467,6 @@ pub extern "C" fn style_engine_stage_local_feature_delta(host: &DocumentHost, de
         .borrow_mut()
         .writes()
         .record_ffi_local_feature(delta);
-}
-
-/// Writes the state delta `delta` into the host's projection rows.
-#[unsafe(no_mangle)]
-pub extern "C" fn style_engine_stage_state_delta(host: &DocumentHost, delta: &FfiStateDelta) {
-    host.engine_memo()
-        .projection
-        .borrow_mut()
-        .writes()
-        .record_ffi_state(delta);
 }
 
 /// Keeps the element declaration delta `delta` for the host's next barrier.
@@ -524,7 +491,7 @@ pub extern "C" fn style_engine_stage_element_declaration_delta(
 #[unsafe(no_mangle)]
 pub extern "C" fn style_engine_has_recorded_input(host: &DocumentHost) -> bool {
     let memo = host.engine_memo();
-    memo.arrivals.has_pending() || memo.has_unpublished_writes()
+    memo.arrivals.has_pending() || memo.has_unpublished_element_writes()
 }
 
 /// Publishes what the host wrote of its elements since its last barrier, which the engine takes in order with the
@@ -532,29 +499,6 @@ pub extern "C" fn style_engine_has_recorded_input(host: &DocumentHost) -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn style_engine_submit_staged_input(host: &DocumentHost) {
     host.publish_element_writes();
-}
-
-/// Records the parts the element exposes, each with the shadow host at `hosts` it is exposed to.
-///
-/// # Safety
-/// `host` must be a live document host, and `names` and `hosts` must each point at `count` readable values.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn style_engine_set_element_parts(
-    host: &DocumentHost,
-    node: u32,
-    names: *const u32,
-    hosts: *const u32,
-    count: usize,
-) {
-    // SAFETY: Guaranteed by the caller.
-    let (names, hosts) = unsafe { (borrow(names, count), borrow(hosts, count)) };
-    if let Some((node, pairs)) = element_parts(node, names, hosts) {
-        host.engine_memo()
-            .projection
-            .borrow_mut()
-            .writes()
-            .set_element_parts(node, &pairs);
-    }
 }
 
 /// The document host `host` names.
@@ -774,7 +718,7 @@ pub(crate) struct EngineMemo {
     /// The atoms the host interned for the engine.
     pub(crate) atoms: std::cell::RefCell<super::host_atoms::HostAtoms>,
     /// The identity space of the document's style nodes, which the host mints from.
-    identities: std::cell::RefCell<super::identities::StyleNodeIdAllocator>,
+    pub(super) identities: std::cell::RefCell<super::identities::StyleNodeIdAllocator>,
     /// The nodes of the document by their identities, and the tree scopes numbered for its shadow roots.
     pub(crate) style_nodes: super::style_nodes::StyleNodes,
     /// The nodes that wait to arrive in the document's style engine.
@@ -824,12 +768,16 @@ impl EngineMemo {
     }
 
     /// Whether the host wrote anything of its elements since its last barrier.
-    pub(crate) fn has_unpublished_writes(&self) -> bool {
+    pub(super) fn has_unpublished_element_writes(&self) -> bool {
         let unpublished = self.unpublished.borrow();
-        self.projection.borrow().has_unpublished_writes()
+        self.projection.borrow().has_unpublished_element_writes()
             || !unpublished.backing_elements.is_empty()
             || !unpublished.declarations.is_empty()
             || !unpublished.inline_declarations.is_empty()
+    }
+
+    pub(crate) fn has_unpublished_writes(&self) -> bool {
+        self.has_unpublished_element_writes() || self.projection.borrow().has_unpublished_catalog_writes()
     }
 
     /// Takes what the host wrote of its elements since its last barrier, where it wrote anything, as published at
@@ -1296,7 +1244,10 @@ pub extern "C" fn style_engine_may_have_styles_decided_by_size_containers(
     host: &DocumentHost,
     read: &BegunRead,
 ) -> bool {
-    with_engine(read, host, |engine| engine.may_have_styles_decided_by_size_containers())
+    match host.known_engine_facts() {
+        Some(facts) => facts.may_have_styles_decided_by_size_containers,
+        None => with_engine(read, host, |engine| engine.may_have_styles_decided_by_size_containers()),
+    }
 }
 
 type MemoSlot<T> = std::cell::Cell<(u64, T)>;

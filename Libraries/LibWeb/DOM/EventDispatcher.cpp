@@ -5,7 +5,6 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-#include <AK/NeverDestroyed.h>
 #include <AK/Optional.h>
 #include <AK/TypeCasts.h>
 #include <LibWeb/Bindings/WrapperWorld.h>
@@ -158,6 +157,11 @@ struct RustEventHooks {
         return as<Element>(*target).is_disabled_form_control();
     }
 
+    static bool is_mouse_pointer_event(Event* event)
+    {
+        return UIEvents::pointer_event_pointer_type(*event) == u"mouse"sv;
+    }
+
     static void set_touch_target_list(Event* event, ReadonlySpan<GC::Member<EventTarget>> touch_targets)
     {
         event->set_touch_target_list(touch_targets);
@@ -231,9 +235,7 @@ struct RustEventHooks {
             return HTML::EventNames::webkitAnimationStart.raw_identity();
         if (type == HTML::EventNames::transitionend)
             return HTML::EventNames::webkitTransitionEnd.raw_identity();
-        // NB: The legacy type of a trusted wheel event, which the dispatch in libweb_rust asks for no other type.
-        static NeverDestroyed<Utf16FlyString> mousewheel_event_type { "mousewheel"_utf16_fly_string };
-        return mousewheel_event_type->raw_identity();
+        return UIEvents::EventNames::mousewheel.raw_identity();
     }
 
     static void note_dispatched_scroll_event(EventTarget* target)
@@ -271,6 +273,7 @@ static constexpr RustFFI::EventHooks s_rust_event_hooks {
     .get_the_parent = RustEventHooks::get_the_parent,
     .has_activation_behavior = RustEventHooks::has_activation_behavior,
     .is_disabled_form_control = RustEventHooks::is_disabled_form_control,
+    .is_mouse_pointer_event = RustEventHooks::is_mouse_pointer_event,
     .set_touch_target_list = RustEventHooks::set_touch_target_list,
     .set_target_of_coalesced_events = RustEventHooks::set_target_of_coalesced_events,
     .run_activation_behavior = RustEventHooks::run_activation_behavior,

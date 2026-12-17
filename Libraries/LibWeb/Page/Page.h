@@ -19,11 +19,13 @@
 #include <AK/Utf16String.h>
 #include <AK/Variant.h>
 #include <LibAudio/Forward.h>
+#include <LibAudio/PlaybackGroupId.h>
 #include <LibCamera/Forward.h>
 #include <LibCompositing/Types.h>
 #include <LibCore/Forward.h>
 #include <LibGC/Root.h>
 #include <LibGC/Weak.h>
+#include <LibGfx/Bitmap.h>
 #include <LibGfx/Cursor.h>
 #include <LibGfx/Forward.h>
 #include <LibGfx/Palette.h>
@@ -37,9 +39,6 @@
 #include <LibHTTP/Header.h>
 #include <LibIPC/Forward.h>
 #include <LibIPC/TransportHandle.h>
-#include <LibMedia/Forward.h>
-#include <LibMedia/PlaybackMode.h>
-#include <LibMediaClient/Forward.h>
 #include <LibRequests/CacheState.h>
 #include <LibRequests/NetworkError.h>
 #include <LibRequests/RequestTimingInfo.h>
@@ -64,6 +63,7 @@
 #include <LibWeb/HTML/UserNavigationInvolvement.h>
 #include <LibWeb/HTML/WebViewHints.h>
 #include <LibWeb/Loader/FileRequest.h>
+#include <LibWeb/MediaClient/Forward.h>
 #include <LibWeb/Page/PageCursor.h>
 #include <LibWeb/Page/PageHoverLink.h>
 #include <LibWeb/Page/ScreenWakeLockHandle.h>
@@ -94,6 +94,7 @@
 #include <LibWebCommon/HTML/WindowType.h>
 #include <LibWebCommon/HTML/WorkerAgentForward.h>
 #include <LibWebCommon/IndexedDB/TransactionChanges.h>
+#include <LibWebCommon/Page/CompositorContextId.h>
 #include <LibWebCommon/Page/ContextMenuForInputEventsTarget.h>
 #include <LibWebCommon/Page/EventResult.h>
 #include <LibWebCommon/Page/InputEvent.h>
@@ -297,6 +298,7 @@ public:
     // The popup of a WebExtension's toolbar button is browser UI, which script of the popup can always close, and
     // which the browser sizes to fit its content, as the page tells it.
     bool is_extension_popup() const { return m_extension_view_type == WebExtensions::ExtensionViewType::Popup; }
+    bool is_extension_sidebar() const { return m_extension_view_type == WebExtensions::ExtensionViewType::Sidebar; }
 
     // What the browser shows the page in, as the pages of an extension see it, the ID of the tab, if it is one, and the
     // ID of the window that it is in, or for a page in no tab, the window that it acts from, if there is one.
@@ -357,6 +359,9 @@ public:
     // How far the locked pointer moved with the mouse event that is handled now.
     CSSPixelPoint& locked_pointer_movement(Badge<HTML::EventLoop>) { return m_locked_pointer_movement; }
     CSSPixelPoint locked_pointer_movement() const { return m_locked_pointer_movement; }
+    // Whether the mouse event that is handled now is a click of the user that opens a link in a background tab.
+    bool& is_handling_background_tab_click(Badge<HTML::EventLoop>) { return m_is_handling_background_tab_click; }
+    bool is_handling_background_tab_click() const { return m_is_handling_background_tab_click; }
 
     Gfx::Cursor current_cursor() const { return m_cursor->current(); }
     PageCursor& cursor() { return *m_cursor; }
@@ -405,16 +410,18 @@ public:
     void did_request_file_picker(GC::Weak<HTML::HTMLInputElement> target, HTML::FileFilter const& accepted_file_types, HTML::AllowMultipleFiles);
     void file_picker_closed(Span<HTML::SelectedFile> selected_files);
 
-    bool did_request_select_dropdown(GC::Weak<HTML::HTMLSelectElement> target, HTML::CrossProcessId local_root_id, Web::CSSPixelPoint content_position, Web::CSSPixels minimum_width, Vector<Web::HTML::SelectItem> items);
+    bool did_request_select_dropdown(HTML::HTMLElement& target, Vector<HTML::SelectItem> items);
     void select_dropdown_closed(u64 request_id, Optional<u32> const& selected_item_id);
     u64 select_dropdown_request_id() const { return m_select_dropdown_request_id; }
-    void close_select_dropdown_of(HTML::HTMLSelectElement const&);
+    void close_select_dropdown_of(HTML::HTMLElement const&);
     Vector<HTML::SelectItem> const& select_dropdown_items() const { return m_select_dropdown_items; }
+    CSSPixelRect last_select_dropdown_rect() const { return device_to_css_rect(m_last_select_dropdown_rect); }
 
-    using ClipboardRequest = GC::Ref<GC::Function<void(Vector<Clipboard::SystemClipboardItem>)>>;
+    // NB: The data is missing if the page may not read the system clipboard.
+    using ClipboardRequest = GC::Ref<GC::Function<void(Optional<Vector<Clipboard::SystemClipboardItem>>)>>;
     void request_clipboard_entries_for_paste(ClipboardRequest);
     void request_clipboard_entries(ClipboardRequest, HTML::CrossProcessId reading_document_id);
-    void retrieved_clipboard_entries(u64 request_id, Vector<Clipboard::SystemClipboardItem>);
+    void retrieved_clipboard_entries(u64 request_id, Optional<Vector<Clipboard::SystemClipboardItem>>);
 
     using SpellCheckRequest = GC::Ref<GC::Function<void(Vector<SpellingError>)>>;
     bool spell_checking_available() const { return m_spell_checking_available; }
@@ -715,6 +722,7 @@ private:
     // a child navigable. Retain the interaction owner separately from focus to clear its non-DOM input state.
     GC::Weak<HTML::LocalNavigable> m_mouse_event_tracking_navigable;
     CSSPixelPoint m_locked_pointer_movement;
+    bool m_is_handling_background_tab_click { false };
     // The navigable whose event handler reported the hovered link or tooltip the client shows, while it shows one. Only
     // that handler ends the hover when its document is replaced; another navigable's replacement (an iframe the pointer
     // once passed through, e.g.) leaves the report standing.
@@ -794,6 +802,7 @@ private:
     PendingNonBlockingDialog m_pending_non_blocking_dialog { PendingNonBlockingDialog::None };
     GC::Weak<HTML::HTMLElement> m_pending_non_blocking_dialog_target;
     Vector<HTML::SelectItem> m_select_dropdown_items;
+    DevicePixelRect m_last_select_dropdown_rect;
     u64 m_select_dropdown_request_id { 0 };
     Optional<Utf16String> m_value_before_color_picker;
     Utf16String m_pending_date_picker_input_type;
@@ -996,6 +1005,8 @@ public:
     virtual double device_pixel_ratio() const = 0;
     virtual double device_pixels_per_css_pixel() const = 0;
     virtual double maximum_frames_per_second() const { return 60.0; }
+    // Answers whether the dedicated worker of this client will hear of a display tick, or of a refusal to wait for one.
+    virtual bool wait_for_display_tick() { return false; }
     virtual CSS::PreferredColorScheme preferred_color_scheme() const = 0;
     // Whether the screen the page is shown on can show colors brighter than SDR white.
     virtual bool screen_shows_high_dynamic_range() const { return false; }
@@ -1005,6 +1016,7 @@ public:
     virtual Queue<QueuedInputEvent>& input_event_queue() = 0;
     virtual void did_handle_input_event([[maybe_unused]] Web::PageId page_id, [[maybe_unused]] InputEvent const&) { }
     virtual void report_finished_handling_input_event(Web::PageId page_id, u64 event_id, EventResult event_was_handled) = 0;
+    virtual void forward_hover_to_remote_navigable(HTML::CrossProcessId, Optional<CSSPixelPoint>, CSSPixelPoint, u32, u32) { }
     // The event lands on content another process hosts, which handles it and finishes it.
     virtual void forward_mouse_event_to_remote_navigable([[maybe_unused]] Web::PageId page_id, [[maybe_unused]] HTML::CrossProcessId navigable_id, [[maybe_unused]] Web::MouseEvent) { }
     virtual void forward_pinch_event_to_remote_navigable([[maybe_unused]] Web::PageId page_id, [[maybe_unused]] HTML::CrossProcessId navigable_id, [[maybe_unused]] Web::PinchEvent) { }
@@ -1060,7 +1072,7 @@ public:
     virtual void page_did_middle_click_link(HTML::PreparedNavigationDescriptor, [[maybe_unused]] ByteString const& target, [[maybe_unused]] unsigned modifiers) { }
     virtual void page_did_enter_tooltip_area(ByteString const&) { }
     virtual void page_did_leave_tooltip_area() { }
-    virtual void page_did_change_favicon(HTML::CrossProcessId, Optional<URL::URL> const&, Gfx::Bitmap const&, HTML::FaviconChangeCause) { }
+    virtual void page_did_change_favicon(HTML::CrossProcessId, Optional<URL::URL> const&, Optional<Gfx::Bitmap const&>, HTML::FaviconChangeCause) { }
     virtual void page_did_change_media_session_state(Optional<MediaSession::MediaSessionState> const&) { }
     virtual void page_did_request_alert(Utf16String const&) { }
     virtual void page_did_request_before_unload(String const&) { }
@@ -1157,12 +1169,15 @@ public:
     using ExtensionResourceCallback = Function<void(Optional<ByteBuffer>, Vector<HTTP::Header>)>;
     // NB: The navigable of the Window that asks lets the browser decide which files of an extension it may load.
     // NB: The URL that redirected the request, if one did, keeps the request to what that URL's origin may load too.
-    virtual void request_extension_resource(URL::URL const&, Optional<HTML::CrossProcessId> /* client_document_id */, Optional<URL::URL> const& /* url_that_redirected */, ExtensionResourceCallback on_complete) { on_complete({}, {}); }
+    // NB: A request that has the origin of its URL, unlike the Window that asks, may get more of the files, if the
+    //     browser lets a wrapper world of that Window have that origin.
+    virtual void request_extension_resource(URL::URL const&, StringView /* method */, Optional<HTML::CrossProcessId> /* client_document_id */, bool /* has_origin_of_url_unlike_client */, Optional<URL::URL> const& /* document_url */, Optional<URL::URL> const& /* url_that_redirected */, StringView /* web_request_type */, ExtensionResourceCallback on_complete) { on_complete({}, {}); }
     // Sends a request that a page of the WebExtension whose pages this process hosts, or the content scripts of the
     // extension with the UUID in a document, made through its API to the Hub, which answers it with
     // WebExtensions::deliver_response().
     virtual void page_did_send_extension_api_request([[maybe_unused]] HTML::CrossProcessId document_id, [[maybe_unused]] Optional<String> content_script_extension_uuid, [[maybe_unused]] u64 request_id, [[maybe_unused]] String namespace_name, [[maybe_unused]] String function_name, [[maybe_unused]] String arguments_json) { }
     // Answers an event of the WebExtension API that the Hub gave a document of this process, which it waits for.
+    virtual void page_did_control_extension_response_filter([[maybe_unused]] HTML::CrossProcessId document_id, [[maybe_unused]] u64 filter_id, [[maybe_unused]] u8 command, [[maybe_unused]] u64 argument, [[maybe_unused]] ReadonlyBytes data) { }
     virtual void page_did_reply_to_extension_event([[maybe_unused]] HTML::CrossProcessId document_id, [[maybe_unused]] Optional<String> content_script_extension_uuid, [[maybe_unused]] u64 token, [[maybe_unused]] bool has_listeners, [[maybe_unused]] bool has_response, [[maybe_unused]] Optional<String> response_json, [[maybe_unused]] Optional<String> error) { }
 
     // https://html.spec.whatwg.org/multipage/input.html#show-the-picker,-if-applicable
@@ -1171,7 +1186,7 @@ public:
     virtual void page_did_request_file_picker([[maybe_unused]] HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles) { }
     virtual void page_did_show_validation_message(HTML::CrossProcessId, CSSPixelPoint, Utf16String) { }
     virtual void page_did_close_select_dropdown() { }
-    virtual void page_did_request_select_dropdown([[maybe_unused]] u64 request_id, [[maybe_unused]] HTML::CrossProcessId local_root_id, [[maybe_unused]] Web::CSSPixelPoint content_position, [[maybe_unused]] Web::CSSPixels minimum_width, [[maybe_unused]] Vector<Web::HTML::SelectItem> items) { }
+    virtual void page_did_request_select_dropdown([[maybe_unused]] u64 request_id, [[maybe_unused]] HTML::CrossProcessId local_root_id, [[maybe_unused]] Web::DevicePixelRect select_rect, [[maybe_unused]] Web::CSSPixels item_font_size, [[maybe_unused]] Vector<Web::HTML::SelectItem> items) { }
     virtual void page_did_request_geolocation_position([[maybe_unused]] u64 request_id, [[maybe_unused]] HTML::CrossProcessId requesting_document_id) { }
     virtual void page_did_cancel_geolocation_position_request([[maybe_unused]] u64 request_id) { }
     virtual void page_did_start_geolocation_position_watch([[maybe_unused]] u64 request_id, [[maybe_unused]] HTML::CrossProcessId requesting_document_id) { }
@@ -1248,11 +1263,12 @@ public:
     virtual void page_did_change_input_method_context() { }
     virtual void page_did_update_primary_selection(Utf16String const&) { }
 
-    // Every audio context and media element gets its own, which plays its sound for this page.
-    virtual NonnullRefPtr<Media::AudioOutputFactory> create_audio_output_factory();
-    virtual NonnullOwnPtr<MediaClient::RemotePlaybackManager> create_media_playback_manager(Media::PlaybackMode = Media::PlaybackMode::Default);
+    // The group that every audio context plays its sound for this page in.
+    virtual Audio::PlaybackGroupId audio_context_playback_group();
+    // Every media element gets a separate playback manager, which plays the element's sound for this page.
+    virtual MediaClient::OwnedRemotePlaybackManager create_media_playback_manager(MediaClient::PlaybackMode = MediaClient::PlaybackMode::Default);
     // A media element adopted from another page's document plays its sound for this page from then on.
-    virtual void rebind_media_playback_manager(MediaClient::RemotePlaybackManager&);
+    virtual void rebind_media_playback_manager(MediaClient::RemotePlaybackManager const&);
     // Every microphone track captures through its own, for this page.
     // Every camera track captures through a stream of its source's, for this page.
     virtual NonnullRefPtr<Core::Promise<NonnullRefPtr<Camera::CaptureStream>>> create_camera_capture_stream(StringView device_id, Camera::StreamRequest, Function<void(Camera::Frame const&)>);
@@ -1311,7 +1327,7 @@ public:
         bool is_hosted_in_this_process { false };
     };
     virtual StartedWorkerAgent start_worker_agent([[maybe_unused]] HTML::WorkerAgentStartRequest&& request) { return {}; }
-    virtual RefPtr<HTML::DedicatedWorkerThreadLink> start_dedicated_worker([[maybe_unused]] HTML::WorkerAgentStartRequest&& request) { return {}; }
+    virtual RefPtr<HTML::DedicatedWorkerThreadLink> start_dedicated_worker([[maybe_unused]] HTML::WorkerAgentStartRequest&& request, [[maybe_unused]] Optional<CompositorContextId> display_tick_context_id) { return {}; }
     virtual void close_worker_agent([[maybe_unused]] HTML::WorkerAgentId agent_id, [[maybe_unused]] HTML::WorkerAgentOwnerToken owner_token) { }
 
     virtual void page_did_mutate_dom([[maybe_unused]] Utf16FlyString const& type, [[maybe_unused]] DOM::Node const& target, [[maybe_unused]] DOM::NodeList& added_nodes, [[maybe_unused]] DOM::NodeList& removed_nodes, [[maybe_unused]] GC::Ptr<DOM::Node> previous_sibling, [[maybe_unused]] GC::Ptr<DOM::Node> next_sibling, [[maybe_unused]] Optional<Utf16FlyString> const& attribute_name) { }

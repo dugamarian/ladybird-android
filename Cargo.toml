@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "AK/Rust",
+    "Libraries/LibAudio/Rust",
     "Libraries/LibCompositing/Rust",
     "Libraries/LibCompress/Rust",
     "Libraries/LibCore/Rust",
@@ -21,6 +22,10 @@ members = [
     "Libraries/LibJS/Rust",
     "Libraries/LibJS/Rust/embedding_headers",
     "Libraries/LibJS/Rust/macros",
+    "Libraries/LibMedia/Rust",
+    "Libraries/LibMedia/Rust/vocabulary_headers",
+    "Libraries/LibMediaClient/Rust",
+    "Libraries/LibMediaCodecs/Rust",
     "Libraries/LibRegex/Compiler/Rust",
     "Libraries/LibRegex/Rust",
     "Libraries/LibTest/Rust",
@@ -34,21 +39,26 @@ members = [
     "Libraries/LibWebView/Rust",
     "Libraries/LibWeb/Bindings/Rust",
     "Libraries/LibWeb/Rust",
+    "Libraries/LibWeb/Rust/ffi_headers",
     "Libraries/LibWeb/HTML/Parser/Rust",
     "Libraries/LibWebRTC/Rust",
     "Libraries/LibWebSocket/Rust",
     "Libraries/LibXML/Rust",
     "Libraries/RustAllocator",
+    "Meta/Fuzzers/MatroskaReader",
     "Meta/Fuzzers/WasmParser",
     "Meta/RustBuildSupport",
     "Services/Compositor/Rust",
+    "Services/MediaServer/Rust",
     "Services/RequestServer/Rust",
+    "Services/VideoDecoderServer/Rust",
     "Services/WebRTCClient",
     "Tests/LibGC/RustAPI",
     "Tests/LibJS/Rust",
     "Tests/LibWasm/Callback",
     "Tests/LibWasm/Rust",
     "Tests/LibIPC/RustEchoServer",
+    "Tests/LibMedia/RustDemuxer",
     "Utilities/wasm",
 ]
 exclude = [
@@ -71,7 +81,7 @@ opt-level = 3
 debug = "line-tables-only"
 
 [workspace.lints.rust]
-unexpected_cfgs = { level = "deny", check-cfg = ["cfg(ladybird_gc_lints)"] }
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(ladybird_gc_lints)", "cfg(ladybird_pgo_generate)"] }
 
 [workspace.lints.clippy]
 all = "deny" # includes lintgroups: correctness, suspicious, style, complexity, perf

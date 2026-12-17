@@ -13,10 +13,10 @@ use std::sync::OnceLock;
 use libjs_abi::Builtin;
 use libjs_abi::value as nan_box;
 use libjs_jit::bytecode::OpCode;
-use libjs_jit::codegen::slow_path_symbol;
+use libjs_jit::codegen::{SlowPathCall, slow_path_call};
 use libjs_jit::snapshot::{
     CellId, DynamicCallLayout, Float64FunctionAddresses, HelperCallAddresses, IntrinsicHelpers, RawNativeResult,
-    RuntimeInfo, RuntimeLayout, RuntimeOffsets, TypeofStrings,
+    RuntimeInfo, RuntimeLayout, RuntimeOffsets, SlowPath, TypeofStrings,
 };
 use libjs_runtime_macros::jit_function_address;
 
@@ -39,8 +39,7 @@ use crate::interpreter::vm::{
 use crate::layout::accessor::Accessor;
 use crate::layout::cell::Gc;
 use crate::layout::environment::{
-    BINDING_FLAG_MUTABLE, DeclarativeEnvironment, DeclarativeEnvironmentRareData, Environment, EnvironmentShape,
-    GlobalDeclarativeEnvironment, PrivateEnvironment,
+    DeclarativeEnvironment, Environment, GlobalDeclarativeEnvironment, PrivateEnvironment,
 };
 use crate::layout::executable::ExecutableHead;
 use crate::layout::execution_context::ExecutionContext;
@@ -65,11 +64,11 @@ use crate::layout::shape::{Shape, WatchpointSet};
 use crate::layout::value::Value;
 use crate::layout::vm::VmHead;
 use crate::runtime::array_iterator::ArrayIterator;
+use crate::runtime::bound_function::BoundFunction;
 use crate::runtime::function_environment::{
     FUNCTION_ENVIRONMENT_FUNCTION_OBJECT_OFFSET, FUNCTION_ENVIRONMENT_THIS_VALUE_OFFSET,
 };
 use crate::runtime::generator_object::GeneratorObject;
-use crate::runtime::module_environment::ModuleEnvironment;
 use crate::runtime::object::{ObjectMethods, PropertyKind};
 use crate::runtime::proxy_object::ProxyObject;
 use crate::runtime::string_object::StringObject;
@@ -79,15 +78,29 @@ use crate::runtime::string_prototype::StringPrototype;
 const _: () =
     assert!(libjs_jit::snapshot::COMPRESSED_POINTER_SHIFT as u32 == libgc_api::member::COMPRESSED_POINTER_SHIFT);
 
+include!(concat!(env!("OUT_DIR"), "/jit_slow_paths.rs"));
+
+fn slow_path(opcode: OpCode, functions: &[(&'static str, usize)]) -> Option<SlowPath> {
+    let call = slow_path_call(opcode).filter(|call| *call != SlowPathCall::JitCall)?;
+    let (function_call, index) =
+        slow_path_function(opcode).unwrap_or_else(|| panic!("{} has no slow path", opcode.name()));
+    assert_eq!(call, function_call, "the calling convention of {}", opcode.name());
+    let (symbol, address) = functions[index];
+    Some(SlowPath {
+        symbol,
+        address: address as u64,
+    })
+}
+
 /// The addresses of the runtime functions JIT code calls, which every compile job's runtime info has.
 pub struct RuntimeFunctionAddresses {
-    /// The address of the slow path JIT code calls for each generic opcode, indexed by opcode, or 0 for opcodes
-    /// without one (the compiler refuses to compile those generically).
-    slow_paths: &'static [u64],
+    /// The slow path JIT code calls for each generic opcode, indexed by opcode.
+    slow_paths: &'static [Option<SlowPath>],
     try_get_by_id_cache: u64,
     try_put_by_id_cache: u64,
     raw_native_exception: u64,
     to_boolean: u64,
+    strictly_equals: u64,
 }
 
 impl RuntimeFunctionAddresses {
@@ -103,18 +116,19 @@ impl RuntimeFunctionAddresses {
                 .unwrap_or_else(|| panic!("the runtime has no function {symbol}"))
         };
         // NB: The table holds addresses of functions, which are the same for every VM of the process.
-        static SLOW_PATHS: OnceLock<Box<[u64]>> = OnceLock::new();
+        static SLOW_PATHS: OnceLock<Box<[Option<SlowPath>]>> = OnceLock::new();
         Self {
             slow_paths: SLOW_PATHS.get_or_init(|| {
                 (0..=u8::MAX)
                     .map_while(OpCode::from_u8)
-                    .map(|opcode| slow_path_symbol(opcode).map_or(0, |symbol| address(&symbol.to_string())))
+                    .map(|opcode| slow_path(opcode, &addresses))
                     .collect()
             }),
             try_get_by_id_cache: address("asm_try_get_by_id_cache"),
             try_put_by_id_cache: address("asm_try_put_by_id_cache"),
             raw_native_exception: address("asm_helper_handle_raw_native_exception"),
             to_boolean: address("asm_helper_to_boolean"),
+            strictly_equals: address("asm_helper_strictly_equals"),
         }
     }
 }
@@ -203,6 +217,8 @@ fn runtime_layout() -> RuntimeLayout {
         object_flag_is_typed_array: object_flag::IS_TYPED_ARRAY,
         object_flag_is_htmldda: object_flag::IS_HTMLDDA,
         object_flag_is_platform_object: object_flag::IS_PLATFORM_OBJECT,
+        host_object_host_class: offset(offset_of!(crate::layout::host_object::HostObject, host_class)),
+        host_class_parent: offset(offset_of!(crate::layout::host_class::JSHostClass, parent)),
         object_flag_is_global_object: object_flag::IS_GLOBAL_OBJECT,
         object_flag_requires_slow_add_own_property: object_flag::REQUIRES_SLOW_ADD_OWN_PROPERTY,
         // NB: Named properties beyond the inline storage live in storage with its capacity in front, like indexed
@@ -275,8 +291,6 @@ fn runtime_layout() -> RuntimeLayout {
         environment_outer: offset(offset_of!(Environment, outer)),
         native_function_realm: offset(offset_of!(NativeFunction, realm)),
         realm_random_number_generator_state: offset(offset_of!(Realm, random_number_generator_state)),
-        environment_declarative: offset(offset_of!(Environment, declarative)),
-        module_environment_class: core::ptr::from_ref(ModuleEnvironment::CLASS) as u64,
         array_iterator_class: core::ptr::from_ref(ArrayIterator::CLASS) as u64,
         array_iterator_array: offset(offset_of!(ArrayIterator, array)),
         array_iterator_index: offset(offset_of!(ArrayIterator, index)),
@@ -289,16 +303,7 @@ fn runtime_layout() -> RuntimeLayout {
             GeneratorObject,
             pending_completion.completion_type
         )),
-        declarative_environment_binding_values_size: offset(offset_of!(DeclarativeEnvironment, binding_count)),
-        declarative_environment_inline_binding_capacity: offset(offset_of!(Environment, inline_binding_capacity)),
-        environment_shape_binding_names: offset(offset_of!(EnvironmentShape, binding_names)),
-        environment_shape_has_unique_binding_names: offset(offset_of!(EnvironmentShape, has_unique_binding_names)),
         declarative_environment_binding_values: offset(offset_of!(DeclarativeEnvironment, binding_values)),
-        declarative_environment_shape: offset(offset_of!(Environment, shape)),
-        declarative_environment_rare_data: offset(offset_of!(DeclarativeEnvironment, rare_data)),
-        rare_data_binding_flags: offset(offset_of!(DeclarativeEnvironmentRareData, binding_flags.data)),
-        environment_shape_binding_flags_size: offset(offset_of!(EnvironmentShape, binding_flags.size)),
-        environment_shape_binding_flags: offset(offset_of!(EnvironmentShape, binding_flags.data)),
         declarative_environment_serial: offset(offset_of!(GlobalDeclarativeEnvironment, serial_number)),
         realm_global_object: offset(offset_of!(Realm, global_object)),
         realm_global_declarative_environment: offset(offset_of!(Realm, global_declarative_environment)),
@@ -320,9 +325,6 @@ fn runtime_layout() -> RuntimeLayout {
         )),
         global_variable_cache_property_offset: entry(offset_of!(PropertyLookupCacheEntry, property_offset)),
         global_variable_cache_writes_data_property: entry(offset_of!(PropertyLookupCacheEntry, writes_data_property)),
-        binding_flag_mutable: BINDING_FLAG_MUTABLE,
-        binding_flag_strict: EnvironmentShape::BINDING_FLAG_STRICT,
-        binding_flag_can_be_deleted: EnvironmentShape::BINDING_FLAG_CAN_BE_DELETED,
         property_iterator_fast_path: offset(offset_of!(ObjectPropertyIteratorCacheData, fast_path)),
         property_iterator_shape: offset(offset_of!(ObjectPropertyIteratorCacheData, shape)),
         property_iterator_shape_is_dictionary: offset(offset_of!(ObjectPropertyIteratorCacheData, shape_is_dictionary)),
@@ -411,11 +413,6 @@ fn runtime_layout() -> RuntimeLayout {
         keyed_lookup_cache_new_shape: 0,
     }
 }
-
-const _: () = assert!(
-    libjs_jit::bytecode::NO_YIELD_CONTINUATION
-        == crate::layout::execution_context::ExecutionContext::NO_YIELD_CONTINUATION
-);
 
 // NB: JIT code takes an offset of 0 to mean that there is no such field for it to read.
 const _: () = assert!(offset_of!(ObjectMethods, is_cacheable_for_property_absence) != 0);
@@ -529,6 +526,7 @@ pub fn runtime_info(
     let mut info = RuntimeInfo {
         no_htmldda_objects: !vm.jit.htmldda_objects_exist(),
         slow_paths: addresses.slow_paths,
+        direct_indexed_getter: vm.host_classes().borrow().direct_indexed_getter(),
         jit_call: jit_function_address!(super::calls::libjs_jit_call),
         call_forwarding_arguments: jit_function_address!(super::calls::libjs_jit_call_forwarding_arguments),
         finish_direct_call: jit_function_address!(super::calls::libjs_jit_finish_direct_call),
@@ -556,6 +554,7 @@ pub fn runtime_info(
         array_iterator_method_watchpoint_set_address: None,
         jit_exit: jit_function_address!(super::entry_exit::libjs_jit_exit),
         to_boolean: addresses.to_boolean,
+        strictly_equals: addresses.strictly_equals,
         primitive_to_string: jit_function_address!(super::calls::libjs_jit_primitive_to_string),
         helper_calls: HelperCallAddresses(super::helper_calls::address),
         float64_functions: Float64FunctionAddresses(super::calls::float64_function_address),
@@ -576,7 +575,6 @@ pub fn runtime_info(
         array_prototype: CellId::from_address(realm.array_prototype().as_ptr() as u64),
         object_prototype: CellId::from_address(realm.object_prototype().as_ptr() as u64),
         array_constructor: CellId::from_address(realm.intrinsics().array_constructor(vm).as_ptr() as u64),
-        no_yield_continuation: ExecutionContext::NO_YIELD_CONTINUATION,
         heap_region_base: vm.head.heap_region_base.get() as u64,
         heap_region_offset_mask: HEAP_REGION_OFFSET_MASK,
         primitive_storage_cage_base: vm.head.primitive_storage_cage_base.get() as u64,
@@ -627,6 +625,10 @@ fn dynamic_call_layout(vm: &Vm) -> DynamicCallLayout {
             registers_and_locals_and_constants_count
         )),
         shape_realm: offset(offset_of!(Shape, realm)),
+        bound_function_class: core::ptr::from_ref(BoundFunction::CLASS) as u64,
+        bound_function_target: offset(BoundFunction::TARGET_OFFSET),
+        bound_function_this: offset(BoundFunction::THIS_OFFSET),
+        bound_function_argument_count: offset(BoundFunction::ARGUMENT_COUNT_OFFSET),
         object_flag_is_raw_native_function: object_flag::IS_RAW_NATIVE_FUNCTION,
         raw_native_function_index: offset(offset_of!(NativeFunction, raw_native_function_index)),
         vm_native_function_table: offset(offset_of!(VmHead, native_function_table_data)),
@@ -646,6 +648,7 @@ fn dynamic_call_layout(vm: &Vm) -> DynamicCallLayout {
             CallEnvironmentTemplate,
             binding_values_offset
         )),
+        call_environment_template_initial_values: offset(offset_of!(CallEnvironmentTemplate, initial_values)),
         call_environment_template_binds_this: offset(offset_of!(CallEnvironmentTemplate, binds_this)),
         call_environment_template_has_function_fields: offset(offset_of!(CallEnvironmentTemplate, has_function_fields)),
         call_environment_template_words: offset(offset_of!(CallEnvironmentTemplate, words)),

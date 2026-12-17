@@ -45,7 +45,6 @@ set(SOURCES
     CSS/CSSFontFeatureValuesRule.cpp
     CSS/CSSGroupingRule.cpp
     CSS/CSSImportRule.cpp
-    CSS/CSSKeyframesRule.cpp
     CSS/CSSNestedDeclarations.cpp
     CSS/CSSRule.cpp
     CSS/CSSRuleList.cpp
@@ -64,16 +63,12 @@ set(SOURCES
     CSS/FontResolution.cpp
     CSS/FontFaceSet.cpp
     CSS/HighlightRegistry.cpp
-    CSS/Invalidation/AdoptedStyleSheetInvalidator.cpp
     CSS/Invalidation/AttributeInvalidator.cpp
-    CSS/Invalidation/CustomElementInvalidator.cpp
     CSS/Invalidation/EmbeddedContentInvalidator.cpp
     CSS/Invalidation/ElementStateInvalidator.cpp
     CSS/Invalidation/FormControlInvalidator.cpp
-    CSS/Invalidation/LanguageInvalidator.cpp
     CSS/Invalidation/LinkInvalidator.cpp
     CSS/Invalidation/MediaQueryInvalidator.cpp
-    CSS/Invalidation/PartInvalidator.cpp
     CSS/Invalidation/PseudoClassInvalidator.cpp
     CSS/Length.cpp
     CSS/MediaList.cpp
@@ -87,9 +82,7 @@ set(SOURCES
     CSS/Parser/SelectorParsing.cpp
     CSS/Resolution.cpp
     CSS/Screen.cpp
-    CSS/ScrollStateContainerQuery.cpp
     CSS/Selector.cpp
-    CSS/SelectorMatching.cpp
     CSS/Serialize.cpp
     CSS/Sizing.cpp
     CSS/DevToolsAppliedStyleRules.cpp
@@ -103,7 +96,6 @@ set(SOURCES
     CSS/StyleScope.cpp
     CSS/StyleSheetIdentifier.cpp
     CSS/StyleSheetImport.cpp
-    CSS/StyleSheetInvalidation.cpp
     CSS/StyleSheetState.cpp
     CSS/StyleValues/CalculatedStyleValue.cpp
     CSS/StyleValues/ColorStyleValue.cpp
@@ -143,7 +135,6 @@ set(SOURCES
     DOM/DOMEventListener.cpp
     DOM/DOMImplementation.cpp
     DOM/DOMTokenList.cpp
-    DOM/EditingHostManager.cpp
     DOM/Element.cpp
     DOM/ElementBindingsExports.cpp
     DOM/ElementFactory.cpp
@@ -183,7 +174,6 @@ set(SOURCES
     DOM/XMLDocument.cpp
     DOMURL/DOMURL.cpp
     Dump.cpp
-    Editing/ClipboardSanitizer.cpp
     Editing/EditingHistory.cpp
     Editing/LegacyFontStyle.cpp
     Editing/Internal/Algorithms.cpp
@@ -250,7 +240,6 @@ set(SOURCES
     HTML/DOMStringMap.cpp
     HTML/DragDataStore.cpp
     HTML/DragEvent.cpp
-    HTML/ElementInternals.cpp
     HTML/ErrorEvent.cpp
     HTML/EventLoop/ClockPlan.cpp
     HTML/EventLoop/EventLoop.cpp
@@ -318,14 +307,12 @@ set(SOURCES
     HTML/Parser/HTMLEncodingDetection.cpp
     HTML/Parser/HTMLParser.cpp
     HTML/Parser/IncrementalDocumentParser.cpp
-    HTML/Parser/SpeculativeHTMLParser.cpp
     HTML/Parser/TokenDump.cpp
     HTML/PluginArray.cpp
     HTML/PolicyContainerFromFetchResponse.cpp
     HTML/PreparedNavigationDescriptor.cpp
     HTML/PopStateEvent.cpp
     HTML/PotentialCORSRequest.cpp
-    HTML/PreloadEntry.cpp
     HTML/RadioNodeList.cpp
     HTML/RemoteNavigable.cpp
     HTML/RemoteWindow.cpp
@@ -383,13 +370,11 @@ set(SOURCES
     HTML/WorkerGlobalScope.cpp
     HTML/WorkerLocation.cpp
     HTML/WorkerNavigator.cpp
-    HTML/Worklet.cpp
     HTML/WorkletGlobalScope.cpp
     IndexedDB/IDBFactory.cpp
     IndexedDB/IndexedDBClient.cpp
     IndexedDB/Inspection.cpp
     IndexedDB/RustIntegration.cpp
-    Infra/ByteSequences.cpp
     Infra/JSON.cpp
     Internals/InternalGamepad.cpp
     Internals/Internals.cpp
@@ -408,6 +393,12 @@ set(SOURCES
     MathML/MathMLElement.cpp
     MathML/TagNames.cpp
     MediaCapabilitiesAPI/MediaCapabilities.cpp
+    MediaClient/AudioDecoder.cpp
+    MediaClient/Client.cpp
+    MediaClient/RemoteLiveSource.cpp
+    MediaClient/RemoteMediaStream.cpp
+    MediaClient/RemotePlaybackManager.cpp
+    MediaClient/StreamFormatTracker.cpp
     MediaCapture/CameraVideoSource.cpp
     MediaCapture/CanvasCaptureMediaStreamTrack.cpp
     MediaCapture/EncodedVideoSource.cpp
@@ -420,7 +411,6 @@ set(SOURCES
     MediaSession/ActiveMediaSessionTracker.cpp
     MediaSession/MediaSession.cpp
     MediaSourceExtensions/MediaSource.cpp
-    MediaSourceExtensions/SourceBuffer.cpp
     MixedContent/SettingsObject.cpp
     Namespace.cpp
     NavigationTiming/PerformanceNavigationTiming.cpp
@@ -509,11 +499,10 @@ set(SOURCES
     WebAssembly/WebAssembly.cpp
     WebAuthentication/Ceremony.cpp
     WebAudio/AnalyserNode.cpp
-    WebAudio/AudioWorklet.cpp
     WebAudio/AudioWorkletGlobalScope.cpp
     WebAudio/AudioWorkletNode.cpp
-    WebAudio/AudioWorkletProcessor.cpp
     WebAudio/AudioContext.cpp
+    WebAudio/AudioServerConnection.cpp
     WebAudio/BaseAudioContext.cpp
     WebAudio/MediaStreamAudioDestinationNode.cpp
     WebAudio/MediaStreamAudioSourceNode.cpp
@@ -605,7 +594,7 @@ target_sources(LibWeb PRIVATE $<TARGET_OBJECTS:LibJSObjects>)
 target_compile_definitions(LibWeb PRIVATE LibJS_EXPORTS)
 target_link_libraries(LibWeb PUBLIC LibCompositing LibFetch LibWebCommon LibJSHeaders)
 
-target_link_libraries(LibWeb PRIVATE LibCore LibCrypto LibHTTP LibGfx LibIPC LibRegex LibSyntax LibTextCodec LibUnicode LibAudio LibCamera LibMedia LibMediaClient LibXML LibURL LibRequests LibGC LibImageDecoderClient LibThreading LibWebRTCClient)
+target_link_libraries(LibWeb PRIVATE LibCore LibCrypto LibHTTP LibGfx LibIPC LibRegex LibSyntax LibTextCodec LibUnicode LibAudio LibCamera LibMedia LibMediaCodecs LibXML LibURL LibRequests LibGC LibImageDecoderClient LibThreading LibWebRTCClient)
 
 # libweb_rust writes the prefix of a node, and the id of its class in the cell header, before C++ constructs the node
 # over them with a constructor that leaves them as they are (see DOM::RustMadePrefix and GC::Cell's
@@ -622,18 +611,21 @@ import_rust_crate(
     MANIFEST_PATH Bindings/Rust/Cargo.toml
     CRATE_NAME libweb_bindings_rust
     NO_DEFAULT_FEATURES
+    SEPARATE_TARGET_DIR
     FEATURES ${LIBJS_RUST_FEATURES}
     # The copy of libgfx_rust in this crate, which TestRustCrateCopies reaches by name.
     KEEP_SYMBOLS ladybird_gfx_register_rust_crate_copy
     # The bindings of the interfaces implemented in Rust, which generating the bindings writes and the crate includes.
     ENVIRONMENT "LIBWEB_RUST_BINDINGS=${CMAKE_CURRENT_BINARY_DIR}/Bindings/RustBindings.rs"
 )
-# The headers that the build script of libweb_rust, which the archive bundles, writes.
-sync_rust_crate_ffi_headers(
-    CRATE_NAME libweb_rust
-    PRODUCED_BY libweb_bindings_rust
+# Rust/ffi_headers runs the build script of libweb_rust to generate these headers.
+generate_rust_ffi_headers(
+    MANIFEST_PATH Rust/ffi_headers/Cargo.toml
+    CRATE_NAME libweb_rust_ffi_headers
     FFI_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}"
     FFI_HEADERS
+        HTMLTokenizerRustFFI.h
+        MediaClient/RustFFI.h
         HTML/Parser/RustFFI.h
         RustFFI.h
         WebAudio/RustFFI.h
@@ -643,8 +635,6 @@ sync_rust_crate_ffi_headers(
         ValueParserRustFFI.h
         ComputedValuesRustFFI.h
         StyleEngineRustFFI.h
-        StyleEngineStateFactsGenerated.inc
-        SelectorStateFactsGenerated.inc
         Layout/TreeBuilderRustFFI.h
         Layout/LayoutRustFFI.h
         Compositor/RenderClockRustFFI.h
@@ -716,6 +706,7 @@ sync_rust_crate_ffi_headers(
         SVG/SVGAElement.h
         SVG/SVGAnimateElement.h
         SVG/SVGAnimateMotionElement.h
+        SVG/SVGAnimateTransformElement.h
         SVG/SVGDefsElement.h
         SVG/SVGCircleElement.h
         SVG/SVGClipPathElement.h
@@ -768,7 +759,7 @@ sync_rust_crate_ffi_headers(
         SVG/SVGTextPathElement.h
         SVG/SVGTitleElement.h
 )
-add_dependencies(LibWeb libweb_rust-ffi-headers)
+add_dependencies(LibWeb libweb_rust_ffi_headers-ffi-headers)
 target_link_libraries(libweb_bindings_rust INTERFACE LibGfx LibGC LibUnicode)
 # The copy of libgfx_rust in the archive calls HarfBuzz, which it leaves to its users to link.
 target_link_libraries(libweb_bindings_rust INTERFACE $<LINK_ONLY:harfbuzz>)
@@ -777,13 +768,9 @@ test_rust_crate(MANIFEST_PATH Rust/Cargo.toml CRATE_NAME libweb_rust)
 
 target_link_libraries(LibWeb PRIVATE libweb_bindings_rust)
 get_target_property(_libweb_rust_lib libweb_bindings_rust IMPORTED_LOCATION)
-set_property(SOURCE HTML/Parser/HTMLParser.cpp APPEND PROPERTY OBJECT_DEPENDS ${_libweb_rust_lib})
-set_property(SOURCE HTML/Parser/SpeculativeHTMLParser.cpp APPEND PROPERTY OBJECT_DEPENDS ${_libweb_rust_lib})
-if ((LINUX OR BSD) AND NOT BUILD_SHARED_LIBS)
-    target_link_options(LibWeb INTERFACE LINKER:--allow-multiple-definition)
-endif()
 
-if(NOT BUILD_SHARED_LIBS)
+# MSVC-style linkers resolve the circular references between this library and its crate without a merged archive.
+if(NOT BUILD_SHARED_LIBS AND NOT MSVC)
     add_custom_command(TARGET LibWeb POST_BUILD
         COMMAND ${CMAKE_AR} -x $<TARGET_FILE:libweb_bindings_rust>
         COMMAND ${CMAKE_AR} -qS $<TARGET_FILE:LibWeb> *.o

@@ -96,6 +96,18 @@ public:
     // Whether extensions were told that the document completely loaded, which they are once, as it is active.
     bool extensions_were_told_of_completion() const { return m_extensions_were_told_of_completion; }
     void set_extensions_were_told_of_completion() { m_extensions_were_told_of_completion = true; }
+    // The URL updates of an initial about:blank document that came before extensions were told of its load, which they
+    // are told of right after it. Only the first few are kept, as a page could make any number of them.
+    struct URLUpdateBeforeCompletion {
+        URL::URL url;
+        bool is_fragment { false };
+    };
+    void keep_url_update_before_completion(URLUpdateBeforeCompletion update)
+    {
+        if (m_url_updates_before_completion.size() < 16)
+            m_url_updates_before_completion.append(move(update));
+    }
+    Vector<URLUpdateBeforeCompletion> take_url_updates_before_completion() { return move(m_url_updates_before_completion); }
 
     // https://w3c.github.io/pointerlock/#dom-element-requestpointerlock
     // Whether the document has previously released a successful pointer lock with exitPointerLock(), and has not
@@ -120,6 +132,9 @@ public:
 
     RefPtr<WebContentPage> const& host() const { return m_host; }
     void set_host(RefPtr<WebContentPage>);
+
+    RefPtr<PartitionedRequestServerClient> const& navigation_client() const { return m_navigation_client; }
+    void set_navigation_client(RefPtr<PartitionedRequestServerClient>);
 
     bool is_top_level() const;
 
@@ -172,6 +187,7 @@ private:
     bool m_completely_loaded { false };
     bool m_has_dispatched_dom_content_loaded { false };
     bool m_extensions_were_told_of_completion { false };
+    Vector<URLUpdateBeforeCompletion> m_url_updates_before_completion;
     u32 m_unload_counter { 0 };
     bool m_is_local_file_content { false };
     bool m_is_the_browsers_own { false };
@@ -180,6 +196,7 @@ private:
     u64 m_extension_load_serial { 0 };
     Optional<HashTable<u64>> m_extensions_with_content_scripts;
     RefPtr<WebContentPage> m_host;
+    RefPtr<PartitionedRequestServerClient> m_navigation_client;
 };
 
 }

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+use super::geometry::ContentBlockSizeMeasurement;
 use super::*;
 
 pub(crate) struct AtomicRootInlineSizeResolution {
@@ -365,6 +366,15 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
             == Some(formatting_context::FormattingContextType::Grid)
     }
 
+    /// Whether a box with size containment still measures its tracks as if it had no content: a grid, unless it is a
+    /// control with a default preferred size, which takes that size instead.
+    fn measures_tracks_under_size_containment(&self, node: Node) -> bool {
+        let facts = self.facts(node);
+        self.has_size_without_children(node)
+            && facts.default_preferred_width().is_none()
+            && facts.default_preferred_height().is_none()
+    }
+
     fn has_children(&self, node: Node) -> bool {
         !self.pass.first_child(node).is_invalid()
     }
@@ -511,7 +521,43 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
     }
 
     fn auto_content_size(&self, node: Node) -> formatting_context::ReplacedIntrinsicSize {
-        self.facts(node).auto_content_size()
+        let facts = self.facts(node);
+        let mut size = facts.auto_content_size();
+        // https://drafts.csswg.org/css-contain-2/#containment-size
+        // NB: A size-contained grid sized as if it had no content still has its explicit tracks, so its formatting
+        //     context measures it in each axis that has no explicit intrinsic inner size.
+        if self.measures_tracks_under_size_containment(node) && facts.node_has_size_containment() {
+            // NB: Both the style and the auto content size are in the frame of the pass.
+            let style = facts.style();
+            if !style.contain_intrinsic_width_has_length() {
+                size.width = None;
+            }
+            if !style.contain_intrinsic_height_has_length() {
+                size.height = None;
+            }
+        }
+        // NB: A size-contained drop-down box sizes as if it had no options, but it still shows its chevron icon, which
+        //     takes up space beside the empty label in the box's own inline axis.
+        // NB: A select that is a size-contained grid still measures its explicit tracks.
+        if facts.is_drop_down_select_box()
+            && facts.node_has_size_containment()
+            && !self.measures_tracks_under_size_containment(node)
+        {
+            let style = facts.style();
+            if style.appearance() != crate::css::css_enums::appearance::NONE {
+                let chevron_space =
+                    CssPixels::from_integer(i64::from(crate::html::select_rendering::CHEVRON_ICON_INLINE_SPACE))
+                        .scaled(f64::from(style.effective_zoom()));
+                if !self.establishes_orthogonal_flow(node) {
+                    if !style.contain_intrinsic_width_has_length() {
+                        size.width = Some(chevron_space);
+                    }
+                } else if !style.contain_intrinsic_height_has_length() {
+                    size.height = Some(chevron_space);
+                }
+            }
+        }
+        size
     }
 
     fn default_replaced_size(&self, axis: SizingAxis) -> CssPixels {
@@ -522,9 +568,6 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
 
     fn intrinsic_size_for_replaced_sizing(&self, node: Node) -> formatting_context::ReplacedIntrinsicSize {
         let auto_size = self.auto_content_size(node);
-        if auto_size.width.is_some() || auto_size.height.is_some() || auto_size.aspect_ratio.is_some() {
-            return auto_size;
-        }
         let facts = self.facts(node);
         // https://drafts.csswg.org/css-ui-4/#appearance-switching
         // The element is rendered following the usual rules of CSS. Replaced elements other than widgets are not affected
@@ -534,10 +577,11 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
         // https://html.spec.whatwg.org/multipage/rendering.html#the-input-element-as-a-text-entry-widget
         // An input element whose type attribute is in one of the above states is an element with default preferred size,
         // and user agents are expected to apply the 'field-sizing' CSS property to the element.
+        // Inline-size containment gives only the inline axis an auto size, so the block axis keeps its default.
         formatting_context::ReplacedIntrinsicSize {
-            width: facts.default_preferred_width(),
-            height: facts.default_preferred_height(),
-            aspect_ratio: None,
+            width: auto_size.width.or(facts.default_preferred_width()),
+            height: auto_size.height.or(facts.default_preferred_height()),
+            aspect_ratio: auto_size.aspect_ratio,
         }
     }
 
@@ -753,14 +797,7 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
             return CssPixels::default();
         }
         let style = self.style(node);
-        let preferred_block_size = self.preferred_block_size(node, constraints);
-        let computed_block_size = if preferred_block_size.is_auto() {
-            preferred_block_size
-        } else if self.should_treat_block_size_as_auto(sized, available_space, constraints) {
-            auto_computed_size()
-        } else {
-            preferred_block_size
-        };
+        let (_, computed_block_size) = self.computed_sizes_for_replaced_element(sized, available_space, constraints);
         // NB: A height given as calc-size() resolves to a used height that the width follows through the ratio.
         let block_size_is_auto = is_plain_auto(computed_block_size);
         let used_inline_size = if computed_inline_size.is_auto() {
@@ -922,7 +959,7 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
         self.calculate_inner_block_size(sized, available_space, computed_block_size, constraints)
     }
 
-    fn solve_replaced_size_constraint(
+    pub(super) fn solve_replaced_size_constraint(
         &self,
         sized: SizedBox<'_>,
         input_inline_size: CssPixels,
@@ -973,7 +1010,7 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
         } else {
             self.calculate_inner_inline_size(sized, available_space.inline_size, style.min_width(), constraints)
         };
-        // NB: A maximum of 'none' places no limit, so the table can grow a size to satisfy a minimum in the other axis.
+        // NB: A maximum of 'none' places no limit, so a transfer can grow a size to satisfy a minimum in the other axis.
         let specified_max_inline =
             if self.should_treat_max_inline_size_as_none(node, available_space.inline_size, constraints) {
                 max_dimension_value()
@@ -996,75 +1033,20 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
             };
         let max_block = min_block.max(specified_max_block);
 
-        // These are from the "Constraint Violation" table in spec, but reordered so that each condition is
-        // interpreted as mutually exclusive to any other.
-        if input_inline_size < min_inline && input_block_size > max_block {
-            return (min_inline, max_block);
+        // https://drafts.csswg.org/css-sizing-4/#aspect-ratio-size-transfers
+        // Clamped sizes go through the ratio, so a border-box ratio keeps its borders and padding fixed.
+        let inline = input_inline_size.clamp(min_inline, max_inline);
+        let block = if inline == input_inline_size {
+            input_block_size
+        } else {
+            self.content_block_size_from_aspect_ratio(sized, inline)
+        };
+        let constrained_block = block.clamp(min_block, max_block);
+        if constrained_block == block {
+            return (inline, block);
         }
-        if input_inline_size > max_inline && input_block_size < min_block {
-            return (max_inline, min_block);
-        }
-        if input_inline_size > CssPixels::default() && input_block_size > CssPixels::default() {
-            let max_inline_fraction_le_max_block = (max_inline.raw_value() as i64)
-                * (input_block_size.raw_value() as i64)
-                <= (max_block.raw_value() as i64) * (input_inline_size.raw_value() as i64);
-            if input_inline_size > max_inline && input_block_size > max_block && max_inline_fraction_le_max_block {
-                return (
-                    max_inline,
-                    min_block.max(self.content_block_size_from_aspect_ratio(sized, max_inline)),
-                );
-            }
-            if input_inline_size > max_inline && input_block_size > max_block && !max_inline_fraction_le_max_block {
-                return (
-                    min_inline.max(self.content_inline_size_from_aspect_ratio(sized, max_block)),
-                    max_block,
-                );
-            }
-            let min_inline_fraction_le_min_block = (min_inline.raw_value() as i64)
-                * (input_block_size.raw_value() as i64)
-                <= (min_block.raw_value() as i64) * (input_inline_size.raw_value() as i64);
-            if input_inline_size < min_inline && input_block_size < min_block && min_inline_fraction_le_min_block {
-                return (
-                    max_inline.min(self.content_inline_size_from_aspect_ratio(sized, min_block)),
-                    min_block,
-                );
-            }
-            if input_inline_size < min_inline && input_block_size < min_block && !min_inline_fraction_le_min_block {
-                return (
-                    min_inline,
-                    max_block.min(self.content_block_size_from_aspect_ratio(sized, min_inline)),
-                );
-            }
-        }
-        if input_inline_size > max_inline {
-            return (
-                max_inline,
-                self.content_block_size_from_aspect_ratio(sized, max_inline)
-                    .max(min_block),
-            );
-        }
-        if input_inline_size < min_inline {
-            return (
-                min_inline,
-                self.content_block_size_from_aspect_ratio(sized, min_inline)
-                    .min(max_block),
-            );
-        }
-        if input_block_size > max_block {
-            return (
-                self.content_inline_size_from_aspect_ratio(sized, max_block)
-                    .max(min_inline),
-                max_block,
-            );
-        }
-        if input_block_size < min_block {
-            return (
-                self.content_inline_size_from_aspect_ratio(sized, min_block)
-                    .min(max_inline),
-                min_block,
-            );
-        }
-        (input_inline_size, input_block_size)
+        let inline = self.content_inline_size_from_aspect_ratio(sized, constrained_block);
+        (inline.clamp(min_inline, max_inline), constrained_block)
     }
 
     // The computed inline and block sizes a replaced element is sized from, with sizes that must be
@@ -1323,6 +1305,7 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
             //     its block size transfers through the aspect ratio.
             if !facts.is_replaced_box()
                 && facts.node_has_size_containment()
+                && !facts.has_default_size_under_containment()
                 && self.should_treat_inline_size_as_auto(sized, available_space)
                 && self.preferred_block_size(node, constraints).is_auto()
             {
@@ -1492,6 +1475,8 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
         //          TableFormattingContext::cell_block_size_is_definite_after_row_sizing), and 0 otherwise.
         //
         // 3. If element has a computed value of the height property that is not auto, then return element.
+        // AD-HOC: Also stop at an auto height made definite by the preferred aspect ratio, so percentage heights
+        //         resolve against that size as defined in CSS Sizing.
         //
         // 4. If element has a computed value of the position property that is absolute, or if element is a
         //    not a block container or a table wrapper box, then return element.
@@ -1527,7 +1512,9 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
             None
         } else if facts.lays_out_in_columns() {
             None
-        } else if facts.parent_is_flex_or_grid_container() && metrics.has_definite_block_size() {
+        } else if metrics.has_definite_block_size()
+            && (facts.parent_is_flex_or_grid_container() || facts.has_preferred_aspect_ratio())
+        {
             Some(metrics.content_block_size())
         } else {
             constraints.quirks_mode_percentage_basis_block_size
@@ -1827,7 +1814,12 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
         // AD-HOC: If the box has a preferred aspect ratio and an intrinsic keyword for height...
         if facts.has_preferred_aspect_ratio() && size.is_intrinsic_sizing_constraint() {
             // If a replaced box has no natural width to resolve the aspect ratio, we treat the height as auto.
-            if facts.is_replaced_box() && !facts.auto_content_size().width.is_some() {
+            if facts.is_replaced_box()
+                && (facts.auto_content_size().width.is_none()
+                    || (style.width().contains_percentage()
+                        && style.width().calc_size().is_none()
+                        && available_space.inline_size == AvailableSize::MaxContent))
+            {
                 return true;
             }
             // If the box has definite width, we can resolve the height through the aspect ratio.
@@ -2237,10 +2229,11 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
         );
         // NB: This measures the block size of the contents of the box. A flex or grid container whose max-height is an
         //     intrinsic size keyword would otherwise resolve it inside, which asks for this measurement again.
-        input.sizing.root_is_measured_for_its_content_block_size = matches!(
+        input.sizing.content_block_size_measurement = matches!(
             formatting_context::independent_formatting_context_type(node, &self.pass),
             formatting_context::FormattingContextType::Flex | formatting_context::FormattingContextType::Grid
-        );
+        )
+        .then_some(ContentBlockSizeMeasurement::WithLayout);
         let result = formatting_context::lay_out_measurement_root_for_its_result(self.pass, node, root, input);
         result
             .content_block_size_for_aspect_ratio_minimum
@@ -3025,6 +3018,17 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
             .intrinsic_inline_size_measurement_cache_put(node, key, value);
     }
 
+    fn intrinsic_inline_sizing_space_from_containing_block(constraints: ContainingBlockConstraints) -> AvailableSpace {
+        AvailableSpace {
+            inline_size: AvailableSize::MaxContent,
+            block_size: constraints
+                .percentage_basis_block_size
+                .map_or(AvailableSize::Indefinite, |size| {
+                    AvailableSize::definite(clamp_to_max_dimension_value(size))
+                }),
+        }
+    }
+
     fn transferred_intrinsic_inline_sizing_space(
         &self,
         sized: SizedBox<'_>,
@@ -3035,12 +3039,7 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
         //     own size, which a layout may already have given it, is no percentage basis for its width or height here.
         //     Its containing block's is.
         if self.facts(sized.node).is_replaced_box() {
-            return AvailableSpace {
-                inline_size: AvailableSize::MaxContent,
-                block_size: constraints
-                    .percentage_basis_block_size
-                    .map_or(AvailableSize::Indefinite, AvailableSize::definite),
-            };
+            return Self::intrinsic_inline_sizing_space_from_containing_block(constraints);
         }
         sized
             .metrics()
@@ -3100,25 +3099,38 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
         self.content_inline_size_from_aspect_ratio(sized, block_size)
     }
 
-    fn calculate_transferred_inline_size_for_replaced_element(
+    fn calculate_transferred_inline_size(
         &self,
         sized: SizedBox<'_>,
         constraints: ContainingBlockConstraints,
     ) -> Option<CssPixels> {
         let node = sized.node;
         let style = self.style(node);
-        if self.facts(node).is_replaced_box()
-            && self.facts(node).has_preferred_aspect_ratio()
+        let facts = self.facts(node);
+        if facts.has_preferred_aspect_ratio()
             && style.width().is_intrinsic_sizing_constraint()
+            && (facts.is_replaced_box() || node_facts::has_flag(facts.data(), NodeFlag::IsGridItem))
             && self.preferred_block_size(node, constraints).is_length_percentage()
         {
-            let available = self.transferred_intrinsic_inline_sizing_space(sized, constraints);
+            let available = Self::intrinsic_inline_sizing_space_from_containing_block(constraints);
             if !self.should_treat_block_size_as_auto(sized, available, constraints) {
                 // A definite block size in the item's metrics has already resolved its percentage against the container.
                 // NB: But it had its minimum applied before its maximum, so clamp it again, with the minimum taking
                 //     precedence over a smaller maximum.
                 let block_size = match self.definite_block_size_of_replaced_box_in_held_metrics(sized) {
                     Some(held) => self.clamp_block_size_to_min_max(sized, held, available, constraints),
+                    None if !facts.is_replaced_box()
+                        && (style.min_height().is_intrinsic_sizing_constraint()
+                            || style.max_height().is_intrinsic_sizing_constraint()) =>
+                    {
+                        let height = self.calculate_inner_block_size(sized, available, style.height(), constraints);
+                        let width = self.content_inline_size_from_aspect_ratio(sized, height);
+                        let space = AvailableSpace {
+                            inline_size: AvailableSize::definite(clamp_to_max_dimension_value(width)),
+                            ..available
+                        };
+                        self.clamp_block_size_to_min_max(sized, height, space, constraints)
+                    }
                     None => self.compute_block_size_for_replaced_element(sized, available, constraints),
                 };
                 return Some(self.content_inline_size_from_aspect_ratio(sized, block_size));
@@ -3453,6 +3465,16 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
 
     fn size_contained_content_inline_size(&self, node: Node) -> Option<CssPixels> {
         let facts = self.facts(node);
+        // NB: A grid without content still has its explicit tracks, so its formatting context measures them, unless
+        //     it has an explicit intrinsic inline size.
+        // NB: Under full size containment, an orthogonal grid measures the rows that its inline size in this context
+        //     comes from too.
+        if self.measures_tracks_under_size_containment(node)
+            && (facts.node_has_size_containment() || !self.establishes_orthogonal_flow(node))
+            && !facts.style().contain_intrinsic_width_has_length()
+        {
+            return None;
+        }
         // NB: An orthogonal box's inline axis is this context's block axis.
         (facts.node_has_size_containment()
             || (facts.node_has_inline_size_containment() && !self.establishes_orthogonal_flow(node)))
@@ -3535,7 +3557,7 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
             }
             return answered_from_style(minimum);
         }
-        if let Some(transferred) = self.calculate_transferred_inline_size_for_replaced_element(sized, constraints) {
+        if let Some(transferred) = self.calculate_transferred_inline_size(sized, constraints) {
             return answered_from_style(transferred);
         }
         if let Some(transferred) = self.inline_size_transferred_from_assigned_block_size(sized, block_size) {
@@ -3586,7 +3608,7 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
         let style = self.style(node);
         let answered_from_style = |size| Some(self.content_inline_size_answered_from_style(node, block_size, size));
         let mut auto_size = self.auto_content_size(node);
-        if let Some(transferred) = self.calculate_transferred_inline_size_for_replaced_element(sized, constraints) {
+        if let Some(transferred) = self.calculate_transferred_inline_size(sized, constraints) {
             return answered_from_style(transferred);
         }
         if let Some(transferred) = self.inline_size_transferred_from_assigned_block_size(sized, block_size) {
@@ -3945,7 +3967,12 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
             formatting_context::lay_out_shape_for_its_result(self.pass, shape)
         } else {
             let _trace = self.pass.layout_trace().intrinsic_size_miss(node, kind);
-            self.measure_block_size_with_normal_layout(node, inline_size, constraints)
+            self.measure_block_size_with_normal_layout(
+                node,
+                inline_size,
+                constraints,
+                ContentBlockSizeMeasurement::SizeOnly,
+            )
         };
         let value = clamp_to_max_dimension_value(result.automatic_content_block_size);
         self.max_content_block_size_cache_put(
@@ -3995,7 +4022,14 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
         let shape = self
             .child_run_shapes
             .and_then(|child_run_shapes| child_run_shapes.child_run_shape_at(node, inline_size, constraints))
-            .unwrap_or_else(|| self.normal_layout_measurement_shape(node, inline_size, constraints));
+            .unwrap_or_else(|| {
+                self.normal_layout_measurement_shape(
+                    node,
+                    inline_size,
+                    constraints,
+                    ContentBlockSizeMeasurement::SizeOnly,
+                )
+            });
         (!formatting_context::shape_would_reuse_stored_run(&self.pass, &shape)).then_some(shape)
     }
 
@@ -4004,6 +4038,7 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
         node: Node,
         inline_size: CssPixels,
         constraints: ContainingBlockConstraints,
+        measurement: ContentBlockSizeMeasurement,
     ) -> formatting_context::ChildRunShape {
         let mut root = used_values::cells_before_sizing(&self.pass, node, constraints);
         root.has_definite_block_size = false;
@@ -4016,10 +4051,24 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
             constraints,
             ParticipationInParentFormattingContext::Root,
         );
-        input.sizing.root_is_measured_for_its_content_block_size = matches!(
-            formatting_context::independent_formatting_context_type(node, &self.pass),
-            formatting_context::FormattingContextType::Flex | formatting_context::FormattingContextType::Grid
-        );
+        // A root that passes on its containing block's percentage basis may need to lay out
+        // its descendants to discover a dependency of the measurement on that basis.
+        input.sizing.content_block_size_measurement =
+            match formatting_context::independent_formatting_context_type(node, &self.pass) {
+                formatting_context::FormattingContextType::Flex | formatting_context::FormattingContextType::Grid => {
+                    Some(
+                        if self.facts(node).document_in_quirks_mode()
+                            || self.passes_percentage_block_size_through_to_children(node)
+                        {
+                            ContentBlockSizeMeasurement::WithLayout
+                        } else {
+                            measurement
+                        },
+                    )
+                }
+
+                _ => None,
+            };
         formatting_context::ChildRunShape::of_measurement_root(&self.pass, node, root, input)
     }
 
@@ -4042,7 +4091,12 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
         {
             return None;
         }
-        let result = self.measure_block_size_with_normal_layout(node, inline_size, constraints);
+        let result = self.measure_block_size_with_normal_layout(
+            node,
+            inline_size,
+            constraints,
+            ContentBlockSizeMeasurement::WithLayout,
+        );
         Some((
             result.baselines,
             natural_block_size.unwrap_or(result.automatic_content_block_size),
@@ -4054,10 +4108,11 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
         node: Node,
         inline_size: CssPixels,
         constraints: ContainingBlockConstraints,
+        measurement: ContentBlockSizeMeasurement,
     ) -> formatting_context::ChildLayoutResult {
         formatting_context::lay_out_shape_for_its_result(
             self.pass,
-            self.normal_layout_measurement_shape(node, inline_size, constraints),
+            self.normal_layout_measurement_shape(node, inline_size, constraints, measurement),
         )
     }
 
@@ -4981,8 +5036,9 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
             // NB: The intrinsic block sizes of a replaced element are its natural height, or the height that follows
             //     its used width through its aspect ratio.
             let intrinsic = self.intrinsic_size_for_replaced_sizing(node);
+            let (computed_inline, _) = self.computed_sizes_for_replaced_element(sized, available_space, constraints);
             match intrinsic.height {
-                Some(height) if is_plain_auto(self.style(node).width()) => Some(height),
+                Some(height) if is_plain_auto(computed_inline) => Some(height),
                 _ if facts.has_preferred_aspect_ratio() => {
                     Some(self.content_block_size_from_aspect_ratio(sized, sized.metrics().content_inline_size()))
                 }

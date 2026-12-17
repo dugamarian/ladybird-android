@@ -26,8 +26,8 @@ use crate::curl_sys::{CURL_GLOBAL_DEFAULT, CURLE_OK, curl_global_init};
 use crate::ipc_types::{
     HTTP_CacheMode, HTTP_Cookie_IncludeCredentials, HTTP_Cookie_SameSiteContext, HTTP_Cookie_SameSiteStatus,
     HTTP_Header, HTTP_NetworkIsolationKey, RequestServer_IsPrivate, RequestServer_SiteBinding,
-    Requests_CertificateError, Requests_NetworkError, URL_URL, UnixDateTime, request_client, request_server,
-    request_server_control, request_server_control_client,
+    Requests_CertificateError, Requests_NetworkError, URL_URL, request_client, request_server, request_server_control,
+    request_server_control_client,
 };
 use crate::request::{MAXIMUM_WAIT_FOR_CACHE, REVALIDATION_STALL_TIMEOUT, WAIT_FOR_CACHE_TIMEOUT};
 use crate::server::{self, Options};
@@ -52,6 +52,7 @@ pub fn default_options() -> Options {
         maximum_wait_for_cache: MAXIMUM_WAIT_FOR_CACHE,
         revalidation_stall_timeout: REVALIDATION_STALL_TIMEOUT,
         guess_mime_type: Box::new(|_| "application/octet-stream".to_owned()),
+        response_body_filter_budget: Default::default(),
     }
 }
 
@@ -316,7 +317,7 @@ impl TestService {
         let cache_size_estimation_id = NEXT_CACHE_SIZE_ESTIMATION_ID.fetch_add(1, Ordering::Relaxed);
         self.post(request_server_control::messages::EstimateCacheSizeAccessedSince {
             cache_size_estimation_id,
-            since: UnixDateTime(libhttp_rust::time::UnixDateTime::from_parts(0, 0)),
+            since: ak::time::UnixDateTime::epoch(),
         });
         self.wait_for(|message| match message {
             request_server_control_client::Message::EstimatedCacheSize(estimated)
@@ -550,6 +551,7 @@ pub fn start_request(request_id: u64, url: &str) -> request_server::messages::St
         web_request_document_namespace_id: None,
         web_request_document_local_id: None,
         web_request_chain_id: 0,
+        allows_http_authentication: false,
     }
 }
 

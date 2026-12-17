@@ -21,6 +21,7 @@
 #include <LibWebView/Settings.h>
 #include <UI/Qt/BookmarksBar.h>
 #include <UI/Qt/NotificationBar.h>
+#include <UI/Qt/PageHost.h>
 #include <UI/Qt/PlainText.h>
 #include <UI/Qt/Tab.h>
 #include <UI/Qt/WindowToolbar.h>
@@ -43,6 +44,7 @@ class QDragLeaveEvent;
 class QDragMoveEvent;
 class QDropEvent;
 class QEvent;
+class QHBoxLayout;
 class QIcon;
 class QLabel;
 class QMenu;
@@ -63,6 +65,7 @@ class LadybirdButton;
 
 class TabBarButton;
 class TabCaptureIndicator;
+class ExtensionSidePanel;
 class TabWidget;
 class WindowControlsReveal;
 
@@ -96,6 +99,7 @@ public:
     TabWidget* tab_widget() const { return m_tab_widget; }
     TabLayout tab_layout() const { return m_tab_layout; }
     void set_tab_layout(TabLayout);
+    void set_horizontal_tab_min_width_preset(WebView::HorizontalTabMinWidthPreset);
     // While collapsed vertical tabs only peek open on hover, the pinned tabs keep their rows, one tab each, rather than
     // forming the grid, so no tab moves out from under the pointer.
     void set_pinned_tabs_in_rows(bool);
@@ -120,6 +124,8 @@ public:
     int horizontal_tabs_end_offset() const;
     // A horizontal tab that closes shrinks away as the others close the gap.
     void prepare_for_tab_removal(int index);
+
+    bool has_tab_at(QPoint const& position) const { return tab_index_at(position) >= 0; }
 
     int drop_index_at(QPoint const&) const;
     void update_drop_preview(QPoint const&);
@@ -244,10 +250,12 @@ private:
     int horizontal_tab_min_width(int index) const;
     int horizontal_pinned_tab_width(int index) const;
     int horizontal_tab_share() const;
+    int horizontal_tab_min_width_from_preset(int available_width) const;
 
     QPointer<TabWidget> m_tab_widget;
 
     TabLayout m_tab_layout { TabLayout::Horizontal };
+    WebView::HorizontalTabMinWidthPreset m_horizontal_tab_min_width_preset { WebView::HorizontalTabMinWidthPreset::Small };
     bool m_pinned_tabs_in_rows { false };
     WebView::VerticalTabsPosition m_vertical_tabs_position { WebView::VerticalTabsPosition::Left };
     int m_available_width { 0 };
@@ -257,6 +265,8 @@ private:
     int m_hovered_tab_index { -1 };
     int m_hover_animation_tab_index { -1 };
     int m_scroll_offset { 0 };
+    class WheelScrollAnimation;
+    WheelScrollAnimation* m_wheel_scroll_animation { nullptr };
     qreal m_hover_progress { 0.0 };
     QVariantAnimation* m_hover_animation { nullptr };
 
@@ -343,6 +353,10 @@ public:
 
     Tab* tab(int index) const { return as<Tab>(m_stacked_widget->widget(index)); }
     void set_current_tab(Tab*);
+    // Has the page area show the page of a tab, or nothing. Until that page has a frame, the page area goes on
+    // showing the page it shows now, for a short time.
+    void show_page_of(Tab*);
+    PageHost const& page_host() const { return *m_page_host; }
 
     WindowToolbar& toolbar() const { return *m_toolbar; }
     BookmarksBar& bookmarks_bar() const { return m_bookmarks_bar->bar(); }
@@ -370,6 +384,9 @@ public:
     void update_window_button_icons();
     void set_vertical_tabs_enabled(bool);
     void set_everything_in_sidebar(bool);
+    QWidget& page_column() const { return *m_page_column; }
+    ExtensionSidePanel* extension_side_panel() const { return m_extension_side_panel; }
+    void set_extension_side_panel(ExtensionSidePanel*);
     void set_vertical_tabs_expanded(bool);
     void set_vertical_tabs_expand_on_hover(bool);
     Function<void()> on_vertical_tabs_toggle_requested;
@@ -480,6 +497,12 @@ private:
     void size_hidden_pages_like_the_current_one();
 
     QStackedWidget* m_stacked_widget { nullptr };
+    QHBoxLayout* m_page_row { nullptr };
+    ExtensionSidePanel* m_extension_side_panel { nullptr };
+    // Covers the page area with the page of one of the tabs.
+    OwnPtr<PageHost> m_page_host;
+    void did_get_view_of(Tab&);
+    void forget_view_of(Tab&);
     QToolButton* m_new_tab_button { nullptr };
     QToolButton* m_all_tabs_button { nullptr };
     bool m_show_all_tabs_button { true };

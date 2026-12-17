@@ -9,6 +9,8 @@
 //! the bindings, libweb_rust::dom::bindings.
 
 use core::ffi::c_void;
+use core::marker::PhantomData;
+use core::ops::Deref;
 use core::ptr::NonNull;
 
 use ak::Utf16String;
@@ -21,7 +23,7 @@ use libweb_rust::dom::bindings::{
     PreInsertValidity,
 };
 use libweb_rust::dom::node::NodeCell;
-use libweb_rust::dom::node_class::NodeClassId;
+use libweb_rust::dom::node_class::{NodeClass, NodeClassId, NodeSubclass, node_classes};
 use libweb_rust::dom::qualified_name;
 
 use crate::bindings::conversions::{CppInterface, ToJs};
@@ -40,8 +42,36 @@ use crate::webidl::promise::{SimpleExceptionType, simple_exception_value};
 /// NB: A DomNode lives only on the stack, where the conservative scan recognizes the start of the node's cell and
 ///     keeps the node alive, as it does for a GC::Ref<DOM::Node> in C++. Nothing that the collector does not scan holds
 ///     one.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct DomNode(NonNull<NodeCell>);
+#[repr(transparent)]
+pub(crate) struct DomNode<Class = node_classes::Node>(NonNull<NodeCell>, PhantomData<Class>);
+
+impl<Class> Clone for DomNode<Class> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Class> Copy for DomNode<Class> {}
+
+impl<Class> PartialEq for DomNode<Class> {
+    #[inline(always)]
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl<Class> Eq for DomNode<Class> {}
+
+impl<Class: NodeSubclass> Deref for DomNode<Class> {
+    type Target = DomNode<Class::Parent>;
+
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        // SAFETY: The handles of a node of every class have the same layout, and the node is of the parent class too.
+        unsafe { &*core::ptr::from_ref(self).cast() }
+    }
+}
 
 impl DomNode {
     /// The node whose cell starts at `cell`.
@@ -51,7 +81,7 @@ impl DomNode {
     /// `cell` must be the start of a live node.
     #[inline(always)]
     pub(crate) unsafe fn from_cell(cell: &NodeCell) -> Self {
-        Self(NonNull::from(cell))
+        Self(NonNull::from(cell), PhantomData)
     }
 
     #[inline(always)]
@@ -73,7 +103,7 @@ impl DomNode {
     /// `node` must be null or the start of a live node.
     #[inline(always)]
     pub(crate) unsafe fn from_ptr(node: *mut c_void) -> Option<Self> {
-        NonNull::new(node.cast()).map(Self)
+        NonNull::new(node.cast()).map(|node| Self(node, PhantomData))
     }
 
     /// The node of the class `class`, or of one that descends from it, that the object wraps, if it is a wrapper of
@@ -84,13 +114,20 @@ impl DomNode {
         // SAFETY: The wrappable slot of a platform object holds a live Bindings::Wrappable, which its wrapper keeps
         //         alive.
         let class_id = unsafe { dom_bindings::node_class_id_of_wrappable(wrappable) };
-        class_id.is_a(class).then(|| Self(wrappable.cast()))
+        class_id.is_a(class).then(|| Self(wrappable.cast(), PhantomData))
+    }
+
+    #[inline(always)]
+    pub(crate) fn downcast<Class: NodeClass>(self) -> Option<DomNode<Class>> {
+        // SAFETY: A DomNode holds a live node, see above.
+        let class_id = unsafe { dom_bindings::node_class_id_of_wrappable(self.0.cast()) };
+        class_id.is_a(Class::ID).then_some(DomNode(self.0, PhantomData))
     }
 }
 
 // SAFETY: Visits the node in place, which keeps it where it is, as the list that holds the handle cannot be rewritten.
 //         A sequence of nodes that a binding returns holds them in a MarkedVec while their wrappers are made.
-unsafe impl Trace for DomNode {
+unsafe impl<Class> Trace for DomNode<Class> {
     fn trace<'c>(&'c self, visitor: &mut Visitor<'c>) {
         // SAFETY: A DomNode holds a live node, see above.
         unsafe { visitor.visit_foreign_cell(self.0.cast()) };
@@ -120,6 +157,17 @@ pub(crate) fn this_node(
         }
     }
     this_is_not_a_node(vm, this_value, name, identifier, check_type)
+}
+
+#[inline(always)]
+pub(crate) fn this_node_of_class<Class: NodeClass>(
+    vm: &Vm,
+    name: &str,
+    identifier: &str,
+    check_type: SecurityCheckType,
+) -> ThrowCompletionOr<(DomNode<Class>, Gc<Realm>)> {
+    let (node, realm) = this_node(vm, Class::ID, name, identifier, check_type)?;
+    Ok((DomNode(node.0, PhantomData), realm))
 }
 
 #[cold]
@@ -212,31 +260,27 @@ pub(crate) fn current_global_object_associated_document(cx: &BrandedCallContext<
     unsafe { DomNode::from_ptr(document) }.expect("a Window has an associated Document")
 }
 
-/// The elements that the legacy factory functions of HTML create.
 #[derive(Clone, Copy)]
 #[repr(u8)]
-pub(crate) enum LegacyFactoryFunctionElement {
+pub(crate) enum HTMLElementLocalName {
     Audio = 0,
-    Image = 1,
-    Option = 2,
+    Body = 1,
+    Head = 2,
+    Html = 3,
+    Image = 4,
+    Option = 5,
+    Title = 6,
 }
 
 unsafe extern "C" {
     /// Creates an element given the document, the local name of the element, and the HTML namespace.
-    fn web_dom_create_element_for_legacy_factory_function(
-        document: *mut c_void,
-        element: LegacyFactoryFunctionElement,
-    ) -> *mut c_void;
+    fn web_dom_create_an_html_element(document: *mut c_void, element: HTMLElementLocalName) -> *mut c_void;
 }
 
-/// The result of creating an element given the document, the local name of the element, and the HTML namespace, as a
-/// legacy factory function of HTML creates it. https://dom.spec.whatwg.org/#concept-create-element
-pub(crate) fn create_element_for_legacy_factory_function(
-    document: DomNode,
-    element: LegacyFactoryFunctionElement,
-) -> DomNode {
+/// https://dom.spec.whatwg.org/#concept-create-element
+pub(crate) fn create_an_html_element(document: DomNode, local_name: HTMLElementLocalName) -> DomNode {
     // SAFETY: The document is live.
-    let element = unsafe { web_dom_create_element_for_legacy_factory_function(document.as_ptr(), element) };
+    let element = unsafe { web_dom_create_an_html_element(document.as_ptr(), local_name) };
     // SAFETY: LibWeb returns a live element.
     unsafe { DomNode::from_ptr(element) }.expect("LibWeb creates an element")
 }

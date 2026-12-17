@@ -33,9 +33,11 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
-/// How many entries a bucket holds: as many as fit a cache line with their tags, so that an element
-/// no entry answers for costs one load.
+/// How many entries fit a cache line with their tags.
 const WAYS: usize = 5;
+
+/// How many consecutive buckets a key may take a way in.
+const MAX_PROBES: usize = 4;
 
 /// The most buckets a cache holds, which bounds what it keeps alive.
 const MAX_BUCKETS: usize = 512;
@@ -56,17 +58,17 @@ const SEEN_CAPACITY: usize = 64;
 const COUNT_PERIOD: u32 = 1024;
 
 /// What a computation reads of its parent and of the element, besides what the element matched
-/// and declares. The parent's groups and custom properties are compared by identity, which the
-/// entry's reference to the parent's record keeps from going to another.
+/// and declares. The entry holds the parent record to compare its inherited groups and keep
+/// the identities of its custom properties alive.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct MatchedContext {
-    pub(super) parent_inherited_groups: [usize; super::super::computed::ENGINE_INHERITED_GROUP_COUNT],
     pub(super) parent_color: u32,
     /// The inherited longhands the parent holds as bits, and its effective zoom.
     pub(super) parent_inherited_values: crate::css::computed_value_types::InheritedSetValues,
     pub(super) parent_dependency_flags: u8,
     /// The display of the parent, which is the box the element would be a child of.
     pub(super) parent_display: FfiDisplay,
+    pub(super) parent_in_ruby_context: bool,
     /// The custom properties the parent hands down and the ones it holds.
     pub(super) parent_custom_properties: [usize; 2],
     /// The kind of the pseudo-element styled, or `u8::MAX` for the element itself: only the matches
@@ -184,11 +186,6 @@ fn custom_declared_by(
         .flat_map(|custom| custom.declared().iter().zip(custom.written_values()))
 }
 
-/// Whether `node` declares anything itself.
-pub(super) fn declares_own(state: &RetainedState, node: StyleNodeID) -> bool {
-    declared_by(state, node).next().is_some() || custom_declared_by(state, node).next().is_some()
-}
-
 impl<'a> MatchedKey<'a> {
     /// The key of `node`, which matched `matches`, under the parent whose record is `parent`.
     pub(super) fn new(
@@ -211,7 +208,10 @@ impl<'a> MatchedKey<'a> {
                 crate::css::style_value::style_value_content_hash(written.optional_data()).hash(&mut hasher);
             }
         }
-        context.parent_inherited_groups.hash(&mut hasher);
+        // Two parents styled independently can hand down the same values. Hash a few common
+        // differences and compare the groups themselves on a hit.
+        context.parent_inherited_values.hash(&mut hasher);
+        parent.computed_values().font().font_size.raw_value().hash(&mut hasher);
         context.parent_color.hash(&mut hasher);
         context.parent_custom_properties.hash(&mut hasher);
         context.adjustment_facts.hash(&mut hasher);
@@ -368,9 +368,8 @@ impl Bucket {
     }
 
     fn is_full(&self) -> bool {
-        self.entries
-            .iter()
-            .all(|entry| !entry.load(Ordering::Relaxed).is_null())
+        // Writers claim ways in order and nothing leaves a bucket while the table is shared.
+        !self.entries[WAYS - 1].load(Ordering::Relaxed).is_null()
     }
 }
 
@@ -392,6 +391,12 @@ fn new_buckets(count: usize) -> Box<[Bucket]> {
     (0..count).map(|_| Bucket::new()).collect()
 }
 
+fn probe(buckets: &[Bucket], hash: u64) -> impl Iterator<Item = &Bucket> {
+    let mask = buckets.len() - 1;
+    let first = hash as usize & mask;
+    (0..MAX_PROBES).map(move |offset| &buckets[(first + offset) & mask])
+}
+
 impl MatchedDeclarationsCache {
     /// The record of the element or pseudo-element of `key` with the declarations `declared`, against
     /// the document element's font `root_font`, with what its computation read, where an entry
@@ -405,14 +410,21 @@ impl MatchedDeclarationsCache {
         root_font: Option<RootFontInputs>,
     ) -> Option<(&Arc<Record>, MatchedConditions)> {
         let buckets = self.buckets.get()?;
-        let bucket = &buckets[key.hash as usize & (buckets.len() - 1)];
-        bucket
-            .tagged(key.tag())
-            .find(|entry| entry.answers(state, node, declared, key, root_font))
-            .map(|entry| (&entry.record, entry.conditions))
+        for bucket in probe(buckets, key.hash) {
+            if let Some(entry) = bucket
+                .tagged(key.tag())
+                .find(|entry| entry.answers(state, node, declared, key, root_font))
+            {
+                return Some((&entry.record, entry.conditions));
+            }
+            if !bucket.is_full() {
+                break;
+            }
+        }
+        None
     }
 
-    /// Keep `record` for the elements of `key`, where a way of its bucket is free. Styling goes on
+    /// Keep `record` for the elements of `key`, where one of its buckets has room. Styling goes on
     /// without it where none is, where the element is unlikely to recur, or where another thread
     /// that computed the same stored it first, which would only take a way from other keys. Threads
     /// storing at the very same time can still each take one.
@@ -431,14 +443,21 @@ impl MatchedDeclarationsCache {
             return;
         }
         let buckets = self.buckets.get_or_init(|| new_buckets(MIN_BUCKETS));
-        let bucket = &buckets[key.hash as usize & (buckets.len() - 1)];
-        if bucket.is_full()
-            || bucket
+        let mut candidates = probe(buckets, key.hash);
+        let bucket = loop {
+            let Some(bucket) = candidates.next() else {
+                return;
+            };
+            if bucket
                 .tagged(key.tag())
                 .any(|entry| entry.stores(state, node, declared_by_cascade, &key, conditions))
-        {
-            return;
-        }
+            {
+                return;
+            }
+            if !bucket.is_full() {
+                break bucket;
+            }
+        };
         let (declared, custom_declared) = match key.declares_own {
             true => (
                 declared_by(state, node)
@@ -534,10 +553,11 @@ impl MatchedDeclarationsCache {
             let Some(hash) = (unsafe { entry.as_ref() }).map(|entry| entry.hash) else {
                 continue;
             };
-            match bigger[hash as usize & (wanted - 1)].claim(tag_of(hash), entry) {
-                Ok(()) => kept += 1,
+            if probe(&bigger, hash).any(|bucket| bucket.claim(tag_of(hash), entry).is_ok()) {
+                kept += 1;
+            } else {
                 // SAFETY: The entry just left the buckets holding it, which go below.
-                Err(entry) => drop(unsafe { Box::from_raw(entry) }),
+                drop(unsafe { Box::from_raw(entry) });
             }
         }
         *buckets = bigger;
@@ -633,6 +653,27 @@ impl Entry {
             && self.context == key.context
             && self.declarations.are(declared, key.context.pseudo_kind)
             && self.declares_as(state, node, key.declares_own)
+            && self.inherits_as(key.parent)
+    }
+
+    fn inherits_as(&self, parent: &Record) -> bool {
+        let held = &self.parent;
+        if held.payloads.shares_inherited_groups_with(&parent.payloads) {
+            return true;
+        }
+
+        // Keep the specified values a child can resolve against its own currentcolor, and
+        // check both the payloads and the computed longhands stored beside them.
+        held.effective_color_scheme() == parent.effective_color_scheme()
+            && held.has_identical_inheritance_sources(parent)
+            && crate::css::computed_values::INHERITED_SET_GROUPS
+                .into_iter()
+                .all(|group| {
+                    let first = held.payloads[group].as_ptr();
+                    let second = parent.payloads[group].as_ptr();
+                    // SAFETY: Each record holds the payload of this group.
+                    unsafe { crate::css::computed_values::groups_hold_the_same(group, first, second) }
+                })
     }
 
     /// Whether the record answers for the element of `key`.
@@ -781,6 +822,33 @@ mod tests {
     }
 
     #[test]
+    fn children_inherit_equal_fonts_built_for_different_parents() {
+        let (mut engine, nodes) = two_parents(
+            ".one { font-size: 24px; width: 10px; } .two { font-size: 24px; width: 20px; } \
+             .child { height: 2em; } .tall { line-height: 3; }",
+        );
+        add_class(&mut engine, nodes[1], "one");
+        add_class(&mut engine, nodes[2], "two");
+        add_class(&mut engine, nodes[3], "child");
+        start_live(&mut engine, nodes[0]);
+        add_class(&mut engine, nodes[4], "child");
+        run_style_update(&mut engine, nodes[0]);
+        assert!(Arc::ptr_eq(
+            &live_record(&engine, nodes[3]),
+            &live_record(&engine, nodes[4])
+        ));
+        assert_live_matches_cold(&mut engine, nodes[0]);
+
+        add_class(&mut engine, nodes[2], "tall");
+        run_style_update(&mut engine, nodes[0]);
+        assert!(!Arc::ptr_eq(
+            &live_record(&engine, nodes[3]),
+            &live_record(&engine, nodes[4])
+        ));
+        assert_live_matches_cold(&mut engine, nodes[0]);
+    }
+
+    #[test]
     fn parents_inheriting_otherwise_keep_their_children_apart() {
         let (mut engine, nodes) = two_parents(
             ".small { font-size: 10px; color: rgb(1, 1, 1); } .large { font-size: 20px; color: rgb(2, 2, 2); } \
@@ -915,11 +983,11 @@ mod tests {
     fn stress_context(state: &RetainedState, node: StyleNodeID, parent: &Arc<Record>, index: u32) -> MatchedContext {
         let facts = state.projection.facts(node).expect("the node is an element");
         MatchedContext {
-            parent_inherited_groups: [0; crate::css::style::computed::ENGINE_INHERITED_GROUP_COUNT],
             parent_color: parent.payloads.current_color(),
             parent_inherited_values: parent.payloads.inherited_values(),
             parent_dependency_flags: parent.facts().publication_dependency_flags(),
             parent_display: parent.facts().display(),
+            parent_in_ruby_context: parent.facts().in_ruby_context(),
             parent_custom_properties: [0, 0],
             pseudo_kind: u8::MAX,
             adjustment_facts: index,
@@ -1094,6 +1162,40 @@ mod tests {
             crate::css::style_value_arc::StyleValueArc::strong_count(&written.clone_retained().into_arc()),
             written_count
         );
+    }
+
+    #[test]
+    fn colliding_keys_survive_a_full_bucket_and_a_resize() {
+        let (mut engine, nodes) = document_with_children(2);
+        start_live(&mut engine, nodes[0]);
+        let parent = live_record(&engine, nodes[0]);
+        let record = live_record(&engine, nodes[1]);
+        let state = &engine.retained;
+        let mut cache = MatchedDeclarationsCache::default();
+        let mut lookups = OwnDeclarationLookups::default();
+        let declared = Declared::Matched(&[]);
+        let conditions = MatchedConditions {
+            root_font: None,
+            reads_parent_reset_values: false,
+        };
+        let keys = (0..=WAYS)
+            .map(|index| MatchedKey {
+                hash: u64::MAX,
+                context_hash: 0,
+                context: stress_context(state, nodes[1], &parent, index as u32),
+                parent: &parent,
+                declares_own: false,
+            })
+            .collect::<Vec<_>>();
+        for &key in &keys {
+            cache.insert(state, nodes[1], declared, key, conditions, record.clone(), &mut lookups);
+        }
+        for elements in [0, 1000] {
+            cache.prepare(elements);
+            for key in &keys {
+                assert!(cache.find(state, nodes[1], declared, key, None).is_some());
+            }
+        }
     }
 
     #[test]

@@ -634,6 +634,7 @@ fn response_from_the_cache_that_a_listener_cancels_releases_its_entry() {
             before_send_headers: false,
             headers_received: true,
             finished: false,
+            request_body_url_patterns: Vec::new(),
         });
         client.post(request_server::messages::StartRequest {
             request_headers: vec![header(TEST_CACHE_ENABLED_HEADER, "1")],
@@ -655,9 +656,13 @@ fn response_from_the_cache_that_a_listener_cancels_releases_its_entry() {
             web_request_id,
             cancel: true,
             redirect_url: None,
+            response_body: None,
+            response_content_type: Default::default(),
             replaces_headers: false,
             headers: Vec::new(),
             extension_request_id: 0,
+            supplied_username: None,
+            supplied_password: Default::default(),
         });
         assert!(client.wait_for_request_to_finish(2).await.network_error.is_some());
 
@@ -667,6 +672,7 @@ fn response_from_the_cache_that_a_listener_cancels_releases_its_entry() {
             before_send_headers: false,
             headers_received: false,
             finished: false,
+            request_body_url_patterns: Vec::new(),
         });
         client.post(request_server::messages::StartRequest {
             request_headers: vec![header(TEST_CACHE_ENABLED_HEADER, "1")],
@@ -698,6 +704,7 @@ fn response_from_the_cache_that_an_unsafe_request_invalidates_while_a_listener_d
             before_send_headers: false,
             headers_received: true,
             finished: false,
+            request_body_url_patterns: Vec::new(),
         });
         client.post(request_server::messages::StartRequest {
             request_headers: vec![header(TEST_CACHE_ENABLED_HEADER, "1")],
@@ -723,9 +730,13 @@ fn response_from_the_cache_that_an_unsafe_request_invalidates_while_a_listener_d
             web_request_id: stored_response_id,
             cancel: false,
             redirect_url: None,
+            response_body: None,
+            response_content_type: Default::default(),
             replaces_headers: false,
             headers: Vec::new(),
             extension_request_id: 0,
+            supplied_username: None,
+            supplied_password: Default::default(),
         });
         // NB: The listener sees the response from the network too.
         let fresh_response_id = service
@@ -740,9 +751,13 @@ fn response_from_the_cache_that_an_unsafe_request_invalidates_while_a_listener_d
             web_request_id: fresh_response_id,
             cancel: false,
             redirect_url: None,
+            response_body: None,
+            response_content_type: Default::default(),
             replaces_headers: false,
             headers: Vec::new(),
             extension_request_id: 0,
+            supplied_username: None,
+            supplied_password: Default::default(),
         });
         assert_eq!(client.read_whole_body(2).await, b"fresh");
         expect_finished_without_error(&mut client, 2, "written-to-cache").await;

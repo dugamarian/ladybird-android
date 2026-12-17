@@ -808,6 +808,11 @@ impl Value {
 
     // 7.1.5 ToIntegerOrInfinity ( argument ), https://tc39.es/ecma262/#sec-tointegerorinfinity
     pub fn to_integer_or_infinity(self, vm: &Vm) -> ThrowCompletionOr<f64> {
+        // OPTIMIZATION: An int32 is already an integer and cannot be negative zero.
+        if self.is_int32() {
+            return Ok(f64::from(self.as_i32()));
+        }
+
         // 1. Let number be ? ToNumber(argument).
         let number = self.to_number(vm)?;
 
@@ -1021,7 +1026,7 @@ impl Value {
         Self::finish_get_method(vm, function)
     }
 
-    fn finish_get_method(vm: &Vm, function: Value) -> ThrowCompletionOr<Option<Gc<FunctionObject>>> {
+    pub(super) fn finish_get_method(vm: &Vm, function: Value) -> ThrowCompletionOr<Option<Gc<FunctionObject>>> {
         // 2. If func is either undefined or null, return undefined.
         if function.is_nullish() {
             return Ok(None);
@@ -1776,8 +1781,14 @@ pub fn r#in(vm: &Vm, lhs: Value, rhs: Value) -> ThrowCompletionOr<Value> {
     if !rhs.is_object() {
         return vm.throw_completion(ErrorKind::TypeError, ErrorType::InOperatorWithObject, &[]);
     }
+    let object = rhs.as_object();
+    // OPTIMIZATION: Only ordinary arrays can take this shortcut. Host objects can override [[HasProperty]]
+    //               even when their indexed storage looks ordinary. Holes still need a prototype lookup.
+    if lhs.is_non_negative_int32() && object.class().id == ClassId::Array && object.indexed_has(lhs.as_i32() as u32) {
+        return Ok(Value::from_bool(true));
+    }
     let lhs_property_key = lhs.to_property_key(vm)?;
-    Ok(Value::from_bool(rhs.as_object().has_property(vm, &lhs_property_key)?))
+    Ok(Value::from_bool(object.has_property(vm, &lhs_property_key)?))
 }
 
 /// Whether a function is the native function the realm installs as %Function.prototype%[@@hasInstance]. Only

@@ -77,6 +77,8 @@ struct WindowRequest {
     u64 window_key { 0 };
     bool pinned { false };
     Vector<URL::URL> urls;
+    // The extension that asks for OpenWindow.
+    String extension_name;
     // Whether OpenWindow and ChangeWindow focus the window. ChangeWindow does nothing for false.
     Optional<bool> focused;
     Optional<WindowState> state;
@@ -102,11 +104,14 @@ namespace WebView::ExtensionTabs {
 // Whether extensions see the view as a tab.
 bool is_tab(ViewImplementation const&);
 
-Vector<u64> tab_ids();
+WEBVIEW_API Vector<u64> tab_ids();
+bool when_placed(WebContentPage&, ReadonlySpan<u64> tab_ids, Function<void()> callback);
 
 // The window of the view that extensions see: the window of a tab or of the tab of an extension's popup, or for a
 // background page, the window that had the focus last, which it acts from.
-Optional<u64> window_id_of(ViewImplementation const&);
+Optional<ViewImplementation&> active_tab_of(u64 window_id);
+WEBVIEW_API Optional<u64> window_id_of(ViewImplementation const&);
+WEBVIEW_API Optional<u64> window_key_of(u64 window_id);
 
 // The UI reported one of its windows. Returns whether the Hub took the report.
 WEBVIEW_API bool window_did_report(WindowReport const&);
@@ -121,13 +126,18 @@ WEBVIEW_API void window_request_done(u64 request_id, Optional<String> error, Opt
 // reported. With "window-report", it reports a window as the UI would, from the JSON of
 // Internals.reportWindowForTesting(), and answers with the window and the tabs of the report as JSON. With
 // "window-request", it answers with the JSON of the next request for its windows, once there is one. With
-// "window-request-done", it answers the request that the JSON names, as the UI does once it did it.
+// "window-request-done", it answers the request that the JSON names, as the UI does once it did it. With
+// "tab-placement-hold", the tabs that the page opens from then on wait for their place in a window, as tabs wait for the
+// UI, until "tab-placement-release" places them, or only the one whose tab ID is the JSON if it is not empty.
 void play_ui_for_testing(ViewImplementation&, StringView action, StringView json, Function<void(String)> answer);
+void register_extension_for_testing(u64 test_view_id, String const&);
 // The view runs another test, which inherits neither the windows nor the requests of the test before.
 WEBVIEW_API void reset_test_ui_for_testing(ViewImplementation const&);
 
 // The JSON of the tab, as the extension sees it, if extensions heard of the tab.
 Optional<String> tab_json(Extension const&, ViewImplementation const& tab);
+// Calls the callback with the tab with the ID once it is in a window, or with nothing if it is no tab or goes away.
+void when_tab_placed(u64 tab_id, Function<void(ViewImplementation const*)>);
 
 // Opens the options page of the extension in a new tab, from the view that asked for it, or shows the tab that has it
 // already. Calls `on_open` once the UI was asked to show the tab.
@@ -141,9 +151,11 @@ Optional<String> tab_json_of_page(Extension const&, WebContentPage const&);
 // The tab of the page with the ID, in the process of the RequestServer client, or the tab that the client loads
 // navigations for.
 Optional<u64> tab_of_request(int client_id, Optional<u64> page_id);
+// The tab that the page is in, if extensions see it.
+Optional<u64> tab_of_page(WebContentPage const&);
 
 // An extension loaded, whose documents may listen to the events of tabs.
-void extension_did_load();
+void extension_did_load(Extension&);
 
 // Runs the function of the tabs API that the document of the extension in the navigable called, with its arguments as
 // a JSON array, and answers the page.
@@ -151,6 +163,8 @@ void handle_request(WebContentPage&, Extension const&, CanonicalNavigable const&
 
 // What views tell of themselves, for the events of tabs.
 void view_did_open(ViewImplementation&);
+// A page in the opener opened the view, as with window.open().
+void view_did_open_from(ViewImplementation const& opener, ViewImplementation&);
 void view_did_change(ViewImplementation const&);
 // Makes the changes of the callback to the view, and tells extensions of them only once all of them are made.
 void change_view(ViewImplementation const&, Function<void()> const&);

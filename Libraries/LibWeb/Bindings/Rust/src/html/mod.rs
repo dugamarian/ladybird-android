@@ -78,6 +78,8 @@ pub(crate) mod command_event;
 #[cfg(not(test))]
 pub(crate) mod console_input_completion;
 #[cfg(not(test))]
+pub(crate) mod cors_setting_attribute;
+#[cfg(not(test))]
 pub(crate) mod create_image_bitmap;
 #[cfg(not(test))]
 pub(crate) mod cross_origin;
@@ -302,6 +304,8 @@ pub(crate) mod navigation_destination;
 #[cfg(not(test))]
 pub(crate) mod navigation_history_entry;
 #[cfg(not(test))]
+pub(crate) mod navigation_params;
+#[cfg(not(test))]
 pub(crate) mod navigation_precommit_controller;
 #[cfg(not(test))]
 pub(crate) mod navigation_transition;
@@ -330,11 +334,15 @@ pub(crate) mod plugin;
 #[cfg(not(test))]
 pub(crate) mod plugin_array;
 #[cfg(not(test))]
+pub(crate) mod policy_container;
+#[cfg(not(test))]
 pub(crate) mod pop_state_event;
 #[cfg(not(test))]
 pub(crate) mod popover_target_attributes;
 #[cfg(not(test))]
 pub(crate) mod port_channel;
+#[cfg(not(test))]
+pub(crate) mod preload_entry;
 #[cfg(not(test))]
 pub(crate) mod promise_rejection_event;
 #[cfg(not(test))]
@@ -367,6 +375,8 @@ pub(crate) mod shared_resource_request;
 pub(crate) mod shared_worker;
 #[cfg(not(test))]
 pub(crate) mod shared_worker_global_scope;
+#[cfg(not(test))]
+pub(crate) mod speculative_html_parser;
 #[cfg(not(test))]
 pub(crate) mod storage;
 #[cfg(not(test))]
@@ -423,5 +433,7 @@ pub(crate) mod worker_global_scope;
 pub(crate) mod worker_location;
 #[cfg(not(test))]
 pub(crate) mod worker_navigator;
+#[cfg(not(test))]
+pub(crate) mod worklet;
 #[cfg(not(test))]
 pub(crate) mod xml_serializer;

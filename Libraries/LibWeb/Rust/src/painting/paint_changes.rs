@@ -238,6 +238,14 @@ impl PaintChange {
             Self::NoteVisualContextBoxDirty { node, kind } => {
                 if arena.paintable_row_is_populated(node) {
                     arena.note_visual_context_box_dirty(node, kind);
+                    // A table box's wrapper carries some of its properties, such as its clip and what makes
+                    // its stacking context. Look it up here so the host need not read back a layout snapshot
+                    // to find the parent of every restyled box.
+                    if let Some(parent) = arena.table_wrapper_of(node)
+                        && arena.paintable_row_is_populated(parent)
+                    {
+                        arena.note_visual_context_box_dirty(parent, kind);
+                    }
                 }
             }
             Self::RequestFullVisualContextRebuild(scope) => arena.request_full_visual_context_rebuild(scope),
@@ -700,6 +708,7 @@ pub extern "C" fn render_state_note_visual_context_style_change(
         VisualContextBoxDirtyKind::StyleValueChange
     };
     queue(host, PaintChange::NoteVisualContextBoxDirty { node, kind });
+    host.paint_preparation().visual_contexts_need_update.set(true);
 }
 
 #[unsafe(no_mangle)]
@@ -708,6 +717,7 @@ pub extern "C" fn render_state_visual_context_request_full_rebuild(
     scope: crate::painting::visual_context::dirty::VisualContextUpdateScope,
 ) {
     queue(host, PaintChange::RequestFullVisualContextRebuild(scope));
+    host.paint_preparation().visual_contexts_need_update.set(true);
 }
 
 pub(crate) fn set_recording_trace_enabled(host: &DocumentHost, enabled: bool) {

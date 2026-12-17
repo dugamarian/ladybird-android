@@ -4,6 +4,7 @@ set(TEST_SOURCES
     TestBitmapExport.cpp
     TestCanvas2DCommandPlayer.cpp
     TestCanvasSurfaceRegistry.cpp
+    TestOpenGLContext.cpp
     TestVideoFrameHolds.cpp
     TestVSyncScheduler.cpp
 )
@@ -28,5 +29,5 @@ endif()
 target_sources(TestCompositor PRIVATE ${TEST_SOURCES})
 target_link_libraries(TestCompositor PRIVATE compositorservice LibCompositing LibGfx skia)
 if ("TestVulkanVideoFrameAlpha.cpp" IN_LIST TEST_SOURCES)
-    target_link_libraries(TestCompositor PRIVATE LibMedia LibMediaCodecs LibPlatformFeatures Vulkan::Vulkan)
+    target_link_libraries(TestCompositor PRIVATE LibMedia LibMediaCodecs LibPlatformFeatures Vulkan::Vulkan libmedia_test_demuxer)
 endif()

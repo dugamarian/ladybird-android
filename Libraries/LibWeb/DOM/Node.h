@@ -212,6 +212,7 @@ public:
     bool is_shadow_root() const { return fast_is<ShadowRoot>(); }
 
     bool is_svg_element() const { return fast_is<SVG::SVGElement>(); }
+    bool is_svg_marker_element() const { return fast_is<SVG::SVGMarkerElement>(); }
     bool is_svg_mask_element() const { return fast_is<SVG::SVGMaskElement>(); }
     bool is_svg_script_element() const { return fast_is<SVG::SVGScriptElement>(); }
     bool is_svg_style_element() const { return fast_is<SVG::SVGStyleElement>(); }
@@ -460,8 +461,7 @@ public:
     // at once, so a read far away from the page's animations never looks at an animation.
     [[nodiscard]] u32 associated_animation_count_in_subtree() const { return m_associated_animation_count_in_subtree; }
 
-    CSS::StyleScope& style_scope();
-    CSS::StyleScope const& style_scope() const { return const_cast<Node*>(this)->style_scope(); }
+    CSS::StyleScope style_scope() const;
 
     // Whether the node is of class T, or of a class that descends from it, which its class id tells. See
     // DOM/NodeClassId.h.
@@ -659,7 +659,7 @@ private:
     RustFFI::NodeCore const& tree_node_links() const { return m_core; }
 
     bool schedule_list_item_renumber_for_removal();
-    void report_removal_to_style_engine(Node& parent);
+    void report_removal_to_style_engine();
     void update_layout_tree_for_removal(Node& parent);
 
     void begin_move(MoveScope&, Node& old_parent, Node& old_parent_root, Node& new_parent);

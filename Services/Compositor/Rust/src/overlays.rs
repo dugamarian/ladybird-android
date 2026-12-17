@@ -7,6 +7,7 @@
 //! What the compositor draws over the page of a context: the overlays the browser asks for. They are recorded as display
 //! list records and played through the same painter as the page.
 
+use ak::time::MonotonicTime;
 use libcompositing_rust::display_list::builder::{DisplayListBuilder, HEADER_SIZE, PendingInlineClip};
 use libcompositing_rust::display_list::commands::{
     ContextRef, DisplayListCommand, DisplayListDataSpan, DisplayListGlyph, DisplayListPaintStyle, DrawGlyphRun,
@@ -28,7 +29,6 @@ use libcompositing_rust::overlays::{
     scaled_overlay_length,
 };
 use libcompositing_rust::scrolling::overlay_fade::OverlayFade;
-use libcompositing_rust::time::MonotonicTime;
 use libcompositing_rust::visual_context::{TransformData, TransformDataRole, VisualContextTree};
 use libgfx_rust::path::Path;
 use libgfx_rust::{
@@ -280,7 +280,11 @@ impl OverlayRecords {
 fn replay_overlay_records(records: &AlignedRecords, canvas: &mut ReplayCanvas<'_, impl ReplayPainter>) {
     OVERLAY_TREE.with(|tree| {
         let frame = ReplayFrame::unscrolled(0);
-        let context = RecordsContext { tree, frame: &frame };
+        let context = RecordsContext {
+            tree,
+            frame: &frame,
+            scrollbar_part: None,
+        };
         replay_records(records.as_bytes(), &context, canvas);
     });
 }
@@ -333,7 +337,6 @@ impl OverlayPicture {
         replay_overlay_records(&self.ui_overlay_records, canvas);
         if let Some(controls) = &self.picture_in_picture_controls {
             canvas.push_layer(&ReplayLayer {
-                can_draw_directly_for_lcd_text: false,
                 opacity: controls.opacity,
                 blend_mode: CompositingAndBlendingOperator::Normal,
                 filter_bytes: std::ptr::null(),
@@ -346,6 +349,9 @@ impl OverlayPicture {
                 backdrop_blur_edge: OptionalFloatRect::none(),
                 filter_cache_key: 0,
                 content_bounds: OptionalFloatRect::from(Some(controls.bounds.to_float())),
+                color_filter: Default::default(),
+                is_masked: false,
+                draws_content_onto_canvas_below: false,
             });
             replay_overlay_records(&controls.records, canvas);
             canvas.pop();

@@ -12,7 +12,6 @@
 #include <LibMediaCodecs/DecoderError.h>
 #include <LibMediaCodecs/Export.h>
 #include <LibMediaCodecs/FFmpeg/FFmpegFunctions.h>
-#include <LibMediaCodecs/FFmpeg/VideoFramesAwaitingOutput.h>
 #include <LibMediaCodecs/Forward.h>
 #include <LibMediaCodecs/TrackType.h>
 
@@ -161,9 +160,6 @@ MEDIACODECS_API StringView codec_open_errors();
 MEDIACODECS_API DecoderErrorOr<void> set_codec_initialization_data(FFmpegFunctions const&, AVCodecContext&, CodecID, ReadonlyBytes);
 MEDIACODECS_API DecoderErrorOr<void> add_new_extradata_to_packet(FFmpegFunctions const&, AVPacket&, ReadonlyBytes);
 
-MEDIACODECS_API DecoderErrorOr<void> send_coded_frame(FFmpegFunctions const&, AVCodecContext&, AVPacket&, CodedFrame const&, u64 key);
-// Names a decoder that decodes through FFmpeg, as the kind of decoding it does along with its codec and FFmpeg's library.
-MEDIACODECS_API String ffmpeg_decoder_name(FFmpegFunctions const&, StringView kind, CodecID);
 MEDIACODECS_API CodingIndependentCodePoints coding_independent_code_points_of(FFmpegFunctions const&, AVCodecContext&, CodingIndependentCodePoints const& container_cicp);
 
 constexpr StringView av_error_code_to_string(int error)

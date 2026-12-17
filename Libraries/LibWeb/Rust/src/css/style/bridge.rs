@@ -64,7 +64,6 @@ mod native_rules;
 mod records;
 pub(crate) use animations::*;
 pub(crate) use container_effects::*;
-#[cfg(test)]
 pub(crate) use native_rules::*;
 pub(crate) use records::*;
 
@@ -92,6 +91,7 @@ pub enum FfiStyleInvalidationField {
     /// space text among them may gain or lose its box.
     WhiteSpaceCollapseChanged = 1 << 25,
     CursorChanged = 1 << 26,
+    BackgroundVisibilityChanged = 1 << 27,
 }
 
 /// The `InvalidationLevel` of a style move at which its box is painted again, the one at which it lays out again, and
@@ -392,6 +392,17 @@ pub enum FontSizeAdjustKind {
     FromFont,
 }
 
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+pub enum GenericFontLanguage {
+    #[default]
+    Default,
+    SimplifiedChinese,
+    TraditionalChinese,
+    Japanese,
+    Korean,
+}
+
 /// How many values a resolution request names, one per `FontResolutionFeatureInput`.
 pub const FONT_RESOLUTION_FEATURE_INPUT_COUNT: usize = 12;
 const _: () = assert!(FontResolutionFeatureInput::FontPalette as usize + 1 == FONT_RESOLUTION_FEATURE_INPUT_COUNT);
@@ -416,6 +427,7 @@ pub struct FfiFontResolutionRequest {
     pub font_weight: f64,
     pub font_width: f64,
     pub font_optical_sizing: u8,
+    pub generic_font_language: GenericFontLanguage,
     /// The angle of the oblique style `font-style` asks for, in degrees: 14 for italic and for a bare `oblique`.
     pub font_oblique_angle: f64,
     /// Which synthesis the `font-synthesis` longhands forbid: `FONT_SYNTHESIS_NO_WEIGHT`, the
@@ -731,6 +743,8 @@ impl MainEffects {
     /// The element owes the transition step, which the host runs against the record it moves from once it applied the
     /// plan.
     pub(crate) const TRANSITION_STEP: Self = Self(1 << 18);
+    /// The style update could decide the transition step from the element's records alone.
+    pub(crate) const DECIDED_TRANSITION_STEP: Self = Self(1 << 19);
 
     pub(crate) fn with(self, other: Self, condition: bool) -> Self {
         if condition { self | other } else { self }
@@ -811,6 +825,9 @@ pub mod element_construction_fact {
     /// The layout algorithm a MathML element's tag name selects, as a `MathLayoutKind` in these bits.
     pub const MATHML_LAYOUT_KIND_SHIFT: u32 = 16;
     pub const MATHML_LAYOUT_KIND_MASK: u32 = 0x1f << MATHML_LAYOUT_KIND_SHIFT;
+    /// A select element that renders as a drop-down box, rather than as a list box.
+    pub const IS_DROP_DOWN_SELECT_ELEMENT: u32 = 1 << 21;
+    pub const IS_SVG_MARKER_ELEMENT: u32 = 1 << 22;
 }
 
 /// Which principal box an element asks for before its computed style has a say. The element's own
@@ -1717,11 +1734,17 @@ mod tests {
     use crate::css::style::pipeline::projection::ElementChange;
 
     fn arrived(engine: &StyleEngine, node: StyleNodeID) -> bool {
-        engine
-            .projection
-            .changes()
-            .iter()
-            .any(|&(changed, change)| changed == node && matches!(change, ElementChange::Relations(None, Some(_))))
+        engine.projection.changes().iter().any(|&(changed, change)| {
+            changed == node
+                && matches!(
+                    change,
+                    ElementChange::Relations {
+                        old: None,
+                        new: Some(_),
+                        ..
+                    }
+                )
+        })
     }
 
     fn no_relations() -> FfiTreeRelations {
@@ -1959,6 +1982,20 @@ mod tests {
         assert_eq!(child_facts.folded_tag(), StyleAtomID::NONE);
         assert!(child_facts.classes().is_empty());
         assert!(child_facts.has_text_content());
+        // The class, attribute and state arrive with the element's relations.
+        let changes = engine.projection.changes();
+        assert_eq!(changes.len(), 2);
+        for (&(node, change), expected) in changes.iter().zip([root, child]) {
+            assert_eq!(node, expected);
+            assert!(matches!(
+                change,
+                ElementChange::Relations {
+                    old: None,
+                    new: Some(_),
+                    arriving_facts: true
+                }
+            ));
+        }
         engine.release_transaction(transaction);
     }
 
@@ -2087,17 +2124,17 @@ mod tests {
         assert!(
             changes
                 .iter()
-                .any(|(_, change)| matches!(change, ElementChange::Relations(..)))
+                .any(|(_, change)| matches!(change, ElementChange::Relations { .. }))
         );
         assert!(
             changes
                 .iter()
-                .any(|(_, change)| matches!(change, ElementChange::Feature(_) | ElementChange::ArrivingFacts))
+                .any(|(_, change)| matches!(change, ElementChange::Feature(_)))
         );
         assert!(
             changes
                 .iter()
-                .any(|(_, change)| matches!(change, ElementChange::State(_) | ElementChange::ArrivingFacts))
+                .any(|(_, change)| matches!(change, ElementChange::State(_)))
         );
         assert_eq!(transaction.declarations, vec![node1]);
         assert_eq!(

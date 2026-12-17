@@ -57,7 +57,6 @@ namespace Web {
 class AutoScrollHandler;
 class EventHandler;
 class MiddleButtonScrollHandler;
-class InputEventsTarget;
 class Page;
 class PageClient;
 class Resource;
@@ -128,7 +127,6 @@ enum class CanvasLineJoin : u8;
 enum class CanvasTextAlign : u8;
 enum class CanvasTextBaseline : u8;
 enum class ColorGamut : u8;
-enum class DOMParserSupportedType : u8;
 enum class EndingType : u8;
 enum class HdrMetadataType : u8;
 enum class ImageSmoothingQuality : u8;
@@ -406,7 +404,6 @@ class DocumentType;
 class DOMEventListener;
 class DOMImplementation;
 class DOMTokenList;
-class EditingHostManager;
 class Element;
 class Event;
 class EventHandler;
@@ -576,11 +573,9 @@ class DataTransfer;
 class DecodedImageData;
 class DedicatedWorkerThreadLink;
 class DocumentState;
-class DOMParser;
 class DOMStringList;
 class DOMStringMap;
 class DragDataStore;
-class ElementInternals;
 class EventLoop;
 class External;
 class FormAssociatedElement;
@@ -681,8 +676,6 @@ class NavigationObserver;
 class Navigator;
 class OffscreenCanvas;
 class PluginArray;
-class PreloadEntry;
-struct PreloadKey;
 class RadioNodeList;
 class RemoteNavigable;
 class RemoteWindow;
@@ -709,7 +702,6 @@ class Worker;
 class WorkerAgentParent;
 class WorkerEnvironmentSettingsObject;
 class WorkerGlobalScope;
-class Worklet;
 class WorkletEnvironmentSettingsObject;
 class WorkletGlobalScope;
 class WorkerLocation;
@@ -767,7 +759,6 @@ class IntersectionObserver;
 namespace Web::Layout::RustFFI {
 
 struct BegunRead;
-enum class FfiTextCaretMovement : u8;
 
 }
 
@@ -921,6 +912,7 @@ namespace Web::SVG {
 
 class SVGAnimateElement;
 class SVGAnimateMotionElement;
+class SVGAnimateTransformElement;
 class SVGAnimationElement;
 class SVGCircleElement;
 class SVGClipPathElement;
@@ -979,16 +971,9 @@ class UIEvent;
 
 }
 
-namespace Web::ViewTransition {
-
-class ViewTransition;
-
-}
-
 namespace Web::WebAudio {
 
 class AudioBuffer;
-class AudioWorklet;
 class AudioWorkletGlobalScope;
 class AudioWorkletNode;
 class AudioWorkletProcessor;
@@ -1000,7 +985,6 @@ class AudioNode;
 class AudioParam;
 class AudioParamMap;
 class AudioScheduledSourceNode;
-class BaseAudioContext;
 class BiquadFilterNode;
 class ControlMessageQueue;
 class ConvolverNode;

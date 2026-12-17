@@ -8,6 +8,7 @@
 #include <AK/TemporaryChange.h>
 #include <LibGfx/Bitmap.h>
 #include <LibWebView/ExtensionPopup.h>
+#include <UI/Qt/Application.h>
 #include <UI/Qt/ChromeStyle.h>
 #include <UI/Qt/ExtensionPopover.h>
 #include <UI/Qt/Icon.h>
@@ -17,6 +18,7 @@
 #include <UI/Qt/WebContentView.h>
 #include <UI/Qt/WindowScreenObserver.h>
 
+#include <QAction>
 #include <QApplication>
 #include <QFontMetrics>
 #include <QFrame>
@@ -157,9 +159,11 @@ ExtensionPopover::ExtensionPopover(QWidget* parent, RemoteView const& owner_view
         .display_id = m_screen_observer->display_id(),
         .high_dynamic_range_headroom = m_screen_observer->high_dynamic_range_headroom(),
         .owner_view_id = owner_view.view_id(),
+        .id_of_page_host_in_hub = {},
         .is_tab = false,
     };
     m_view = new WebContentView(&card(), view_id, view_initial_state);
+    m_view->show_in_page_host_of_its_own();
     m_screen_observer->on_device_pixel_ratio_change = [this] {
         m_view->set_device_pixel_ratio(m_screen_observer->device_pixel_ratio());
     };
@@ -314,6 +318,16 @@ bool ExtensionPopover::eventFilter(QObject* object, QEvent* event)
     if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
         close();
         return true;
+    }
+    // NB: The popup has the keyboard, so the shortcut of the quit action of the browser window would never fire.
+    if (event->type() == QEvent::KeyPress) {
+        QKeySequence pressed { static_cast<QKeyEvent*>(event)->keyCombination() };
+        auto* quit_action = Application::the().quit_action();
+        if (quit_action && quit_action->shortcuts().contains(pressed)) {
+            close();
+            quit_action->trigger();
+            return true;
+        }
     }
     // NB: The release of a press that the page got always reaches it, so that the page sees the press end. The release
     //     of a press that was held back is held back as well, so that the page never sees a release without its press.

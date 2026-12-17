@@ -13,7 +13,7 @@ use std::rc::Rc;
 use ak::Utf16String;
 use libcompositing_rust::css_pixels::{CssPixelRect, FfiCssPixelPoint, FfiCssPixelRect};
 use libjs_rust::api::Vm;
-use libweb_rust::{NativeMediaList, NativeRule, NativeRuleList};
+use libweb_rust::{NativeMediaList, NativeRule, NativeRuleList, NativeStyleSheet};
 
 use super::css_container_rule::CSSContainerRule;
 use super::css_counter_style_rule::CSSCounterStyleRule;
@@ -41,7 +41,8 @@ use super::css_starting_style_rule::CSSStartingStyleRule;
 use super::css_style_rule::CSSStyleRule;
 use super::css_style_sheet::CSSStyleSheet;
 use super::css_supports_rule::CSSSupportsRule;
-use super::font_face_set::{CppFontFaceState, FontFaceSet};
+use super::font_face::{CppFontFaceState, FontFace};
+use super::font_face_set::FontFaceSet;
 use super::highlight_registry::HighlightRegistry;
 use super::media_list::MediaList;
 use super::media_query_list::MediaQueryList;
@@ -174,28 +175,52 @@ pub extern "C" fn web_font_face_set_set_is_pending_on_the_environment(
 
 /// # Safety
 ///
-/// `set` must be a live FontFaceSet, and `font_face` a live FontFaceState.
+/// `state` must be a live FontFaceState.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn web_font_face_set_font_started_loading(set: &InterfaceCell, font_face: *mut c_void) {
-    let vm = set.vm();
+pub unsafe extern "C" fn web_font_face_create(state: *mut c_void) -> *mut c_void {
     // SAFETY: The caller passes a live FontFaceState.
-    let (set, font_face) = unsafe { (set.object::<FontFaceSet>(), CppFontFaceState::from_raw(font_face)) };
-    set.font_started_loading(vm, font_face);
+    let state = unsafe { CppFontFaceState::from_raw(state) };
+    cell_into_abi(FontFace::create(Vm::of_this_thread(), state))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn web_font_face_state(font_face: &InterfaceCell) -> *mut c_void {
+    font_face.object::<FontFace>().state().as_ptr()
 }
 
 /// # Safety
 ///
-/// `set` must be a live FontFaceSet, and `font_face` a live FontFaceState.
+/// `state` must be a live FontFaceState.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn web_font_face_set_font_finished_loading(
-    set: &InterfaceCell,
-    font_face: *mut c_void,
-    succeeded: bool,
-) {
-    let vm = set.vm();
+pub unsafe extern "C" fn web_font_face_load(state: *mut c_void) {
     // SAFETY: The caller passes a live FontFaceState.
-    let (set, font_face) = unsafe { (set.object::<FontFaceSet>(), CppFontFaceState::from_raw(font_face)) };
-    set.font_finished_loading(vm, font_face, succeeded);
+    let state = unsafe { CppFontFaceState::from_raw(state) };
+    state.load(Vm::of_this_thread());
+}
+
+/// # Safety
+///
+/// `state` must be a live FontFaceState.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_font_face_did_load_urls(state: *mut c_void, succeeded: bool) {
+    // SAFETY: The caller passes a live FontFaceState.
+    let state = unsafe { CppFontFaceState::from_raw(state) };
+    state.did_load_urls(Vm::of_this_thread(), succeeded);
+}
+
+/// # Safety
+///
+/// `state` must be a live FontFaceState, and `error_message` an owned string or 0 for none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_font_face_did_load_data(state: *mut c_void, error_message: usize) {
+    // SAFETY: The caller passes a live FontFaceState, and hands over the string.
+    let (state, error_message) = unsafe {
+        (
+            CppFontFaceState::from_raw(state),
+            (error_message != 0).then(|| Utf16String::from_raw_owned(error_message)),
+        )
+    };
+    state.did_load_data(Vm::of_this_thread(), error_message);
 }
 
 /// A new HighlightRegistry of the document.
@@ -477,12 +502,28 @@ pub extern "C" fn web_css_style_rule_set_selector_text(rule: &InterfaceCell, tex
     rule.replace_selectors(&text);
 }
 
-/// A new CSSStyleSheet for the cell that holds the state of the sheet.
+/// A new CSSStyleSheet for the cell that holds the state of the sheet, and its native sheet.
+///
+/// # Safety
+///
+/// `native` must point to the live native sheet of the state.
 #[unsafe(no_mangle)]
-pub extern "C" fn web_css_style_sheet_create(state: &LentCppCell<cpp_class::StyleSheetStateCell>) -> *mut c_void {
+#[cfg_attr(
+    ladybird_gc_lints,
+    expect(
+        gc_container_on_stack,
+        reason = "the CSS::StyleSheetState of the sheet traces the nodes it holds"
+    )
+)]
+pub unsafe extern "C" fn web_css_style_sheet_create(
+    state: &LentCppCell<cpp_class::StyleSheetStateCell>,
+    native: *const NativeStyleSheet,
+) -> *mut c_void {
     let vm = state.vm();
     let state = CppCell::from_lent(state);
-    cell_into_abi(CSSStyleSheet::create(vm, state))
+    // SAFETY: Guaranteed by the caller.
+    let native = unsafe { NativeStyleSheet::retained_from_raw(native) };
+    cell_into_abi(CSSStyleSheet::create(vm, state, native))
 }
 
 /// The cell that holds the state of the sheet.
@@ -492,20 +533,12 @@ pub extern "C" fn web_css_style_sheet_state(sheet: &InterfaceCell) -> *mut c_voi
     sheet.state_cell().as_ptr()
 }
 
-/// A new StyleSheetList of the sheets of `scope`, which belongs to `node`.
-///
-/// # Safety
-///
-/// `scope` must be the live StyleScope owned by the Document or ShadowRoot `node`, which keeps it alive for as long
-/// as the StyleSheetList holds `node`.
+/// A new StyleSheetList of the sheets of `node`, a Document or ShadowRoot.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn web_css_style_sheet_list_create(
-    scope: *mut c_void,
-    node: &LentCppCell<cpp_class::Node>,
-) -> *mut c_void {
+pub extern "C" fn web_css_style_sheet_list_create(node: &LentCppCell<cpp_class::Node>) -> *mut c_void {
     let vm = node.vm();
     let node = CppCell::from_lent(node);
-    cell_into_abi(allocate(vm, |_| StyleSheetList::new(scope, node)))
+    cell_into_abi(allocate(vm, |_| StyleSheetList::new(node)))
 }
 
 /// A new VisualViewport of the document.

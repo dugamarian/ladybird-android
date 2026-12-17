@@ -29,6 +29,7 @@ from typing import List
 from typing import Optional
 from typing import TextIO
 from typing import Tuple
+from typing import Union
 
 from Generators.libweb_bindings.context import GenerationContext
 from Generators.libweb_bindings.cpp_types import is_string_type
@@ -53,6 +54,7 @@ from Generators.libweb_bindings.rust_members import RustNamedProperties
 from Generators.libweb_bindings.rust_members import RustOperation
 from Generators.libweb_bindings.rust_members import RustOperationSet
 from Generators.libweb_bindings.rust_members import RustPairIterator
+from Generators.libweb_bindings.rust_members import RustReflectedAttribute
 from Generators.libweb_bindings.rust_members import experimental_member_name
 from Generators.libweb_bindings.rust_members import rust_members
 from Generators.libweb_bindings.rust_names import rust_identifier
@@ -60,6 +62,8 @@ from Generators.libweb_bindings.rust_names import rust_local_name
 from Generators.libweb_bindings.rust_overloads import write_constructor_overload_resolution
 from Generators.libweb_bindings.rust_overloads import write_operation_overload_resolution
 from Generators.libweb_bindings.rust_reflection import check_implemented_in_cpp
+from Generators.libweb_bindings.rust_reflection import is_reflected_in_rust
+from Generators.libweb_bindings.rust_reflection import reflected_attribute_number
 from Generators.libweb_bindings.rust_reflection import write_rust_reflected_attributes
 from Generators.libweb_bindings.rust_structured_serialize import write_rust_serializable_dispatch
 from Generators.libweb_bindings.rust_to_idl_value import rust_default_value
@@ -224,10 +228,6 @@ def check_interface_is_supported(interface: Interface, module: Module, context: 
         if not is_implemented_in_rust(other):
             fail(f"{other.name}, which is not implemented in Rust, inherits from it")
 
-    for attribute in interface.regular_attributes:
-        if "DirectGetter" in attribute.extended_attributes:
-            fail(f"its attribute {attribute.name} is [DirectGetter], which only a node interface's attribute can be")
-
     rust_members(interface)
 
 
@@ -244,6 +244,111 @@ def rust_wrapper_class_names(interface: Interface) -> tuple[str, str, str]:
         f"{stem}_ITERATOR_HOST_CLASS",
         f"{stem}_ASYNC_ITERATOR_HOST_CLASS",
     )
+
+
+def checked_direct_getter_field(
+    interface: Interface, member: Union[Attribute, Operation], context: GenerationContext, cpp_offset: Optional[str]
+) -> str:
+    """Check that the fast path returns the same kind of value as the ordinary binding."""
+    module = "libweb_rust::dom::direct_getters"
+    result = member.type if isinstance(member, Attribute) else member.return_type
+    if all(member_type.name in context.interfaces for member_type in result.flattened_member_types()):
+        if is_implemented_in_rust(interface):
+            raise RuntimeError(
+                f"[DirectGetter] on {interface.name}.{member.name} cannot return a wrapper from Rust host data"
+            )
+        if cpp_offset is not None:
+            return f"{module}::Field::new(unsafe {{ {cpp_offset} }}, {module}::FieldKind::Pointer)"
+        pattern = "Pointer | CompressedPointer"
+    else:
+        pattern = {
+            "boolean": "Flag | HasCompressedPointer",
+            "octet": "Uint8",
+            "unsigned short": "Uint8 | Uint16",
+            "unsigned long": "Uint32 | IndexedLength",
+            "short": "Int16",
+            "long": "Int32",
+            "float": "Float32",
+            "double": "Float64",
+        }.get(str(result))
+        if pattern is None or cpp_offset is not None:
+            raise RuntimeError(f"Unsupported [DirectGetter] result {result} on {interface.name}.{member.name}")
+
+    field = member.extended_attributes.get("DirectGetter")
+    name = title_case_to_snake_case(member.name)
+    if is_implemented_in_rust(interface):
+        value = f"Implementation::{(field or name).upper()}_GETTER"
+    else:
+        # Mixins and aliases can name a single field shared by several interfaces or attributes.
+        field = field or f"{title_case_to_snake_case(interface.name)}_{name}"
+        value = f"{module}::Fields::{field.upper()}"
+    return (
+        f"const {{ use {module}::FieldKind::*; let field = {value}; "
+        f'assert!(matches!(field.kind, {pattern}), "Invalid [DirectGetter] field for {interface.name}.{member.name}"); field }}'
+    )
+
+
+def direct_getter_fields(
+    interface: Interface,
+    member: Union[Attribute, Operation],
+    context: GenerationContext,
+    *,
+    cpp_offset: Optional[str] = None,
+) -> str:
+    """The implementation describes the field. The interface determines how to check and unwrap the receiver."""
+    value = checked_direct_getter_field(interface, member, context, cpp_offset)
+    if is_implemented_in_rust(interface):
+        descriptor = f"rust_direct_getter::<Implementation>({value})"
+    else:
+        node_class = node_class_name(interface, context)
+        if node_class is not None:
+            descriptor = f"crate::bindings::interface::node_direct_getter(libweb_rust::dom::node_class::NodeClassId::{node_class}, {value})"
+        else:
+            descriptor = (
+                f"crate::bindings::interface::wrappable_direct_getter(&{wrapper_class_path(interface)}, {value})"
+            )
+
+    # Offsets and host classes are the same in every realm. Some come from C++ statics.
+    return (
+        "{ static GETTER: std::sync::LazyLock<libjs_rust::api::DirectGetter> = "
+        f"std::sync::LazyLock::new(|| {descriptor}); &*GETTER }}"
+    )
+
+
+def rust_attribute_definition(interface: Interface, attribute: RustAttribute, context: GenerationContext) -> str:
+    """Define an attribute with Rust bindings, whether the interface is implemented in C++ or Rust."""
+    name = attribute.attribute.name
+    extended_attributes = attribute.attribute.extended_attributes
+    getter = f"web_native!({attribute.getter_function})"
+    setter = f"web_native!({attribute.setter_function})" if attribute.has_setter else "None"
+    if "DirectGetter" in extended_attributes:
+        fields = direct_getter_fields(interface, attribute.attribute, context)
+        if "LegacyUnforgeable" in extended_attributes:
+            cached = "true" if "CachedAttribute" in extended_attributes else "false"
+            return (
+                f"crate::bindings::intrinsics::define_unforgeable_attribute(vm, realm, prototype, "
+                f'{cpp_interface_name_constant(interface)}, "{name}", {getter}, {setter}, {cached}, Some({fields}));'
+            )
+        return f'define_direct_getter_attribute(vm, realm, prototype, "{name}", || ({getter}, {fields}), {setter});'
+    if attribute.is_cached:
+        return f'define_cached_attribute(vm, realm, prototype, "{name}", {getter});'
+    return f'define_attribute(vm, realm, prototype, "{name}", {getter}, {setter});'
+
+
+def rust_operation_definition(interface: Interface, operation_set: RustOperationSet, context: GenerationContext) -> str:
+    """Define an operation on the interface prototype or an unforgeable operation on a wrapper."""
+    name = operation_set.name
+    function = native_function_of_operation_set(operation_set)
+    if any("DirectGetter" in overload.operation.extended_attributes for overload in operation_set.overloads):
+        operation = operation_set.overloads[0].operation
+        if len(operation_set.overloads) != 1 or operation.parameters or operation_is_unforgeable(operation_set):
+            raise RuntimeError(
+                f"Expected a single regular operation without parameters for [DirectGetter] on {interface.name}.{name}"
+            )
+        fields = direct_getter_fields(interface, operation, context)
+        return f'crate::bindings::interface::define_direct_getter_operation(vm, realm, prototype, "{name}", {function}, {fields});'
+    define = "define_unforgeable_operation" if operation_is_unforgeable(operation_set) else "define_operation"
+    return f'{define}(vm, realm, prototype, "{name}", {function}, {operation_set.length});'
 
 
 def wrapper_class_path(interface: Interface) -> str:
@@ -346,6 +451,9 @@ def write_rust_wrapper_host_class(out: TextIO, context: GenerationContext, inter
             info_fields.append(("delete_value", f"Some({module}::{delete_value_entry_point(interface)})"))
         info_fields.append(
             ("supported_property_names", f"Some({module}::{supported_property_names_entry_point(interface)})")
+        )
+        info_fields.append(
+            ("is_supported_property_name", f"Some({module}::{is_supported_property_name_entry_point(interface)})")
         )
         documentation = """/// The wrappers are legacy platform objects, whose indexed properties, if any, the Rust bindings read, and whose named
 /// properties they read, set and delete: their implementation is a cell in their host data, not an implementation
@@ -1157,6 +1265,7 @@ RUST_BINDINGS_IMPORTS = """    #![allow(unused_imports)]
     use crate::bindings::interface::{
         Inherits, Interface, Ref, Wrapped, cell_class, construct_arguments, construct_cpp_wrapper, construct_wrapper, create_dictionary_object,
         define_attribute, define_cached_attribute, define_constants, define_direct_getter_attribute,
+        rust_direct_getter,
         define_indexed_properties_iterator, define_unforgeable_operation,
         define_interface_object_properties, define_operation, define_to_string_tag, define_unimplemented_property,
         define_value_iterator_properties, entry_point_arguments, implementation_if, implementation_of,
@@ -1183,7 +1292,7 @@ RUST_BINDINGS_IMPORTS = """    #![allow(unused_imports)]
         EVENT_TARGET_IS_DEDICATED_WORKER_GLOBAL_SCOPE, EVENT_TARGET_IS_SERVICE_WORKER_GLOBAL_SCOPE,
         EVENT_TARGET_IS_SHARED_WORKER_GLOBAL_SCOPE, EVENT_TARGET_IS_WORKER_GLOBAL_SCOPE,
     };
-    use crate::bindings::dom_node::{DomNode, this_node, to_dom_node};
+    use crate::bindings::dom_node::{DomNode, this_node_of_class, to_dom_node};
     use crate::bindings::dom_event::{DomEvent, this_event};
     use crate::bindings::location::{LocationReceiver, SecurityCheck, this_location};
     use crate::bindings::dom_range::{DomRange, this_range, to_dom_range};
@@ -1192,8 +1301,9 @@ RUST_BINDINGS_IMPORTS = """    #![allow(unused_imports)]
         is_dedicated_worker_global_scope, window_or_worker_global_scope_from_global_object,
     };
     use crate::bindings::promise::{WebIdlPromise, create_rejected_promise};
+    use crate::bindings::reflection::define_reflected_attribute;
     use crate::bindings::{CallContext, WebIdlResult, with_custom_element_reactions};
-    use libweb_rust::dom::node_class::NodeClassId;
+    use libweb_rust::dom::node_class::{NodeClassId, node_classes};
     use libweb_rust::dom::bindings::RangeInterface;
 """
 
@@ -1532,26 +1642,21 @@ def write_rust_interface(
             recorded_unimplemented_names.append(attribute)
             continue
         name = attribute.attribute.name
-        getter = f"web_native!({attribute.getter_function})"
-        is_secure_context_only = "SecureContext" in attribute.attribute.extended_attributes
-        experimental_name = experimental_member_name(interface, name, attribute.attribute.extended_attributes)
-        if attribute.is_cached:
-            definition = f'define_cached_attribute(vm, realm, prototype, "{name}", {getter});'
-            out.write(
-                member_exposure_definition(
-                    definition,
-                    secure_context_only=is_secure_context_only,
-                    exposure_condition=attribute.exposure_condition,
-                    experimental_name=experimental_name,
+        if isinstance(attribute, RustReflectedAttribute):
+            if not is_reflected_in_rust(interface, attribute.attribute, context):
+                raise UnsupportedByRustBindings(
+                    f"{interface.path}: {interface.name}.{name} reflects a content attribute, which the Rust bindings "
+                    "do not handle for it"
                 )
-            )
+            number = reflected_attribute_number(interface, attribute.attribute, context)
+            out.write(f"        define_reflected_attribute(vm, realm, prototype, {number});\n")
             defined_property_names.append(name)
             continue
-        setter = f"web_native!({attribute.setter_function})" if attribute.has_setter else "None"
-        definition = f'define_attribute(vm, realm, prototype, "{name}", {getter}, {setter});'
+        is_secure_context_only = "SecureContext" in attribute.attribute.extended_attributes
+        experimental_name = experimental_member_name(interface, name, attribute.attribute.extended_attributes)
         out.write(
             member_exposure_definition(
-                definition,
+                rust_attribute_definition(interface, attribute, context),
                 secure_context_only=is_secure_context_only,
                 exposure_condition=attribute.exposure_condition,
                 experimental_name=experimental_name,
@@ -1564,12 +1669,9 @@ def write_rust_interface(
         )
     for operation_set in members.operation_sets:
         name = operation_set.name
-        function = operation_set.function
-        length = operation_set.length
-        definition = f'define_operation(vm, realm, prototype, "{name}", {native_function_of_operation_set(operation_set)}, {length});'
         out.write(
             member_exposure_definition(
-                definition,
+                rust_operation_definition(interface, operation_set, context),
                 secure_context_only=operation_set.is_secure_context_only,
                 exposure_condition=operation_set.exposure_condition,
                 experimental_name=experimental_member_name(
@@ -1949,6 +2051,10 @@ def supported_property_names_entry_point(interface: Interface) -> str:
     return rust_entry_point_name(interface, "supported_property_names")
 
 
+def is_supported_property_name_entry_point(interface: Interface) -> str:
+    return rust_entry_point_name(interface, "is_supported_property_name")
+
+
 def named_property_setter_hooks_and_entry_points(
     interface: Interface, setter: Optional[RustOperation]
 ) -> List[Tuple[str, str]]:
@@ -2136,6 +2242,27 @@ def write_rust_named_properties(
             // SAFETY: The caller's append takes the reference that into_raw() gives up.
             unsafe {{ append(names, Utf16FlyString::from_utf16_string(&name).into_raw()) }};
         }}
+    }}
+
+    /// Whether the name is a supported property name of the wrapper.
+    ///
+    /// # Safety
+    ///
+    /// The wrapper must be a live wrapper of the interface, and the name a live AK::Utf16FlyString.
+    pub(crate) unsafe extern "C" fn {is_supported_property_name_entry_point(interface)}(
+        wrapper: *mut c_void,
+        name: usize,
+    ) -> bool {{
+        // SAFETY: The caller passes a live wrapper.
+        let (vm, realm, wrapper) = unsafe {{ wrapper_entry_point_arguments(wrapper) }};
+        // SAFETY: The caller passes a live fly string.
+        let name = Utf16String::from(unsafe {{ Utf16FlyString::from_raw_borrowed(name) }});
+        let implementation = implementation_of::<Implementation>(wrapper);
+        let cx = CallContext::new(vm, realm);
+        cx.with_brand(|cx| {{
+            <Implementation as crate::bindings::interface::Wrappable>::is_supported_property_name(&implementation, cx, &name)
+                .unwrap_or_else(|| Implementation::supported_property_names(&implementation, cx).contains(&name))
+        }})
     }}
 """
     )
@@ -3351,7 +3478,12 @@ pub(crate) mod {rust_module_name(interface)} {{
 
     def documented_signature(signature: str) -> str:
         method = signature.removeprefix("fn ").split("(", 1)[0]
-        receiver_type = "WindowOrRemoteWindow" if method in cross_origin_methods else this_type
+        if method in cross_origin_methods:
+            receiver_type = "WindowOrRemoteWindow"
+        elif node_class is not None:
+            receiver_type = f"DomNode<node_classes::{node_class}>"
+        else:
+            receiver_type = this_type
         return signature.replace("&self", f"this: &{receiver_type}")
 
     method_documentation = "".join(
@@ -3488,8 +3620,8 @@ pub(crate) mod {rust_module_name(interface)} {{
         vm: &'vm Vm,
         identifier: &str,
         check_type: SecurityCheckType,
-    ) -> ThrowCompletionOr<(DomNode, CallContext<'vm>)> {{
-        let (node, realm) = this_node(vm, NodeClassId::{node_class}, "{interface.namespaced_name}", identifier, check_type)?;
+    ) -> ThrowCompletionOr<(DomNode<node_classes::{node_class}>, CallContext<'vm>)> {{
+        let (node, realm) = this_node_of_class(vm, "{interface.namespaced_name}", identifier, check_type)?;
         Ok((node, CallContext::new(vm, realm)))
     }}
 """
@@ -3532,36 +3664,14 @@ pub(crate) mod {rust_module_name(interface)} {{
     )
     for attribute in members.attributes:
         name = attribute.attribute.name
-        getter = f"web_native!({attribute.getter_function})"
         if cpp_defines_rust_attribute(attribute.attribute):
             write_rust_attribute_functions(out, interface, attribute)
             continue
-        if "DirectGetter" in attribute.attribute.extended_attributes:
-            # NB: The engine follows the compressed pointer at the offset from the node or range itself, and returns the
-            #     main world wrapper of the node it names, without calling the getter. libweb_rust::dom::bindings has the
-            #     offset.
-            if (node_class is None and range_interface is None and interface.name != "Event") or (
-                not attribute.attribute.readonly
-            ):
-                raise UnsupportedByRustBindings(
-                    f"{interface.path}: {interface.name}.{name} is [DirectGetter], which the Rust bindings only "
-                    "handle on a read only attribute of a node or range interface or of Event"
-                )
-            field = attribute.attribute.extended_attributes.get("DirectGetter") or title_case_to_snake_case(name)
-            offset = (
-                f"libweb_rust::dom::bindings::{title_case_to_snake_case(interface.name).upper()}_{field.upper()}_OFFSET"
-            )
-            definition = f'define_direct_getter_attribute(vm, realm, prototype, "{name}", {getter}, {offset});'
-        elif attribute.is_cached:
-            definition = f'define_cached_attribute(vm, realm, prototype, "{name}", {getter});'
-        else:
-            setter = f"web_native!({attribute.setter_function})" if attribute.has_setter else "None"
-            definition = f'define_attribute(vm, realm, prototype, "{name}", {getter}, {setter});'
         out.write(
             f"""
     /// Defines {interface.name}.{name} on the interface prototype object.
     pub(crate) fn {rust_member_definition_entry_point(interface, attribute.attribute)}(vm: &Vm, realm: Gc<Realm>, prototype: Gc<Object>) {{
-        {definition}
+        {rust_attribute_definition(interface, attribute, context)}
     }}
 """
         )
@@ -3571,7 +3681,7 @@ pub(crate) mod {rust_module_name(interface)} {{
             f"""
     /// Defines {interface.name}.{operation_set.name}() on the interface prototype object.
     pub(crate) fn {rust_member_definition_entry_point(interface, operation_set.overloads[0].operation)}(vm: &Vm, realm: Gc<Realm>, prototype: Gc<Object>) {{
-        {"define_unforgeable_operation" if operation_is_unforgeable(operation_set) else "define_operation"}(vm, realm, prototype, "{operation_set.name}", {native_function_of_operation_set(operation_set)}, {operation_set.length});
+        {rust_operation_definition(interface, operation_set, context)}
     }}
 """
         )
@@ -3886,12 +3996,6 @@ def check_rust_members_of_interface(interface: Interface, context: GenerationCon
             fail(member.name, "the interface is implemented in Rust as a whole")
         if interface.is_namespace:
             fail(member.name, "the interface is a namespace")
-        if (
-            "Global" in interface.extended_attributes
-            and global_scope_event_target_flag(interface) is None
-            and not has_cpp_steps(member)
-        ):
-            fail(member.name, "the Rust bindings implement no member of this global interface yet")
         if isinstance(member, Attribute) and has_default_to_json:
             fail(member.name, "the default toJSON() of the interface reads its attributes through the C++ bindings")
         if not isinstance(member, Attribute):

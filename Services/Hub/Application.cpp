@@ -16,17 +16,14 @@
 #include <LibURL/URL.h>
 #include <LibWebView/Extension.h>
 #include <LibWebView/ExtensionRegistry.h>
+#include <LibWebView/ExtensionSidebar.h>
+#include <LibWebView/ExtensionTabs.h>
 #include <LibWebView/UpdateCheck.h>
 #include <LibWebView/ViewImplementation.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebContentPage.h>
 
 namespace Hub {
-
-Application::Application(ApplicationHost* host)
-    : m_host(host)
-{
-}
 
 void Application::create_platform_arguments(Core::ArgsParser& args_parser)
 {
@@ -102,6 +99,7 @@ void Application::set_ui_info(Hub::UIInfo info)
 Application::~Application()
 {
     // NB: The popup of an extension destroys its view here, which must happen while the views are.
+    close_all_extension_sidebars();
     close_all_extension_popups();
 }
 
@@ -178,8 +176,34 @@ void Application::show_extension_install_prompt(WebView::ExtensionInstallPrompt 
         .kept_intro = prompt.kept_intro,
         .kept_groups = groups_of(prompt.kept_groups),
         .notice = prompt.notice,
+        .is_signed = prompt.is_signed,
+        .is_reapproval = prompt.is_reapproval,
         .replaces_folder_copy = prompt.replaces_folder_copy,
     });
+}
+
+void Application::show_extension_permission_prompt(WebView::ExtensionPermissionPrompt const& prompt)
+{
+    auto* ui = ConnectionFromUI::the();
+    if (!ui) {
+        WebView::Application::show_extension_permission_prompt(prompt);
+        return;
+    }
+    Vector<Hub::ExtensionPermissionGroup> groups;
+    for (auto const& group : prompt.groups)
+        groups.append({ .heading = group.heading, .lines = group.lines });
+    ui->async_extension_permission_prompt({
+        .request_id = prompt.request_id,
+        .title = prompt.title,
+        .intro = prompt.intro,
+        .groups = move(groups),
+    });
+}
+
+void Application::close_extension_permission_prompt(u64 request_id)
+{
+    if (auto* ui = ConnectionFromUI::the())
+        ui->async_extension_permission_prompt_close(request_id);
 }
 
 void Application::show_extension_notice(String const& title, String const& text)
@@ -234,48 +258,53 @@ void Application::send_extension_actions_to_ui()
         if (!extension->is_loaded())
             continue;
         has_loaded_extensions = true;
-        if (!extension->has_browser_action())
-            continue;
         load_serials.append(extension->load_serial());
-        auto state_of = [&](Optional<u64> tab_id) -> Optional<ExtensionActionState> {
-            auto state = extension->action_state(tab_id);
-            if (!state.has_value())
-                return {};
-            auto color_of = [](Optional<Array<u8, 4>> const& rgba) -> Optional<Gfx::Color> {
-                if (!rgba.has_value())
-                    return {};
-                return Gfx::Color((*rgba)[0], (*rgba)[1], (*rgba)[2], (*rgba)[3]);
-            };
-            return ExtensionActionState {
-                .title = move(state->title),
-                .icon = extension_action_icon(*extension, *state, action_icons),
-                .badge_text = move(state->badge_text),
-                .badge_background_color = color_of(state->badge_background_color),
-                .badge_text_color = color_of(state->badge_text_color),
-                .enabled = state->enabled,
-            };
-        };
-        auto state = state_of({});
-        if (!state.has_value())
-            continue;
-        Vector<ExtensionActionTab> tabs;
-        // NB: The UI gets the values of only the tabs that windows show, and those of another tab once one shows it.
-        for (auto tab_id : extension->action_tabs()) {
-            auto view = WebView::ViewImplementation::find_view_by_id(tab_id);
-            if (!view.has_value() || !view->is_current_tab_of_window())
+        for (bool sidebar : { false, true }) {
+            if (sidebar ? !extension->has_sidebar() : !extension->has_browser_action())
                 continue;
-            if (auto tab_state = state_of(tab_id); tab_state.has_value())
-                tabs.append({ .tab_id = tab_id, .state = tab_state.release_value() });
+            auto state_of = [&](Optional<u64> tab_id) -> Optional<ExtensionActionState> {
+                auto state = extension->toolbar_state(tab_id, sidebar);
+                if (!state.has_value())
+                    return {};
+                auto color_of = [](Optional<Array<u8, 4>> const& rgba) -> Optional<Gfx::Color> {
+                    if (!rgba.has_value())
+                        return {};
+                    return Gfx::Color((*rgba)[0], (*rgba)[1], (*rgba)[2], (*rgba)[3]);
+                };
+                return ExtensionActionState {
+                    .title = move(state->title),
+                    .icon = sidebar && !state->icon_serial ? m_extension_sidebar_icons.icon_of(*extension, true) : extension_action_icon(*extension, *state, action_icons),
+                    .badge_text = move(state->badge_text),
+                    .badge_background_color = color_of(state->badge_background_color),
+                    .badge_text_color = color_of(state->badge_text_color),
+                    .enabled = state->enabled,
+                };
+            };
+            auto state = state_of({});
+            if (!state.has_value())
+                continue;
+            Vector<ExtensionActionTab> tabs;
+            // NB: The UI gets the values of only the tabs that windows show, and those of another tab once one shows it.
+            for (auto tab_id : sidebar || extension->opens_sidebar_on_click() ? WebView::ExtensionTabs::tab_ids() : extension->action_tabs()) {
+                auto view = WebView::ViewImplementation::find_view_by_id(tab_id);
+                if (!view.has_value() || !view->is_current_tab_of_window())
+                    continue;
+                if (auto tab_state = state_of(tab_id); tab_state.has_value())
+                    tabs.append({ .tab_id = tab_id, .state = tab_state.release_value() });
+            }
+            actions.append({
+                .extension_id = extension->id(),
+                .display_name = extension->name(),
+                .state = state.release_value(),
+                .tabs = move(tabs),
+                .pinned = (!sidebar || !extension->has_browser_action()) && extension_registry().is_pinned_to_toolbar(extension->id()),
+                .is_page_action = !sidebar && extension->action_namespace() == "pageAction"sv,
+                .has_options_page = extension->options_url().has_value(),
+                .is_sidebar = sidebar && extension->has_browser_action(),
+            });
         }
-        actions.append({
-            .extension_id = extension->id(),
-            .display_name = extension->name(),
-            .state = state.release_value(),
-            .tabs = move(tabs),
-            .pinned = extension_registry().is_pinned_to_toolbar(extension->id()),
-            .is_page_action = extension->action_namespace() == "pageAction"sv,
-        });
     }
+    m_extension_sidebar_icons.keep_only(load_serials);
     m_extension_toolbar_icons.keep_only(load_serials);
     m_extension_action_icons = move(action_icons);
     ui->async_extension_actions_changed(move(actions), has_loaded_extensions);
@@ -542,37 +571,26 @@ void Application::destroy_view(u64 view_id)
         close_extension_popup(popup->owner_view_id());
         return;
     }
+    if (auto view = m_views.get(view_id); view.has_value()) {
+        if ((*view)->extension_sidebar_window().has_value()) {
+            close_extension_sidebar_view(view_id);
+            return;
+        }
+    }
     m_views.remove(view_id);
 }
 
 void Application::destroy_all_views()
 {
+    close_all_extension_sidebars();
     close_all_extension_popups();
     m_views.clear();
-}
-
-Core::EventLoop& Application::create_platform_event_loop()
-{
-    // Headless mode has no UI to show anything in.
-    if (browser_options().headless_mode.has_value())
-        detach_from_host();
-
-    if (m_host)
-        m_host->will_create_event_loop(arguments());
-    auto& event_loop = WebView::Application::create_platform_event_loop();
-    if (m_host)
-        m_host->did_create_event_loop(event_loop);
-    return event_loop;
 }
 
 NonnullOwnPtr<WebView::DefaultBrowser> Application::create_default_browser()
 {
     if (ui_info())
         return make<DefaultBrowserInUI>();
-    if (m_host) {
-        if (auto default_browser = m_host->create_default_browser())
-            return default_browser.release_nonnull();
-    }
     return WebView::Application::create_default_browser();
 }
 
@@ -618,18 +636,8 @@ void Application::on_compositor_gpu_painting_changed() const
         ui->async_app_gpu_painting_changed(compositor_gpu_painting_enabled());
 }
 
-void Application::create_platform_actions()
-{
-    if (m_host)
-        m_host->create_platform_actions();
-    else
-        WebView::Application::create_platform_actions();
-}
-
 Optional<String> Application::ui_font_family() const
 {
-    if (m_host)
-        return m_host->ui_font_family();
     if (auto const* info = ui_info())
         return info->ui_font_family;
     return WebView::Application::ui_font_family();
@@ -637,8 +645,6 @@ Optional<String> Application::ui_font_family() const
 
 Web::CSS::PreferredColorScheme Application::interface_color_scheme() const
 {
-    if (m_host)
-        return m_host->interface_color_scheme();
     if (auto const* info = ui_info())
         return info->interface_color_scheme;
     return WebView::Application::interface_color_scheme();
@@ -646,8 +652,6 @@ Web::CSS::PreferredColorScheme Application::interface_color_scheme() const
 
 Optional<String> Application::system_font_family() const
 {
-    if (m_host)
-        return m_host->system_font_family();
     if (auto const* info = ui_info())
         return info->system_font_family;
     return WebView::Application::system_font_family();
@@ -655,8 +659,6 @@ Optional<String> Application::system_font_family() const
 
 bool Application::supports_picture_in_picture() const
 {
-    if (m_host)
-        return m_host->supports_picture_in_picture();
     if (auto const* info = ui_info())
         return info->supports_picture_in_picture;
     return WebView::Application::supports_picture_in_picture();
@@ -670,11 +672,64 @@ OwnPtr<WebView::PictureInPictureWindow> Application::create_picture_in_picture_w
     auto& owner_view = static_cast<View&>(requesting_page.view());
     auto initial_state = owner_view.initial_state_for_related_view();
     initial_state.owner_view_id = owner_view.view_id();
+    // The UI shows the view in a window of its own, which has a page host of its own.
+    initial_state.page_host_id = {};
     initial_state.is_tab = false;
     initial_state.scales_frames_to_fit = true;
     auto screen_size = owner_view.screen_size();
     auto& view = create_view(move(initial_state), traversable);
     return make<PictureInPictureWindowInUI>(view, owner_view.view_id(), video_size, WebView::PictureInPictureWindow::initial_size(video_size, screen_size));
+}
+
+class SidebarInUI final : public WebView::ExtensionSidebar {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    SidebarInUI(View& view, String id, Function<void()> destroy)
+        : ExtensionSidebar(move(id))
+        , m_view(view)
+        , m_destroy(move(destroy))
+    {
+    }
+
+    virtual ~SidebarInUI() override
+    {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->async_extension_sidebar_close(m_view.view_id());
+        m_destroy();
+    }
+
+    virtual WebView::ViewImplementation& view() override { return m_view; }
+
+    virtual void set_view_visible(bool visible) override
+    {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->async_extension_sidebar_visibility(m_view.view_id(), visible);
+    }
+
+private:
+    View& m_view;
+    Function<void()> m_destroy;
+};
+
+OwnPtr<WebView::ExtensionSidebar> Application::create_extension_sidebar(WebView::ViewImplementation& tab, u64 window_id, String extension_id)
+{
+    auto* ui = ConnectionFromUI::the();
+    if (!ui)
+        return WebView::Application::create_extension_sidebar(tab, window_id, move(extension_id));
+
+    auto key = WebView::ExtensionTabs::window_key_of(window_id);
+    if (!key.has_value())
+        return {};
+    auto initial_state = static_cast<View&>(tab).initial_state_for_related_view();
+    initial_state.page_host_id = {};
+    initial_state.is_tab = false;
+    initial_state.extension_sidebar_window = window_id;
+    auto* view = create_view_for_new_tab(move(initial_state));
+    if (!view)
+        return {};
+    ui->async_extension_sidebar_open(view->view_id(), *key, extension_id);
+    return make<SidebarInUI>(*view, move(extension_id), [this, id = view->view_id()] { m_views.remove(id); });
 }
 
 OwnPtr<WebView::ExtensionPopup> Application::create_extension_popup(WebView::ViewImplementation& owner_view, String extension_id)
@@ -685,6 +740,7 @@ OwnPtr<WebView::ExtensionPopup> Application::create_extension_popup(WebView::Vie
     auto& owner = static_cast<View&>(owner_view);
     auto initial_state = owner.initial_state_for_related_view();
     initial_state.owner_view_id = owner.view_id();
+    initial_state.page_host_id = {};
     initial_state.is_tab = false;
     initial_state.is_extension_popup = true;
     auto device_pixel_ratio = initial_state.device_pixel_ratio;
@@ -757,8 +813,6 @@ void Application::did_launch_external_url(u64 request_id, bool launched)
 
 bool Application::supports_clipboard_type(WebView::Application::ClipboardType type) const
 {
-    if (m_host)
-        return m_host->supports_clipboard_type(type);
     if (auto const* info = ui_info())
         return type == ClipboardType::Text || info->supports_selection_clipboard;
     return WebView::Application::supports_clipboard_type(type);
@@ -766,8 +820,6 @@ bool Application::supports_clipboard_type(WebView::Application::ClipboardType ty
 
 bool Application::supports_system_menu_bar() const
 {
-    if (m_host)
-        return m_host->supports_system_menu_bar();
     if (auto const* info = ui_info())
         return info->supports_system_menu_bar;
     return WebView::Application::supports_system_menu_bar();
@@ -775,8 +827,6 @@ bool Application::supports_system_menu_bar() const
 
 bool Application::supports_vertical_tabs() const
 {
-    if (m_host)
-        return m_host->supports_vertical_tabs();
     if (auto const* info = ui_info())
         return info->supports_vertical_tabs;
     return WebView::Application::supports_vertical_tabs();
@@ -784,8 +834,6 @@ bool Application::supports_vertical_tabs() const
 
 bool Application::supports_private_browsing_windows() const
 {
-    if (m_host)
-        return m_host->supports_private_browsing_windows();
     if (auto const* info = ui_info())
         return info->supports_private_browsing_windows;
     return WebView::Application::supports_private_browsing_windows();
@@ -793,8 +841,6 @@ bool Application::supports_private_browsing_windows() const
 
 bool Application::supports_client_side_window_decorations() const
 {
-    if (m_host)
-        return m_host->supports_client_side_window_decorations();
     if (auto const* info = ui_info())
         return info->supports_client_side_window_decorations;
     return WebView::Application::supports_client_side_window_decorations();
@@ -802,8 +848,6 @@ bool Application::supports_client_side_window_decorations() const
 
 bool Application::platform_reports_scroll_momentum() const
 {
-    if (m_host)
-        return m_host->platform_reports_scroll_momentum();
     if (auto const* info = ui_info())
         return info->reports_scroll_momentum;
     return WebView::Application::platform_reports_scroll_momentum();
@@ -811,8 +855,6 @@ bool Application::platform_reports_scroll_momentum() const
 
 bool Application::platform_scrolls_elastically() const
 {
-    if (m_host)
-        return m_host->platform_scrolls_elastically();
     if (auto const* info = ui_info())
         return info->scrolls_elastically;
     return WebView::Application::platform_scrolls_elastically();
@@ -820,8 +862,6 @@ bool Application::platform_scrolls_elastically() const
 
 bool Application::platform_scrollbar_track_press_jumps() const
 {
-    if (m_host)
-        return m_host->platform_scrollbar_track_press_jumps();
     if (auto const* info = ui_info())
         return info->scrollbar_track_press_jumps;
     return WebView::Application::platform_scrollbar_track_press_jumps();
@@ -829,8 +869,6 @@ bool Application::platform_scrollbar_track_press_jumps() const
 
 bool Application::platform_scrollbars_always_shown() const
 {
-    if (m_host)
-        return m_host->platform_scrollbars_always_shown();
     if (auto const* info = ui_info())
         return info->scrollbars_always_shown;
     return WebView::Application::platform_scrollbars_always_shown();
@@ -838,8 +876,6 @@ bool Application::platform_scrollbars_always_shown() const
 
 bool Application::platform_prefers_reduced_motion() const
 {
-    if (m_host)
-        return m_host->platform_prefers_reduced_motion();
     if (auto const* info = ui_info())
         return info->prefers_reduced_motion;
     return WebView::Application::platform_prefers_reduced_motion();
@@ -847,8 +883,6 @@ bool Application::platform_prefers_reduced_motion() const
 
 bool Application::platform_prefers_more_contrast() const
 {
-    if (m_host)
-        return m_host->platform_prefers_more_contrast();
     if (auto const* info = ui_info())
         return info->prefers_more_contrast;
     return WebView::Application::platform_prefers_more_contrast();
@@ -856,8 +890,6 @@ bool Application::platform_prefers_more_contrast() const
 
 Vector<String> Application::platform_preferred_languages() const
 {
-    if (m_host)
-        return m_host->platform_preferred_languages();
     if (auto const* info = ui_info())
         return info->preferred_languages;
     return WebView::Application::platform_preferred_languages();
@@ -865,17 +897,20 @@ Vector<String> Application::platform_preferred_languages() const
 
 Optional<Gfx::GpuDeviceIdentity> Application::platform_presentation_gpu_device() const
 {
-    if (m_host)
-        return m_host->platform_presentation_gpu_device();
     if (auto const* info = ui_info())
         return info->presentation_gpu_device;
     return WebView::Application::platform_presentation_gpu_device();
 }
 
+Optional<Gfx::DrmRenderNode> Application::platform_presentation_render_node() const
+{
+    if (auto const* info = ui_info())
+        return info->presentation_render_node;
+    return WebView::Application::platform_presentation_render_node();
+}
+
 Vector<u64> Application::platform_presentation_drm_format_modifiers() const
 {
-    if (m_host)
-        return m_host->platform_presentation_drm_format_modifiers();
     if (auto const* info = ui_info())
         return info->presentation_drm_format_modifiers;
     return WebView::Application::platform_presentation_drm_format_modifiers();

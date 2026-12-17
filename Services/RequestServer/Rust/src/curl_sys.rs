@@ -86,15 +86,13 @@ typed_numbers! {
     OffsetOption,
     /// An info that libcurl writes as a long.
     LongInfo,
+    StringInfo,
     /// An info that libcurl writes as a `curl_off_t`.
     OffsetInfo,
 }
 
 pub const CURLVERSION_NOW: c_int = 11;
-pub const CURL_VERSION_LIBZ: c_int = 1 << 3;
 pub const CURL_VERSION_HTTPS_PROXY: c_int = 1 << 21;
-pub const CURL_VERSION_BROTLI: c_int = 1 << 23;
-pub const CURL_VERSION_ZSTD: c_int = 1 << 26;
 
 pub const CURL_GLOBAL_DEFAULT: c_long = 3;
 
@@ -146,13 +144,16 @@ pub const CURLOPT_ACCEPT_ENCODING: StringOption = StringOption(10102);
 pub const CURLOPT_SSL_CTX_DATA: c_int = 10109;
 pub const CURLOPT_CLOSESOCKETDATA: c_int = 10209;
 pub const CURLOPT_CONNECT_ONLY: LongOption = LongOption(141);
-pub const CURLOPT_HTTP_CONTENT_DECODING: LongOption = LongOption(158);
 pub const CURLOPT_RESOLVE: ListOption = ListOption(10203);
 pub const CURLOPT_PROXY_SSL_CIPHER_LIST: StringOption = StringOption(10259);
 pub const CURLOPT_SUPPRESS_CONNECT_HEADERS: LongOption = LongOption(265);
 pub const CURLOPT_TLS13_CIPHERS: StringOption = StringOption(10276);
 pub const CURLOPT_PROXY_TLS13_CIPHERS: StringOption = StringOption(10277);
 pub const CURLOPT_DISALLOW_USERNAME_IN_URL: LongOption = LongOption(278);
+pub const CURLOPT_USERNAME: StringOption = StringOption(10173);
+pub const CURLOPT_PASSWORD: StringOption = StringOption(10174);
+pub const CURLOPT_HTTPAUTH: LongOption = LongOption(107);
+pub const CURLAUTH_BASIC: c_long = 1;
 pub const CURLOPT_PROTOCOLS_STR: StringOption = StringOption(10318);
 pub const CURLOPT_REDIR_PROTOCOLS_STR: StringOption = StringOption(10319);
 pub const CURLOPT_WRITEFUNCTION: c_int = 20011;
@@ -169,6 +170,7 @@ pub const CURLSSLOPT_NATIVE_CA: c_long = 1 << 4;
 
 pub const CURLINFO_ACTIVESOCKET: c_int = 0x50_002c;
 pub const CURLINFO_RESPONSE_CODE: LongInfo = LongInfo(0x20_0002);
+pub const CURLINFO_PRIMARY_IP: StringInfo = StringInfo(0x10_0020);
 pub const CURLINFO_HTTP_VERSION: LongInfo = LongInfo(0x20_002e);
 pub const CURLINFO_SIZE_UPLOAD_T: OffsetInfo = OffsetInfo(0x60_0007);
 pub const CURLINFO_SIZE_DOWNLOAD_T: OffsetInfo = OffsetInfo(0x60_0008);

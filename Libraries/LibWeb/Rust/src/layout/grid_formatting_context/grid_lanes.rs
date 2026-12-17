@@ -413,11 +413,7 @@ impl GridFormattingContext<'_> {
             };
             let shim = shared - row_baseline.baseline;
             if row_baseline.takes_shim && shim > CssPixels::default() {
-                contribution.minimum += shim;
-                contribution.min_content += shim;
-                contribution.limited_min_content += shim;
-                contribution.max_content += shim;
-                contribution.limited_max_content += shim;
+                contribution.add_baseline_shim(shim);
             }
         }
         result.extend(subgrid_contributions);
@@ -531,6 +527,7 @@ impl GridFormattingContext<'_> {
                 max_content: CssPixels::default(),
                 limited_max_content: CssPixels::default(),
                 row_baseline: Some(row_baseline),
+                automatic_minimum_clamp: None,
             });
         }
         *self.row_baselines_of_subgrid_items.borrow_mut() = SharedRowBaselines::of(&contributions, true);
@@ -777,11 +774,12 @@ impl GridFormattingContext<'_> {
     // The first baseline set of the grid container in this axis is generated from the highest alignment baseline among
     // the grid items placed first in each track, and the last baseline set from the lowest alignment baseline among the
     // grid items placed last in each track.
-    pub(super) fn grid_lanes_baseline_of_items(
+    // NB: Gives the item whose baseline that is too, with where the baseline comes from.
+    pub(super) fn grid_lanes_baseline_item(
         &self,
         lanes: GridLanes,
         baseline_set: formatting_context::BaselineSet,
-    ) -> Option<CssPixels> {
+    ) -> Option<(CssPixels, GridItem, formatting_context::ChildBaselineSource)> {
         let grid_axis = lanes.grid_axis;
         let track_count = self.axis_tracks(grid_axis).len();
         // NB: Whether an item is first or last in its tracks depends only on placement, including dense packing
@@ -812,10 +810,11 @@ impl GridFormattingContext<'_> {
                 formatting_context::ChildBaselineSource::OwnOrSynthesized
             };
             self.baseline_of_placed_item(item, baseline_set, source)
+                .map(|baseline| (baseline, item, source))
         });
         match baseline_set {
-            formatting_context::BaselineSet::First => baselines.min(),
-            formatting_context::BaselineSet::Last => baselines.max(),
+            formatting_context::BaselineSet::First => baselines.min_by_key(|(baseline, _, _)| *baseline),
+            formatting_context::BaselineSet::Last => baselines.max_by_key(|(baseline, _, _)| *baseline),
         }
     }
 

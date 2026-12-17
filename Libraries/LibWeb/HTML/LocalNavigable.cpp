@@ -8,6 +8,8 @@
 
 #include <AK/AllOf.h>
 #include <AK/AnyOf.h>
+#include <AK/Array.h>
+#include <AK/BuiltinWrappers.h>
 #include <AK/InsertionSort.h>
 #include <AK/NeverDestroyed.h>
 #include <AK/ScopeGuard.h>
@@ -342,7 +344,7 @@ bool LocalNavigable::is_script_closable()
         return false;
 
     // AD-HOC: Script of an extension's popup can close it, however far the popup navigated.
-    if (page().is_extension_popup())
+    if (page().is_extension_popup() || page().is_extension_sidebar())
         return true;
 
     return as<LocalTraversableNavigable>(this)->is_created_by_web_content()
@@ -1054,7 +1056,7 @@ void LocalNavigable::set_root_container_state(ReplicatedContainerState state)
 
     // The container's used color scheme decides whether the canvas is opaque.
     if (used_color_scheme_changed && m_active_document) {
-        m_needs_to_record_display_list = true;
+        set_needs_to_record_display_list();
         m_active_document->set_needs_repaint(Badge<HTML::LocalNavigable> {}, InvalidateDisplayList::No);
     }
 }
@@ -2843,7 +2845,7 @@ void finalize_a_cross_document_navigation(GC::Ref<LocalNavigable> navigable, Use
 }
 
 // https://html.spec.whatwg.org/multipage/browsing-the-web.html#url-and-history-update-steps
-void perform_url_and_history_update_steps(DOM::Document& document, URL::URL new_url, Optional<StorageSerializationRecord> serialized_data, HistoryHandlingBehavior history_handling)
+void perform_url_and_history_update_steps(DOM::Document& document, URL::URL new_url, Optional<StorageSerializationRecord> serialized_data, HistoryHandlingBehavior history_handling, SameDocumentNavigationKind kind)
 {
     // 1. Let navigable be document's node navigable.
     auto navigable = document.navigable();
@@ -2922,7 +2924,7 @@ void perform_url_and_history_update_steps(DOM::Document& document, URL::URL new_
     // 14. Append the following session history synchronous navigation steps involving navigable to traversable:
     // 1. Finalize a same-document navigation given traversable, navigable, newEntry, entryToReplace,
     //    historyHandling, and "none".
-    navigable->page().history_executor().finalize_same_document_navigation(*navigable, new_entry, entry_to_replace, history_handling, UserNavigationInvolvement::None, move(previous_entry_persisted_state), SameDocumentNavigationKind::URLAndHistoryUpdate);
+    navigable->page().history_executor().finalize_same_document_navigation(*navigable, new_entry, entry_to_replace, history_handling, UserNavigationInvolvement::None, move(previous_entry_persisted_state), kind);
 
     // 2. Invoke WebDriver BiDi history updated with navigable.
     // NB: The browser process names the navigable and its URL, which is its active document's URL.
@@ -3034,36 +3036,32 @@ void LocalNavigable::set_parent_compositor_context(Optional<Web::CompositorConte
 
 CSSPixelRect LocalNavigable::to_page_rect(CSSPixelRect const& a_rect)
 {
-    auto rect = a_rect;
-    auto position = to_local_root_viewport_position(a_rect.location());
-    if (!position.has_value()) {
-        rect.set_location({});
-        return rect;
-    }
-    rect.set_location(*position);
+    auto rect = to_local_root_viewport_rect(a_rect);
+    if (!rect.has_value())
+        return { {}, a_rect.size() };
     if (auto document = local_root()->active_document())
-        return document->visual_viewport()->map_from_layout_viewport(rect);
-    return rect;
+        return document->visual_viewport()->map_from_layout_viewport(*rect);
+    return *rect;
 }
 
 CSSPixelPoint LocalNavigable::to_page_position(CSSPixelPoint a_position)
 {
-    auto position = to_local_root_viewport_position(a_position);
-    if (!position.has_value())
+    auto rect = to_local_root_viewport_rect({ a_position, { 0, 0 } });
+    if (!rect.has_value())
         return {};
     if (auto document = local_root()->active_document())
-        return document->visual_viewport()->map_from_layout_viewport(*position);
-    return *position;
+        return document->visual_viewport()->map_from_layout_viewport(rect->location());
+    return rect->location();
 }
 
-// Maps a position in this navigable's layout viewport to one in the layout viewport of its local root. The page sees
-// that through the local root's visual viewport, which the user may have pinch-zoomed.
-Optional<CSSPixelPoint> LocalNavigable::to_local_root_viewport_position(CSSPixelPoint a_position)
+Optional<CSSPixelRect> LocalNavigable::to_local_root_viewport_rect(CSSPixelRect rect)
 {
-    auto position = a_position;
-    for (GC::Ptr<LocalNavigable> ancestor = this; ancestor;) {
-        if (ancestor->is_local_root())
-            break;
+    if (is_local_root())
+        return rect;
+
+    Array corners { rect.top_left(), rect.top_right(), rect.bottom_left(), rect.bottom_right() };
+    auto points = corners.span().slice(0, rect.size() == CSSPixelSize {} ? 1 : corners.size());
+    for (GC::Ptr<LocalNavigable> ancestor = this; ancestor && !ancestor->is_local_root();) {
         if (!ancestor->container())
             return {};
         // Each container's box is the caller's own read of its document's render state.
@@ -3072,14 +3070,21 @@ Optional<CSSPixelPoint> LocalNavigable::to_local_root_viewport_position(CSSPixel
         if (!layout_node || !Painting::has_committed_box(*layout_node))
             return {};
 
-        auto point = Painting::absolute_position(*layout_node);
-        point.translate_by(position);
-        position = Painting::rect_to_viewport(*layout_node, { point, { 0, 0 } }, Layout::RustFFI::ViewportSpace::VisualViewport).location();
+        auto offset = Painting::absolute_position(*layout_node);
+        for (auto& point : points)
+            point = Painting::rect_to_viewport(*layout_node, { point.translated(offset), {} }, Layout::RustFFI::ViewportSpace::LayoutViewport).location();
 
         auto parent = ancestor->parent();
         ancestor = parent ? &as<LocalNavigable>(*parent) : nullptr;
     }
-    return position;
+
+    auto top_left = points.first();
+    auto bottom_right = points.first();
+    for (auto point : points.slice(1)) {
+        top_left = { min(top_left.x(), point.x()), min(top_left.y(), point.y()) };
+        bottom_right = { max(bottom_right.x(), point.x()), max(bottom_right.y(), point.y()) };
+    }
+    return CSSPixelRect { top_left, { bottom_right.x() - top_left.x(), bottom_right.y() - top_left.y() } };
 }
 
 void LocalNavigable::set_viewport_size_after_rendering_update_in_flight(CSSPixelSize size)
@@ -3117,12 +3122,9 @@ void LocalNavigable::set_viewport_size(CSSPixelSize size, InvalidateDisplayList 
     }
 
     if (auto document = active_document()) {
-        // NB: A display list invalidated with the viewport is for a device pixel ratio that moved, as a zoom moves it.
-        if (invalidate_display_list == InvalidateDisplayList::PaintCommandsAndHitTestList)
-            document->record_style_environment_change(DOM::StyleEnvironmentChange::DevicePixelRatio | DOM::StyleEnvironmentChange::MediaFeatures);
         if (previous_viewport_size != size)
             document->invalidate_style_for_viewport_change(previous_viewport_size);
-        document->set_needs_media_query_evaluation();
+        document->set_needs_media_query_evaluation_for_viewport_change();
         document->set_needs_layout_update(DOM::SetNeedsLayoutReason::NavigableSetViewportSize);
     }
 
@@ -3223,7 +3225,7 @@ bool LocalNavigable::store_scroll_offset(Web::AsyncScrollNodeStableID stable_nod
 
         // 3. If (doc, "scroll") is already in doc’s pending scroll events, abort these steps.
         // 4. Append (doc, "scroll") to doc’s pending scroll events.
-        document->append_pending_scroll_event({ *document, EventNames::scroll });
+        DOM::RustFFI::rust_dom_append_pending_scroll_event(document.ptr(), document.ptr(), DOM::RustFFI::PendingScrollEventType::Scroll);
 
         document->set_needs_repaint(Badge<HTML::LocalNavigable> {}, InvalidateDisplayList::No);
         document->inform_all_viewport_clients_about_the_current_viewport_rect();
@@ -3250,9 +3252,8 @@ bool LocalNavigable::store_scroll_offset(Web::AsyncScrollNodeStableID stable_nod
         auto pseudo_element = pseudo_element_from_async_scroll_node_stable_id(stable_node_id);
         if (stable_node_id.kind == Web::AsyncScrollNodeKind::PseudoElement && (!pseudo_element.has_value() || !element->get_synthetic_pseudo_element(*pseudo_element).has_value()))
             return false;
-        if (element->scroll_offset(pseudo_element) == scroll_offset)
+        if (!element->store_scroll_offset({}, pseudo_element, scroll_offset))
             return false;
-        element->store_scroll_offset({}, pseudo_element, scroll_offset);
 
         // https://drafts.csswg.org/cssom-view-1/#scrolling-events
         // Whenever an element gets scrolled (whether in response to user interaction or by an API), the user agent must
@@ -3266,7 +3267,7 @@ bool LocalNavigable::store_scroll_offset(Web::AsyncScrollNodeStableID stable_nod
 
         // 3. If (element, "scroll") is already in doc’s pending scroll events, abort these steps.
         // 4. Append (element, "scroll") to doc’s pending scroll events.
-        document->append_pending_scroll_event({ scroll_event_target_for_element(*element), EventNames::scroll });
+        DOM::RustFFI::rust_dom_append_pending_scroll_event(document.ptr(), &scroll_event_target_for_element(*element), DOM::RustFFI::PendingScrollEventType::Scroll);
         document->set_needs_repaint(Badge<HTML::LocalNavigable> {}, InvalidateDisplayList::No);
         break;
     }
@@ -3561,7 +3562,7 @@ static void record_relative_scroll(DOM::Document& document, Web::AsyncScrollNode
     if (delta.is_zero())
         return;
     if (auto* scrolling_box = committed_scrolling_box_for_async_scroll_node(document, stable_node_id))
-        document.scroll_state_query_containers().did_scroll_relatively(*scrolling_box, delta);
+        DOM::RustFFI::rust_css_did_scroll_relatively(&document, scrolling_box->document_host(), &scrolling_box->held_read(), Painting::committed_row_slot(*scrolling_box), delta);
 }
 
 static void record_relative_scroll(DOM::Document& document, Web::AsyncScrollNodeStableID stable_node_id, Optional<CSSPixelPoint> old_offset, Optional<CSSPixelPoint> new_offset)
@@ -3570,20 +3571,22 @@ static void record_relative_scroll(DOM::Document& document, Web::AsyncScrollNode
         record_relative_scroll(document, stable_node_id, *new_offset - *old_offset);
 }
 
-static void record_snapped_areas_of_scroll_container(DOM::Document& document, Web::AsyncScrollNodeStableID stable_node_id, Compositing::SnapDestination& snap_destination)
-{
-    // https://drafts.csswg.org/css-scroll-snap-1/#re-snap
-    // If the scroll container was snapped before the content change and those same snap areas still exist (e.g. their
-    // associated elements were not deleted), the scroll container must be re-snapped to those same snap areas after the
-    // content change.
+static_assert(sizeof(Compositing::SnapAreaIdentity) == sizeof(Layout::RustFFI::FfiSnapAreaIdentity));
+static_assert(offsetof(Compositing::SnapAreaIdentity, pseudo_element_type) == offsetof(Layout::RustFFI::FfiSnapAreaIdentity, pseudo_element_type));
 
-    // NB: An axis the selection did not evaluate keeps the snap areas it is already snapped to.
-    Compositing::SnappedAreas snapped_areas = document.snapped_areas_of_scroll_container(stable_node_id);
-    if (snap_destination.evaluated_x)
-        snapped_areas.x = move(snap_destination.snapped_areas.x);
-    if (snap_destination.evaluated_y)
-        snapped_areas.y = move(snap_destination.snapped_areas.y);
-    document.set_snapped_areas_of_scroll_container(stable_node_id, move(snapped_areas));
+// NB: libweb_rust keeps the snap areas a scroll container is snapped to, see Rust/src/css/scroll_state.rs.
+static bool record_snapped_areas_of_scroll_container(DOM::Document& document, Web::AsyncScrollNodeStableID stable_node_id, Compositing::SnapDestination const& snap_destination, bool evaluated_x, bool evaluated_y)
+{
+    auto areas = [](Vector<Compositing::SnapAreaIdentity> const& areas) {
+        return ReadonlySpan<Layout::RustFFI::FfiSnapAreaIdentity> { reinterpret_cast<Layout::RustFFI::FfiSnapAreaIdentity const*>(areas.data()), areas.size() };
+    };
+    DOM::RustFFI::FfiAsyncScrollNodeStableId id { stable_node_id.node_id.value(), to_underlying(stable_node_id.kind), stable_node_id.pseudo_element_type };
+    return DOM::RustFFI::rust_css_record_snapped_areas(&document, &id, areas(snap_destination.snapped_areas.x), areas(snap_destination.snapped_areas.y), evaluated_x, evaluated_y);
+}
+
+static void record_snapped_areas_of_scroll_container(DOM::Document& document, Web::AsyncScrollNodeStableID stable_node_id, Compositing::SnapDestination const& snap_destination)
+{
+    (void)record_snapped_areas_of_scroll_container(document, stable_node_id, snap_destination, snap_destination.evaluated_x, snap_destination.evaluated_y);
 }
 
 static GC::Ptr<DOM::EventTarget> scroll_event_target_for_async_scroll_node(DOM::Document& document, Web::AsyncScrollNodeStableID stable_node_id)
@@ -3834,9 +3837,8 @@ void LocalNavigable::re_snap_scroll_containers_after_layout_change(Layout::Begun
         if (!current_scroll_offset.has_value())
             continue;
 
-        auto const& snapped_areas = document->snapped_areas_of_scroll_container(*stable_node_id);
         Painting::ResnapSelection resnap_selection {
-            .snapped_areas = snapped_areas,
+            .scroll_container = *stable_node_id,
             .focused_node = document->focused_area(),
             .targeted_element = document->target_element(),
         };
@@ -3847,14 +3849,7 @@ void LocalNavigable::re_snap_scroll_containers_after_layout_change(Layout::Begun
         // position as content is dynamically added earlier in the document in order to create the illusion of not
         // scrolling.
         // NB: Re-snapping to snap areas the container was already snapped to is therefore instant.
-        auto is_subset_of = [](Vector<Compositing::SnapAreaIdentity> const& areas, Vector<Compositing::SnapAreaIdentity> const& other_areas) {
-            return all_of(areas, [&](auto const& area) { return other_areas.contains_slow(area); });
-        };
-        bool re_snapped_to_same_areas = !snap_destination.snapped_areas.is_empty()
-            && is_subset_of(snap_destination.snapped_areas.x, snapped_areas.x)
-            && is_subset_of(snap_destination.snapped_areas.y, snapped_areas.y);
-
-        document->set_snapped_areas_of_scroll_container(*stable_node_id, move(snap_destination.snapped_areas));
+        bool re_snapped_to_same_areas = record_snapped_areas_of_scroll_container(*document, *stable_node_id, snap_destination, true, true);
 
         if (snap_destination.position == *current_scroll_offset)
             continue;
@@ -4103,7 +4098,7 @@ void LocalNavigable::end_completed_scroll_sequences()
         }
 
         auto ended_sequence = m_scroll_sequences.take(index);
-        if (ended_sequence.moved && document->append_pending_scroll_event({ ended_sequence.target, EventNames::scrollend }))
+        if (ended_sequence.moved && DOM::RustFFI::rust_dom_append_pending_scroll_event(document.ptr(), ended_sequence.target.ptr(), DOM::RustFFI::PendingScrollEventType::ScrollEnd))
             queued_any_scrollend_event = true;
     }
 
@@ -4648,8 +4643,8 @@ void LocalNavigable::select_all()
     if (!selection)
         return;
 
-    if (auto target = document->active_input_events_target()) {
-        target->select_all();
+    if (auto* target = DOM::RustFFI::rust_html_active_input_events_target(document.ptr(), nullptr)) {
+        DOM::RustFFI::rust_html_input_events_target_edit(target, DOM::RustFFI::InputEventsTargetCommand::SelectAll, nullptr, 0, nullptr, nullptr, 0);
     } else if (auto* body = document->body()) {
         (void)selection->select_all_children(*body);
     }
@@ -4757,7 +4752,7 @@ void LocalNavigable::commit_text_from_input_method(Utf16View text, i32 replaceme
 {
     // Committed text that ends a word ends it as a typed character does, so the word gets the user's text replacement.
     GC::Ptr<DOM::Document> document = active_document();
-    auto* typed_into = document ? document->active_input_events_target() : nullptr;
+    GC::Ptr<DOM::Node> typed_into = document ? DOM::RustFFI::rust_html_active_input_events_target(document.ptr(), nullptr) : nullptr;
     auto caret_before = document ? document->cursor_position() : nullptr;
     ScopeGuard replace_word { [&] {
         if (!typed_into || text.is_empty() || document != active_document())
@@ -4766,7 +4761,10 @@ void LocalNavigable::commit_text_from_input_method(Utf16View text, i32 replaceme
         auto caret_after = document->cursor_position();
         if (!caret_after || (caret_before && caret_before->node() == caret_after->node() && caret_before->offset() == caret_after->offset()))
             return;
-        Editing::replace_word_after_typing(*document, *typed_into, text.code_unit_at(text.length_in_code_units() - 1));
+        // NB: A compositionend listener can have moved focus away from what the text went into.
+        if (DOM::RustFFI::rust_html_active_input_events_target(document.ptr(), nullptr) != typed_into.ptr())
+            return;
+        Editing::replace_word_after_typing(document.ptr(), typed_into.ptr(), text.code_unit_at(text.length_in_code_units() - 1));
     } };
 
     if ((replacement_start != 0 || replacement_length != 0) && apply_input_method_commit_replacement(text, replacement_start, replacement_length)) {
@@ -4837,9 +4835,23 @@ void LocalNavigable::end_input_method_composition(Optional<Utf16View> final_text
 // Dispatching an event runs author script — which may move focus, detach the editable, or navigate. So, a target
 // resolved before a dispatch may no longer be the one the input method addressed. Anything that edits through a
 // target across a dispatch re-checks it with this first — and abandons the composition when it no longer holds.
-static bool input_method_target_is_still(DOM::Document& document, InputEventsTarget const* expected)
+static bool input_method_target_is_still(DOM::Document& document, DOM::Node const* expected)
 {
-    return document.is_fully_active() && document.active_input_events_target() == expected;
+    return document.is_fully_active() && DOM::RustFFI::rust_html_active_input_events_target(&document, nullptr) == expected;
+}
+
+static void set_input_method_selection(DOM::Node& target, DOM::Node& anchor_node, size_t anchor_offset, DOM::Node& focus_node, size_t focus_offset)
+{
+    DOM::RustFFI::rust_html_input_events_target_edit(&target, DOM::RustFFI::InputEventsTargetCommand::SetSelectionAnchor, &anchor_node, static_cast<u32>(anchor_offset), nullptr, nullptr, 0);
+    DOM::RustFFI::rust_html_input_events_target_edit(&target, DOM::RustFFI::InputEventsTargetCommand::SetSelectionFocus, &focus_node, static_cast<u32>(focus_offset), nullptr, nullptr, 0);
+}
+
+static void insert_composition_text(DOM::Node& target, Utf16View text)
+{
+    if (text.has_latin1_storage())
+        DOM::RustFFI::rust_html_input_events_target_edit(&target, DOM::RustFFI::InputEventsTargetCommand::InsertCompositionText, nullptr, 0, text.latin1_span().data(), nullptr, text.length_in_code_units());
+    else
+        DOM::RustFFI::rust_html_input_events_target_edit(&target, DOM::RustFFI::InputEventsTargetCommand::InsertCompositionText, nullptr, 0, nullptr, reinterpret_cast<u16 const*>(text.utf16_span().data()), text.length_in_code_units());
 }
 
 // Dispatch the beforeinput that precedes an input-method insertion. Every such insertion needs one: Neither editing
@@ -4887,7 +4899,7 @@ void LocalNavigable::replace_input_method_marked_text(Utf16View text)
         forget_input_method_composition_session();
         return;
     }
-    auto* target = document->active_input_events_target();
+    GC::Ptr<DOM::Node> target = DOM::RustFFI::rust_html_active_input_events_target(document.ptr(), nullptr);
     if (!target) {
         // Nothing editable to compose into. The document is still here, so end the session properly rather than
         // forgetting it.
@@ -4902,7 +4914,7 @@ void LocalNavigable::replace_input_method_marked_text(Utf16View text)
     //     throws IndexSizeError for an offset past the node's length, and so would be fatal.
     if (m_input_method_composition_node
         && (!m_input_method_composition_node->is_connected()
-            || document->active_input_events_target(m_input_method_composition_node.ptr()) != target
+            || DOM::RustFFI::rust_html_active_input_events_target(document.ptr(), m_input_method_composition_node.ptr()) != target.ptr()
             || m_input_method_composition_offset > m_input_method_composition_node->length())) {
         m_input_method_composition_node = nullptr;
     }
@@ -4933,7 +4945,7 @@ void LocalNavigable::replace_input_method_marked_text(Utf16View text)
             end_input_method_composition(Utf16View { u""sv });
             return;
         }
-        if (!input_method_target_is_still(*document, target)) {
+        if (!input_method_target_is_still(*document, target.ptr())) {
             end_input_method_composition(Utf16View { u""sv });
             return;
         }
@@ -4946,8 +4958,7 @@ void LocalNavigable::replace_input_method_marked_text(Utf16View text)
     // A caret is available whenever the selection is collapsed; a text control with a non-collapsed selection has none.
     if (auto caret = document->cursor_position(); caret) {
         if (m_input_method_composition_node) {
-            target->set_selection_anchor(*m_input_method_composition_node, m_input_method_composition_offset);
-            target->set_selection_focus(caret->node(), caret->offset());
+            set_input_method_selection(*target, *m_input_method_composition_node, m_input_method_composition_offset, caret->node(), caret->offset());
         } else {
             m_input_method_composition_node = caret->node();
             m_input_method_composition_offset = caret->offset();
@@ -4982,14 +4993,14 @@ void LocalNavigable::replace_input_method_marked_text(Utf16View text)
 
     // The beforeinput event for this insertion, targeting the active text passage.
     dispatch_composition_beforeinput(*document, text);
-    if (!input_method_target_is_still(*document, target)) {
+    if (!input_method_target_is_still(*document, target.ptr())) {
         end_input_method_composition(Utf16View { u""sv });
         return;
     }
 
     // The DOM update, which fires the matching input event (inputType insertCompositionText, isComposing true) from the
     // editing command for an editing host, or from the text control's value change for a form control.
-    target->handle_insert(UIEvents::InputTypes::insertCompositionText, text);
+    insert_composition_text(*target, text);
 
     // The first update over a non-collapsed selection had no pre-insert caret to remember as the marked-text start.
     // Derive it now from the post-insert caret — which the insertion above collapsed to the end of the inserted text.
@@ -5006,7 +5017,7 @@ void LocalNavigable::replace_input_method_marked_text(Utf16View text)
 // dispatches below run author script — which can move focus out from under the target.
 // INTEROP: Blink runs the same pair for a commit that replaces a range (CommitText -> ReplaceComposition ->
 //          InsertTextDuringCompositionWithEvents — which dispatches compositionupdate and then beforeinput).
-bool LocalNavigable::dispatch_input_method_replacement_events(DOM::Document& document, InputEventsTarget const* target, Utf16View text)
+bool LocalNavigable::dispatch_input_method_replacement_events(DOM::Document& document, DOM::Node const* target, Utf16View text)
 {
     // Only within a session; a compositionupdate outside one would've had no compositionstart to belong to. A
     // replacement can arrive without a session at all — an input method correcting a word that was never composed.
@@ -5031,21 +5042,21 @@ bool LocalNavigable::apply_input_method_commit_replacement(Utf16View text, i32 r
         forget_input_method_composition_session();
         return true;
     }
-    auto* target = document->active_input_events_target();
+    GC::Ptr<DOM::Node> target = DOM::RustFFI::rust_html_active_input_events_target(document.ptr(), nullptr);
     if (!target) {
         end_input_method_composition(Utf16View { u""sv });
         return true;
     }
 
-    if (m_input_method_composition_node && (!m_input_method_composition_node->is_connected() || document->active_input_events_target(m_input_method_composition_node.ptr()) != target))
+    if (m_input_method_composition_node && (!m_input_method_composition_node->is_connected() || DOM::RustFFI::rust_html_active_input_events_target(document.ptr(), m_input_method_composition_node.ptr()) != target.ptr()))
         m_input_method_composition_node = nullptr;
 
     auto caret = document->cursor_position();
     if (!caret) {
         if (!m_input_method_composition_node) {
-            if (!dispatch_input_method_replacement_events(*document, target, text))
+            if (!dispatch_input_method_replacement_events(*document, target.ptr(), text))
                 return true;
-            target->handle_insert(UIEvents::InputTypes::insertCompositionText, text);
+            insert_composition_text(*target, text);
             return true;
         }
         return false;
@@ -5073,13 +5084,12 @@ bool LocalNavigable::apply_input_method_commit_replacement(Utf16View text, i32 r
     if (replacement_start_offset > preedit_start_node->length() || replacement_length_as_size > preedit_start_node->length() - replacement_start_offset)
         return false;
 
-    target->set_selection_anchor(*preedit_start_node, replacement_start_offset);
-    target->set_selection_focus(*preedit_start_node, replacement_start_offset + replacement_length_as_size);
+    set_input_method_selection(*target, *preedit_start_node, replacement_start_offset, *preedit_start_node, replacement_start_offset + replacement_length_as_size);
     // INTEROP: A commit that replaces text around the caret is still composition-typed input (Blink CommitText ->
     //          kInsertCompositionText) — so it carries inputType insertCompositionText, like every other IME insertion.
-    if (!dispatch_input_method_replacement_events(*document, target, text))
+    if (!dispatch_input_method_replacement_events(*document, target.ptr(), text))
         return true;
-    target->handle_insert(UIEvents::InputTypes::insertCompositionText, text);
+    insert_composition_text(*target, text);
     return true;
 }
 
@@ -5176,7 +5186,7 @@ void LocalNavigable::repaint_after_compositor_process_reconnect()
             Compositing::WindowResizingInProgress::No);
 
         set_needs_repaint();
-        m_needs_to_record_display_list = true;
+        set_needs_to_record_display_list();
         presenter().forget_compositor_display_list();
     }
 
@@ -5218,6 +5228,7 @@ void LocalNavigable::set_force_dark_enabled(bool value)
         return;
 
     m_force_dark_enabled = value;
+    invalidate_cached_background_darkness();
     set_needs_repaint();
 
     // The page presents a dark preferred color scheme while its local root has force-dark on, so flipping
@@ -5269,50 +5280,18 @@ static bool lists_a_dark_scheme(ReadonlySpan<Utf16FlyString> schemes)
     return false;
 }
 
-// Decided the way canvas_color_scheme() decides it: The root element's own list wins outright, and the meta tag only
-// gets to weigh in when the root says nothing.
-bool LocalNavigable::active_document_opts_out_of_force_dark() const
+// Each point takes the topmost opaque background, or the canvas where no box covers it. A background image makes
+// the color underneath it unreliable, so its points don't count toward the dark majority.
+static bool visible_page_background_is_dark(DOM::Document const& document, Layout::BegunRead const& read)
 {
-    auto document = active_document();
-    if (!document)
-        return false;
-    Layout::ForcedReadScope read { *document };
-
-    if (auto* html_element = document->html_element(); html_element && html_element->layout_node(read)) {
-        auto const& layout_node = *html_element->layout_node(read);
-        if (layout_node.color_scheme_only())
-            return true;
-        auto schemes = layout_node.color_schemes();
-        if (!schemes.is_empty())
-            return lists_a_dark_scheme(schemes);
-    }
-
-    if (document->supported_color_schemes_are_only())
-        return true;
-
-    if (auto supported = document->supported_color_schemes(); supported.has_value())
-        return lists_a_dark_scheme(supported->span());
-
-    return false;
-}
-
-// The color a document shows behind its content: The canvas, unless a box covers the whole document with an opaque
-// background of its own, so that a full-page wrapper decides over the body it hides. A box covering the page only
-// translucently (a backdrop dimming it behind a dialog, e.g.) says nothing about the page's theme. Nothing, where what
-// shows has a background image painting over its color.
-static Optional<Color> visible_page_background(DOM::Document const& document, Layout::BegunRead const& read)
-{
-    Optional<Color> background = document.canvas_background_color(read);
+    auto is_dark = [](Color color) {
+        return Compositing::RustFFI::ladybird_web_force_dark_canvas_is_already_dark(color.red(), color.green(), color.blue());
+    };
+    auto canvas = document.canvas_background_color(read);
     auto const* viewport = document.layout_node(read);
     if (!viewport)
-        return background;
-
+        return is_dark(canvas);
     auto viewport_rect = Painting::absolute_rect(*viewport);
-    auto document_rect = Painting::scrollable_overflow_rect(*viewport).value_or(viewport_rect).united(viewport_rect);
-    auto covers_the_document = [&](Layout::NodeWithStyle const& box) {
-        auto rect = Painting::absolute_border_box_rect(box);
-        return box.is_fixed_position() ? rect.contains(viewport_rect) : rect.contains(document_rect);
-    };
 
     // The root's and the body's backgrounds are already in the canvas color.
     auto const* html_element = document.html_element();
@@ -5325,8 +5304,10 @@ static Optional<Color> visible_page_background(DOM::Document const& document, La
         auto const* box = element ? element->layout_node(read) : nullptr;
         return box && is_in_the_canvas_color(*box) && box->has_background_image();
     };
-    if (paints_an_image_over_the_canvas(html_element) || paints_an_image_over_the_canvas(document.body()))
-        background = {};
+    bool canvas_is_dark = is_dark(canvas)
+        && !paints_an_image_over_the_canvas(html_element)
+        && !paints_an_image_over_the_canvas(document.body());
+    u64 dark_samples = canvas_is_dark ? ~0ULL : 0;
 
     // Of the covering boxes, the one that paints last shows. Two boxes paint in the order of the boxes that stand for
     // them in the closest stacking context or painting group they share: by stack level, negative z-indices first,
@@ -5388,13 +5369,10 @@ static Optional<Color> visible_page_background(DOM::Document const& document, La
         }
         return chain;
     };
-    Layout::NodeWithStyle const* covering_box = nullptr;
-    auto paints_after_covering_box = [&](Layout::NodeWithStyle const& box) {
-        if (!covering_box)
-            return true;
-        auto covering_chain = box_and_painting_groups(*covering_box);
+    auto paints_after = [&](Layout::NodeWithStyle const& box, Layout::NodeWithStyle const& covering_box) {
+        auto covering_chain = box_and_painting_groups(covering_box);
         auto chain = box_and_painting_groups(box);
-        if (chain.contains_slow(covering_box))
+        if (chain.contains_slow(&covering_box))
             return true;
         if (covering_chain.contains_slow(&box))
             return false;
@@ -5415,56 +5393,95 @@ static Optional<Color> visible_page_background(DOM::Document const& document, La
         return true;
     };
 
-    // Breadth-first, as a covering box can sit inside boxes that don't cover the page (a fixed one inside a collapsed
-    // wrapper or an inline, e.g.). The budget keeps a large page cheap, and a covering box comes near the root in
-    // practice, so past the budget, the covering boxes found so far decide. A translucent box can't cover the page,
-    // and neither can anything inside it. Nor can a transformed, filtered, blended, clipped, or masked box, or anything
-    // inside one, as what it paints doesn't show as its layout rect and colors would.
+    // Keep the visible samples of each box together so overlapping boxes only need one paint-order comparison.
+    struct VisibleBackground {
+        Layout::NodeWithStyle const* box;
+        u64 samples;
+    };
+    Vector<VisibleBackground, 8> backgrounds;
+    auto cover_samples = [&](Layout::NodeWithStyle const& box, Color color) {
+        u64 image_samples = 0;
+        auto color_samples = Layout::RustFFI::layout_row_background_samples(box.document_host(), Layout::Node::slot_id(&box), &viewport_rect, &image_samples);
+        auto samples = image_samples | (color.alpha() == 255 ? color_samples : 0);
+        if (!samples)
+            return;
+        backgrounds.remove_all_matching([&](VisibleBackground& background) {
+            if (!(samples & background.samples))
+                return false;
+            if (paints_after(box, *background.box))
+                background.samples &= ~samples;
+            else
+                samples &= ~background.samples;
+            return !background.samples;
+        });
+        if (!samples)
+            return;
+        backgrounds.append({ &box, samples });
+        dark_samples &= ~samples;
+        if (is_dark(color))
+            dark_samples |= samples & ~image_samples;
+    };
+
+    // A fixed box can cover the viewport even inside a collapsed wrapper. Search breadth-first so a deep subtree
+    // can't exhaust the budget before we reach the other wrappers near the root.
     static constexpr size_t box_budget = 256;
     size_t visited_boxes = 0;
     Vector<Layout::Node const*, 32> queue { viewport };
-    for (size_t index = 0; index < queue.size(); ++index) {
-        for (auto const* child = queue[index]->first_child(); child; child = child->next_sibling()) {
+    for (size_t index = 0; index < queue.size() && visited_boxes < box_budget; ++index) {
+        for (auto const* child = queue[index]->first_child(); child && visited_boxes < box_budget; child = child->next_sibling()) {
             if (!child->is_box() && !child->is_inline_node())
                 continue;
-            if (++visited_boxes > box_budget)
-                return background;
+            ++visited_boxes;
             auto const& box = as<Layout::NodeWithStyle>(*child);
             if (box.opacity() != 1 || Layout::RustFFI::layout_row_has_css_transform(box.document_host(), Layout::Node::slot_id(&box))
                 || Layout::RustFFI::layout_row_alters_what_it_paints(box.document_host(), Layout::Node::slot_id(&box)))
                 continue;
-            auto color = box.background_color();
-            if (box.is_box() && (color.alpha() == 255 || box.has_background_image()) && box.visibility() == CSS::Visibility::Visible
-                && !is_in_the_canvas_color(box) && covers_the_document(box)) {
-                if (paints_after_covering_box(box)) {
-                    background = box.has_background_image() ? Optional<Color> {} : color;
-                    covering_box = &box;
-                }
-            }
             queue.append(&box);
+            if (!box.is_box())
+                continue;
+            auto color = box.background_color();
+            if ((color.alpha() == 255 || box.has_background_image()) && box.visibility() == CSS::Visibility::Visible && !is_in_the_canvas_color(box))
+                cover_samples(box, color);
         }
     }
-    return background;
+    return popcount(dark_samples) > 32;
 }
 
-// A document whose page background comes out dark has a dark theme of its own, whether or not it declares one: Filtering
-// it would only invert its light text and controls.
-bool LocalNavigable::active_document_is_already_dark() const
+// Decided the way canvas_color_scheme() decides it: The root element's own list wins outright, and the meta tag only
+// gets to weigh in when the root says nothing.
+bool LocalNavigable::active_document_opts_out_of_force_dark() const
 {
     auto document = active_document();
     if (!document)
         return false;
     Layout::ForcedReadScope read { *document };
 
-    auto background = visible_page_background(*document, read);
-    if (!background.has_value())
-        return false;
-    return Compositing::RustFFI::ladybird_web_force_dark_canvas_is_already_dark(background->red(), background->green(), background->blue());
+    auto has_dark_theme = [&](ReadonlySpan<Utf16FlyString> schemes) {
+        if (!lists_a_dark_scheme(schemes) && !document->has_matching_dark_color_scheme_query())
+            return false;
+        if (!m_cached_document_is_already_dark.has_value())
+            m_cached_document_is_already_dark = visible_page_background_is_dark(*document, read);
+        return *m_cached_document_is_already_dark;
+    };
+    if (auto* html_element = document->html_element(); html_element && html_element->layout_node(read)) {
+        auto const& layout_node = *html_element->layout_node(read);
+        if (layout_node.color_scheme_only())
+            return true;
+        auto schemes = layout_node.color_schemes();
+        if (!schemes.is_empty())
+            return has_dark_theme(schemes);
+    }
+
+    if (document->supported_color_schemes_are_only())
+        return true;
+    if (auto supported = document->supported_color_schemes(); supported.has_value())
+        return has_dark_theme(supported->span());
+    return has_dark_theme({});
 }
 
 bool LocalNavigable::force_dark_applies_to_active_document() const
 {
-    return m_force_dark_enabled && !active_document_opts_out_of_force_dark() && !active_document_is_already_dark();
+    return m_force_dark_enabled && !active_document_opts_out_of_force_dark();
 }
 
 bool LocalNavigable::commit_frame(PaintConfig paint_config)
@@ -6355,7 +6372,7 @@ GC::Ref<WebIDL::Promise> LocalNavigable::perform_a_scroll_of_an_element(DOM::Ele
 
 bool LocalNavigable::perform_a_scroll_step_for_key_input(Layout::Node& scroll_container, CSSPixelPoint delta, Compositing::SnapSelectionStrategy::Type strategy_type)
 {
-    if (perform_a_snapped_relative_user_scroll(scroll_container, delta, strategy_type))
+    if (perform_a_snapped_scroll_for_key_input(scroll_container, delta, strategy_type))
         return true;
 
     auto document = active_document();
@@ -6370,9 +6387,9 @@ bool LocalNavigable::perform_a_scroll_step_for_key_input(Layout::Node& scroll_co
     if (!current_scroll_offset.has_value())
         return false;
 
-    // A key continues the pending destination of a smooth user scroll, including a snap on the other axis, so a burst
+    // A key continues the pending destination of a keyboard scroll, including a snap on the other axis, so a burst
     // of presses travels the sum of their distances however far the animation has progressed.
-    auto step_start = in_flight_user_scroll_destination(*stable_node_id, Compositing::ScrollAnimationKind::SmoothScroll).value_or(*current_scroll_offset);
+    auto step_start = in_flight_user_scroll_destination(*stable_node_id, Compositing::ScrollAnimationKind::Keyboard).value_or(*current_scroll_offset);
     auto destination = Painting::clamp_scroll_offset(scroll_container, step_start + delta);
     if (destination == step_start)
         return true;
@@ -6382,7 +6399,7 @@ bool LocalNavigable::perform_a_scroll_step_for_key_input(Layout::Node& scroll_co
     if (scroll_container.is_viewport()) {
         // NB: The viewport's scroll is expressed relative to the visual viewport's page position, which can be offset
         //     from the layout viewport's scroll offset while pinch-zoomed.
-        scroll_viewport_by_delta(destination - step_start, Bindings::ScrollBehavior::Smooth, Painting::ScrollKind::Relative);
+        scroll_viewport_by_delta(destination - step_start, Bindings::ScrollBehavior::Smooth, Painting::ScrollKind::Relative, Compositing::ScrollAnimationKind::Keyboard);
         return true;
     }
     TemporaryExecutionContext temporary_execution_context { document->relevant_settings_object() };
@@ -6391,12 +6408,13 @@ bool LocalNavigable::perform_a_scroll_step_for_key_input(Layout::Node& scroll_co
                                                              .behavior = Bindings::ScrollBehavior::Smooth,
                                                              .trigger = ScrollTrigger::UserInput,
                                                              .relative_displacement = delta,
+                                                             .animation_kind = Compositing::ScrollAnimationKind::Keyboard,
                                                              .scroll_kind = Painting::ScrollKind::Relative,
                                                          });
     return true;
 }
 
-bool LocalNavigable::perform_a_snapped_relative_user_scroll(Layout::Node& scroll_container, CSSPixelPoint delta, Compositing::SnapSelectionStrategy::Type strategy_type, Painting::ScrollKind scroll_kind)
+bool LocalNavigable::perform_a_snapped_scroll_for_key_input(Layout::Node& scroll_container, CSSPixelPoint delta, Compositing::SnapSelectionStrategy::Type strategy_type, Painting::ScrollKind scroll_kind)
 {
     auto document = active_document();
     if (!document)
@@ -6463,6 +6481,7 @@ bool LocalNavigable::perform_a_snapped_relative_user_scroll(Layout::Node& scroll
                                                              .position = snap_destination.position,
                                                              .behavior = Bindings::ScrollBehavior::Smooth,
                                                              .trigger = ScrollTrigger::UserInput,
+                                                             .animation_kind = Compositing::ScrollAnimationKind::Keyboard,
                                                              .scroll_kind = scroll_kind,
                                                          });
     return true;
@@ -6495,7 +6514,7 @@ bool LocalNavigable::continued_scroll_step_moves(Layout::Node& scrolling_box, CS
             // A key travels from the offset its gesture's input deltas have reached while a snap scroll is in flight,
             // so a box scrolling to a snap position at its extent goes on taking keys until their input reaches it.
             auto* gesture = user_scroll_gesture_for(*stable_node_id);
-            if (animation_kind == Compositing::ScrollAnimationKind::SmoothScroll && gesture && gesture->unsnapped_scroll_destination.has_value())
+            if (animation_kind == Compositing::ScrollAnimationKind::Keyboard && gesture && gesture->unsnapped_scroll_destination.has_value())
                 step_start = *gesture->unsnapped_scroll_destination;
         }
     }

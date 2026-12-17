@@ -13,8 +13,9 @@ use libgc_api::Trace;
 use libjs_abi::{Builtin, PutKind};
 
 use crate::bytecode::executable::PropertyLookupCache;
-use crate::bytecode::property_access::{Strict, put_by_property_key};
-use crate::embedding::abi_types::JSRealm;
+use crate::bytecode::property_access::{
+    Strict, get_by_value_with_keyed_cache, get_with_property_lookup_cache, put_by_property_key,
+};
 use crate::gc::class::{Class, Extends, GcCell, cast_ref, class_at, define_cell};
 use crate::gc::defer_gc::DeferGc;
 use crate::gc::heap::{Heap, RuntimeClassAllocator, SizeClassAllocator};
@@ -24,7 +25,6 @@ use crate::interpreter::vm::Vm;
 use crate::layout::cell::{CellKind, CellState, Gc};
 use crate::layout::execution_context::ExecutionContext;
 use crate::layout::function_object::{EcmascriptFunctionObject, FunctionObject, SharedFunctionInstanceData};
-use crate::layout::host_class::JSValue;
 use crate::layout::member::Member;
 pub use crate::layout::object::{INDEXED_ELEMENTS_HEADER_SIZE, IndexedStorageKind, Object, object_flag};
 use crate::layout::value::Value;
@@ -102,6 +102,7 @@ pub struct CacheableGetPropertyMetadata {
     pub property_offset: Option<u32>,
     pub prototype: Option<Gc<Object>>,
     pub property_absence_is_cacheable: bool,
+    pub allow_cached_accessors: bool,
 }
 
 impl Default for CacheableGetPropertyMetadata {
@@ -111,6 +112,7 @@ impl Default for CacheableGetPropertyMetadata {
             property_offset: None,
             prototype: None,
             property_absence_is_cacheable: true,
+            allow_cached_accessors: true,
         }
     }
 }
@@ -231,6 +233,8 @@ pub type InternalGet = fn(
     PropertyLookupPhase,
 ) -> ThrowCompletionOr<Value>;
 
+pub type GetOwnIndex = fn(&Object, u32) -> ThrowCompletionOr<Value>;
+
 pub type InternalSet = fn(
     &Object,
     &Vm,
@@ -260,6 +264,9 @@ pub struct ObjectMethods {
     pub internal_is_extensible: fn(&Object, &Vm) -> ThrowCompletionOr<bool>,
     pub internal_prevent_extensions: fn(&Object, &Vm) -> ThrowCompletionOr<bool>,
     pub internal_get_own_property: InternalGetOwnPropertyMethod,
+    /// For an exotic [[GetOwnProperty]] that can answer whether a numeric key is present without
+    /// fetching its value. Other objects use [[GetOwnProperty]] itself.
+    pub has_own_index: Option<fn(&Object, &PropertyKey) -> bool>,
     pub internal_define_own_property: InternalDefineOwnProperty,
     pub internal_has_property: fn(&Object, &Vm, &PropertyKey) -> ThrowCompletionOr<bool>,
     pub internal_get: InternalGet,
@@ -301,6 +308,9 @@ pub struct ObjectMethods {
     pub has_internal_slots: Option<bool>,
     /// What Object::preserve_identity() runs, for the objects of an embedder that drops objects it can recreate.
     pub preserve_identity: Option<fn(&Object)>,
+    /// An exotic own data property whose presence and value the object can answer together
+    /// without running code. The empty value leaves the lookup to indexed storage and prototypes.
+    pub get_own_index: Option<GetOwnIndex>,
 }
 
 /// [[GetPrototypeOf]].
@@ -315,6 +325,7 @@ pub static ORDINARY_OBJECT_METHODS: ObjectMethods = ObjectMethods {
     internal_is_extensible: Object::ordinary_is_extensible,
     internal_prevent_extensions: Object::ordinary_prevent_extensions,
     internal_get_own_property: Object::ordinary_get_own_property,
+    has_own_index: None,
     internal_define_own_property: Object::ordinary_define_own_property,
     internal_has_property: Object::ordinary_has_property,
     internal_get: Object::ordinary_get,
@@ -338,6 +349,7 @@ pub static ORDINARY_OBJECT_METHODS: ObjectMethods = ObjectMethods {
     error_data: error_data_of_error,
     has_internal_slots: None,
     preserve_identity: None,
+    get_own_index: None,
 };
 
 /// The this value to call an accessor function with, for a Get or a Set whose receiver is receiver.
@@ -443,31 +455,8 @@ macro_rules! define_object_class {
 
 pub(crate) use define_object_class;
 
-/// Object::IntrinsicAccessor: computes the value of a property defined with define_intrinsic_accessor().
-#[derive(Clone, Copy)]
-pub enum IntrinsicAccessor {
-    Native(NativeIntrinsicAccessor),
-    Host(HostIntrinsicAccessor),
-}
-
+/// Computes the value of a property defined with define_intrinsic_accessor().
 pub type NativeIntrinsicAccessor = fn(&Vm, Gc<Realm>) -> Value;
-
-/// An intrinsic accessor that an embedder defines through the C ABI, which returns the encoded value.
-#[cfg(not(target_os = "windows"))]
-pub type HostIntrinsicAccessor = unsafe extern "C" fn(realm: *mut JSRealm) -> JSValue;
-
-/// An intrinsic accessor that an embedder defines through the C ABI, which returns the encoded value.
-#[cfg(target_os = "windows")]
-pub type HostIntrinsicAccessor = unsafe extern "C" fn(result: *mut JSValue, realm: *mut JSRealm);
-
-impl IntrinsicAccessor {
-    fn compute_value(self, vm: &Vm, realm: Gc<Realm>) -> Value {
-        match self {
-            Self::Native(accessor) => accessor(vm, realm),
-            Self::Host(accessor) => crate::embedding::object::call_host_intrinsic_accessor(accessor, realm),
-        }
-    }
-}
 
 /// The functions of an accessor property that the caller of a [[GetOwnProperty]] reads from the descriptor.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -490,7 +479,7 @@ pub enum KnownOwnProperty {
 }
 
 /// Takes the intrinsic accessor of a property that has not been read yet, which is used at most once.
-fn find_intrinsic_accessor(vm: &Vm, object: &Object, property_key: &PropertyKey) -> Option<IntrinsicAccessor> {
+fn find_intrinsic_accessor(vm: &Vm, object: &Object, property_key: &PropertyKey) -> Option<NativeIntrinsicAccessor> {
     if !property_key.is_string() {
         return None;
     }
@@ -566,7 +555,11 @@ const SPARSE_ARRAY_DENSITY_RATIO: usize = 8;
 fn are_dense_enough(filled: usize, length: usize) -> bool {
     filled >= length - length / 4
 }
-pub(crate) const MAX_TRANSITIONS_BEFORE_CONVERTING_TO_DICTIONARY: u32 = 64;
+
+/// How many named properties an object gets one by one before its shape becomes a dictionary shape, which no other
+/// object has. Property lookup caches and compiled code know objects by their shapes, so the objects that a large
+/// constructor makes should stay below this.
+pub(crate) const MAX_TRANSITIONS_BEFORE_CONVERTING_TO_DICTIONARY: u32 = 128;
 
 /// Moves the object that `build` returns into the heap, as Heap::allocate() does, and finishes what its constructor
 /// could not do before it had an address: its named properties start out in its inline storage.
@@ -932,6 +925,74 @@ impl Object {
         )
     }
 
+    /// HasProperty(O, P) followed by Get(O, P) if present, distinguishing an absent property from
+    /// one whose value is undefined. An ordinary data property only needs one lookup for both.
+    #[inline]
+    pub(super) fn get_if_present(&self, vm: &Vm, property_key: &PropertyKey) -> ThrowCompletionOr<Option<Value>> {
+        // A proxy, a string object or a typed array needs its own internal methods for indices.
+        // Go straight to those methods without looking for an ordinary property in storage first.
+        if property_key.is_number() && self.may_interfere_with_indexed_property_access() {
+            return self.get_with_presence_check(vm, property_key, self);
+        }
+        self.get_if_present_in_storage(vm, property_key)
+    }
+
+    #[inline]
+    fn get_with_presence_check(
+        &self,
+        vm: &Vm,
+        property_key: &PropertyKey,
+        receiver: &Object,
+    ) -> ThrowCompletionOr<Option<Value>> {
+        if !self.has_property(vm, property_key)? {
+            return Ok(None);
+        }
+        // A trap may have changed the receiver or its prototype chain. Start Get at O again.
+        receiver.get(vm, property_key).map(Some)
+    }
+
+    fn get_if_present_in_storage(&self, vm: &Vm, property_key: &PropertyKey) -> ThrowCompletionOr<Option<Value>> {
+        let mut object = self.as_gc();
+        loop {
+            let methods = object.methods();
+            let property = if property_key.is_number() && object.is_array_exotic_object() {
+                // An array's [[HasProperty]] and [[GetOwnProperty]] both consult its indexed storage.
+                // Dictionary entries may be accessors and use OrdinaryGetOwnProperty.
+                if object.indexed_storage_kind() == IndexedStorageKind::Dictionary {
+                    object.storage_get(vm, property_key)
+                } else {
+                    object.indexed_get(property_key.as_number())
+                }
+            } else if is_ordinary_method!(methods, internal_has_property)
+                && is_ordinary_method!(methods, internal_get)
+                && object.has_ordinary_get_prototype_of()
+                && object.has_ordinary_get_own_property_for(vm, property_key)
+            {
+                object.storage_get(vm, property_key)
+            } else if property_key.is_number()
+                && let Some(get_own_index) = methods.get_own_index
+            {
+                let value = get_own_index(&object, property_key.as_number())?;
+                if !value.is_empty() {
+                    return Ok(Some(value));
+                }
+                object.indexed_get(property_key.as_number())
+            } else {
+                return object.get_with_presence_check(vm, property_key, self);
+            };
+            if let Some(property) = property {
+                if property.value.is_accessor() {
+                    return self.get(vm, property_key).map(Some);
+                }
+                return Ok(Some(property.value));
+            }
+            let Some(parent) = object.prototype() else {
+                return Ok(None);
+            };
+            object = parent;
+        }
+    }
+
     // 7.3.2 Get ( O, P ), https://tc39.es/ecma262/#sec-get-o-p
     pub fn get_with_cache(
         &self,
@@ -940,7 +1001,14 @@ impl Object {
         cache: &PropertyLookupCache,
     ) -> ThrowCompletionOr<Value> {
         // 1. Return ? O.[[Get]](P, O).
-        Value::from_object(self.as_gc()).get_with_cache(vm, property_key, cache)
+        let object = self.as_gc();
+        get_with_property_lookup_cache(vm, object, property_key, Value::from_object(object), cache, 0)
+    }
+
+    /// Get a property through the VM's shared cache of lookups by shape and name.
+    pub fn get_with_keyed_cache(&self, vm: &Vm, property_key: &PropertyKey) -> ThrowCompletionOr<Value> {
+        let object = self.as_gc();
+        get_by_value_with_keyed_cache(vm, object, Value::from_object(object), property_key, None)
     }
 
     // NOTE: 7.3.3 GetV ( V, P ) is implemented as Value::get().
@@ -1267,6 +1335,12 @@ impl Object {
             return Ok(self.storage_has(property_key));
         }
 
+        if property_key.is_number()
+            && let Some(has_own_index) = self.methods().has_own_index
+        {
+            return Ok(has_own_index(self, property_key));
+        }
+
         // 1. Let desc be ? O.[[GetOwnProperty]](P).
         let descriptor = self.internal_get_own_property(vm, property_key)?;
 
@@ -1555,9 +1629,8 @@ impl Object {
     /// properties as an accessor or as a data property that is not writable.
     pub fn set_of_properties_of_creates_them(&self, vm: &Vm, from: &Object) -> bool {
         let from_shape = from.shape();
-        // OPTIMIZATION: The answer holds for as long as the prototype chain stays as it is, so the shape of `from` keeps
-        //               the validity of the chain it was last found for. A dictionary shape changes in place, so it
-        //               keeps nothing.
+        // OPTIMIZATION: The shape of `from` remembers which destination prototype chains allow creating
+        //               its properties. A dictionary shape changes in place, so it keeps nothing.
         let validity = self
             .shape()
             .prototype()
@@ -2019,7 +2092,12 @@ impl Object {
     }
 
     // 7.3.31 PrivateGet ( O, P ), https://tc39.es/ecma262/#sec-privateget
-    pub fn private_get(&self, vm: &Vm, name: &PrivateName) -> ThrowCompletionOr<Value> {
+    pub fn private_get(
+        &self,
+        vm: &Vm,
+        name: &PrivateName,
+        cacheable_metadata: &mut CacheableGetPropertyMetadata,
+    ) -> ThrowCompletionOr<Value> {
         // 1. Let entry be PrivateElementFind(O, P).
         let entry = self.private_element_find(name);
 
@@ -2034,6 +2112,9 @@ impl Object {
 
         // 3. If entry.[[Kind]] is either field or method, then
         if !entry.value.is_accessor() {
+            cacheable_metadata.r#type = CacheableGetPropertyMetadataType::GetOwnProperty;
+            cacheable_metadata.property_offset = entry.property_offset;
+
             // a. Return entry.[[Value]].
             return Ok(entry.value);
         }
@@ -2057,7 +2138,13 @@ impl Object {
     }
 
     // 7.3.32 PrivateSet ( O, P, value ), https://tc39.es/ecma262/#sec-privateset
-    pub fn private_set(&self, vm: &Vm, name: &PrivateName, value: Value) -> ThrowCompletionOr<()> {
+    pub fn private_set(
+        &self,
+        vm: &Vm,
+        name: &PrivateName,
+        value: Value,
+        cacheable_metadata: &mut CacheableSetPropertyMetadata,
+    ) -> ThrowCompletionOr<()> {
         // 1. Let entry be PrivateElementFind(O, P).
         let entry = self.private_element_find(name);
 
@@ -2075,6 +2162,14 @@ impl Object {
             // a. Set entry.[[Value]] to value.
             let offset = entry.property_offset.expect("a private element is a named property");
             self.replace_direct(vm, offset, value);
+
+            // NB: Caches write to slots without noting it, which those of a global object need.
+            if !self.has_global_object_flag() {
+                self.shape().note_slot_written_by_caches(vm, offset);
+                cacheable_metadata.r#type = CacheableSetPropertyMetadataType::ChangeOwnProperty;
+                cacheable_metadata.property_offset = Some(offset);
+                cacheable_metadata.writes_data_property = true;
+            }
             return Ok(());
         }
         // 4. Else if entry.[[Kind]] is method, then
@@ -2594,11 +2689,22 @@ impl Object {
         let mut object = self.as_gc();
         loop {
             // 1. Let hasOwn be ? O.[[GetOwnProperty]](P).
-            let has_own =
-                object.internal_get_own_property_with_parts(vm, property_key, WantedAccessorParts::Neither)?;
+            // OPTIMIZATION: Only the presence of the property matters. Ordinary [[GetOwnProperty]]
+            //               needs neither the value nor a descriptor to answer that.
+            let has_own = if object.has_ordinary_get_own_property_for(vm, property_key) {
+                object.storage_has(property_key)
+            } else if property_key.is_number()
+                && let Some(has_own_index) = object.methods().has_own_index
+            {
+                has_own_index(&object, property_key)
+            } else {
+                object
+                    .internal_get_own_property_with_parts(vm, property_key, WantedAccessorParts::Neither)?
+                    .is_some()
+            };
 
             // 2. If hasOwn is not undefined, return true.
-            if has_own.is_some() {
+            if has_own {
                 return Ok(true);
             }
 
@@ -2636,17 +2742,32 @@ impl Object {
         property_key: &PropertyKey,
         receiver: Value,
         mut cacheable_metadata: Option<&mut CacheableGetPropertyMetadata>,
-        phase: PropertyLookupPhase,
+        mut phase: PropertyLookupPhase,
     ) -> ThrowCompletionOr<Value> {
         assert!(!receiver.is_empty());
 
-        // 1. Let desc be ? O.[[GetOwnProperty]](P).
-        let descriptor = self.internal_get_own_property_with_parts(vm, property_key, WantedAccessorParts::Getter)?;
+        // OPTIMIZATION: An indexed data property has no offset to cache. For ordinary objects and
+        //               arrays we can return its value without making a property descriptor.
+        if property_key.is_number()
+            && (self.is_array_exotic_object() || self.has_ordinary_get_own_property_for(vm, property_key))
+            && let Some(entry) = self.indexed_get(property_key.as_number())
+            && !entry.value.is_accessor()
+        {
+            return Ok(entry.value);
+        }
 
-        // 2. If desc is undefined, then
-        let Some(descriptor) = descriptor else {
+        let mut object = self.as_gc();
+        let descriptor = loop {
+            // 1. Let desc be ? O.[[GetOwnProperty]](P).
+            if let Some(descriptor) =
+                object.internal_get_own_property_with_parts(vm, property_key, WantedAccessorParts::Getter)?
+            {
+                break descriptor;
+            }
+
+            // 2. If desc is undefined, then
             // a. Let parent be ? O.[[GetPrototypeOf]]().
-            let parent = self.internal_get_prototype_of(vm)?;
+            let parent = object.internal_get_prototype_of(vm)?;
 
             // b. If parent is null, return undefined.
             let Some(parent) = parent else {
@@ -2659,10 +2780,6 @@ impl Object {
             };
 
             // c. Return ? parent.[[Get]](P, Receiver).
-            // AD-HOC: Avoid a native stack overflow when walking a pathologically-deep prototype chain.
-            if vm.did_reach_stack_space_limit() {
-                return vm.throw_completion(ErrorKind::InternalError, ErrorType::CallStackSizeExceeded, &[]);
-            }
             if let Some(cacheable_metadata) = cacheable_metadata.as_deref_mut()
                 && !parent.is_cacheable_for_absence_of(vm, property_key)
             {
@@ -2670,18 +2787,25 @@ impl Object {
             }
             // NB: An object whose own lookup can start answering for a name at any time cannot vouch for a
             //     result found further up the prototype chain.
-            if cacheable_metadata.is_some() && !self.is_cacheable_for_inherited_property() {
+            if cacheable_metadata.is_some() && !object.is_cacheable_for_inherited_property() {
                 cacheable_metadata = None;
             }
-            return parent.internal_get(
-                vm,
-                property_key,
-                receiver,
-                cacheable_metadata,
-                PropertyLookupPhase::PrototypeChain,
-            );
+            phase = PropertyLookupPhase::PrototypeChain;
+            // Keep walking ordinary prototypes here. An exotic [[GetPrototypeOf]] can introduce a
+            // cycle, so leave the stack check in place at that boundary as well as for exotic [[Get]].
+            if is_ordinary_method!(parent.methods(), internal_get) && parent.has_ordinary_get_prototype_of() {
+                object = parent;
+                continue;
+            }
+            if vm.did_reach_stack_space_limit() {
+                return vm.throw_completion(ErrorKind::InternalError, ErrorType::CallStackSizeExceeded, &[]);
+            }
+            return parent.internal_get(vm, property_key, receiver, cacheable_metadata, phase);
         };
 
+        let allow_cached_accessors = cacheable_metadata
+            .as_ref()
+            .is_some_and(|metadata| metadata.allow_cached_accessors);
         let mut update_inline_cache = |property_offset: u32| {
             // Non-standard: If the caller has requested cacheable metadata and the property is an own property, fill it in.
             let Some(cacheable_metadata) = cacheable_metadata.as_deref_mut() else {
@@ -2697,9 +2821,10 @@ impl Object {
                     };
                 }
                 PropertyLookupPhase::PrototypeChain => {
-                    assert!(self.shape().is_prototype_shape());
+                    assert!(object.shape().is_prototype_shape());
                     assert!(
-                        self.shape()
+                        object
+                            .shape()
                             .prototype_chain_validity()
                             .expect("a prototype shape has a validity")
                             .is_valid()
@@ -2707,7 +2832,7 @@ impl Object {
                     *cacheable_metadata = CacheableGetPropertyMetadata {
                         r#type: CacheableGetPropertyMetadataType::GetPropertyInPrototypeChain,
                         property_offset: Some(property_offset),
-                        prototype: Some(self.as_gc()),
+                        prototype: Some(object),
                         ..Default::default()
                     };
                 }
@@ -2740,27 +2865,30 @@ impl Object {
         let mut accessor = None;
         let mut cache_object = None;
         if let Some(property_offset) = descriptor.property_offset {
-            let value = self.get_direct(property_offset);
+            let value = object.get_direct(property_offset);
             if value.is_accessor() {
                 let holder_accessor = value.as_accessor();
                 accessor = Some(holder_accessor);
                 let can_cache = receiver.is_object()
                     && (holder_accessor.cache_on_receiver()
-                        || receiver.as_object() == self.as_gc()
-                        || receiver.as_object().prototype() == Some(self.as_gc()));
+                        || receiver.as_object() == object
+                        || receiver.as_object().prototype() == Some(object));
                 if can_cache {
                     cache_object = Some(if holder_accessor.cache_on_receiver() {
                         receiver.as_object()
                     } else {
-                        self.as_gc()
+                        object
                     });
                 }
                 if let Some(cached_value_key) = holder_accessor.cached_value_key()
                     && let Some(cache_object) = cache_object
                     && let Some(cached_value) = cache_object.get_engine_private_property(cached_value_key)
                 {
+                    if !allow_cached_accessors {
+                        return Ok(cached_value.value);
+                    }
                     // NB: An inherited receiver cache keeps the accessor's offset in the prototype lookup cache.
-                    update_inline_cache(if cache_object == self.as_gc() {
+                    update_inline_cache(if cache_object == object {
                         cached_value
                             .property_offset
                             .expect("an engine private property is a named property")
@@ -2771,7 +2899,9 @@ impl Object {
                 }
             }
 
-            update_inline_cache(property_offset);
+            if allow_cached_accessors || accessor.is_none_or(|accessor| accessor.cached_value_key().is_none()) {
+                update_inline_cache(property_offset);
+            }
         }
 
         // 7. Return ? Call(getter, Receiver).
@@ -2781,7 +2911,7 @@ impl Object {
             && let Some(cache_object) = cache_object
             && let Some(cached_value_key) = accessor.cached_value_key()
         {
-            let property = self.storage_get(vm, property_key);
+            let property = object.storage_get(vm, property_key);
             if property.is_some_and(|property| property.value.is_accessor() && property.value.as_accessor() == accessor)
             {
                 cache_object.set_engine_private_property(vm, cached_value_key, result);
@@ -3011,17 +3141,30 @@ impl Object {
                     return Ok(false);
                 }
 
-                // iii. Let valueDesc be the PropertyDescriptor { [[Value]]: V }.
-                let mut value_descriptor = PropertyDescriptor {
-                    value: Some(value),
-                    ..Default::default()
-                };
-
                 // NOTE: We don't cache non-setter properties in the prototype chain, as that's a weird
                 //       use-case, and doesn't seem like something in need of optimization.
                 if phase == PropertyLookupPhase::OwnProperty {
                     update_inline_cache_for_property_change(cacheable_metadata, true);
                 }
+
+                // OPTIMIZATION: We just found a writable data property on the receiver. With the ordinary
+                //               internal methods, defining only its value writes the same slot and leaves the
+                //               attributes alone. Use the offset we already have instead of looking it up again.
+                if let Some(offset) = existing.property_offset
+                    && !receiver_object.has_intrinsic_accessors()
+                    && !receiver_object.has_unimplemented_properties()
+                    && receiver_object.has_ordinary_property_methods()
+                    && !value.is_accessor()
+                {
+                    receiver_object.replace_direct(vm, offset, value);
+                    return Ok(true);
+                }
+
+                // iii. Let valueDesc be the PropertyDescriptor { [[Value]]: V }.
+                let mut value_descriptor = PropertyDescriptor {
+                    value: Some(value),
+                    ..Default::default()
+                };
 
                 // iv. Return ? Receiver.[[DefineOwnProperty]](P, valueDesc).
                 return receiver_object.internal_define_own_property(
@@ -3167,7 +3310,7 @@ impl Object {
             // NB: The slot of a property that waits for its value holds undefined or a function placeholder.
             if value.is_undefined() {
                 if let Some(accessor) = find_intrinsic_accessor(vm, self, property_key) {
-                    value = accessor.compute_value(vm, self.shape().realm());
+                    value = accessor(vm, self.shape().realm());
                     self.initialize_direct(metadata.offset, value);
                 }
             } else if value.is_accessor() && value.as_accessor().is_function_placeholder() {
@@ -3532,31 +3675,6 @@ impl Object {
         attributes: PropertyAttributes,
         accessor: NativeIntrinsicAccessor,
     ) {
-        self.define_intrinsic_accessor_of_either_kind(
-            vm,
-            property_key,
-            attributes,
-            IntrinsicAccessor::Native(accessor),
-        );
-    }
-
-    pub fn define_host_intrinsic_accessor(
-        &self,
-        vm: &Vm,
-        property_key: &PropertyKey,
-        attributes: PropertyAttributes,
-        accessor: HostIntrinsicAccessor,
-    ) {
-        self.define_intrinsic_accessor_of_either_kind(vm, property_key, attributes, IntrinsicAccessor::Host(accessor));
-    }
-
-    fn define_intrinsic_accessor_of_either_kind(
-        &self,
-        vm: &Vm,
-        property_key: &PropertyKey,
-        attributes: PropertyAttributes,
-        accessor: IntrinsicAccessor,
-    ) {
         assert!(property_key.is_string());
 
         self.storage_set(vm, property_key, ValueAndAttributes::new(Value::UNDEFINED, attributes));
@@ -3649,20 +3767,8 @@ impl Object {
             self.define_direct_property(vm, property_key, Value::from_accessor(accessor.upcast()), attribute);
             return;
         }
-        let (getter, setter) = match functions {
-            NativeAccessorFunctions::Raw { getter, setter } => (
-                getter.is_some().then(|| {
-                    RawNativeFunction::create(vm, getter, 0, property_key, Some(realm), Some("get"), None).upcast()
-                }),
-                setter.is_some().then(|| {
-                    RawNativeFunction::create(vm, setter, 1, property_key, Some(realm), Some("set"), None).upcast()
-                }),
-            ),
-            NativeAccessorFunctions::Made { maker, payload } => (
-                Some(maker(vm, realm, property_key, payload, AccessorPart::Getter)),
-                Some(maker(vm, realm, property_key, payload, AccessorPart::Setter)),
-            ),
-        };
+        let getter = functions.make_function(vm, realm, property_key, AccessorPart::Getter);
+        let setter = functions.make_function(vm, realm, property_key, AccessorPart::Setter);
         self.define_direct_accessor(vm, property_key, getter, setter, attribute);
     }
 
@@ -4016,10 +4122,6 @@ impl Object {
         self.set_flag(object_flag::IS_RAW_NATIVE_FUNCTION);
     }
 
-    pub fn is_direct_getter_function(&self) -> bool {
-        self.has_flag(object_flag::IS_DIRECT_GETTER_FUNCTION)
-    }
-
     pub fn set_is_direct_getter_function(&self) {
         self.set_flag(object_flag::IS_DIRECT_GETTER_FUNCTION);
     }
@@ -4125,7 +4227,7 @@ impl Object {
         values.iter().any(|value| value.is_accessor())
     }
 
-    // NB: Every write to a named-property slot goes through one of the four methods below, each of which says why
+    // NB: Every write to a named-property slot goes through one of the methods below, each of which says why
     //     the write needs no more than it does, so that what depends on a slot keeping its value is told of each write
     //     that changes it.
     fn write_direct(&self, index: u32, value: Value) {
@@ -4140,6 +4242,19 @@ impl Object {
     pub fn initialize_direct(&self, index: u32, value: Value) {
         debug_assert!(!self.shape().is_slot_watched(index));
         self.write_direct(index, value);
+    }
+
+    /// Initializes a newly created object's named properties in slot order.
+    #[inline]
+    pub(super) fn initialize_direct_values(&self, values: &[Value]) {
+        if let [value] = values {
+            self.initialize_direct(0, *value);
+            return;
+        }
+        assert!(values.len() <= self.named_storage_capacity() as usize);
+        debug_assert!((0..values.len() as u32).all(|offset| !self.shape().is_slot_watched(offset)));
+        // SAFETY: The named storage has room for the values, and the caller has the values in a separate slice.
+        unsafe { core::ptr::copy_nonoverlapping(values.as_ptr(), self.named_properties.get(), values.len()) };
     }
 
     /// Gives the first `count` slots of this object, which just got its shape, the values `from` has in them. Nothing
@@ -4449,7 +4564,7 @@ impl Object {
         // Grow by at least 50% to reduce copying during dense fills.
         let old_capacity = self.indexed_elements_capacity();
         let new_capacity = needed_capacity
-            .max(old_capacity.saturating_add(old_capacity / 2))
+            .max(old_capacity.saturating_add(old_capacity.div_ceil(2)))
             .max(2);
 
         let new_elements = self.allocate_indexed_elements(new_capacity);
@@ -4515,6 +4630,7 @@ impl Object {
         self.indexed_elements.set(core::ptr::null_mut());
     }
 
+    #[inline]
     pub fn indexed_get(&self, index: u32) -> Option<ValueAndAttributes> {
         match self.indexed_storage_kind() {
             IndexedStorageKind::None => None,
@@ -4802,8 +4918,13 @@ impl Object {
             return;
         }
         let new_size = index.checked_add(1).expect("the new length fits in u32");
-        self.indexed_storage_kind.set(IndexedStorageKind::Packed);
-        self.ensure_indexed_elements(new_size);
+        if index >= self.indexed_elements_capacity() {
+            if self.indexed_storage_kind() == IndexedStorageKind::None {
+                self.make_room_for_indexed_storage();
+                self.indexed_storage_kind.set(IndexedStorageKind::Packed);
+            }
+            self.grow_indexed_elements(new_size);
+        }
         self.set_indexed_element(index, value);
         self.set_indexed_array_like_size_field(new_size);
     }
@@ -4941,21 +5062,49 @@ impl Object {
         }
     }
 
-    pub fn set_indexed_property_elements(&self, values: &[Value]) {
-        self.set_indexed_literal_elements(values.iter().copied());
-    }
-
-    /// Initialize consecutive indexed properties. An empty value in an array literal represents a hole.
-    pub fn set_indexed_literal_elements(&self, values: impl ExactSizeIterator<Item = Value>) {
+    /// Sets up packed storage for the caller to fill with `length` elements. For a length of zero,
+    /// drops any previous storage and returns None.
+    fn initialize_indexed_storage(&self, length: usize) -> Option<*mut Value> {
         self.free_indexed_elements();
-        let size = u32::try_from(values.len()).expect("an array-like size fits in u32");
+        let size = u32::try_from(length).expect("an array-like size fits in u32");
         if size == 0 {
-            return;
+            return None;
         }
 
         self.indexed_storage_kind.set(IndexedStorageKind::Packed);
         self.set_indexed_array_like_size_field(size);
-        self.adopt_indexed_elements(self.allocate_indexed_elements(size));
+        let elements = self.allocate_indexed_elements(size);
+        self.adopt_indexed_elements(elements);
+        Some(elements)
+    }
+
+    fn copy_indexed_property_elements(&self, values: &[Value]) {
+        let Some(elements) = self.initialize_indexed_storage(values.len()) else {
+            return;
+        };
+        // SAFETY: The new storage has room for all elements and is separate from the input.
+        unsafe { core::ptr::copy_nonoverlapping(values.as_ptr(), elements, values.len()) };
+    }
+
+    /// Initialize consecutive indexed properties from a list known to have no holes.
+    pub(crate) fn set_packed_indexed_property_elements(&self, values: &[Value]) {
+        debug_assert!(!values.contains(&Value::EMPTY));
+        self.copy_indexed_property_elements(values);
+    }
+
+    /// Initialize consecutive indexed properties. An empty value in an array literal represents a hole.
+    pub fn set_indexed_property_elements(&self, values: &[Value]) {
+        self.copy_indexed_property_elements(values);
+        if values.contains(&Value::EMPTY) {
+            self.indexed_storage_kind.set(IndexedStorageKind::Holey);
+        }
+    }
+
+    /// As above, for values read one at a time from e.g. bytecode or an execution context.
+    pub fn set_indexed_property_elements_from(&self, values: impl ExactSizeIterator<Item = Value>) {
+        if self.initialize_indexed_storage(values.len()).is_none() {
+            return;
+        }
         let mut has_holes = false;
         for (index, value) in values.enumerate() {
             has_holes |= value.is_empty();
@@ -4969,21 +5118,13 @@ impl Object {
     /// Replaces the indexed storage with `size` packed undefined elements, which the caller overwrites with
     /// set_packed_indexed_element().
     pub fn set_indexed_property_elements_to_undefined(&self, size: u32) {
-        self.free_indexed_elements();
-
-        if size == 0 {
+        let Some(elements) = self.initialize_indexed_storage(size as usize) else {
             return;
-        }
-
-        let elements = self.allocate_indexed_elements(size);
+        };
         for index in 0..size as usize {
             // SAFETY: The index is within the new buffer.
             unsafe { elements.add(index).write(Value::UNDEFINED) };
         }
-
-        self.indexed_storage_kind.set(IndexedStorageKind::Packed);
-        self.set_indexed_array_like_size_field(size);
-        self.adopt_indexed_elements(elements);
     }
 
     // For FunctionPrototype.apply fast path

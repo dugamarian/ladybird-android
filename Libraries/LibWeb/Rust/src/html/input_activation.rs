@@ -35,9 +35,11 @@ use crate::html::form::user_navigation_involvement;
 use crate::html::form_controls::is_disabled_form_control;
 use crate::html::form_owner::form_owner;
 use crate::html::input_extras::ensure_input_extras;
-use crate::html::input_state::INPUT_FACT_SUPPORTS_A_PICKER;
+use crate::html::input_shadow_tree::suggestions_source_element;
+use crate::html::input_state::INPUT_FACT_DATA_LIST_SUGGESTIONS;
 use crate::html::input_state::facts;
 use crate::html::input_state::is_mutable;
+use crate::html::input_state::supports_a_picker;
 use crate::html::input_state::type_state;
 use crate::html::presentational_hints::attribute;
 use crate::html::radio_button_group::forget_legacy_pre_activation_state;
@@ -205,6 +207,9 @@ fn run_input_activation_behavior(main_thread: &mut MainThread<'_>, input: NodeRe
             // 3. Reset the form owner from the element.
             reset_form(main_thread, form);
         }
+        _ if event.is_trusted() => {
+            hooks::input_step(main_thread, input, InputStep::ShowDataListSuggestions, false);
+        }
         _ => {}
     }
 }
@@ -214,7 +219,7 @@ pub(crate) fn show_the_picker_if_applicable(main_thread: &mut MainThread<'_>, in
     // To show the picker, if applicable for an input element element:
 
     // 1. If element's relevant global object does not have transient activation, then return.
-    if !hooks::select_step(main_thread, input, SelectStep::HasTransientActivation, None, false) {
+    if !hooks::select_step(main_thread, input, SelectStep::HasTransientActivation, None) {
         return;
     }
 
@@ -225,10 +230,13 @@ pub(crate) fn show_the_picker_if_applicable(main_thread: &mut MainThread<'_>, in
     }
 
     // 3. Consume user activation given element's relevant global object.
-    hooks::select_step(main_thread, input, SelectStep::ConsumeUserActivation, None, false);
+    hooks::select_step(main_thread, input, SelectStep::ConsumeUserActivation, None);
 
     // 4. If element does not support a picker, then return.
-    if facts & INPUT_FACT_SUPPORTS_A_PICKER == 0 {
+    if !supports_a_picker(main_thread, input) {
+        return;
+    }
+    if facts & INPUT_FACT_DATA_LIST_SUGGESTIONS != 0 && suggestions_source_element(main_thread, input).is_none() {
         return;
     }
 
@@ -256,13 +264,7 @@ pub(crate) fn show_picker(main_thread: &mut MainThread<'_>, input: NodeRef) -> R
     //       also shows their pickers, and has never been guarded by an origin check.
     if type_state != INPUT_TYPE_STATE_FILE_UPLOAD
         && type_state != INPUT_TYPE_STATE_COLOR
-        && !hooks::select_step(
-            main_thread,
-            input,
-            SelectStep::IsSameOriginWithTopLevelOrigin,
-            None,
-            false,
-        )
+        && !hooks::select_step(main_thread, input, SelectStep::IsSameOriginWithTopLevelOrigin, None)
     {
         return Err(ShowPickerException {
             name: "SecurityError",
@@ -272,7 +274,7 @@ pub(crate) fn show_picker(main_thread: &mut MainThread<'_>, input: NodeRef) -> R
 
     // 3. If this's relevant global object does not have transient activation, then throw a "NotAllowedError"
     //    DOMException.
-    if !hooks::select_step(main_thread, input, SelectStep::HasTransientActivation, None, false) {
+    if !hooks::select_step(main_thread, input, SelectStep::HasTransientActivation, None) {
         return Err(ShowPickerException {
             name: "NotAllowedError",
             message: "Too long since user activation to show picker",

@@ -108,7 +108,14 @@ enum class VerticalTabsPosition : u8 {
     Right,
 };
 
+enum class HorizontalTabMinWidthPreset : u8 {
+    Small,
+    Medium,
+    Large,
+};
+
 struct TabSettings {
+    HorizontalTabMinWidthPreset horizontal_tab_min_width_preset { HorizontalTabMinWidthPreset::Small };
     bool vertical_tabs_enabled { false };
     bool vertical_tabs_expanded { true };
     bool vertical_tabs_expand_on_hover { false };
@@ -117,10 +124,13 @@ struct TabSettings {
     // buttons, and there is no toolbar row. The sidebar is then always on the left.
     bool everything_in_sidebar { false };
     Optional<u16> vertical_tabs_expanded_width;
+    Optional<u16> extension_side_panel_width;
     // A tab that was hidden for this many minutes is discarded, unless it does something the user would notice. Zero
     // means that tabs are kept however long they are hidden.
     u32 discard_hidden_tabs_after_minutes { 120 };
     TabProcesses tab_processes { TabProcesses::PerOrigin };
+    // A WebContent process is launched ahead of time, so the next new tab opens faster. The waiting process uses memory.
+    bool keep_spare_web_content_process { false };
 };
 
 struct SearchEngineSettings {
@@ -177,8 +187,12 @@ enum class ConfigVariableID : u8 {
     SplitDownloadsWithoutValidators,
     RestartStalledConnections,
     DisableHighDynamicRangeSurfaces,
+    AllowUnsignedExtensions,
     OfferToTrustSelfSignedCertificates,
     OfferToTrustInvalidCertificates,
+#if defined(AK_OS_MACOS)
+    IgnorePointerInBackgroundWindows,
+#endif
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
     UpdateCheckInterval,
 #endif
@@ -367,6 +381,7 @@ public:
     SearchEngineSettings const& search_engine_settings() const { return m_search_engine_settings; }
     void set_search_engine_settings(SearchEngineSettings);
     Optional<SearchEngine> find_search_engine_by_name(StringView name) const;
+    ReadonlySpan<SearchEngine> custom_search_engines() const { return m_custom_search_engines; }
 
     static Optional<SearchEngine> parse_custom_search_engine(JsonValue const&);
     void add_custom_search_engine(SearchEngine);

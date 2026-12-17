@@ -141,15 +141,15 @@ ErrorOr<Database::MigrationOutcome> CookieJar::migrate_schema(Database::Database
     return database.migrate("Cookies"sv, migrations, mode);
 }
 
-ErrorOr<NonnullOwnPtr<CookieJar>> CookieJar::create(Database::Database& database)
+ErrorOr<NonnullOwnPtr<CookieJar>> CookieJar::create(Database::Database& database, PreviousSessionCookies previous_session_cookies)
 {
     Statements statements {};
 
     statements.insert_cookie = TRY(database.prepare_statement("INSERT OR REPLACE INTO Cookies (name, value, same_site, creation_time, last_access_time, expiry_time, domain, path, secure, http_only, host_only, persistent, partition_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);"sv));
     statements.expire_cookie = TRY(database.prepare_statement("DELETE FROM Cookies WHERE (expiry_time < ?);"sv));
-    statements.select_all_cookies = TRY(database.prepare_statement("SELECT name, value, same_site, creation_time, last_access_time, expiry_time, domain, path, secure, http_only, host_only, persistent, partition_key FROM Cookies;"sv));
+    statements.select_cookies = TRY(database.prepare_statement("SELECT name, value, same_site, creation_time, last_access_time, expiry_time, domain, path, secure, http_only, host_only, persistent, partition_key FROM Cookies WHERE persistent OR ?;"sv));
 
-    return adopt_own(*new CookieJar { PersistedStorage { database, statements }, IsPrivate::No });
+    return adopt_own(*new CookieJar { PersistedStorage { database, statements, previous_session_cookies }, IsPrivate::No });
 }
 
 NonnullOwnPtr<CookieJar> CookieJar::create(IsPrivate is_private)
@@ -165,7 +165,8 @@ CookieJar::CookieJar(Optional<PersistedStorage> persisted_storage, IsPrivate is_
         return;
 
     // FIXME: Make cookie retrieval lazy so we don't need to retrieve all cookies up front.
-    auto cookies = m_persisted_storage->select_all_cookies();
+    m_persisted_storage->discard_previous_session_cookies_if_needed();
+    auto cookies = m_persisted_storage->select_cookies();
     m_transient_storage.set_cookies(move(cookies));
 
     m_persisted_storage->synchronization_timer = Core::Timer::create_repeating(
@@ -174,7 +175,7 @@ CookieJar::CookieJar(Optional<PersistedStorage> persisted_storage, IsPrivate is_
             // A write that fails, e.g. while another process holds the database's lock, leaves its cookie and the ones
             // not yet written dirty, and the expired cookies in the database, for the next synchronization to try
             // again. Each write would wait out the busy timeout, so this one stops at the first failure.
-            bool write_failed = false;
+            bool write_failed = !m_persisted_storage->discard_previous_session_cookies_if_needed();
             for (auto& [key, cookie] : m_transient_storage.take_dirty_cookies()) {
                 if (!write_failed) {
                     auto result = m_persisted_storage->insert_cookie(cookie);
@@ -535,7 +536,7 @@ Optional<HTTP::Cookie::Cookie> CookieJar::set_cookie_and_return_it(URL::URL cons
 
     // 24. Insert the newly-created cookie into the cookie store.
     auto stored_cookie = cookie;
-    m_transient_storage.set_cookie(move(key), move(cookie));
+    m_transient_storage.set_cookie(move(key), move(cookie), CookieChange::Cause::ExpiredOverwrite);
 
     m_transient_storage.purge_expired_cookies();
     return stored_cookie;
@@ -620,6 +621,9 @@ void CookieJar::dump_cookies()
 
 Vector<HTTP::Cookie::Cookie> CookieJar::get_all_cookies()
 {
+    // NB: Purging first tells of the cookies that expired since the last purge, as a jar in memory has no purge timer.
+    m_transient_storage.purge_expired_cookies();
+
     Vector<HTTP::Cookie::Cookie> cookies;
     cookies.ensure_capacity(m_transient_storage.size());
 
@@ -747,7 +751,7 @@ void CookieJar::TransientStorage::set_cookies(Cookies cookies)
     purge_expired_cookies();
 }
 
-void CookieJar::TransientStorage::set_cookie(CookieStorageKey key, HTTP::Cookie::Cookie cookie)
+void CookieJar::TransientStorage::set_cookie(CookieStorageKey key, HTTP::Cookie::Cookie cookie, CookieChange::Cause cause_of_removal_by_expired_cookie)
 {
     auto now = UnixDateTime::now();
 
@@ -761,7 +765,7 @@ void CookieJar::TransientStorage::set_cookie(CookieStorageKey key, HTTP::Cookie:
     //     the cookie is purged, which purge_expired_cookies() tells apart by this expiry time.
     if (cookie.expiry_time < now) {
         if (auto const& old_cookie = *m_cookies.get(key); m_on_cookie_change && old_cookie.expiry_time != UnixDateTime::earliest())
-            m_on_cookie_change(old_cookie, { .removed = true, .cause = CookieChange::Cause::Explicit });
+            m_on_cookie_change(old_cookie, { .removed = true, .cause = old_cookie.expiry_time < now ? CookieChange::Cause::Expired : cause_of_removal_by_expired_cookie });
         cookie.expiry_time = UnixDateTime::earliest();
     }
 
@@ -791,8 +795,9 @@ void CookieJar::TransientStorage::set_cookie(CookieStorageKey key, HTTP::Cookie:
     // expired immediately after instead.
     if (cookie_for_notification.expiry_time >= now && cookie_changed) {
         if (m_on_cookie_change) {
+            // NB: A cookie that expired before the purge that would have removed it counts as expired.
             if (replaced_cookie.has_value())
-                m_on_cookie_change(*replaced_cookie, { .removed = true, .cause = CookieChange::Cause::Overwrite });
+                m_on_cookie_change(*replaced_cookie, { .removed = true, .cause = replaced_cookie->expiry_time < now ? CookieChange::Cause::Expired : CookieChange::Cause::Overwrite });
             m_on_cookie_change(cookie_for_notification, { .removed = false, .cause = CookieChange::Cause::Explicit });
         }
         send_cookie_changed_notifications({ { CookieEntry { {}, move(cookie_for_notification) } } }, cookie_value_changed);
@@ -953,19 +958,36 @@ static HTTP::Cookie::Cookie parse_cookie(Database::Database& database, Database:
     return cookie;
 }
 
-CookieJar::TransientStorage::Cookies CookieJar::PersistedStorage::select_all_cookies()
+// https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis-22#section-5.7
+bool CookieJar::PersistedStorage::discard_previous_session_cookies_if_needed()
+{
+    if (previous_session_cookies != PreviousSessionCookies::Discard)
+        return true;
+
+    // When "the current session is over" (as defined by the user agent), the user agent MUST remove from the cookie
+    // store all cookies with the persistent-flag set to false.
+    if (auto result = database->execute_raw("DELETE FROM Cookies WHERE NOT persistent;"); result.is_error()) {
+        dbgln("Failed to delete session cookies: {}", result.error());
+        return false;
+    }
+    previous_session_cookies = PreviousSessionCookies::Ignore;
+    return true;
+}
+
+CookieJar::TransientStorage::Cookies CookieJar::PersistedStorage::select_cookies()
 {
     HashMap<CookieStorageKey, HTTP::Cookie::Cookie> cookies;
 
     database->execute_statement(
-        statements.select_all_cookies,
+        statements.select_cookies,
         [&](auto statement_id) -> ErrorOr<void> {
             auto cookie = parse_cookie(database, statement_id);
 
             auto key = storage_key_for_cookie(cookie);
             cookies.set(move(key), move(cookie));
             return {};
-        });
+        },
+        previous_session_cookies == PreviousSessionCookies::Restore);
 
     return cookies;
 }

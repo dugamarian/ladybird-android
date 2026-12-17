@@ -21,9 +21,12 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use super::RelationalArrivalKeys;
+use super::bridge::FfiStateFact;
 use super::engine_calls::with_engine;
 use super::host_atoms;
+use super::input_types::StateFact;
 use super::pipeline::projection::StructuralFlags;
+use super::{element_parts, language_inputs};
 use crate::dom::element_core::ELEMENT_EXTRA_IN_TOP_LAYER;
 use crate::dom::node::NodeCell;
 use crate::dom::node_class::NodeClassId;
@@ -35,6 +38,7 @@ use crate::dom::node_ref::NodeRef;
 use crate::dom::queries::is_before;
 use crate::dom::rooted_nodes::{RootedNodes, with_rooted_nodes};
 use crate::editing::document_editing::WeakNode;
+use crate::html::directionality::has_auto_directionality;
 use crate::render_state::{BegunRead, DocumentHost};
 use crate::stage::MainThread;
 
@@ -43,10 +47,11 @@ crate::stage::main_thread_ffi_entries!(without_host);
 unsafe extern "C" {
     /// Asks for a frame where `document` records its first input since its last style update, having flushed the
     /// transaction a geometry read deferred first where `flush_deferred_geometry_transaction`.
-    fn web_css_request_frame_for_first_recorded_input(document: &NodeCell, flush_deferred_geometry_transaction: bool);
+    pub(crate) fn web_css_request_frame_for_first_recorded_input(
+        document: &NodeCell,
+        flush_deferred_geometry_transaction: bool,
+    );
     fn web_css_is_in_style_stabilization_epoch(document: &NodeCell) -> bool;
-    /// Whether `element` matches the state pseudo-class of the state fact `fact`.
-    fn web_css_element_matches_state_fact(element: &NodeCell, fact: u8) -> bool;
 }
 
 /// How a take-in treats the children of an element that arrives in a display:none subtree. They have no boxes, and their
@@ -98,7 +103,7 @@ impl Arrivals {
 
     pub(super) fn request_frame_for_first_recorded_input(&self, host: &DocumentHost, document: NodeRef, flush: bool) {
         let flush = flush && document.document_core().may_have_deferred_style_change_event();
-        if !flush && (self.pending.get() > 0 || host.engine_memo().has_unpublished_writes()) {
+        if !flush && (self.pending.get() > 0 || host.engine_memo().has_unpublished_element_writes()) {
             return;
         }
         // SAFETY: The document is live.
@@ -196,7 +201,7 @@ pub(super) fn set(node: NodeRef, flag: u8, value: bool) {
     node.cpp_flags().set(flag, value);
 }
 
-fn has_associated_animations(element: NodeRef) -> bool {
+pub(super) fn has_associated_animations(element: NodeRef) -> bool {
     element
         .element_animations()
         .is_some_and(|animations| !animations.associated().is_empty())
@@ -303,11 +308,9 @@ fn element_can_wait_to_arrive(main_thread: &MainThread<'_>, element: NodeRef, ke
             return false;
         }
     }
-    // SAFETY: The element is live.
-    !keys
-        .states
-        .iter()
-        .any(|&fact| unsafe { web_css_element_matches_state_fact(element.cell(), fact) })
+    !keys.states.iter().any(|&fact| {
+        crate::css::element_states::element_matches_state(main_thread, element, StateFact::ALL[usize::from(fact)])
+    })
 }
 
 /// The children that waited become subtrees waiting to arrive like any other. Whoever releases them outside of a take-in
@@ -931,17 +934,91 @@ pub unsafe extern "C" fn style_engine_record_waiting_element_classes_changed(ele
 }
 
 /// Notes that `element` took or left the state of the state fact `fact`.
+pub(super) fn record_waiting_element_state_changed(element: NodeRef, fact: u8) {
+    record_waiting_element_change(element, |keys| {
+        keys.reached_by_any_arrival || keys.states.contains(&fact)
+    });
+}
+
+/// Records that `element` is now `:empty` as `is_empty` says.
 ///
 /// # Safety
 ///
 /// As for [`style_engine_record_node_connected`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn style_engine_record_waiting_element_state_changed(element: &NodeCell, fact: u8) {
+pub unsafe extern "C" fn style_engine_record_element_emptiness(element: &NodeCell, is_empty: bool) {
+    // SAFETY: Guaranteed by the caller.
+    let (_main_thread, element) = unsafe { main_thread_and_node(element) };
+    super::dom_inputs::record_element_emptiness(element, is_empty);
+}
+
+/// What changed of an element that the style engine publishes facts from.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(dead_code, reason = "C++ constructs the variants")]
+pub enum ElementInputChange {
+    /// The lang or xml:lang attribute of the element.
+    Language,
+    /// The dir attribute of the element.
+    DirAttribute,
+    /// Something that the element's own directionality resolves from, other than its dir attribute.
+    Directionality,
+    /// The text under the element, which an element with auto directionality above it resolves from.
+    TextUnder,
+    /// The nodes assigned to the element, a slot.
+    SlotAssignment,
+    /// The part attribute of the element.
+    Part,
+    /// The exportparts attribute of the element.
+    ExportParts,
+}
+
+/// Republishes the facts that `change` to `element` moves.
+///
+/// # Safety
+///
+/// As for [`style_engine_record_node_connected`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn style_engine_record_element_input_changed(element: &NodeCell, change: ElementInputChange) {
+    // SAFETY: Guaranteed by the caller.
+    let (mut main_thread, element) = unsafe { main_thread_and_node(element) };
+    let main_thread = &mut main_thread;
+    match change {
+        ElementInputChange::Language => language_inputs::invalidate_style_after_language_change(main_thread, element),
+        ElementInputChange::DirAttribute => {
+            if element.is_connected() && has_auto_directionality(main_thread, element) {
+                element.document_core().set_has_element_with_auto_directionality();
+            }
+            language_inputs::invalidate_style_after_directionality_change(main_thread, element);
+        }
+        ElementInputChange::Directionality => {
+            language_inputs::invalidate_style_after_directionality_change(main_thread, element);
+        }
+        ElementInputChange::TextUnder => {
+            language_inputs::invalidate_style_after_text_change_under(main_thread, element);
+        }
+        ElementInputChange::SlotAssignment => {
+            language_inputs::invalidate_style_after_slot_assignment_change(main_thread, element);
+        }
+        ElementInputChange::Part => element_parts::record_part_attribute_changed(main_thread, element),
+        ElementInputChange::ExportParts => element_parts::record_exportparts_changed(main_thread, element),
+    }
+}
+
+/// Records that `element` took the value `new_value` of the state `fact`.
+///
+/// # Safety
+///
+/// As for [`style_engine_record_node_connected`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn style_engine_record_element_state_changed(
+    element: &NodeCell,
+    fact: FfiStateFact,
+    new_value: bool,
+) {
     // SAFETY: Guaranteed by the caller.
     let (_, element) = unsafe { main_thread_and_node(element) };
-    record_waiting_element_change(element, |keys| {
-        keys.reached_by_any_arrival || keys.states.contains(&fact)
-    });
+    super::dom_inputs::record_element_state_changed(element, fact, new_value);
 }
 
 /// Whether a state `element`, an element waiting in a display:none subtree, takes matters: where a `:has()` argument
@@ -954,6 +1031,11 @@ pub unsafe extern "C" fn style_engine_record_waiting_element_state_changed(eleme
 pub unsafe extern "C" fn style_engine_waiting_element_state_change_matters(element: &NodeCell) -> bool {
     // SAFETY: Guaranteed by the caller.
     let (_, element) = unsafe { main_thread_and_node(element) };
+    waiting_element_state_change_matters(element)
+}
+
+/// Whether a state that `element`, which waits to arrive, takes may release the children waiting with it.
+pub(crate) fn waiting_element_state_change_matters(element: NodeRef) -> bool {
     let Some(host) = tracking_host(&element) else {
         return false;
     };

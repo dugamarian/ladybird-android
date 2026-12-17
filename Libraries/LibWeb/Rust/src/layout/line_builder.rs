@@ -185,15 +185,17 @@ pub(crate) struct LineBuilder<'builder, 'context> {
     lines_known_to_hold_no_content: Option<usize>,
     text_indentation: inline_formatting_context::TextIndentation,
     direction: u8,
+    may_justify_lines: bool,
     /// The direction of the paragraph containing the next tab, for sizing it before it joins a line.
     plaintext_direction_of_next_content: Option<u8>,
+    ruby_columns: Vec<ruby::LineColumn>,
     last_line_needs_update: bool,
     is_continuation: bool,
     should_advance_to_last_line_box_block_end: bool,
     current_line_committed_pending_margin: bool,
     pending_margin_follows_block_level_box: bool,
     containing_style: StyleValues<'context>,
-    fragment_facts_cache: Option<(Node, line_box_fragment::FragmentBuildFacts)>,
+    fragment_facts_cache: Cell<Option<(Node, line_box_fragment::FragmentBuildFacts)>>,
     style_cache: Cell<Option<(Node, StyleValues<'context>)>>,
     /// The lookups behind the facts last asked for. Keeping the facts themselves copied the pass they
     /// hold into the cell and back, and the copy of the pass's padded tail stalled the loads after it.
@@ -285,14 +287,16 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             lines_known_to_hold_no_content: Some(0),
             text_indentation: inline_formatting_context::TextIndentation::of(style, containing_inline_size),
             direction: style.direction(),
+            may_justify_lines: may_justify_lines(style),
             plaintext_direction_of_next_content: None,
+            ruby_columns: Vec::new(),
             last_line_needs_update: false,
             is_continuation: false,
             should_advance_to_last_line_box_block_end: false,
             current_line_committed_pending_margin: false,
             pending_margin_follows_block_level_box: false,
             containing_style: style,
-            fragment_facts_cache: None,
+            fragment_facts_cache: Cell::new(None),
             style_cache: Cell::new(None),
             facts_cache: Cell::new(None),
         }
@@ -336,10 +340,12 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
     }
 
     fn ensure_last_line_index(&mut self) -> usize {
-        if self.line_count() == 0 {
+        let count = self.line_count();
+        if count == 0 {
             self.push_line_box();
+            return 0;
         }
-        self.line_count() - 1
+        count - 1
     }
 
     fn line(&self, index: usize) -> Ref<'_, line_box::LineBoxData> {
@@ -348,6 +354,12 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
 
     fn line_mut(&self, index: usize) -> RefMut<'_, line_box::LineBoxData> {
         RefMut::map(self.context().line_data_mut(), |data| &mut data.line_boxes[index])
+    }
+
+    pub(super) fn line_is_empty_or_ends_in_whitespace_that_wraps(&self, line: &line_box::LineBoxData) -> bool {
+        line.fragments.last().is_none_or(|fragment| {
+            fragment.ends_in_whitespace() && self.style(fragment.style_source).text_wrap_mode() == text_wrap_mode::WRAP
+        })
     }
 
     fn containing_style(&self) -> StyleValues<'_> {
@@ -376,8 +388,8 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         facts
     }
 
-    fn fragment_facts(&mut self, node: Node) -> line_box_fragment::FragmentBuildFacts {
-        if let Some((cached_node, facts)) = self.fragment_facts_cache
+    fn fragment_facts(&self, node: Node) -> line_box_fragment::FragmentBuildFacts {
+        if let Some((cached_node, facts)) = self.fragment_facts_cache.get()
             && cached_node == node
         {
             return facts;
@@ -398,7 +410,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             text_utf16,
             text_length_in_code_units: text_length,
         };
-        self.fragment_facts_cache = Some((node, facts));
+        self.fragment_facts_cache.set(Some((node, facts)));
         facts
     }
 
@@ -424,9 +436,8 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         if self.float_fit_heights.is_some() {
             self.max_block_size_on_current_line = CssPixels::default();
         }
-        self.recalculate_available_space();
+        self.available_inline_size_for_current_line = self.available_space_for_line();
         let line_index = self.ensure_last_line_index();
-        self.line_mut(line_index).original_available_inline_size = self.available_inline_size_for_current_line;
         self.max_block_size_on_current_line = CssPixels::default();
         self.last_line_needs_update = true;
         self.should_advance_to_last_line_box_block_end = false;
@@ -450,6 +461,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             .indent_of_line(is_first_formatted_line, forced == ForcedBreak::Yes);
         {
             let mut line = self.line_mut(line_index);
+            line.original_available_inline_size = self.available_inline_size_for_current_line;
             line.inline_length += indent;
             line.indent = indent;
         }
@@ -511,10 +523,20 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
                 .max_block_size_on_current_line
                 .max(line_height)
                 .max(self.float_fit_height());
-            let floats_intrude = self.context().any_floats_intrude_in_block_range(
+            let intrusions = self.context().intrusion_by_floats_into_containing_block(
                 self.current_block_offset,
                 self.current_block_offset + current_line_block_size,
             );
+            // Only floats can force us past this line. Otherwise the next item goes
+            // here even if it overflows, and its size at the new position does not matter.
+            if !intrusions.intrudes() {
+                break;
+            }
+            if let AvailableSize::Definite(width) = self.context().input.available_space.inline_size
+                && intrusions.space_left_in(width).to_px_or_zero() <= CssPixels::default()
+            {
+                continue;
+            }
             let available = self.available_inline_size_for_current_line;
             let indent = self.line(self.line_count() - 1).indent;
             let next_size_on_line = match size_at.as_mut() {
@@ -524,13 +546,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
                 }
                 None => next_size.unwrap_or_default(),
             };
-            let next_too_wide = available.pixels_greater_than(next_size_on_line + indent);
-            if !floats_intrude
-                || (self
-                    .context()
-                    .can_fit_new_line_at_block_offset(self.current_block_offset, current_line_block_size)
-                    && !next_too_wide)
-            {
+            if !available.pixels_greater_than(next_size_on_line + indent) {
                 break;
             }
         }
@@ -570,11 +586,15 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         start_side_intrusion + self.line(line_index).inline_length
     }
 
-    pub(crate) fn current_line_is_empty(&mut self) -> bool {
-        self.line_count() == 0 || self.line(self.line_count() - 1).is_empty()
+    pub(crate) fn current_line_is_empty(&self) -> bool {
+        self.context()
+            .line_data()
+            .line_boxes
+            .last()
+            .is_none_or(|line| line.is_empty())
     }
 
-    pub(crate) fn can_break_before_next_item(&mut self) -> bool {
+    pub(crate) fn can_break_before_next_item(&self) -> bool {
         !self.current_line_is_empty() || self.floats_intrude_at_current_line_start()
     }
 
@@ -626,7 +646,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
     }
 
     pub(crate) fn break_if_needed(&mut self, next_item_inline_size: CssPixels) -> bool {
-        if !self.should_break(next_item_inline_size) {
+        if !self.should_break(next_item_inline_size, false) {
             return false;
         }
         self.break_line(ForcedBreak::No, None, Some(next_item_inline_size));
@@ -640,7 +660,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         next_item_inline_size: CssPixels,
         size_at: &mut dyn FnMut(CssPixels) -> CssPixels,
     ) -> bool {
-        if !self.should_break(next_item_inline_size) {
+        if !self.should_break(next_item_inline_size, false) {
             return false;
         }
         self.break_line_sized_by(ForcedBreak::No, None, Some(next_item_inline_size), Some(size_at));
@@ -648,10 +668,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
     }
 
     pub(crate) fn break_if_needed_before_overflow_breakable_item(&mut self, next_item_inline_size: CssPixels) -> bool {
-        if self.current_line_is_empty() {
-            return false;
-        }
-        if !self.should_break(next_item_inline_size) {
+        if !self.should_break(next_item_inline_size, true) {
             return false;
         }
         self.break_line(ForcedBreak::No, None, None);
@@ -659,13 +676,15 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
     }
 
     pub(crate) fn note_soft_wrap_opportunity(&mut self) {
+        if !self.context().parent.has_line_clamp() {
+            return;
+        }
         let line_index = self.ensure_last_line_index();
-        let mut line = self.line_mut(line_index);
-        if self.context().parent.has_line_clamp()
-            && let Some(fragment) = line
-                .fragments
-                .iter_mut()
-                .rfind(|fragment| !fragment.is_justifiable_whitespace())
+        if let Some(fragment) = self
+            .line_mut(line_index)
+            .fragments
+            .iter_mut()
+            .rfind(|fragment| !fragment.is_justifiable_whitespace())
         {
             fragment.has_soft_wrap_opportunity_after = true;
         }
@@ -689,6 +708,53 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         self.context().any_floats_intrude_in_block_range(block_start, block_end)
     }
 
+    pub(super) fn append_ruby(
+        &mut self,
+        column: ruby::Column,
+        item: &inline_level_iterator::Item,
+        prepared: &prepared_inline_content::PreparedInlineContent,
+    ) {
+        let index = self.ensure_last_line_index();
+        let edges = item.margin_start + item.border_start + item.padding_start;
+        self.line_mut(index).advance_inline_length(edges);
+        let start = self.line(index).inline_length;
+        let column = column.append(item.inline_size, |items, annotation| {
+            let first = self.line(index).fragments.len();
+            for child in items {
+                use inline_level_iterator::ItemType;
+                match child.type_ {
+                    ItemType::Text => {
+                        let style = self.context().style(self.context().parent_node(child.node));
+                        self.append_text_item(child, prepared, style);
+                    }
+                    ItemType::Element => self.append_box(child, prepared),
+                    ItemType::InlineEdge => {
+                        child.node = self.context().inline_box_for_fragment(child.node);
+                        self.append_inline_edge(child, prepared);
+                    }
+                    ItemType::Ruby => self.append_ruby(child.take_ruby_column(), child, prepared),
+                    _ => unreachable!(),
+                }
+            }
+            let range = first..self.line(index).fragments.len();
+            if annotation {
+                for fragment in &mut self.line_mut(index).fragments[range.clone()] {
+                    fragment.is_ruby_annotation = true;
+                }
+            }
+            range
+        });
+        {
+            let mut line = self.line_mut(index);
+            let overlap = line.inline_length - start - item.inline_size;
+            line.inline_length -= overlap;
+            if let Some(last) = line.fragments.last_mut() {
+                last.bidi_edges.1 -= overlap;
+            }
+        }
+        self.ruby_columns.push(column);
+    }
+
     /// Appends the box of `item`, an element item, to the current line.
     pub(crate) fn append_box(
         &mut self,
@@ -706,11 +772,10 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         let border_end = box_cells.border_box_bottom(false);
         let margin_block_size = box_cells.margin_box_block_size(false);
         let line_index = self.ensure_last_line_index();
-        let fragment_index = self.line(line_index).fragments.len();
-        let fragment_facts = self.fragment_facts(node);
-        let text_align_is_justify = may_justify_lines(self.containing_style());
         let bidi = self.bidi_for_position(item.bidi_position(prepared));
-        self.line_mut(line_index).add_fragment(
+        let mut line = self.line_mut(line_index);
+        let fragment_index = line.fragments.len();
+        line.add_fragment(
             node,
             0,
             0,
@@ -719,23 +784,21 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             item.margin_start,
             item.margin_end,
             content_inline,
-            content_block,
+            || content_block,
             border_start,
             border_end,
             None,
-            fragment_facts,
-            text_align_is_justify,
+            || self.fragment_facts(node),
+            self.may_justify_lines,
             line_box_fragment::TrailingWhitespace::default(),
             bidi,
             item.bidi_start_edges_on_left + item.bidi_end_edges_on_left,
             item.bidi_inline_box_edges.take(),
         );
-        {
-            let mut line = self.line_mut(line_index);
-            let fragment = &mut line.fragments[fragment_index];
-            fragment.content_baselines = Some(item.content_baselines());
-            fragment.box_cells = Some(box_cells);
-        }
+        let fragment = &mut line.fragments[fragment_index];
+        fragment.content_baselines = Some(item.content_baselines());
+        fragment.box_cells = Some(box_cells);
+        drop(line);
         self.max_block_size_on_current_line = self.max_block_size_on_current_line.max(margin_block_size);
     }
 
@@ -806,11 +869,11 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             edges.leading_margin,
             edges.trailing_margin,
             CssPixels::default(),
-            block_size,
+            || block_size,
             CssPixels::default(),
             CssPixels::default(),
             None,
-            facts,
+            || facts,
             false,
             line_box_fragment::TrailingWhitespace::default(),
             bidi,
@@ -904,8 +967,12 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
     ) {
         let glyphs = item.take_glyph_run(prepared);
         let text_type = glyphs.text_type;
-        let content_block_size = TextLayoutBounds::new(style, Some(glyphs.font)).block_size();
-        self.append_text_chunk(
+        let font = glyphs.font;
+        self.prepare_to_append_inline_content();
+        let line_index = self.ensure_last_line_index();
+        let bidi = self.bidi_for_position(item.bidi_position(prepared));
+        let mut line = self.line_mut(line_index);
+        line.add_fragment(
             item.node,
             item.offset_in_node,
             item.length_in_node,
@@ -914,10 +981,14 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             item.margin_start,
             item.margin_end,
             item.inline_size,
-            content_block_size,
-            glyphs,
+            || TextLayoutBounds::new(style, Some(font)).block_size(),
+            CssPixels::default(),
+            CssPixels::default(),
+            Some(glyphs),
+            || self.fragment_facts(item.node),
+            self.may_justify_lines,
             item.trailing_whitespace,
-            item.bidi_position(prepared),
+            bidi,
             item.bidi_start_edges_on_left + item.bidi_end_edges_on_left,
             item.bidi_inline_box_edges.take(),
         );
@@ -925,59 +996,13 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         // AD-HOC: Block ellipses displace content at soft wraps. Legacy clamping preserves glyph-based truncation
         //         inside shaped runs, so only standard clamping keeps these internal opportunities.
         if self.context().parent.has_line_clamp() && !self.context().parent.clamped_content_is_scrollable_overflow() {
-            let line_index = self.line_count() - 1;
-            let mut line = self.line_mut(line_index);
             let fragment = line.fragments.last_mut().unwrap();
             let text = fragment.block_ellipsis_text.get_or_insert_default();
             text.runs.push((item.offset_in_node + item.length_in_node, text_type));
             text.soft_wrap_offsets.extend(item.soft_wrap_offsets(prepared));
         }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn append_text_chunk(
-        &mut self,
-        node: Node,
-        offset_in_node: usize,
-        length_in_node: usize,
-        leading_size: CssPixels,
-        trailing_size: CssPixels,
-        leading_margin: CssPixels,
-        trailing_margin: CssPixels,
-        content_inline_size: CssPixels,
-        content_block_size: CssPixels,
-        glyphs: line_box_fragment::ItemGlyphRun<'_>,
-        trailing_whitespace: line_box_fragment::TrailingWhitespace,
-        bidi_position: Option<bidi::Position>,
-        bidi_edges_on_left: CssPixels,
-        bidi_inline_box_edges: Option<Box<bidi::InlineBoxEdges>>,
-    ) {
-        self.prepare_to_append_inline_content();
-        let line_index = self.ensure_last_line_index();
-        let facts = self.fragment_facts(node);
-        let text_align_is_justify = may_justify_lines(self.containing_style());
-        let bidi = self.bidi_for_position(bidi_position);
-        self.line_mut(line_index).add_fragment(
-            node,
-            offset_in_node,
-            length_in_node,
-            leading_size,
-            trailing_size,
-            leading_margin,
-            trailing_margin,
-            content_inline_size,
-            content_block_size,
-            CssPixels::default(),
-            CssPixels::default(),
-            Some(glyphs),
-            facts,
-            text_align_is_justify,
-            trailing_whitespace,
-            bidi,
-            bidi_edges_on_left,
-            bidi_inline_box_edges,
-        );
-        let line_block_length = self.line(line_index).block_length;
+        let line_block_length = line.block_length;
+        drop(line);
         self.max_block_size_on_current_line = self.max_block_size_on_current_line.max(line_block_length);
     }
 
@@ -1189,19 +1214,25 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         candidate.max(self.context().block_axis_float_clearance())
     }
 
-    fn should_break(&mut self, next_item_inline_size: CssPixels) -> bool {
-        let inline_size_to_break_at = if self.current_line_is_empty() {
-            if !self.floats_intrude_at_current_line_start() {
-                return false;
-            }
-            // NB: Balancing moves breaks between the content of lines, not lines past floats.
-            self.available_inline_size_for_current_line
-        } else {
-            self.inline_size_to_break_current_line_at()
-        };
+    fn should_break(&mut self, next_item_inline_size: CssPixels, can_break_inside_item: bool) -> bool {
+        // Check the line and read its extent together. If it already has content, its
+        // width alone decides whether to break, even if the item can itself break.
+        if let Some(line) = self.context().line_data().line_boxes.last()
+            && !line.is_empty()
+        {
+            return self
+                .inline_size_to_break_current_line_at()
+                .pixels_greater_than(line.physical_horizontal_extent() + next_item_inline_size);
+        }
+        // An empty line can move past floats to fit an unbreakable item.
+        if can_break_inside_item || !self.floats_intrude_at_current_line_start() {
+            return false;
+        }
+        // NB: Balancing moves breaks between the content of lines, not lines past floats.
         let line_index = self.ensure_last_line_index();
         let current_inline_size = self.line(line_index).physical_horizontal_extent();
-        inline_size_to_break_at.pixels_greater_than(current_inline_size + next_item_inline_size)
+        self.available_inline_size_for_current_line
+            .pixels_greater_than(current_inline_size + next_item_inline_size)
     }
 
     pub(super) fn baseline_for_style(style: StyleValues, line_height: CssPixels) -> CssPixels {
@@ -1610,6 +1641,11 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
     /// Whether `box_`, an inline box around content on the line that `text` describes, brings its own line height to
     /// it.
     fn inline_box_has_strut_on_line(&self, text: &LineTextFacts, box_: Node) -> bool {
+        if !self.ruby_columns.is_empty()
+            && ruby::inside_annotation(&self.context().pass, self.context().containing_block, box_)
+        {
+            return false;
+        }
         // https://quirks.spec.whatwg.org/#the-line-height-calculation-quirk
         // In quirks mode and limited-quirks mode, an inline box that matches the following conditions, must, for the
         // purpose of line height calculation, act as if the box had a line-height of zero.
@@ -1634,6 +1670,9 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
     /// Whether the fragment at `fragment_index` on the line at `line_index`, which `text` describes, extends its line
     /// box.
     fn fragment_extends_line_box(&self, line_index: usize, text: &LineTextFacts, fragment_index: usize) -> bool {
+        if !self.ruby_columns.is_empty() && self.line(line_index).fragments[fragment_index].is_ruby_annotation {
+            return false;
+        }
         // https://quirks.spec.whatwg.org/#the-line-height-calculation-quirk
         // NB: The collapsible whitespace that a line starts or ends with isn't text the line keeps, so in quirks mode,
         //     it has no line height to bring to it either.
@@ -1930,7 +1969,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         let (text_box_trim_start, text_box_trim_end) =
             self.text_box_trim_of_line(line_index, earliest, latest, line_box_baseline);
 
-        let refitted = self.float_fit_height() > CssPixels::default();
+        let refitted = self.float_fit_height() > CssPixels::default() || !self.ruby_columns.is_empty();
         let normal_subtree_shift = if has_line_relative_aligned_subtree || refitted {
             self.current_block_offset - earliest
         } else {
@@ -2036,6 +2075,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         if let Some(trim) = text_box_trim_end {
             self.context().set_text_box_trim_end_of_formatted_line(line_index, trim);
         }
+        self.ruby_columns.clear();
         self.should_advance_to_last_line_box_block_end = true;
     }
 
@@ -2083,9 +2123,60 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             let fragment = self.fragment_of_inline_box_strut(line_index, strut);
             self.line_mut(line_index).push_fragment(fragment);
         }
-        let alignment =
+        let mut alignment =
             self.align_fragments_and_struts_of_line(line_index, fragment_count, inline_offset, block_offset);
         self.line_mut(line_index).fragments.truncate(fragment_count);
+        if !self.ruby_columns.is_empty() {
+            let has_atomic_reading = self
+                .line(line_index)
+                .visible_fragments()
+                .any(|f| f.is_ruby_annotation && f.is_atomic_inline);
+            let available_before = if line_index == 0 {
+                CssPixels::default()
+            } else {
+                let previous = self.line(line_index - 1);
+                previous
+                    .visible_fragments()
+                    .fold(previous.block_length, |space, fragment| {
+                        let inset = if !has_atomic_reading && fragment.glyphs.is_some() {
+                            ruby::text_insets(self.style(fragment.style_source)).1
+                        } else {
+                            CssPixels::default()
+                        };
+                        space.min(self.current_block_offset - fragment.block_offset - fragment.block_length + inset)
+                    })
+            };
+            let mut line = self.line_mut(line_index);
+            let available_after = if line.has_break {
+                let style = self.containing_style();
+                let inset = if has_atomic_reading {
+                    CssPixels::default()
+                } else {
+                    ruby::text_insets(style).0
+                };
+                ((style.line_height() - content_area_block_size(style)) / 2 + inset).max(CssPixels::default())
+            } else {
+                CssPixels::default()
+            };
+            let mut baselines = ruby::Baselines::new(&line);
+            for column in &self.ruby_columns {
+                if let Some((start, end)) = column.place(
+                    self.context(),
+                    &mut line,
+                    self.current_block_offset + alignment.line_box_baseline,
+                    &mut baselines,
+                    (available_before, available_after),
+                ) {
+                    if ruby::inside_annotation(&self.context().pass, self.context().containing_block, column.container)
+                    {
+                        continue;
+                    }
+                    alignment.earliest = alignment.earliest.min(start + available_before);
+                    alignment.latest = alignment.latest.max(end - available_after);
+                }
+            }
+            baselines.apply(self.context(), &mut line);
+        }
         alignment
     }
 
@@ -2477,14 +2568,17 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         }
     }
 
-    pub(crate) fn recalculate_available_space(&mut self) {
+    fn available_space_for_line(&self) -> AvailableSize {
         let current_line_block_size = self
             .max_block_size_on_current_line
             .max(self.containing_style().line_height())
             .max(self.float_fit_height());
-        self.available_inline_size_for_current_line = self
-            .context()
-            .available_space_for_line(self.current_block_offset, current_line_block_size);
+        self.context()
+            .available_space_for_line(self.current_block_offset, current_line_block_size)
+    }
+
+    pub(crate) fn recalculate_available_space(&mut self) {
+        self.available_inline_size_for_current_line = self.available_space_for_line();
         if self.line_count() != 0 {
             let line_index = self.line_count() - 1;
             self.line_mut(line_index).original_available_inline_size = self.available_inline_size_for_current_line;

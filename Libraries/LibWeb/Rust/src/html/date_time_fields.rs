@@ -48,7 +48,6 @@ use crate::dom::strings::BorrowedString;
 use crate::dom::strings::StringField;
 use crate::dom::strings::units_equal;
 use crate::dom::strings::units_equal_ascii;
-use crate::html::dates::is_leap_year;
 use crate::html::focus::focused_area;
 use crate::html::frameset::trim_ascii_space;
 use crate::html::input_interaction;
@@ -62,6 +61,7 @@ use crate::html::text_control::TEXT_CONTROL_USER_VALIDITY;
 use crate::html::text_control::relevant_value_was_changed;
 use crate::html::text_control::text_control_core;
 use crate::stage::MainThread;
+use ak::time::is_leap_year;
 
 crate::stage::main_thread_ffi_entries!(without_host);
 
@@ -73,6 +73,10 @@ const SAMPLE_EPOCH_MILLISECONDS: f64 = 1793454965000.0; // 2026-10-31T13:56:05Z
 const FIELD_STYLE: &str = "font-variant-numeric: tabular-nums; border-radius: 2px;";
 const ACTIVE_FIELD_STYLE: &str =
     "font-variant-numeric: tabular-nums; border-radius: 2px; background-color: AccentColor; color: AccentColorText;";
+// The input is as wide as the widest text each of its fields can show, which a hidden row after the fields lists, so
+// that it keeps its width as its value changes.
+const SIZER_STYLE: &str = "display: block; height: 0; overflow: hidden; visibility: hidden;";
+const SIZER_FIELD_STYLE: &str = "display: inline-flex; flex-direction: column; font-variant-numeric: tabular-nums;";
 
 /// The component of the value of a date and time input that a field holds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -397,6 +401,33 @@ fn field_kind_for_part(kind: DateTimePartKind) -> Option<FieldKind> {
     }
 }
 
+fn field_pattern(type_state: u8, show_seconds: bool) -> u8 {
+    let mut pattern = 0;
+    if type_state != INPUT_TYPE_STATE_TIME {
+        pattern |= DATE_TIME_PATTERN_YEAR | DATE_TIME_PATTERN_MONTH;
+        if type_state != INPUT_TYPE_STATE_MONTH {
+            pattern |= DATE_TIME_PATTERN_DAY;
+        }
+    }
+    if type_state == INPUT_TYPE_STATE_TIME || type_state == INPUT_TYPE_STATE_LOCAL_DATE_AND_TIME {
+        pattern |= DATE_TIME_PATTERN_HOUR | DATE_TIME_PATTERN_MINUTE;
+        if show_seconds {
+            pattern |= DATE_TIME_PATTERN_SECOND;
+        }
+    }
+    pattern
+}
+
+pub(crate) fn format_value(main_thread: &mut MainThread<'_>, input: NodeRef, milliseconds: f64) -> String {
+    let seconds = want_seconds(main_thread, input) || milliseconds % crate::html::dates::MS_PER_MINUTE != 0.0;
+    let pattern = field_pattern(input_state::type_state(input), seconds);
+    let mut text = String::new();
+    for (_, _, part) in hooks::format_date_time_parts(main_thread, pattern, &[milliseconds]) {
+        text.push_str(&String::from_utf16_lossy(&part.to_utf16()));
+    }
+    text
+}
+
 /// Builds the fields of `input` in its container again, for its type and its value.
 fn create(main_thread: &mut MainThread<'_>, input: NodeRef) {
     let state = state(input).expect("an input with a container of date and time fields keeps them");
@@ -417,19 +448,7 @@ fn create(main_thread: &mut MainThread<'_>, input: NodeRef) {
         parts.push(Part::Literal(ak::Utf16String::from_ascii(b", ")));
         parts.push(Part::Field(FieldKind::Year));
     } else {
-        let mut pattern = 0;
-        if type_state != INPUT_TYPE_STATE_TIME {
-            pattern |= DATE_TIME_PATTERN_YEAR | DATE_TIME_PATTERN_MONTH;
-            if type_state != INPUT_TYPE_STATE_MONTH {
-                pattern |= DATE_TIME_PATTERN_DAY;
-            }
-        }
-        if type_state == INPUT_TYPE_STATE_TIME || type_state == INPUT_TYPE_STATE_LOCAL_DATE_AND_TIME {
-            pattern |= DATE_TIME_PATTERN_HOUR | DATE_TIME_PATTERN_MINUTE;
-            if state.show_seconds.get() {
-                pattern |= DATE_TIME_PATTERN_SECOND;
-            }
-        }
+        let pattern = field_pattern(type_state, state.show_seconds.get());
 
         // NB: The names of the two day periods, as the formatter writes them for a morning and an afternoon hour.
         let samples: &[f64] = if pattern & DATE_TIME_PATTERN_HOUR != 0 {
@@ -453,9 +472,13 @@ fn create(main_thread: &mut MainThread<'_>, input: NodeRef) {
 
     let document = input.document();
     let has_day_period_names = state.day_period_names.borrow().len() == 2;
+    let sizer = element_factory::create_html_element(main_thread, document, CreatedElementName::Div);
+    set_style(main_thread, sizer, SIZER_STYLE);
     for part in parts {
         let kind = match part {
             Part::Literal(literal) => {
+                let sizer_text = create_text(main_thread, document, literal.clone());
+                append(main_thread, sizer, sizer_text);
                 let text = create_text(main_thread, document, literal);
                 append(main_thread, container, text);
                 continue;
@@ -469,9 +492,26 @@ fn create(main_thread: &mut MainThread<'_>, input: NodeRef) {
         let element = element_factory::create_html_element(main_thread, document, CreatedElementName::Span);
         let text = create_text(main_thread, document, ak::Utf16String::default());
         append(main_thread, element, text);
+
+        let mut texts: Vec<u16> = field_placeholder(kind).encode_utf16().collect();
+        if kind == FieldKind::DayPeriod {
+            for name in state.day_period_names.borrow().iter() {
+                texts.push(u16::from(b'\n'));
+                texts.extend_from_slice(&name.to_utf16());
+            }
+        } else {
+            texts.push(u16::from(b'\n'));
+            texts.extend("0".repeat(if kind == FieldKind::Year { 6 } else { 2 }).encode_utf16());
+        }
+        let sizer_field = element_factory::create_html_element(main_thread, document, CreatedElementName::Span);
+        set_style(main_thread, sizer_field, SIZER_FIELD_STYLE);
+        let sizer_text = create_text(main_thread, document, ak::Utf16String::from_utf16(&texts));
+        append(main_thread, sizer_field, sizer_text);
+        append(main_thread, sizer, sizer_field);
         append(main_thread, container, element);
         state.fields.borrow_mut().push(Field { kind, value: None });
     }
+    append(main_thread, container, sizer);
 
     *state.shown_value.borrow_mut() = None;
     update(main_thread, input);
@@ -614,18 +654,22 @@ fn update_elements(main_thread: &mut MainThread<'_>, input: NodeRef) {
         let has_style = attribute_in_no_namespace(as_element(main_thread, element), "style")
             .is_some_and(|value: &StringField| units_equal_ascii(value.units(), style));
         if !has_style {
-            let local_name = ak::Utf16FlyString::from_utf8("style");
-            set_an_attribute_value(
-                main_thread,
-                element,
-                local_name.raw_identity(),
-                ak::Utf16String::from_ascii(style.as_bytes()),
-                0,
-                0,
-            );
+            set_style(main_thread, element, style);
         }
         index += 1;
     }
+}
+
+fn set_style(main_thread: &mut MainThread<'_>, element: NodeRef, style: &str) {
+    let local_name = ak::Utf16FlyString::from_utf8("style");
+    set_an_attribute_value(
+        main_thread,
+        element,
+        local_name.raw_identity(),
+        ak::Utf16String::from_ascii(style.as_bytes()),
+        0,
+        0,
+    );
 }
 
 fn set_active_field(main_thread: &mut MainThread<'_>, input: NodeRef, index: usize) {

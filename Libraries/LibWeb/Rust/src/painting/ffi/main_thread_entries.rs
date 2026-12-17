@@ -259,15 +259,17 @@ impl crate::painting::scroll_resnap::SnapAreaDomRelations for SnapAreaDomRelatio
 ///
 /// # Safety
 ///
-/// `host` must be a live document host, on the main thread. `focused_node` and `targeted_element` must each be null or
-/// live, and `receive` must copy what it keeps of the destination synchronously.
+/// `host` must be the live host of the live document `document`, on the main thread. `focused_node` and
+/// `targeted_element` must each be null or live, and `receive` must copy what it keeps of the destination synchronously.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn render_state_select_resnap_destination(
     host: &crate::render_state::DocumentHost,
     snap_container: NodeSlotId,
     current_offset: FfiCssPixelPoint,
-    snapped_areas_x: ak::Span<'_, crate::painting::host::FfiSnapAreaIdentity>,
-    snapped_areas_y: ak::Span<'_, crate::painting::host::FfiSnapAreaIdentity>,
+    document: &crate::dom::node::NodeCell,
+    scroll_container_node_id: i64,
+    scroll_container_kind: u8,
+    scroll_container_pseudo_element_type: u8,
     focused_node: Option<&crate::dom::node::NodeCell>,
     targeted_element: Option<&crate::dom::node::NodeCell>,
     receiver: *mut c_void,
@@ -279,12 +281,16 @@ pub unsafe extern "C" fn render_state_select_resnap_destination(
     if geometry.axes.is_empty() {
         return false;
     }
-    let selection = libcompositing_rust::scrolling::SnappedAreas {
-        x: snapped_areas_x.as_slice().iter().copied().map(Into::into).collect(),
-        y: snapped_areas_y.as_slice().iter().copied().map(Into::into).collect(),
-    };
     // SAFETY: Guaranteed by the caller.
     let mut main_thread = unsafe { main_thread(host) };
+    // SAFETY: The document is live, as the caller guarantees.
+    let document = unsafe { crate::dom::node_ref::NodeRef::from_cell(document, &main_thread) };
+    let scroll_container = crate::dom::box_description::FfiAsyncScrollNodeStableId {
+        node_id: scroll_container_node_id,
+        kind: scroll_container_kind,
+        pseudo_element_type: scroll_container_pseudo_element_type,
+    };
+    let selection = crate::css::scroll_state::snapped_areas_of_scroll_container(document, &scroll_container);
     // SAFETY: The nodes are live, as the caller guarantees.
     let focused_node = focused_node.map(|node| unsafe { crate::dom::node_ref::NodeRef::from_cell(node, &main_thread) });
     // SAFETY: As above.
@@ -678,8 +684,7 @@ pub unsafe extern "C" fn render_state_visual_context_tree_structural_epoch(
 /// # Safety
 ///
 /// `host` must be a live document host, on its document's thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn render_state_sticky_device_offset(
+pub(crate) unsafe fn render_state_sticky_device_offset(
     host: &crate::render_state::DocumentHost,
     paintable: NodeSlotId,
     out: &mut libgfx_rust::FloatPoint,
@@ -744,27 +749,13 @@ pub unsafe extern "C" fn render_state_dump_box_visual_context_nodes(
     }
 }
 
-/// Brings the paint and hit testing properties of `host`'s document up to date, for a test.
+/// Brings the paint and hit testing properties of `host`'s document up to date.
 ///
 /// # Safety
 ///
 /// `host` must be a live document host, on its document's thread.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn render_state_prepare_paint_properties_for_testing(
-    host: &crate::render_state::DocumentHost,
-    read: &crate::render_state::BegunRead,
-) {
-    // SAFETY: Guaranteed by the caller.
-    unsafe { prepare_paint_properties(host, read) };
-}
-
-/// Brings the paint and hit testing properties of `host`'s document up to date before the document hit tests.
-///
-/// # Safety
-///
-/// `host` must be a live document host, on its document's thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn render_state_prepare_paint_properties_before_hit_test(
+pub unsafe extern "C" fn render_state_prepare_paint_properties(
     host: &crate::render_state::DocumentHost,
     read: &crate::render_state::BegunRead,
 ) {
@@ -1765,66 +1756,6 @@ pub(crate) fn hit_caret_position(
     position.has_secondary_boundary = true;
     position.secondary_boundary = if is_before { after } else { before };
     Some(position)
-}
-
-/// The focus outline the image whose rendering makes the shape of the focused area element of `document` a focusable
-/// area paints along that shape, where that element's outline-style is auto, as of every write `host` made, spending
-/// `read`.
-/// https://html.spec.whatwg.org/multipage/interaction.html#focusable-area
-///
-/// # Safety
-///
-/// `host` must be the live document host of the live document `document`, and the call must be made on the main
-/// thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn render_state_focused_area_outline(
-    document: &crate::dom::node::NodeCell,
-    host: &crate::render_state::DocumentHost,
-    read: &crate::render_state::BegunRead,
-) -> crate::painting::host::FfiFocusedAreaOutline {
-    let no_outline = crate::painting::host::FfiFocusedAreaOutline {
-        image: NodeSlotId::INVALID,
-        area: 0,
-    };
-    // SAFETY: Guaranteed by the caller.
-    let main_thread = unsafe { main_thread(host) };
-    // SAFETY: Guaranteed by the caller.
-    let document = unsafe { crate::dom::node_ref::NodeRef::from_cell(document, &main_thread) };
-    let Some(area) = crate::html::focus::focused_area(document)
-        .filter(|area| area.class_id() == crate::dom::node_class::NodeClassId::HTMLAreaElement)
-    else {
-        return no_outline;
-    };
-    let outline_is_auto = area
-        .read(&main_thread)
-        .as_element()
-        .and_then(|element| element.installed_style())
-        .is_some_and(|style| {
-            style.computed_values().misc_layout().outline_style == crate::css::css_enums::outline_style::AUTO
-        });
-    if !outline_is_auto {
-        return no_outline;
-    }
-    // The shapes of area elements in an image map associated with an img element that is being rendered and is not
-    // inert. Focused area elements have no box of their own, so the image whose rendering makes the area's shape a
-    // focusable area paints the focus outline along that shape.
-    let identities = host.row_identities(read);
-    let image_row = |img| {
-        crate::html::hyperlink::row_of_box(&main_thread, &identities, img)
-            .filter(|&row| crate::painting::ffi::render_state_has_paintable_row(host, row))
-    };
-    let outline = crate::html::image::first_image_associated_with_area(&main_thread, area, |img| {
-        image_row(img).is_some() && !crate::html::focus::is_inert(img)
-    })
-    .and_then(image_row)
-    .zip(area.read(&main_thread).core().style_node_id());
-    match outline {
-        Some((image, area)) => crate::painting::host::FfiFocusedAreaOutline {
-            image,
-            area: area.raw(),
-        },
-        None => no_outline,
-    }
 }
 
 /// The flex layout the paintable recorded, as the devtools protocol serializes it, which names each flex item by its

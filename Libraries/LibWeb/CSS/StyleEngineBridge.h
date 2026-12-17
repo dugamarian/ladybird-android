@@ -41,49 +41,30 @@ extern "C" {
 void style_engine_set_highlight_observing_elements(DocumentHost const*, u8 kind, ReadonlySpan<StyleNodeID> nodes);
 void style_engine_set_custom_highlight_observing_elements(DocumentHost const*, ReadonlySpan<StyleNodeID> nodes, ReadonlySpan<StyleAtomID> names);
 void style_engine_set_fold_id_and_class_name_case(DocumentHost const*, bool fold);
-void style_engine_set_html_element_namespace(DocumentHost const*, StyleAtomID namespace_atom);
 void style_engine_mark_relation_only_style_node(DocumentHost const*, StyleNodeID node);
-void style_engine_set_slot_assigned_nodes(DocumentHost const*, StyleNodeID slot, ReadonlySpan<StyleNodeID> assigned);
 void style_engine_set_node_dom_paint_facts(DocumentHost const*, StyleNodeID node, u8 facts);
 void style_engine_set_element_unique_node_id(DocumentHost const*, StyleNodeID node, u64 unique_node_id);
 void style_engine_record_environment_change(DocumentHost const*, u8 changes);
 void style_engine_record_custom_property_registration_change(DocumentHost const*);
 void style_engine_flush(DocumentHost const*);
-void style_engine_finish_sheet_rules_replacement(DocumentHost const*, SheetID sheet, u32 declaration_block);
-void style_engine_attach_sheet(DocumentHost const*, SheetID sheet, TreeScopeID tree_scope, SheetID before_sheet);
-void style_engine_detach_sheet(DocumentHost const*, SheetID sheet, TreeScopeID tree_scope);
-void style_engine_attach_sheet_occurrence(DocumentHost const*, SheetID sheet, TreeScopeID tree_scope, u64 identity, u64 before, bool conditions_hold);
-void style_engine_detach_sheet_occurrence(DocumentHost const*, TreeScopeID tree_scope, u64 identity);
-void style_engine_set_sheet_occurrence_conditions(DocumentHost const*, TreeScopeID tree_scope, u64 identity, bool conditions_hold);
-void style_engine_set_element_part_exposure(DocumentHost const*, StyleNodeID node, StyleAtomID exposure);
-void style_engine_set_element_directionality(DocumentHost const*, StyleNodeID node, StyleAtomID directionality);
-void style_engine_set_element_custom_states(DocumentHost const*, StyleNodeID node, ReadonlySpan<StyleAtomID> states);
 void style_engine_end_deferred_geometry_transaction_flush(DocumentHost const*);
 void style_engine_record_container_query_input(DocumentHost const*, StyleNodeID node);
 void style_engine_record_derived_element_style_input(DocumentHost const*, StyleNodeID node, u8 reaction, u8 inherited_style_groups);
 void style_engine_record_font_input_changes(DocumentHost const*, ReadonlySpan<u32> family_name_lengths, ReadonlySpan<u16> family_name_units, ReadonlySpan<u64> font_lists);
 void style_engine_fill_loaded_font_faces(DocumentHost const*, ReadonlySpan<u64> fills);
 void style_engine_consume_element_style_input(DocumentHost const*, StyleNodeID node);
-void style_engine_set_element_adjustment_facts(DocumentHost const*, StyleNodeID node, u32 facts);
-void style_engine_set_element_construction_facts(DocumentHost const*, StyleNodeID node, u32 facts);
-void style_engine_set_element_box_kind(DocumentHost const*, StyleNodeID node, u8 box_kind);
 void style_engine_set_element_replaced_content_input(DocumentHost const*, StyleNodeID node, u8 kind, u8 present, u32 const* values);
-void style_engine_set_element_heading_level(DocumentHost const*, StyleNodeID node, u8 level);
 void style_engine_record_transition_baseline(DocumentHost const*, StyleNodeID node, u8 pseudo_kind, void const* style_record);
 void style_engine_release_transition_baselines(DocumentHost const*);
 void style_engine_release_starting_style(DocumentHost const*, StyleNodeID node);
 void style_engine_begin_style_record_view_epoch(DocumentHost const*);
 void style_engine_end_style_record_view_epoch(DocumentHost const*);
-void style_engine_set_element_scroll_state(DocumentHost const*, StyleNodeID node, u8 stuck, u8 snapped, u8 scrollable, u8 scrolled);
 void style_engine_set_element_size_container_query_facts(DocumentHost const*, StyleNodeID node, bool is_queried_container, bool depends_on_size_container_query);
 void style_engine_note_size_container_needs_evaluation_after_layout(DocumentHost const*, StyleNodeID node);
 void style_engine_record_size_container_query_dependents(DocumentHost const*, StyleNodeID container);
 void style_engine_evaluate_size_containers_needing_evaluation_after_layout(DocumentHost const*);
-void style_engine_set_element_backing_pseudo_kind(DocumentHost const*, StyleNodeID node, u8 pseudo_kind_plus_one);
-void style_engine_set_counter_style_environment_identity(DocumentHost const*, TreeScopeID tree_scope, u64 identity);
 void style_engine_set_held_style_record(DocumentHost const*, StyleNodeID node, void const* record);
 void style_engine_set_held_pseudo_style_record(DocumentHost const*, StyleNodeID node, u8 pseudo_kind, StyleAtomID highlight_name, u64 style_record, void const* released);
-void style_engine_set_sheet_conditions_hold(DocumentHost const*, SheetID sheet, bool conditions_hold);
 u32 style_engine_connected_element_count(DocumentHost const*, BegunRead const*);
 bool style_engine_self_check_is_enabled(DocumentHost const*);
 bool style_engine_flown_update_awaits_self_check(DocumentHost const*);
@@ -96,14 +77,6 @@ bool style_engine_begin_style_trace(DocumentHost const*, BegunRead const*);
 bool style_engine_end_style_trace(DocumentHost const*, BegunRead const*);
 u32 style_engine_style_trace_size(DocumentHost const*, BegunRead const*, StyleNodeID root);
 u64 style_engine_style_trace_entry(DocumentHost const*, BegunRead const*, StyleNodeID root, u32 index);
-}
-
-// A view of the code units of a string, Latin-1 or UTF-16 as it stores them, which the engine copies if it keeps them.
-inline FfiUtf16View ffi_utf16_view(Utf16View view)
-{
-    if (view.has_latin1_storage())
-        return { .latin1 = view.latin1_span().data(), .utf16 = nullptr, .length = view.length_in_code_units() };
-    return { .latin1 = nullptr, .utf16 = reinterpret_cast<u16 const*>(view.utf16_span().data()), .length = view.length_in_code_units() };
 }
 
 }
@@ -171,7 +144,6 @@ public:
     [[nodiscard]] bool has_elements_awaiting_initial_style_work() const { return StyleEngineFFI::style_engine_has_elements_awaiting_initial_style_work(host()); }
     Vector<StyleNodeID> take_elements_awaiting_preparation_for_style_computation();
 
-    void set_element_parts(StyleNodeID node, ReadonlySpan<StyleAtomID> names, ReadonlySpan<StyleNodeID> hosts);
     // Which longhand properties one of an element's own declarations covers, their canonical
     // specified values and their authored aliases, and whether the inventory has complete
     // continuation semantics.
@@ -184,10 +156,6 @@ public:
     // holds it while it holds the identity, which a base record or an assigned or pinned animation-overlay generation
     // keeps; an InstalledStyle holds it longer.
     [[nodiscard]] StyleEngineFFI::Record const* host_record(Layout::BegunRead const& read, StyleRecordID style_record) const;
-    // A sheet the host numbers itself, which the engine adds as it applies the host's writes.
-    [[nodiscard]] SheetID add_sheet(StyleEngineFFI::FfiCascadeOrigin origin);
-    // Ends a replacement of the sheet's rules that style_engine_begin_sheet_rules_replacement() began.
-    void finish_sheet_rules_replacement(SheetID sheet);
 
     // Interns one selector-mentioned name and returns its process-global atom, retained by this
     // document.
@@ -207,16 +175,12 @@ public:
     // where the read is C++'s.
     [[nodiscard]] StyleEngineFFI::FfiRecordDemandAnswer answer_record_demand(Layout::BegunRead const& read, StyleNodeID, RecordDemand);
     [[nodiscard]] bool has_starting_style_rules();
+    [[nodiscard]] bool has_size_dependent_starting_style();
     // Whether the environment `identity` names is one the engine resolved.
     [[nodiscard]] bool is_engine_custom_property_environment(Layout::BegunRead const& read, u64 identity) const { return identity && StyleEngineFFI::style_engine_custom_property_environment_is_engine_made(host(), &read, identity); }
 
     // A name both a selector and the DOM produce as text, with no interned identity on either side:
     // a language subtag and a `:dir()` keyword. Matched ASCII case-insensitively.
-    StyleAtomID intern_text_atom(Utf16View);
-
-    // The namespace an element of an HTML document is an HTML element in, or none in any other document. It changes
-    // only with the document's kind, so only a change goes to the engine.
-    void publish_html_element_namespace(StyleAtomID);
 
     // Interns the name an attribute fact is published under. The document host works out the other names it answers to
     // once per name, as demand expansion revisits every live attribute.
@@ -275,7 +239,6 @@ public:
     // nothing reads is withheld instead.
     // NB: libweb_rust stages a change of an element's ID or classes itself, see Rust/src/dom/attributes.rs.
     void record_element_attribute_change(DOM::Element const&, bool is_published, Utf16FlyString const& local_name, Optional<Utf16FlyString> const& namespace_uri, Optional<Utf16String> const& value);
-    void record_state_delta(StyleEngineFFI::FfiStateDelta const&);
     // Requests a frame for the first input libweb_rust staged since the last barrier, unless an arrival does.
     void note_staged_first_input();
     // The hover moves to `target`, or off the document for none, as the events of a mouse move hover it, once the rest
@@ -285,6 +248,7 @@ public:
     enum StyleReaction : u8 {
         PublishedStyle = 1 << 0,
         RecomputeStyle = 1 << 1,
+        ViewportMoved = 1 << 5,
     };
     // A style reaction of one element, for the engine to settle where it can. It names what moved,
     // not who computes the element's style again.
@@ -398,6 +362,7 @@ private:
     bool m_document_has_function_rules { false };
     Optional<u64> m_starting_style_rules_checked_generation;
     bool m_document_has_starting_style_rules { false };
+    bool m_document_has_size_dependent_starting_style { false };
 
     NonnullRefPtr<Layout::RenderDocument> m_render_document;
     u64 m_published_font_environment_generation { 0 };
@@ -411,7 +376,6 @@ private:
     bool m_css_transitions_may_observe_style_changes { false };
     void set_geometry_read_deferred_transaction(bool) const;
     mutable bool m_geometry_read_deferred_transaction { false };
-    StyleAtomID m_html_element_namespace;
 };
 
 }

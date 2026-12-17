@@ -9,49 +9,29 @@
 //! host's side of the mirror.
 
 use super::bridge::{
-    FfiElementArrival, FfiFeatureKind, FfiFeatureValueKind, FfiLocalFeatureDelta, FfiTreeDelta, FfiTreeRelations,
+    FfiElementArrival, FfiFeatureKind, FfiFeatureValueKind, FfiLocalFeatureDelta, FfiStateDelta, FfiStateFact,
+    FfiTreeDelta, FfiTreeRelations,
 };
 use super::dom_tree_relations::{
     PreviousSiblings, arrived_element_at_or_after, arrived_element_at_or_before, dom_order_link_of, relations_of,
     tree_scope_of,
 };
-use super::engine_calls::{EngineWrite, TextArrival};
+use super::engine_calls::EngineWrite;
 use super::host_atoms;
 use super::index::{AttributeFact, StyleAtomID};
 use super::projection_writes::ElementArrivalFacts;
 use super::tree::StyleNodeID;
 use crate::dom::element::Element;
 use crate::dom::element_core::ELEMENT_INITIAL_STYLE_FEATURES_PENDING;
+use crate::dom::hooks::DIRECTIONALITY_RTL;
 use crate::dom::node::Node;
 use crate::dom::node_core::NodeType;
 use crate::dom::node_ref::NodeRef;
 use crate::dom::strings::{FlyStringField, StringField};
+use crate::html::custom_states;
+use crate::html::directionality;
 use crate::render_state::{ArenaChange, DocumentHost};
 use crate::stage::MainThread;
-
-/// A text node of an arriving subtree, and its identity and what it is beyond the characters it holds.
-pub(crate) struct ArrivingText {
-    pub(crate) text: NodeRef,
-    pub(crate) node: StyleNodeID,
-    pub(crate) is_in_user_agent_shadow_tree: bool,
-    pub(crate) is_password_input: bool,
-}
-
-/// Writes each text node of an arriving subtree, with the characters it holds, in one write.
-pub(crate) fn stage_text_arrivals(host: &DocumentHost, main_thread: &MainThread<'_>, texts: &[ArrivingText]) {
-    let texts: Box<[TextArrival]> = texts
-        .iter()
-        .map(|text| TextArrival {
-            node: text.node,
-            data: text.text.read(main_thread).data().to_utf16_string(),
-            is_in_user_agent_shadow_tree: text.is_in_user_agent_shadow_tree,
-            is_password_input: text.is_password_input,
-        })
-        .collect();
-    if !texts.is_empty() {
-        host.queue_change(ArenaChange::Engine(EngineWrite::TextArrivals(texts)));
-    }
-}
 
 /// The host of the style engine that tracks the tree `node` is connected in, and the identity the engine gave the node,
 /// where it gave it one.
@@ -343,9 +323,154 @@ fn stage_local_feature(host: &DocumentHost, is_published: bool, delta: &FfiLocal
         return false;
     }
     let memo = host.engine_memo();
-    let first = !memo.has_unpublished_writes();
+    let first = !memo.has_unpublished_element_writes();
     memo.projection.borrow_mut().writes().record_ffi_local_feature(delta);
     first
+}
+
+/// Stages `element` taking the value `new_value` of the state `fact`, where its initial features are published, and
+/// otherwise notes it of an element that may wait in a display:none subtree.
+pub(crate) fn record_element_state_changed(element: NodeRef, fact: FfiStateFact, new_value: bool) {
+    let host = match element.is_connected() {
+        true => element.document_core().style_engine_host(),
+        false => None,
+    };
+    let published = element
+        .element_core()
+        .is_some_and(|core| core.flags() & ELEMENT_INITIAL_STYLE_FEATURES_PENDING == 0);
+    let (Some(host), Some(node), true) = (host, element.style_node_id(), published) else {
+        super::arrivals::record_waiting_element_state_changed(element, fact as u8);
+        return;
+    };
+    let memo = host.engine_memo();
+    memo.arrivals
+        .request_frame_for_first_recorded_input(host, element.document(), false);
+    memo.projection.borrow_mut().writes().record_ffi_state(&FfiStateDelta {
+        node: node.raw(),
+        fact,
+        new_value,
+    });
+}
+
+/// Stages whether `element` is now `:empty`, where `changing_child` went from counting towards its text as
+/// `counted_before` says to counting as `counts_after` says. The engine reads an element's element children from its
+/// tree, so what it holds here is whether the element has text: an element child that comes or goes beside the text
+/// leaves it as it is.
+pub(crate) fn record_element_emptiness_changed(
+    main_thread: &MainThread<'_>,
+    element: NodeRef,
+    changing_child: NodeRef,
+    counted_before: bool,
+    counts_after: bool,
+) {
+    if element.style_node_id().is_none() || counted_before == counts_after {
+        return;
+    }
+    let has_other_text = std::iter::successors(element.first_child(), |child| child.next_sibling()).any(|child| {
+        child != changing_child
+            && matches!(child.node_type(), NodeType::TEXT_NODE | NodeType::CDATA_SECTION_NODE)
+            && !child.read(main_thread).data().is_empty()
+    });
+    if !has_other_text {
+        record_element_emptiness(element, !counts_after);
+    }
+}
+
+/// Stages that `element` is now `:empty` as `is_empty` says.
+pub(crate) fn record_element_emptiness(element: NodeRef, is_empty: bool) {
+    let host = match element.is_connected() {
+        true => element.document_core().style_engine_host(),
+        false => None,
+    };
+    let (Some(host), Some(node)) = (host, element.style_node_id()) else {
+        return;
+    };
+    if element
+        .element_core()
+        .is_some_and(|core| core.flags() & ELEMENT_INITIAL_STYLE_FEATURES_PENDING != 0)
+    {
+        return;
+    }
+    let memo = host.engine_memo();
+    memo.arrivals
+        .request_frame_for_first_recorded_input(host, element.document(), false);
+    memo.projection
+        .borrow_mut()
+        .writes()
+        .record_ffi_local_feature(&FfiLocalFeatureDelta {
+            node: node.raw(),
+            feature_kind: FfiFeatureKind::Emptiness,
+            name_atom: 0,
+            new_kind: match is_empty {
+                true => FfiFeatureValueKind::Present,
+                false => FfiFeatureValueKind::Absent,
+            },
+            new_atom: 0,
+        });
+}
+
+/// Publishes and returns the directionality of an element whose initial features are published.
+/// Where the caller just published its parent's directionality, inherit that atom directly.
+pub(super) fn record_element_directionality(
+    main_thread: &mut MainThread<'_>,
+    element: NodeRef,
+    parent: Option<StyleAtomID>,
+) -> Option<StyleAtomID> {
+    let host = match element.is_connected() {
+        true => element.document_core().style_engine_host(),
+        false => None,
+    };
+    let published = element
+        .element_core()
+        .is_some_and(|core| core.flags() & ELEMENT_INITIAL_STYLE_FEATURES_PENDING == 0);
+    let (Some(host), Some(node), true) = (host, element.style_node_id(), published) else {
+        return None;
+    };
+    let intern = |direction| {
+        let name = match direction {
+            DIRECTIONALITY_RTL => "rtl",
+            _ => "ltr",
+        };
+        let name = ak::Utf16FlyString::from_utf8(name);
+        // SAFETY: The name is live for the call.
+        unsafe { host_atoms::intern(host, name.raw_identity()) }
+    };
+    let atom = match parent {
+        Some(parent) => directionality::directionality_unless_from_parent(main_thread, element).map_or(parent, intern),
+        None => intern(directionality::directionality(main_thread, element)),
+    };
+    host.engine_memo()
+        .projection
+        .borrow_mut()
+        .writes()
+        .set_element_directionality(node, atom);
+    Some(atom)
+}
+
+/// Publishes the custom states `element` is now in, where its initial features are published.
+pub(crate) fn record_element_custom_states_changed(_: &mut MainThread<'_>, element: NodeRef) {
+    let host = match element.is_connected() {
+        true => element.document_core().style_engine_host(),
+        false => None,
+    };
+    let published = element
+        .element_core()
+        .is_some_and(|core| core.flags() & ELEMENT_INITIAL_STYLE_FEATURES_PENDING == 0);
+    let (Some(host), Some(node), true) = (host, element.style_node_id(), published) else {
+        return;
+    };
+    let atoms: Vec<StyleAtomID> = custom_states::with_custom_states(element, |states| {
+        states
+            .iter()
+            // SAFETY: The state is live for the call.
+            .map(|state| unsafe { host_atoms::intern(host, state.raw_identity()) })
+            .collect()
+    });
+    host.engine_memo()
+        .projection
+        .borrow_mut()
+        .writes()
+        .set_element_custom_states(node, &atoms);
 }
 
 /// Whether the initial features of the element are published, as they say what it is until they are.

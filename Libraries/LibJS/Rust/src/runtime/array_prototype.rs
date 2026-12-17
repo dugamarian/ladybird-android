@@ -259,7 +259,8 @@ impl ArrayPrototype {
     fn concat(vm: &Vm) -> ThrowCompletionOr<Value> {
         let this_object = vm.this_value().to_object(vm)?;
 
-        let new_array = array_species_create(vm, &this_object, 0)?;
+        let result = array_species_create_result(vm, &this_object, 0)?;
+        let new_array = result.object();
         let concat_spreadable_key = PropertyKey::from(vm.well_known_symbols().is_concat_spreadable);
 
         // OPTIMIZATION: Fast path for packed or empty arrays when ArraySpeciesCreate produced an empty default Array and
@@ -267,9 +268,8 @@ impl ArrayPrototype {
         //               so every Array is spread and every other value is appended as a single element.
         //               The result must not be one of the inputs, since we copy input storage into it.
         if let Some(array) = this_object.downcast::<Array>()
-            && can_use_packed_or_empty_array_fast_path(&array)
-            && !has_is_concat_spreadable(vm, &array, &concat_spreadable_key)?
-            && let Some(result_array) = fast_array_species_result(new_array)
+            && can_spread_in_concat(vm, &array, &concat_spreadable_key)
+            && let Some(result_array) = result.as_fast_array()
             && result_array != array
             && result_array.indexed_array_like_size() == 0
             && matches!(
@@ -286,17 +286,12 @@ impl ArrayPrototype {
                     continue;
                 }
 
-                let argument_array = arg.as_object().downcast::<Array>();
-                let Some(argument_array) = argument_array.filter(|argument_array| {
-                    *argument_array != result_array && can_use_packed_or_empty_array_fast_path(argument_array)
+                let Some(argument_array) = arg.as_object().downcast::<Array>().filter(|argument_array| {
+                    *argument_array != result_array && can_spread_in_concat(vm, argument_array, &concat_spreadable_key)
                 }) else {
                     all_fast_path_arguments = false;
                     break;
                 };
-                if has_is_concat_spreadable(vm, &argument_array, &concat_spreadable_key)? {
-                    all_fast_path_arguments = false;
-                    break;
-                }
                 total_length += u64::from(argument_array.indexed_array_like_size());
             }
 
@@ -345,16 +340,34 @@ impl ArrayPrototype {
             if spreadable {
                 assert!(arg.is_object());
                 let obj = arg.as_object();
-                let mut k: u64 = 0;
                 let length = length_of_array_like(vm, &obj)?;
 
                 if (n + length) as f64 > MAX_ARRAY_LIKE_INDEX {
                     return vm.throw_completion(ErrorKind::TypeError, ErrorType::ArrayMaxSize, &[]);
                 }
+
+                // Even when another argument needs the general path, a packed Array has only own data
+                // properties to copy. Recheck the result here, after any spreadability and length getters:
+                // a species constructor can expose it to those getters, or return an input itself.
+                if n + length <= u64::from(u32::MAX)
+                    && let Some(source) = obj.downcast::<Array>()
+                    && source.is_simple_packed_array()
+                    && let Some(result) = fast_array_species_result(new_array)
+                    && result != source
+                    && u64::from(result.indexed_array_like_size()) == n
+                    && matches!(
+                        result.indexed_storage_kind(),
+                        IndexedStorageKind::None | IndexedStorageKind::Packed
+                    )
+                {
+                    result.indexed_append_packed_elements_of(&source);
+                    n += length;
+                    return Ok(());
+                }
+
+                let mut k: u64 = 0;
                 while k < length {
-                    let k_exists = obj.has_property(vm, &property_key(k))?;
-                    if k_exists {
-                        let k_value = obj.get(vm, &property_key(k))?;
+                    if let Some(k_value) = obj.get_if_present(vm, &property_key(k))? {
                         new_array.create_data_property_or_throw(vm, &property_key(n), k_value)?;
                     }
                     n += 1;
@@ -432,10 +445,7 @@ impl ArrayPrototype {
         let mut count_i = count as u64;
 
         while count_i > 0 {
-            let from_present = this_object.has_property(vm, &property_key(from_i))?;
-
-            if from_present {
-                let from_value = this_object.get(vm, &property_key(from_i))?;
+            if let Some(from_value) = this_object.get_if_present(vm, &property_key(from_i))? {
                 this_object.set(vm, &property_key(to_i), from_value, ShouldThrowExceptions::Yes)?;
             } else {
                 this_object.delete_property_or_throw(vm, &property_key(to_i))?;
@@ -664,13 +674,9 @@ impl ArrayPrototype {
             let property_key = property_key(k);
 
             // a. Let kPresent be ? HasProperty(O, ! ToString(𝔽(k))).
-            let k_present = object.has_property(vm, &property_key)?;
-
             // b. If kPresent is true, then
-            if k_present {
-                // i. Let elementK be ? Get(O, ! ToString(𝔽(k))).
-                let element_k = object.get(vm, &property_key)?;
-
+            //    i. Let elementK be ? Get(O, ! ToString(𝔽(k))).
+            if let Some(element_k) = object.get_if_present(vm, &property_key)? {
                 // ii. Let same be IsStrictlyEqual(searchElement, elementK).
                 let same = is_strictly_equal(search_element, element_k);
 
@@ -837,13 +843,9 @@ impl ArrayPrototype {
             let property_key = property_key(k as u64);
 
             // a. Let kPresent be ? HasProperty(O, ! ToString(𝔽(k))).
-            let k_present = object.has_property(vm, &property_key)?;
-
             // b. If kPresent is true, then
-            if k_present {
-                // i. Let elementK be ? Get(O, ! ToString(𝔽(k))).
-                let element_k = object.get(vm, &property_key)?;
-
+            //    i. Let elementK be ? Get(O, ! ToString(𝔽(k))).
+            if let Some(element_k) = object.get_if_present(vm, &property_key)? {
                 // ii. Let same be IsStrictlyEqual(searchElement, elementK).
                 let same = is_strictly_equal(search_element, element_k);
 
@@ -896,16 +898,22 @@ impl ArrayPrototype {
     fn push(vm: &Vm) -> ThrowCompletionOr<Value> {
         let this_object = vm.this_value().to_object(vm)?;
 
-        // OPTIMIZATION: Fast path for packed arrays.
         if let Some(array) = this_object.downcast::<Array>()
-            && array.is_simple_packed_array()
+            && is_simple_packed_or_empty_array(&array)
             && array.default_prototype_chain_intact()
             && array.extensible()
             && array.length_is_writable()
         {
-            let argument_count = vm.argument_count();
-            for i in 0..argument_count {
-                array.indexed_append(vm.argument(i), DEFAULT_ATTRIBUTES);
+            let arguments = vm.running_execution_context_ref().arguments();
+            // OPTIMIZATION: A first push of several values can allocate their storage in one go,
+            //               just like the Array constructor. For a single value indexed_append()
+            //               leaves room for the next one.
+            if array.indexed_storage_kind() == IndexedStorageKind::None && arguments.len() > 1 {
+                array.set_indexed_property_elements_from(arguments.iter().map(core::cell::Cell::get));
+            } else {
+                for argument in arguments {
+                    array.indexed_append(argument.get(), DEFAULT_ATTRIBUTES);
+                }
             }
             return Ok(Value::from_f64(f64::from(array.indexed_array_like_size())));
         }
@@ -938,27 +946,22 @@ impl ArrayPrototype {
         for lower in 0..middle {
             let upper = length - lower - 1;
 
-            let lower_exists = this_object.has_property(vm, &property_key(lower))?;
-            let mut lower_value = Value::UNDEFINED;
-            if lower_exists {
-                lower_value = this_object.get(vm, &property_key(lower))?;
-            }
-
-            let upper_exists = this_object.has_property(vm, &property_key(upper))?;
-            let mut upper_value = Value::UNDEFINED;
-            if upper_exists {
-                upper_value = this_object.get(vm, &property_key(upper))?;
-            }
-
-            if lower_exists && upper_exists {
-                this_object.set(vm, &property_key(lower), upper_value, ShouldThrowExceptions::Yes)?;
-                this_object.set(vm, &property_key(upper), lower_value, ShouldThrowExceptions::Yes)?;
-            } else if !lower_exists && upper_exists {
-                this_object.set(vm, &property_key(lower), upper_value, ShouldThrowExceptions::Yes)?;
-                this_object.delete_property_or_throw(vm, &property_key(upper))?;
-            } else if lower_exists && !upper_exists {
-                this_object.delete_property_or_throw(vm, &property_key(lower))?;
-                this_object.set(vm, &property_key(upper), lower_value, ShouldThrowExceptions::Yes)?;
+            let lower_value = this_object.get_if_present(vm, &property_key(lower))?;
+            let upper_value = this_object.get_if_present(vm, &property_key(upper))?;
+            match (lower_value, upper_value) {
+                (Some(lower_value), Some(upper_value)) => {
+                    this_object.set(vm, &property_key(lower), upper_value, ShouldThrowExceptions::Yes)?;
+                    this_object.set(vm, &property_key(upper), lower_value, ShouldThrowExceptions::Yes)?;
+                }
+                (None, Some(upper_value)) => {
+                    this_object.set(vm, &property_key(lower), upper_value, ShouldThrowExceptions::Yes)?;
+                    this_object.delete_property_or_throw(vm, &property_key(upper))?;
+                }
+                (Some(lower_value), None) => {
+                    this_object.delete_property_or_throw(vm, &property_key(lower))?;
+                    this_object.set(vm, &property_key(upper), lower_value, ShouldThrowExceptions::Yes)?;
+                }
+                (None, None) => {}
             }
         }
 
@@ -981,9 +984,7 @@ impl ArrayPrototype {
         for k in 1..length {
             let from = k;
             let to = k - 1;
-            let from_present = this_object.has_property(vm, &property_key(from))?;
-            if from_present {
-                let from_value = this_object.get(vm, &property_key(from))?;
+            if let Some(from_value) = this_object.get_if_present(vm, &property_key(from))? {
                 this_object.set(vm, &property_key(to), from_value, ShouldThrowExceptions::Yes)?;
             } else {
                 this_object.delete_property_or_throw(vm, &property_key(to))?;
@@ -1027,14 +1028,15 @@ impl ArrayPrototype {
 
         let count = max(final_ - actual_start, 0.0);
 
-        let new_array = array_species_create(vm, &this_object, count as u64)?;
+        let result = array_species_create_result(vm, &this_object, count as u64)?;
+        let new_array = result.object();
 
         // OPTIMIZATION: Fast path for packed arrays when ArraySpeciesCreate
         // produced a default Array result.
         if let Some(array) = this_object.downcast::<Array>()
             && can_use_packed_array_fast_path(&array)
             && u64::from(array.indexed_array_like_size()) == initial_length
-            && let Some(result_array) = fast_array_species_result(new_array)
+            && let Some(result_array) = result.as_fast_array()
             && result_array != array
         {
             let start = actual_start as u32;
@@ -1050,9 +1052,7 @@ impl ArrayPrototype {
         let mut k = actual_start as u64;
 
         while (k as f64) < final_ {
-            let present = this_object.has_property(vm, &property_key(k))?;
-            if present {
-                let value = this_object.get(vm, &property_key(k))?;
+            if let Some(value) = this_object.get_if_present(vm, &property_key(k))? {
                 new_array.create_data_property_or_throw(vm, &property_key(index), value)?;
             }
 
@@ -1192,7 +1192,8 @@ impl ArrayPrototype {
         }
 
         // 12. Let A be ? ArraySpeciesCreate(O, actualDeleteCount).
-        let removed_elements = array_species_create(vm, &this_object, actual_delete_count)?;
+        let result = array_species_create_result(vm, &this_object, actual_delete_count)?;
+        let removed_elements = result.object();
 
         // OPTIMIZATION: Fast path for packed arrays when ArraySpeciesCreate
         // produced a default Array result and the splice can mutate indexed
@@ -1206,7 +1207,7 @@ impl ArrayPrototype {
             && actual_delete_count <= u64::from(u32::MAX)
             && item_count <= u64::from(u32::MAX)
             // NB: The removed elements array must not be this array, since we copy from it while shifting its elements.
-            && let Some(removed_array) = fast_array_species_result(removed_elements)
+            && let Some(removed_array) = result.as_fast_array()
             && removed_array != array
         {
             let element = |index: u32| {
@@ -1277,10 +1278,8 @@ impl ArrayPrototype {
             let from = property_key(actual_start + k);
 
             // b. If ? HasProperty(O, from) is true, then
-            if this_object.has_property(vm, &from)? {
-                // i. Let fromValue be ? Get(O, from).
-                let from_value = this_object.get(vm, &from)?;
-
+            //    i. Let fromValue be ? Get(O, from).
+            if let Some(from_value) = this_object.get_if_present(vm, &from)? {
                 // ii. Perform ? CreateDataPropertyOrThrow(A, ! ToString(𝔽(k)), fromValue).
                 removed_elements.create_data_property_or_throw(vm, &property_key(k), from_value)?;
             }
@@ -1308,10 +1307,8 @@ impl ArrayPrototype {
                 let to = property_key(k + item_count);
 
                 // iii. If ? HasProperty(O, from) is true, then
-                if this_object.has_property(vm, &from)? {
-                    // 1. Let fromValue be ? Get(O, from).
-                    let from_value = this_object.get(vm, &from)?;
-
+                //      1. Let fromValue be ? Get(O, from).
+                if let Some(from_value) = this_object.get_if_present(vm, &from)? {
                     // 2. Perform ? Set(O, to, fromValue, true).
                     this_object.set(vm, &to, from_value, ShouldThrowExceptions::Yes)?;
                 }
@@ -1348,10 +1345,8 @@ impl ArrayPrototype {
                 let to = property_key(k + item_count - 1);
 
                 // iii. If ? HasProperty(O, from) is true, then
-                if this_object.has_property(vm, &from)? {
-                    // 1. Let fromValue be ? Get(O, from).
-                    let from_value = this_object.get(vm, &from)?;
-
+                //      1. Let fromValue be ? Get(O, from).
+                if let Some(from_value) = this_object.get_if_present(vm, &from)? {
                     // 2. Perform ? Set(O, to, fromValue, true).
                     this_object.set(vm, &to, from_value, ShouldThrowExceptions::Yes)?;
                 }
@@ -1698,9 +1693,7 @@ impl ArrayPrototype {
                 let from = k - 1;
                 let to = k + arg_count - 1;
 
-                let from_present = this_object.has_property(vm, &property_key(from))?;
-                if from_present {
-                    let from_value = this_object.get(vm, &property_key(from))?;
+                if let Some(from_value) = this_object.get_if_present(vm, &property_key(from))? {
                     this_object.set(vm, &property_key(to), from_value, ShouldThrowExceptions::Yes)?;
                 } else {
                     this_object.delete_property_or_throw(vm, &property_key(to))?;
@@ -1800,8 +1793,37 @@ impl ArrayPrototype {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ArraySpeciesResult {
+    Fresh(Gc<Array>),
+    Constructed(Gc<Object>),
+}
+
+impl ArraySpeciesResult {
+    fn object(self) -> Gc<Object> {
+        match self {
+            Self::Fresh(array) => array.upcast(),
+            Self::Constructed(object) => object,
+        }
+    }
+
+    /// Whether we can fill the result directly. Only use this before giving user code a chance
+    /// to change the result.
+    fn as_fast_array(self) -> Option<Gc<Array>> {
+        match self {
+            // ArrayCreate makes an extensible Array with a writable length and no indexed properties.
+            Self::Fresh(array) => Some(array),
+            Self::Constructed(object) => fast_array_species_result(object),
+        }
+    }
+}
+
 // 10.4.2.3 ArraySpeciesCreate ( originalArray, length ), https://tc39.es/ecma262/#sec-arrayspeciescreate
 pub(crate) fn array_species_create(vm: &Vm, original_array: &Object, length: u64) -> ThrowCompletionOr<Gc<Object>> {
+    Ok(array_species_create_result(vm, original_array, length)?.object())
+}
+
+fn array_species_create_result(vm: &Vm, original_array: &Object, length: u64) -> ThrowCompletionOr<ArraySpeciesResult> {
     let realm = vm.current_realm().expect("a builtin runs in a realm");
 
     // OPTIMIZATION: For an array of this realm without an own constructor, the steps below Get %Array% as the
@@ -1812,13 +1834,13 @@ pub(crate) fn array_species_create(vm: &Vm, original_array: &Object, length: u64
         && original_array.shape().lookup(&vm.names.constructor).is_none()
         && realm_watchpoints::array_species_is_unchanged(vm, realm)
     {
-        return Ok(Array::create(vm, realm, length, None)?.upcast());
+        return Ok(ArraySpeciesResult::Fresh(Array::create(vm, realm, length, None)?));
     }
 
     let is_array = Value::from_object(original_array.as_gc()).is_array(vm)?;
 
     if !is_array {
-        return Ok(Array::create(vm, realm, length, None)?.upcast());
+        return Ok(ArraySpeciesResult::Fresh(Array::create(vm, realm, length, None)?));
     }
 
     let mut constructor = original_array.get_with_cache(
@@ -1851,7 +1873,7 @@ pub(crate) fn array_species_create(vm: &Vm, original_array: &Object, length: u64
             .array_constructor(vm)
             .has_intrinsic_symbol_species_getter(vm)
     {
-        return Ok(Array::create(vm, realm, length, None)?.upcast());
+        return Ok(ArraySpeciesResult::Fresh(Array::create(vm, realm, length, None)?));
     }
 
     if constructor.is_object() {
@@ -1866,43 +1888,44 @@ pub(crate) fn array_species_create(vm: &Vm, original_array: &Object, length: u64
     }
 
     if constructor.is_undefined() {
-        return Ok(Array::create(vm, realm, length, None)?.upcast());
+        return Ok(ArraySpeciesResult::Fresh(Array::create(vm, realm, length, None)?));
     }
 
     if !constructor.is_constructor() {
         return vm.throw_completion(ErrorKind::TypeError, ErrorType::NotAConstructor, &[&constructor]);
     }
 
-    construct(vm, constructor.as_function(), &[number(length)], None)
+    construct(vm, constructor.as_function(), &[number(length)], None).map(ArraySpeciesResult::Constructed)
 }
 
 fn can_use_packed_array_fast_path(array: &Array) -> bool {
     array.is_simple_packed_array() && array.default_prototype_chain_intact()
 }
 
-/// Whether `array`, which the fast paths of concat take, has an own or inherited @@isConcatSpreadable.
-fn has_is_concat_spreadable(vm: &Vm, array: &Array, concat_spreadable_key: &PropertyKey) -> ThrowCompletionOr<bool> {
-    // OPTIMIZATION: An array whose prototype is %Array.prototype% inherits none while the realm watches its prototypes
-    //               have none, so only its own properties need asking.
-    let realm = array.realm();
-    if array.prototype() == Some(realm.array_prototype())
-        && realm_watchpoints::array_prototypes_have_no_is_concat_spreadable(vm, realm)
-    {
-        let shape = array.shape();
-        return Ok(shape.property_count() != 0 && shape.lookup(concat_spreadable_key).is_some());
+/// An empty array doesn't need storage yet. Like a packed array, it has no holes.
+fn is_simple_packed_or_empty_array(array: &Array) -> bool {
+    if array.is_proxy_target() || array.may_interfere_with_indexed_property_access() {
+        return false;
     }
-    array.has_property(vm, concat_spreadable_key)
+    match array.indexed_storage_kind() {
+        IndexedStorageKind::Packed => true,
+        IndexedStorageKind::None => array.indexed_array_like_size() == 0,
+        _ => false,
+    }
 }
 
-fn can_use_packed_or_empty_array_fast_path(array: &Array) -> bool {
-    // An array that never had any elements has no indexed storage at all. Like a packed array, it has no holes that
-    // could read through to the prototype chain.
-    if array.indexed_storage_kind() == IndexedStorageKind::None && array.indexed_array_like_size() == 0 {
-        return !array.is_proxy_target()
-            && !array.may_interfere_with_indexed_property_access()
-            && array.default_prototype_chain_intact();
+/// Whether concat can copy the elements of `array` directly into its result.
+fn can_spread_in_concat(vm: &Vm, array: &Array, concat_spreadable_key: &PropertyKey) -> bool {
+    if !is_simple_packed_or_empty_array(array) {
+        return false;
     }
-    can_use_packed_array_fast_path(array)
+    // A packed array supplies all its own elements, and an empty array has none to read.
+    // The only property we need to rule out on the prototype chain is @@isConcatSpreadable.
+    let realm = array.realm();
+    let shape = array.shape();
+    shape.prototype() == Some(realm.array_prototype())
+        && realm_watchpoints::array_prototypes_have_no_is_concat_spreadable(vm, realm)
+        && (shape.property_count() == 0 || shape.lookup(concat_spreadable_key).is_none())
 }
 
 /// Shift an array without invoking user code, or decline before changing anything.
@@ -1939,6 +1962,7 @@ fn can_use_holey_shift_fast_path(array: &Array) -> bool {
 fn fast_array_species_result(object: Gc<Object>) -> Option<Gc<Array>> {
     let array = object.downcast::<Array>()?;
     if array.is_proxy_target()
+        || array.may_interfere_with_indexed_property_access()
         || array.indexed_storage_kind() == IndexedStorageKind::Dictionary
         || !array.default_prototype_chain_intact()
         || !array.extensible()
@@ -1964,12 +1988,9 @@ fn flatten_into_array(
     assert!(mapper_func.is_none() || (!this_arg.is_empty() && depth == 1.0));
 
     for j in 0..array_length {
-        let value_exists = array.has_property(vm, &property_key(j))?;
-
-        if !value_exists {
+        let Some(mut value) = array.get_if_present(vm, &property_key(j))? else {
             continue;
-        }
-        let mut value = array.get(vm, &property_key(j))?;
+        };
 
         if let Some(mapper_func) = mapper_func {
             value = call_function_object(

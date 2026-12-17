@@ -31,6 +31,13 @@ const _: () = {
 };
 
 impl MediaListData {
+    pub(crate) fn matches_dark_color_scheme(&self, matches: &[bool], environment: MediaEnvironment<'_>) -> bool {
+        self.queries
+            .iter()
+            .zip(matches)
+            .any(|(query, matched)| *matched && query.matches_dark_color_scheme(environment))
+    }
+
     pub(crate) fn from_queries(queries: Vec<MediaQuery>) -> Self {
         Self {
             queries: queries.into_iter().map(media_query_handle).collect(),
@@ -57,6 +64,13 @@ pub struct MediaList {
 impl MediaList {
     pub(crate) fn data(&self) -> Arc<MediaListData> {
         self.owner.borrow().data.clone()
+    }
+
+    /// https://drafts.csswg.org/mediaqueries-4/#parse-a-media-query-list
+    pub fn parse(text: Utf16StringUnits<'_>) -> Self {
+        let list = Self::new(Arc::default());
+        list.set_media_text(text);
+        list
     }
 
     /// A list of its own with the media queries of this one, as they are now.
@@ -152,6 +166,11 @@ impl MediaList {
             matches: vec![false; data.queries.len()],
             data,
         };
+    }
+
+    pub(crate) fn matches_dark_color_scheme(&self, environment: MediaEnvironment<'_>) -> bool {
+        let state = self.owner.borrow();
+        state.data.matches_dark_color_scheme(&state.matches, environment)
     }
 
     pub fn matches(&self) -> bool {
@@ -250,6 +269,14 @@ pub unsafe extern "C" fn rust_media_list_item(
     let units = text.to_utf16();
     unsafe { visit(context, units.as_ptr(), units.len()) };
     true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_media_list_matches_dark_color_scheme(
+    list: &MediaList,
+    environment: FfiMediaEnvironment<'_>,
+) -> bool {
+    list.matches_dark_color_scheme(environment.borrow())
 }
 
 #[unsafe(no_mangle)]

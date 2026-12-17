@@ -1,6 +1,6 @@
 // JIT code handles some builtins and operators inline, or through the runtime without a native frame: Object.is, hasOwnProperty
 // (also through Function.prototype.call), `in`, charCodeAt, charAt, String.fromCharCode and calls of the String, Array,
-// Object and Boolean constructors. These tests run each site often enough to be compiled with a low JIT threshold,
+// Object, Number and Boolean constructors. These tests run each site often enough to be compiled with a low JIT threshold,
 // then pass it what the inline paths do not handle.
 
 const iterations = 100;
@@ -74,8 +74,8 @@ describe("Object.prototype.hasOwnProperty", () => {
 
         // Dictionaries change their properties without changing their shape.
         const dictionary = {};
-        for (let i = 0; i < 100; ++i) dictionary["p" + i] = i;
-        for (let i = 0; i < 100; ++i) delete dictionary["p" + i];
+        for (let i = 0; i < 200; ++i) dictionary["p" + i] = i;
+        for (let i = 0; i < 200; ++i) delete dictionary["p" + i];
         for (let i = 0; i < iterations; ++i) {
             expect(has(dictionary, "late")).toBeFalse();
             dictionary.late = i;
@@ -175,8 +175,8 @@ describe("the in operator", () => {
             return key in object;
         }
         const dictionary = {};
-        for (let i = 0; i < 100; ++i) dictionary["p" + i] = i;
-        for (let i = 0; i < 100; ++i) delete dictionary["p" + i];
+        for (let i = 0; i < 200; ++i) dictionary["p" + i] = i;
+        for (let i = 0; i < 200; ++i) delete dictionary["p" + i];
         const base = { inherited: 1 };
         const child = Object.create(base);
         child.own = 2;
@@ -366,4 +366,65 @@ describe("builtin constructors called as functions", () => {
         }
         expect(toString(2)).toBe("2");
     });
+});
+
+test("Number calls convert primitive values and fall back before observable coercion", () => {
+    function convert(fn, value) {
+        return fn(value);
+    }
+    for (let i = 0; i < iterations; ++i) {
+        expect(convert(Number, String(i))).toBe(i);
+        expect(convert(Number, -0)).toBe(-0);
+        expect(convert(Number, null)).toBe(0);
+        expect(convert(Number, true)).toBe(1);
+        expect(convert(Number, undefined)).toBeNaN();
+    }
+    let calls = 0;
+    const value = {
+        [Symbol.toPrimitive](hint) {
+            ++calls;
+            expect(hint).toBe("number");
+            return 42n;
+        },
+    };
+    expect(convert(Number, value)).toBe(42);
+    expect(calls).toBe(1);
+    expect(convert(Number, 42n)).toBe(42);
+    expect(() => convert(Number, Symbol())).toThrow(TypeError);
+    expect(convert(() => "replacement", 1)).toBe("replacement");
+});
+
+test("isNaN coerces once and Number.isNaN never coerces", () => {
+    function globalCheck(fn, value) {
+        return fn(value);
+    }
+    function numberCheck(fn, value) {
+        return fn(value);
+    }
+    let conversions = 0;
+    const object = {
+        valueOf() {
+            ++conversions;
+            return NaN;
+        },
+    };
+    for (let i = 0; i < iterations; ++i) {
+        for (const n of [0, -0, 1.5, Infinity, -Infinity, NaN]) {
+            expect(globalCheck(isNaN, n)).toBe(n !== n);
+            expect(numberCheck(Number.isNaN, n)).toBe(n !== n);
+        }
+        expect(numberCheck(Number.isNaN, object)).toBeFalse();
+    }
+    expect(conversions).toBe(0);
+    expect(globalCheck(isNaN, object)).toBeTrue();
+    expect(conversions).toBe(1);
+    expect(globalCheck(isNaN, "1")).toBeFalse();
+    expect(globalCheck(isNaN, "bad")).toBeTrue();
+    expect(() => globalCheck(isNaN, 1n)).toThrow(TypeError);
+    expect(() => globalCheck(isNaN, Symbol())).toThrow(TypeError);
+    expect(numberCheck(Number.isNaN, Symbol())).toBeFalse();
+    expect(numberCheck(Number.isNaN, 1n)).toBeFalse();
+    expect(numberCheck(Number.isNaN, "bad")).toBeFalse();
+    expect(numberCheck(isNaN, "bad")).toBeTrue();
+    expect(globalCheck(Number.isNaN, "bad")).toBeFalse();
 });

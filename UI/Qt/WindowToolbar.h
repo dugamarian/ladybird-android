@@ -105,7 +105,11 @@ public:
     // sidebar slide under it.
     void set_field_clip(Optional<QRect>);
 
-    void show_downloads_popover();
+    enum class TakesKeyboard : u8 {
+        No,
+        Yes,
+    };
+    void show_downloads_popover(TakesKeyboard = TakesKeyboard::No);
     void update_downloads_button();
     void update_feedback_button();
     void update_home_button();
@@ -117,7 +121,7 @@ public:
     void show_update_check_result_popover(QString const& title, QString const& text, Optional<MessagePopover::Action> dismiss);
 
 private:
-    void click_extension_action(String const& extension_id);
+    void click_extension_action(String const& extension_id, bool sidebar = false);
     void show_extension_button_menu(String const& extension_id);
     void show_extensions_menu();
     void update_extensions_menu_rows(Optional<u64> tab_id);

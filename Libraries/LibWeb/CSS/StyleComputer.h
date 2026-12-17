@@ -27,10 +27,9 @@
 #include <LibWeb/CSS/RustDeclarationBlock.h>
 #include <LibWeb/CSS/RustMediaList.h>
 #include <LibWeb/CSS/Selector.h>
-#include <LibWeb/CSS/SelectorMatching.h>
-#include <LibWeb/CSS/SharedCompiledStyleSheet.h>
 #include <LibWeb/CSS/StyleInvalidation.h>
 #include <LibWeb/CSS/StyleScope.h>
+#include <LibWeb/DOM/Element.h>
 #include <LibWeb/Export.h>
 #include <LibWeb/Forward.h>
 
@@ -68,7 +67,6 @@ public:
     // it sits in. Rust owns the rule data and per-document identities; this side resolves only
     // the source's document/loading state.
     // DevTools resolves native identities to CSSOM wrappers only when requested.
-    void register_style_engine_sheet_source(StyleSheetState const&);
     [[nodiscard]] Optional<StyleEngineRuleTarget> style_engine_rule_target(Layout::BegunRead const& read, StyleEngineRuleID rule_id) const;
 
     // Computes, for script reading the keyframes of a CSS animation, what the declarations `properties` of
@@ -108,7 +106,7 @@ public:
     // `publications`.
     struct SampledAnimationOverlay {
         DOM::AbstractElement element;
-        ComputedValuesFFI::AnimationWorkingSet const* working_set;
+        AnimationWorkingSet working_set;
 
         void visit_edges(GC::Cell::Visitor&) const;
     };
@@ -185,10 +183,9 @@ public:
     // Keeps `before_change_style` that way for a later pass of the stabilization epoch, should one run.
     void record_transition_baseline_for_later_passes(DOM::AbstractElement, InstalledStyle const& before_change_style) const;
     void record_first_pass_transition_baselines() const;
-    // Runs the whole transition step for an installed record, against the record the element moved away from.
-    // Returns what publishing a started transition's values invalidates, which the caller reacts to like to the rest
-    // of the style change.
-    [[nodiscard]] RequiredInvalidationAfterStyleChange run_transition_step_for_installed_record(Layout::BegunRead const& read, DOM::AbstractElement, InstalledStyle const& before_change_style) const;
+    // Decide the transitions over the installed record and return a sample only if it changes the style.
+    [[nodiscard]] Optional<SampledAnimationOverlay> sample_transition_step_for_installed_record(Layout::BegunRead const& read, DOM::AbstractElement, InstalledStyle const& before_change_style) const;
+    [[nodiscard]] RequiredInvalidationAfterStyleChange publish_transition_steps(Layout::BegunRead const&, Span<SampledAnimationOverlay>) const;
     void commit_transition_stabilization_epoch();
     // AD-HOC: Runs the transitions the hover of the document's clock lane left elements running beside a task, which
     //         the screen showed, in place of those its steps ended, as the rendering update that takes them in begins.
@@ -203,6 +200,8 @@ private:
     [[nodiscard]] StyleRecordID install_computed_style_inputs(Layout::BegunRead const& read, Optional<DOM::AbstractElement>, ComputedValues const&) const;
 
 private:
+    [[nodiscard]] static RequiredInvalidationAfterStyleChange install_transition_sample(Layout::BegunRead const&, DOM::AbstractElement, StyleEngineFFI::FfiAnimationOverlayPublication const&);
+
     // Samples over the record the element holds, which the working set was created over.
     ComputedValuesFFI::FfiHostAnimationSampleResult collect_animation_effects_into(Layout::BegunRead const& read, DOM::AbstractElement, ReadonlySpan<Animations::EffectRef>, ComputedValuesFFI::AnimationWorkingSet&) const;
     enum class AnimationSamplePurpose {
@@ -226,33 +225,7 @@ public:
     [[nodiscard]] StyleEngine& style_engine() { return m_style_engine; }
     [[nodiscard]] StyleEngine const& style_engine() const { return m_style_engine; }
 
-    // The user-agent and user sheets attached to this document's StyleEngine. User-agent sheets are
-    // shared between documents, so a per-document identity cannot live on the sheet itself.
-    struct NonAuthorStyleSheet {
-        RefPtr<StyleSheetState> sheet;
-        SheetID sheet_id;
-    };
-    [[nodiscard]] Vector<NonAuthorStyleSheet>& non_author_style_sheets() { return m_non_author_style_sheets; }
-    // What decides which user-agent and user sheets a document holds, and the namespace its HTML elements are in.
-    struct NonAuthorStyleSheetsKey {
-        bool in_quirks_mode { false };
-        bool needs_mathml_and_svg_user_agent_style_sheets { false };
-        bool is_html_document { false };
-        StyleSheetState const* user_style_sheet { nullptr };
-        u64 injected_user_style_sheets_version { 0 };
-        bool operator==(NonAuthorStyleSheetsKey const&) const = default;
-    };
-    // The key the recorded sheets were collected under, if any were.
-    [[nodiscard]] Optional<NonAuthorStyleSheetsKey>& non_author_style_sheets_key() { return m_non_author_style_sheets_key; }
-
     [[nodiscard]] StyleEngineRuleID style_engine_rule_id_for(Layout::BegunRead const& read, RustRule const&) const;
-    [[nodiscard]] SheetID style_engine_sheet_id_for(StyleSheetState const&) const;
-    void set_style_engine_sheet_id_for(StyleSheetState&, SheetID);
-
-    [[nodiscard]] HashMap<SharedCompiledStyleSheetKey, RefPtr<SharedCompiledStyleSheet>>& shared_compiled_style_sheets() { return m_shared_compiled_style_sheets; }
-    [[nodiscard]] Vector<SharedCompiledStyleSheetKey>& detached_shared_compiled_style_sheets() { return m_detached_shared_compiled_style_sheets; }
-    // How many shared compiled sheets a document keeps after no tree scope holds them.
-    static constexpr size_t max_detached_shared_compiled_style_sheets = 8;
 
     // The node a style node identity names, which the document's style engine host keeps.
     [[nodiscard]] GC::Ptr<DOM::Node> node_for_style_node(StyleNodeID style_node_id) const { return StyleEngineFFI::style_engine_node_for_style_node(m_style_engine.host(), style_node_id.value()); }
@@ -302,13 +275,6 @@ private:
     u64 m_subtree_style_generation { 0 };
     u64 m_installation_subtree_style_generation { 0 };
     mutable HashMap<u64, NonnullRefPtr<CustomPropertyData const>> m_custom_property_environments_noted_during_installation;
-    Vector<NonAuthorStyleSheet> m_non_author_style_sheets;
-    Optional<NonAuthorStyleSheetsKey> m_non_author_style_sheets_key;
-    HashMap<RefPtr<StyleSheetState const>, SheetID> m_constructed_sheet_ids;
-    HashMap<SharedCompiledStyleSheetKey, RefPtr<SharedCompiledStyleSheet>> m_shared_compiled_style_sheets;
-    // The shared compiled sheets that no tree scope holds any longer, least recently detached first.
-    Vector<SharedCompiledStyleSheetKey> m_detached_shared_compiled_style_sheets;
-    HashMap<u64, WeakPtr<StyleSheetState const>> m_style_engine_sheet_sources;
 };
 
 }

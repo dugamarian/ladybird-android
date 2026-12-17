@@ -45,12 +45,17 @@ use crate::stage::MainThread;
 
 crate::stage::main_thread_ffi_entries!(without_host);
 
+/// Whether the interface itself makes an HTML element resettable.
+#[inline]
+pub(crate) fn is_resettable_html_element_class(class: NodeClassId) -> bool {
+    ladybird_html_element_categories[class.index()] & HTML_ELEMENT_IS_RESETTABLE != 0
+}
+
 /// Whether `element`, a form-associated element, is resettable.
 /// https://html.spec.whatwg.org/multipage/forms.html#category-reset
 #[inline(always)]
 pub(crate) fn is_resettable(element: NodeRef) -> bool {
-    ladybird_html_element_categories[element.class_id().index()] & HTML_ELEMENT_IS_RESETTABLE != 0
-        || is_form_associated_custom_element(element)
+    is_resettable_html_element_class(element.class_id()) || is_form_associated_custom_element(element)
 }
 
 /// Invokes the reset algorithm of `element`, a resettable element, which its class defines, in Rust or in C++.
@@ -195,19 +200,6 @@ pub(crate) fn is_submit_button(main_thread: &MainThread<'_>, element: NodeRef) -
         }
         _ => false,
     }
-}
-
-/// Whether `element`, a form-associated element, is a submit button, for C++.
-/// https://html.spec.whatwg.org/multipage/forms.html#concept-submit-button
-///
-/// # Safety
-///
-/// The element must be live, and the call must be made on the main thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_html_is_submit_button(element: &NodeCell) -> bool {
-    // SAFETY: Guaranteed by the caller.
-    let (main_thread, element) = unsafe { main_thread_and_node(element) };
-    is_submit_button(&main_thread, element)
 }
 
 /// Whether `element` has a disabled attribute.

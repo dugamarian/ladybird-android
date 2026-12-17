@@ -45,6 +45,8 @@ mod layout_header;
 #[path = "generate/ops.rs"]
 mod ops;
 
+#[path = "generate/jit_slow_paths.rs"]
+mod jit_slow_paths;
 #[path = "generate/runtime_functions.rs"]
 mod runtime_functions;
 
@@ -225,6 +227,10 @@ fn main() {
         &output_directory.join("runtime_functions.rs"),
         &runtime_functions::generate(&functions, &instructions),
     );
+    write_if_changed(
+        &output_directory.join("jit_slow_paths.rs"),
+        &jit_slow_paths::generate(&functions, JIT_ONLY_SLOW_PATHS),
+    );
 
     let assembly_paths = assemblies
         .iter()
@@ -246,9 +252,6 @@ fn main() {
 /// them with the interpreter's calling convention for that instruction's slow path, so they are generated like the
 /// interpreter's.
 const JIT_ONLY_SLOW_PATHS: &[(&str, &str)] = &[
-    ("asm_slow_path_get_initialized_binding", "GetInitializedBinding"),
-    ("asm_slow_path_initialize_lexical_binding", "InitializeLexicalBinding"),
-    ("asm_slow_path_initialize_variable_binding", "InitializeVariableBinding"),
     ("asm_slow_path_get_by_id_from_jit", "GetById"),
     ("asm_slow_path_get_by_value_from_jit", "GetByValue"),
     ("asm_slow_path_put_by_value_from_jit", "PutByValue"),
@@ -277,6 +280,7 @@ fn add_jit_only_slow_paths(
                 abi: layout.abi(record_form_only),
                 layout,
             },
+            handlers: Vec::new(),
         });
     }
 }
@@ -290,6 +294,7 @@ fn interpreter_compiler(target: &Target, profiling: bool) -> flapc::Compiler {
         has_jscvt: target.is_apple && matches!(target.architecture, flapc::Architecture::Aarch64),
         has_lzcnt: false,
         has_bmi1: false,
+        has_lse: false,
         enable_assertions: true,
         profiling,
         profile: flapc::Profile::JavaScript,

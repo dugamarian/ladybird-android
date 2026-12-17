@@ -3052,8 +3052,6 @@ fn field_width(ty: &Type, allow_pointer: bool) -> Option<FieldWidth> {
         | Type::Environment
         | Type::PrivateEnvironment
         | Type::DeclarativeEnvironment
-        | Type::EnvironmentShape
-        | Type::DeclarativeEnvironmentRareData
         | Type::GlobalVariableCache
         | Type::ObjectShapeCache
         | Type::CallCache
@@ -3064,6 +3062,7 @@ fn field_width(ty: &Type, allow_pointer: bool) -> Option<FieldWidth> {
         | Type::FunctionObject
         | Type::ECMAScriptFunctionObject
         | Type::RawNativeFunction
+        | Type::DirectGetter
         | Type::NativeFunctionTableEntry
         | Type::SharedFunctionInstanceData
         | Type::PropertyStorage

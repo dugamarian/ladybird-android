@@ -139,7 +139,7 @@ void AnimationUpdateContext::publish()
     // Keep the first sample, effect and publication inline for these updates.
     struct Sample {
         DOM::AbstractElement element;
-        ElementData const& data;
+        ElementData& data;
         Vector<EffectRef, 1> effects;
 
         void visit_edges(GC::Cell::Visitor& visitor)
@@ -249,7 +249,7 @@ void AnimationUpdateContext::publish()
             bool const may_record_baseline = CSS::ComputedValuesFFI::rust_animation_working_set_animates(working_set)
                 && document.is_in_style_stabilization_epoch();
             publications.append({ sample, may_record_baseline });
-            overlays.append({ sample.element, working_set });
+            overlays.append({ sample.element, move(sample.data.target_style) });
         }
         published.resize(overlays.size());
         style_computer.publish_sampled_animation_overlays(read, overlays, published);
@@ -287,21 +287,9 @@ void AnimationUpdateContext::publish()
             // NB: Publishing the composition had the style engine restyle the element's pseudo-elements and the
             //     children that compute from what the composition moved, in its next pass.
 
-            // NB: refresh_computed_style() already publishes the new record to the layout node, unless the node shows a
-            //     style the arena derived from the old one. Only that, inherited values and image resources require
-            //     the additional C++ style side effects.
-            auto apply_layout_node_style_side_effects = [&](Layout::NodeWithStyle& layout_node, CSS::StyleRecordID style_record) {
-                if (animated_property_invalidation.requires_layout_node_style_application || layout_node.has_layout_derived_style())
-                    layout_node.apply_style(style_record);
-                else if (animated_property_invalidation.requires_style_resource_update)
-                    layout_node.attach_style_resources();
-            };
-            if (!element.pseudo_element().has_value()) {
-                if (auto* layout_node = target->unsafe_layout_node(read))
-                    apply_layout_node_style_side_effects(*layout_node, target->style_record_identity());
-            } else if (auto pseudo_element_node = target->pseudo_element_unsafe_layout_node(read, element.pseudo_element().value())) {
-                apply_layout_node_style_side_effects(*pseudo_element_node, target->style_record_identity(element.pseudo_element()));
-            }
+            auto pseudo_element = element.pseudo_element();
+            if (auto* layout_node = pseudo_element.has_value() ? target->pseudo_element_unsafe_layout_node(read, *pseudo_element) : target->unsafe_layout_node(read))
+                layout_node->apply_animated_style(target->style_record_identity(pseudo_element), animated_property_invalidation);
 
             if (invalidation.needs_relayout())
                 target->set_needs_layout_update(DOM::SetNeedsLayoutReason::KeyframeEffect);

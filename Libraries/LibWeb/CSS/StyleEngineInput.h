@@ -36,9 +36,6 @@ namespace Web::CSS {
 class RustRule;
 class StyleEngine;
 
-// The requested principal box, with SVG conditional processing applied.
-ElementBoxKind box_kind_for_layout(DOM::Element const&);
-
 // Settle a style-change boundary deferred by a geometry read before mutating a rule's declaration
 // block. Constructed sheets can have copies in multiple document engines.
 WEB_API void flush_deferred_style_change_events_for_rule(CSSRule&);
@@ -64,43 +61,13 @@ WEB_API void publish_withheld_element_features(StyleEngine&, StyleComputer&, Lay
 // delta carries it.
 WEB_API void record_element_assigned_slot_changed(DOM::Element&, DOM::Element* old_slot);
 
-// Report the whole ordered list of slottables a slot has assigned to it. The per-slottable relation
-// above cannot stand in for it: a text slottable holds no relation row to stage a change on, and the
-// order is the DOM's rather than the order assignments arrive in. A manual assignment orders its
-// nodes the way assign() named them, and a reorder among one slot's assignees changes no
-// slottable's slot at all.
-//
-// Assignment runs inside an insertion, before the inserted subtree is named, so a slottable's
-// arrival republishes the list it is now a member of.
-WEB_API void record_slot_assignment_changed(HTML::HTMLSlotElement&);
-
 // Called once every element of a shadow tree has recorded its own removal, so nothing still names
 // the root as a parent. A shadow root's identity follows its host's lifetime: keeping it across a
 // move to another document would name an identity that document's engine never minted.
 
-// Report the shadow parts an element exposes. A part is a fact about the element like a class is.
-WEB_API void record_element_parts_changed(DOM::Element&);
-
-// The custom states an element is in, which `:state()` tests. A state is a named fact about one
-// element like a class is, so it is published as a set and the engine journals what moved.
-WEB_API void record_element_custom_states_changed(DOM::Element&);
-
-// The element's resolved language and directionality, which `:lang()` and `:dir()` test. Both
-// inherit, so a change on one element is a change for its whole subtree, and each descendant
-// publishes the value it now resolves to.
-WEB_API void record_element_language_and_directionality(DOM::Element&);
-WEB_API void record_element_directionality(DOM::Element&);
-
-WEB_API u32 element_box_type_adjustment_facts(DOM::Element const&);
-WEB_API void record_element_adjustment_facts(DOM::Element&);
-// The element's animations changed: an element with animations has its style composed by the host.
-void record_element_animations_changed(DOM::Element&);
 // The host of the style engine an element's facts are recorded into, once the element has taken its style node
 // identity, or null.
 Layout::RustFFI::DocumentHost const* style_engine_host_for_identified(DOM::Element&);
-WEB_API void record_element_construction_facts(DOM::Element&);
-// Called where which box an element asks for may have moved without its type or an attribute's presence moving.
-WEB_API void record_element_box_kind(DOM::Element&);
 // Called where what an element gives the natural size of its replaced content moves.
 WEB_API void record_element_replaced_content_input(DOM::Element&);
 WEB_API bool record_element_presentational_hint_properties(DOM::Element&, ReadonlySpan<PresentationalHint>);
@@ -110,11 +77,10 @@ WEB_API void republish_presentational_hints(DOM::Element&);
 // needs the attributes it names handed over before then.
 WEB_API void record_attr_names_read_by_keyframes(DOM::Element&, Animations::RustFFI::KeyframeSet const*);
 
-// Report that a child of an element arrived, left, or changed in a way that can move whether the
-// element is empty. `counted_before` and `counts_after` say whether that child is one `:empty` counts:
-// an element child always counts, a text child counts while its data is not empty, and anything else
-// never does. The element's other children decide the rest, so a change that moves nothing says
-// nothing. A text node connects no element, so nothing but this says it.
+// Report that a text or comment child of an element arrived or changed in a way that can move whether the element is
+// empty. `counted_before` and `counts_after` say whether that child is one `:empty` counts: a text child counts while
+// its data is not empty, and anything else never does. The element's other children decide the rest, so a change that
+// moves nothing says nothing.
 WEB_API void record_element_emptiness_changed(DOM::Element&, DOM::Node const& changing_child, bool counted_before, bool counts_after);
 
 // Called for each element whose pseudo-class state actually changed, with the value it changed to.
@@ -122,7 +88,6 @@ WEB_API void record_element_emptiness_changed(DOM::Element&, DOM::Node const& ch
 WEB_API bool can_record_element_state_change(DOM::Element&);
 // Whether nothing reads the validity of the element, which notes it as withheld from the engine.
 WEB_API bool element_validity_is_withheld(DOM::Element&);
-WEB_API void record_element_state_changed(DOM::Element&, PseudoClass, bool new_value);
 WEB_API void defer_validity_states(DOM::Element&);
 
 // Called before each style flush. The user-agent and user origins have no sheet list to announce
@@ -134,33 +99,7 @@ WEB_API bool non_author_stylesheets_are_recorded(DOM::Document const&);
 // has the render owner take their rules in beside the caller.
 WEB_API void prepare_non_author_stylesheets(DOM::Document&);
 
-// Called once a sheet has taken its place in the sheet list, so its successor is known.
-WEB_API void record_stylesheet_attached(StyleSheetState&, DOM::Node& document_or_shadow_root, StyleSheetState* before);
-
 WEB_API TreeScopeID style_engine_tree_scope_for(DOM::Node&);
-
-// A sheet's rules are not immutable, and each of these is one rule moving rather than the sheet
-// being rebuilt. Patching what moved is the point: retiring identities that did not change would
-// turn an `insertRule` into a program change over the whole sheet.
-WEB_API void record_style_rule_inserted(CSSRule&);
-WEB_API void record_style_rule_inserted(RustRule const&, StyleSheetState&);
-WEB_API void record_imported_style_sheet_loaded(u64 import_rule_identity, StyleSheetState&);
-WEB_API void record_style_rule_removed(CSSRule&);
-WEB_API void record_style_rule_removed(StyleSheetState&, RustRule const&, StyleSheetState const* detached_import = nullptr);
-WEB_API void record_style_rule_selector_changed(CSSStyleRule&);
-WEB_API void record_style_rule_declarations_changed(CSSRule&);
-WEB_API void record_style_rule_declarations_changed(RustRule const&, StyleSheetState&);
-
-// `replace()` is the exception: it swaps the whole rule list, so there is nothing to keep.
-WEB_API void record_stylesheet_rules_replaced(StyleSheetState&);
-WEB_API void record_stylesheet_detached(StyleSheetState&, DOM::Node& document_or_shadow_root);
-WEB_API bool stop_sharing_compiled_style_sheet(StyleSheetState&);
-
-// Called once a sheet's media queries have been evaluated.
-WEB_API void record_stylesheet_conditions(StyleSheetState&, DOM::Node& document_or_shadow_root, bool conditions_hold);
-void publish_user_agent_sheet(StyleSheetState const&, DOM::Document const&);
-WEB_API void record_stylesheet_rule_conditions(StyleSheetState&);
-WEB_API void record_stylesheet_rule_conditions(StyleSheetState&, DOM::Document&);
 
 WEB_API void record_element_id_changed(DOM::Element&, Optional<Utf16FlyString> const& new_value);
 WEB_API void record_element_attribute_changed(DOM::Element&, Utf16FlyString const& name, Optional<Utf16FlyString> const& namespace_uri, Optional<Utf16String> const& old_value, Optional<Utf16String> const& new_value);

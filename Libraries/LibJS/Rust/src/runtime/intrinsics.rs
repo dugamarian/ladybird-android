@@ -110,7 +110,7 @@ use crate::runtime::object_prototype::ObjectPrototype;
 use crate::runtime::primitive_string::PrimitiveString;
 use crate::runtime::promise_constructor::PromiseConstructor;
 use crate::runtime::promise_prototype::PromisePrototype;
-use crate::runtime::property_attributes::{Attribute, PropertyAttributes};
+use crate::runtime::property_attributes::{Attribute, DEFAULT_ATTRIBUTES, PropertyAttributes};
 use crate::runtime::property_key::{PropertyKey, StringMayBeNumber};
 use crate::runtime::proxy_constructor::ProxyConstructor;
 use crate::runtime::realm::Realm;
@@ -169,6 +169,8 @@ use crate::runtime::weak_set_prototype::WeakSetPrototype;
 use crate::runtime::wrap_for_valid_iterator_prototype::WrapForValidIteratorPrototype;
 use crate::source_code::SourceCode;
 
+pub(crate) static IS_NAN_FUNCTION: crate::layout_forward::RawNativeFunctionPointer = raw_native!(GlobalObject::is_nan);
+
 /// Declares the intrinsics' slots, which all start out empty.
 macro_rules! define_intrinsics {
     ($($slot:ident: $type:ty,)*) => {
@@ -199,6 +201,9 @@ define_intrinsics! {
     new_array_shape: NullableMember<Shape>,
     bound_function_shape: NullableMember<Shape>,
     proxy_object_shape: NullableMember<Shape>,
+
+    data_property_descriptor_shape: NullableMember<Shape>,
+    accessor_property_descriptor_shape: NullableMember<Shape>,
 
     iterator_result_object_shape: NullableMember<Shape>,
     iterator_result_object_value_offset: Cell<u32>,
@@ -1295,12 +1300,7 @@ impl Intrinsics {
                 1,
                 &names.isFinite,
             ),
-            (
-                &self.is_nan_function,
-                raw_native!(GlobalObject::is_nan),
-                1,
-                &names.isNaN,
-            ),
+            (&self.is_nan_function, IS_NAN_FUNCTION, 1, &names.isNaN),
             (
                 &self.parse_float_function,
                 raw_native!(GlobalObject::parse_float),
@@ -1577,6 +1577,45 @@ impl Intrinsics {
             .create_put_transition(vm, &vm.names.length, attributes)
             .create_put_transition(vm, &vm.names.name, attributes);
         self.bound_function_shape.set(Some(shape));
+        shape
+    }
+
+    pub(super) fn data_property_descriptor_shape(&self, vm: &Vm) -> Gc<Shape> {
+        self.property_descriptor_shape(
+            vm,
+            &self.data_property_descriptor_shape,
+            &vm.names.value,
+            &vm.names.writable,
+        )
+    }
+
+    pub(super) fn accessor_property_descriptor_shape(&self, vm: &Vm) -> Gc<Shape> {
+        self.property_descriptor_shape(
+            vm,
+            &self.accessor_property_descriptor_shape,
+            &vm.names.get,
+            &vm.names.set,
+        )
+    }
+
+    /// The shape the four CreateDataProperty calls in FromPropertyDescriptor reach for a complete descriptor.
+    fn property_descriptor_shape(
+        &self,
+        vm: &Vm,
+        slot: &NullableMember<Shape>,
+        first: &PropertyKey,
+        second: &PropertyKey,
+    ) -> Gc<Shape> {
+        if let Some(shape) = slot.get() {
+            return shape;
+        }
+        let shape = self
+            .new_object_shape()
+            .create_put_transition(vm, first, DEFAULT_ATTRIBUTES)
+            .create_put_transition(vm, second, DEFAULT_ATTRIBUTES)
+            .create_put_transition(vm, &vm.names.enumerable, DEFAULT_ATTRIBUTES)
+            .create_put_transition(vm, &vm.names.configurable, DEFAULT_ATTRIBUTES);
+        slot.set(Some(shape));
         shape
     }
 

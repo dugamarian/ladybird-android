@@ -37,6 +37,8 @@ public:
         return make<AsciiGraphemeSegmenter>(m_length);
     }
 
+    virtual size_t memory_size() const override { return 0; }
+
     virtual void set_segmented_text(String text) override
     {
         m_length = text.byte_count();
@@ -396,6 +398,8 @@ public:
         return make<AsciiLineSegmenter>();
     }
 
+    virtual size_t memory_size() const override { return m_is_boundary.capacity() * sizeof(bool); }
+
     virtual void set_segmented_text(String text) override
     {
         apply(text.bytes());
@@ -493,11 +497,30 @@ private:
     size_t m_current { 0 };
 };
 
+// What ICU allocates for a break iterator of each granularity that has segmented some text, and for a clone of one.
+// TestICUMemory checks these against ICU's allocations.
+static constexpr size_t icu_memory_size_of_break_iterator(SegmenterGranularity segmenter_granularity)
+{
+    switch (segmenter_granularity) {
+    case SegmenterGranularity::Grapheme:
+        return 4 * KiB;
+    case SegmenterGranularity::Line:
+        return 13 * KiB;
+    case SegmenterGranularity::Sentence:
+        return 4 * KiB + 512;
+    case SegmenterGranularity::Word:
+        return 6 * KiB + 512;
+    }
+    VERIFY_NOT_REACHED();
+}
+static constexpr size_t cloned_break_iterator_icu_memory_size = 1 * KiB + 512;
+
 class SegmenterImpl : public Segmenter {
 public:
-    SegmenterImpl(NonnullOwnPtr<icu::BreakIterator> segmenter, SegmenterGranularity segmenter_granularity)
+    SegmenterImpl(NonnullOwnPtr<icu::BreakIterator> segmenter, SegmenterGranularity segmenter_granularity, size_t icu_memory_size)
         : Segmenter(segmenter_granularity)
         , m_segmenter(move(segmenter))
+        , m_icu_memory_size(icu_memory_size)
     {
     }
 
@@ -505,7 +528,16 @@ public:
 
     virtual NonnullOwnPtr<Segmenter> clone() const override
     {
-        return make<SegmenterImpl>(adopt_own(*m_segmenter->clone()), m_segmenter_granularity);
+        return make<SegmenterImpl>(adopt_own(*m_segmenter->clone()), m_segmenter_granularity, cloned_break_iterator_icu_memory_size);
+    }
+
+    virtual size_t memory_size() const override
+    {
+        return m_icu_memory_size
+            + m_segmented_text.visit(
+                [](Empty) -> size_t { return 0; },
+                [](String const& text) -> size_t { return text.byte_count(); },
+                [](icu::UnicodeString const& text) -> size_t { return static_cast<size_t>(text.getCapacity()) * sizeof(UChar); });
     }
 
     virtual void set_segmented_text(String text) override
@@ -559,14 +591,24 @@ public:
 
     virtual Optional<size_t> next_boundary(size_t boundary, Inclusive inclusive) override
     {
-        auto icu_boundary = align_boundary(boundary);
-
+        // ICU's isBoundary() moves the iterator to the first boundary at or
+        // after the offset, including when the offset isn't a boundary itself.
         if (inclusive == Inclusive::Yes) {
-            if (static_cast<bool>(m_segmenter->isBoundary(icu_boundary)))
-                return static_cast<size_t>(icu_boundary);
+            m_segmenter->isBoundary(align_boundary(boundary));
+            return static_cast<size_t>(m_segmenter->current());
         }
 
-        if (auto index = m_segmenter->following(icu_boundary); index != icu::BreakIterator::DONE)
+        // A caller walking the text in order starts at the boundary we just returned.
+        // ICU is already in place and the offset is at the start of a code point.
+        auto current = m_segmenter->current();
+        if (current >= 0 && static_cast<size_t>(current) == boundary) {
+            if (auto index = m_segmenter->next(); index != icu::BreakIterator::DONE)
+                return static_cast<size_t>(index);
+            // After preceding(0), ICU can be at offset zero but still return DONE from
+            // next(). Seek explicitly in that case as well as for an arbitrary offset.
+        }
+
+        if (auto index = m_segmenter->following(align_boundary(boundary)); index != icu::BreakIterator::DONE)
             return static_cast<size_t>(index);
 
         return {};
@@ -644,6 +686,7 @@ private:
 
     NonnullOwnPtr<icu::BreakIterator> m_segmenter;
     Variant<Empty, String, icu::UnicodeString> m_segmented_text;
+    size_t m_icu_memory_size { 0 };
 };
 
 NonnullOwnPtr<Segmenter> Segmenter::create(SegmenterGranularity segmenter_granularity)
@@ -673,7 +716,7 @@ NonnullOwnPtr<Segmenter> Segmenter::create(Utf16View locale, SegmenterGranularit
 
     verify_icu_success(status);
 
-    return make<SegmenterImpl>(segmenter.release_nonnull(), segmenter_granularity);
+    return make<SegmenterImpl>(segmenter.release_nonnull(), segmenter_granularity, icu_memory_size_of_break_iterator(segmenter_granularity));
 }
 
 NonnullOwnPtr<Segmenter> Segmenter::create_for_ascii_grapheme(size_t length)

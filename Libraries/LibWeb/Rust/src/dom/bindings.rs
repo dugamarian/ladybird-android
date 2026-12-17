@@ -16,13 +16,13 @@ use core::ptr::NonNull;
 use ak::Utf16FlyString;
 
 use super::adopt::adopt;
-use super::attr::AttrCore;
 use super::attr::GetOrRemove;
-use super::attr::NAMED_NODE_MAP_CORE_OFFSET;
-use super::attr::NamedNodeMapCore;
+pub use super::attr::NAMED_NODE_MAP_CORE_OFFSET;
+pub use super::attr::NamedNodeMapCore;
 use super::attr::attr_value as attr_core_value;
 use super::attr::get_or_remove_attribute_node;
 use super::attr::named_node_map_item as attr_named_node_map_item;
+use super::attr::named_node_map_supported_property_names as attr_named_node_map_supported_property_names;
 use super::attr::set_an_attribute_node;
 use super::attr::set_an_existing_attribute_value;
 use super::attributes::HTML_NAMESPACE;
@@ -59,6 +59,8 @@ use super::dispatch::retarget_node;
 use super::document as document_steps;
 pub use super::document::CreateElementError;
 pub use super::document::ImportNodeError;
+use super::element;
+pub use super::element::CustomElementState;
 pub use super::event::EventCell;
 use super::event::EventRef;
 use super::event_listeners::callback_object_identity;
@@ -77,10 +79,8 @@ use super::node::NodeCell;
 use super::node::decompress;
 use super::node_class::NodeClassId;
 use super::node_core::DOCUMENT_IS_HTML_DOCUMENT;
-use super::node_core::DocumentCore;
 use super::node_core::DocumentLoadingFlag;
 use super::node_core::DocumentReadyState;
-use super::node_core::NodeCore;
 use super::node_core::NodeType;
 use super::node_interface::node_value as node_interface_node_value;
 use super::node_interface::set_node_value as node_interface_set_node_value;
@@ -92,7 +92,6 @@ pub use super::node_mixins::NodeOrString;
 pub use super::node_mixins::NodeOrStringKind;
 pub use super::node_mixins::NodesOrStringsMethod;
 use super::node_mixins::insert_nodes_or_strings as node_mixins_insert_nodes_or_strings;
-use super::node_objects::DOM_IMPLEMENTATION_DOCUMENT_OFFSET;
 use super::node_objects::create_attr;
 use super::node_objects::create_cdata_section as node_objects_create_cdata_section;
 use super::node_objects::create_comment as node_objects_create_comment;
@@ -103,11 +102,8 @@ use super::node_objects::create_text;
 use super::node_ref::NodeRef;
 pub use super::pre_insert::PreInsertValidity;
 use super::pre_insert::pre_insert as pre_insert_nodes;
-use super::prefix::AttrPrefix;
 use super::prefix::CUSTOM_ELEMENT_STATE_CUSTOM;
-use super::prefix::DocumentPrefix;
 use super::prefix::ElementPrefix;
-use super::prefix::NodePrefix;
 use super::prefix::ShadowRootPrefix;
 use super::prefix::WrappablePrefix;
 use super::prefix::prefix_of;
@@ -128,10 +124,8 @@ use super::queries::locate_a_namespace;
 use super::queries::lookup_prefix as queries_lookup_prefix;
 use super::queries::shadow_including_root;
 pub use super::range::BoundaryPointBesideNode;
-use super::range::RANGE_CORE_OFFSET;
 pub use super::range::RangeCell;
 pub use super::range::RangeComparison;
-use super::range::RangeCore;
 pub use super::range::RangeException;
 pub use super::range::RangeInterface;
 pub use super::range::RelativeBoundaryPointPosition;
@@ -152,6 +146,7 @@ pub use super::range::range_stringify;
 pub use super::range_contents::RangeContentsMethod;
 pub use super::range_contents::RangeOutcome;
 pub use super::range_contents::range_change_contents;
+use super::rare_extras::ensure_rare_extras;
 use super::remove::pre_remove as remove_pre_remove;
 use super::remove::remove;
 use super::replace::replace;
@@ -184,11 +179,11 @@ pub use crate::html::close_watcher::destroy_for_script as close_watcher_destroy;
 pub use crate::html::close_watcher::establish_for_script as close_watcher_establish;
 pub use crate::html::close_watcher::request_to_close_for_script as close_watcher_request_close;
 use crate::html::constraint_validation;
-use crate::html::constraint_validation::ELEMENT_INTERNALS_TARGET_ELEMENT_OFFSET;
 pub use crate::html::constraint_validation::{
     VALIDITY_ALL, VALIDITY_BAD_INPUT, VALIDITY_CUSTOM_ERROR, VALIDITY_PATTERN_MISMATCH, VALIDITY_RANGE_OVERFLOW,
     VALIDITY_RANGE_UNDERFLOW, VALIDITY_STEP_MISMATCH, VALIDITY_STOP_AT_FIRST, VALIDITY_TOO_LONG, VALIDITY_TOO_SHORT,
-    VALIDITY_TYPE_MISMATCH, VALIDITY_VALUE_MISSING,
+    VALIDITY_TYPE_MISMATCH, VALIDITY_VALUE_MISSING, set_face_validation_anchor, set_face_validation_message,
+    set_face_validity_flags,
 };
 use crate::html::custom_element_algorithms;
 pub use crate::html::custom_element_algorithms::AutonomousCustomElementError;
@@ -201,6 +196,7 @@ use crate::html::dialog;
 pub use crate::html::dialog::DialogException;
 use crate::html::form;
 pub use crate::html::form::RequestSubmitError;
+pub use crate::html::form_associated_custom_element::{FormValue, set_face_state, set_face_submission_value};
 use crate::html::form_owner;
 use crate::html::form_submission;
 pub use crate::html::form_submission::EntryListOps;
@@ -261,31 +257,6 @@ use crate::stage::MainThread;
 pub use crate::stage::OnMainThread;
 use crate::svg::reflected_objects;
 pub use crate::svg::reflected_objects::SynchronizeSteps as SvgSynchronizeSteps;
-
-// The offsets that the engine follows from a node to the node a direct getter returns, and on to that node's wrapper
-// in the main world, which it returns without calling the getter. See JS::DirectGetterConfiguration.
-
-/// The offset of Bindings::Wrappable::m_main_world_wrapper, a GC::Weak, in a node.
-pub const MAIN_WORLD_WRAPPER_OFFSET: usize = WrappablePrefix::MAIN_WORLD_WRAPPER_OFFSET;
-/// The offset of the GC::Member that names the parent of a node.
-pub const NODE_PARENT_NODE_OFFSET: usize = core::mem::offset_of!(NodePrefix, core) + NodeCore::PARENT_OFFSET;
-/// The offset of the GC::Member that names the first child of a node.
-pub const NODE_FIRST_CHILD_OFFSET: usize = core::mem::offset_of!(NodePrefix, core) + NodeCore::FIRST_CHILD_OFFSET;
-/// The offset of the GC::Member that names the last child of a node.
-pub const NODE_LAST_CHILD_OFFSET: usize = core::mem::offset_of!(NodePrefix, core) + NodeCore::LAST_CHILD_OFFSET;
-/// The offset of the GC::Member that names the previous sibling of a node.
-pub const NODE_PREVIOUS_SIBLING_OFFSET: usize =
-    core::mem::offset_of!(NodePrefix, core) + NodeCore::PREVIOUS_SIBLING_OFFSET;
-/// The offset of the GC::Member that names the next sibling of a node.
-pub const NODE_NEXT_SIBLING_OFFSET: usize = core::mem::offset_of!(NodePrefix, core) + NodeCore::NEXT_SIBLING_OFFSET;
-/// The offset of the GC::Member that names the script element that a document's currentScript returns.
-pub const DOCUMENT_CURRENT_SCRIPT_OFFSET: usize =
-    core::mem::offset_of!(DocumentPrefix, core) + DocumentCore::CURRENT_SCRIPT_OFFSET;
-/// The offset of the GC::Member that names the element of an Attr node.
-pub const ATTR_OWNER_ELEMENT_OFFSET: usize = core::mem::offset_of!(AttrPrefix, core) + AttrCore::OWNER_ELEMENT_OFFSET;
-
-/// The offset of the GC::Member that names the target of an event.
-pub const EVENT_TARGET_OFFSET: usize = crate::dom::event::EVENT_TARGET_MEMBER_OFFSET;
 
 /// The booleans of an event that its cancelBubble, bubbles, cancelable, returnValue, defaultPrevented and composed
 /// attributes return.
@@ -552,11 +523,6 @@ pub fn event_current_target(cx: impl OnMainThread, this: &EventCell) -> Option<N
     let current_target = unsafe { event.core().current_target() }?;
     NonNull::new(current_target.as_ptr().cast_mut())
 }
-
-/// The offset of the GC::Member that names the start node of a range.
-pub const ABSTRACT_RANGE_START_CONTAINER_OFFSET: usize = RANGE_CORE_OFFSET + RangeCore::START_CONTAINER_OFFSET;
-/// The offset of the GC::Member that names the end node of a range.
-pub const ABSTRACT_RANGE_END_CONTAINER_OFFSET: usize = RANGE_CORE_OFFSET + RangeCore::END_CONTAINER_OFFSET;
 
 /// The class of the C++ object that a wrapper wraps, which is NodeClassId::NotANode for one that is no node.
 ///
@@ -918,7 +884,7 @@ pub fn is_shadow_including_inclusive_ancestor_of(cx: impl OnMainThread, this: &N
 }
 
 /// The behavior of the direct getter of a tree link of the node, which the engine calls only when it does not follow
-/// the link itself, see NODE_PARENT_NODE_OFFSET and the others.
+/// the link itself, see direct_getters::NODE_PARENT_NODE and the other tree links.
 ///
 /// # Safety
 ///
@@ -1220,25 +1186,6 @@ pub unsafe fn html_all_collection_indexed_or_named<'a>(
     }
 }
 
-/// The associated document of the DOMImplementation whose cell starts at `implementation`.
-/// https://dom.spec.whatwg.org/#interface-domimplementation
-///
-/// # Safety
-///
-/// `implementation` must be the start of the cell of a live DOMImplementation.
-#[inline(always)]
-pub unsafe fn dom_implementation_document<'a>(implementation: NonNull<c_void>) -> &'a NodeCell {
-    // SAFETY: A DOMImplementation holds a pointer to its associated document DOM_IMPLEMENTATION_DOCUMENT_OFFSET bytes
-    //         into its cell, which keeps the document alive, and the caller passes a live one.
-    unsafe {
-        &**implementation
-            .as_ptr()
-            .cast_const()
-            .byte_add(DOM_IMPLEMENTATION_DOCUMENT_OFFSET)
-            .cast::<*const NodeCell>()
-    }
-}
-
 /// https://dom.spec.whatwg.org/#valid-doctype-name
 fn is_valid_doctype_name(name: ak::Utf16StringUnits<'_>) -> bool {
     // A string is a valid doctype name if it does not contain ASCII whitespace, U+0000 NULL, or U+003E (>).
@@ -1280,25 +1227,6 @@ pub unsafe fn create_document_type<'a>(
     Some(cell_of(document, doctype))
 }
 
-/// The target element of the ElementInternals whose cell starts at `internals`.
-/// https://html.spec.whatwg.org/multipage/custom-elements.html#internals-target
-///
-/// # Safety
-///
-/// `internals` must be the start of the cell of a live ElementInternals.
-#[inline(always)]
-pub unsafe fn element_internals_target_element<'a>(internals: NonNull<c_void>) -> &'a NodeCell {
-    // SAFETY: An ElementInternals holds a pointer to its target element ELEMENT_INTERNALS_TARGET_ELEMENT_OFFSET bytes
-    //         into its cell, which keeps the element alive, and the caller passes a live one.
-    unsafe {
-        &**internals
-            .as_ptr()
-            .cast_const()
-            .byte_add(ELEMENT_INTERNALS_TARGET_ELEMENT_OFFSET)
-            .cast::<*const NodeCell>()
-    }
-}
-
 /// Whether the element is a form-associated custom element.
 /// https://html.spec.whatwg.org/multipage/custom-elements.html#form-associated-custom-element
 #[inline(always)]
@@ -1314,12 +1242,15 @@ pub fn face_validation_message(cx: impl OnMainThread, this: &NodeCell) -> ak::Ut
     constraint_validation::face_validation_message(element)
 }
 
-/// Steps 6 to 8 of the setValidity() method of ElementInternals, with the VALIDITY_* bits of
-/// html/constraint_validation.rs of the flags that are true.
-/// https://html.spec.whatwg.org/multipage/custom-elements.html#dom-elementinternals-setvalidity
-pub fn set_face_validity(cx: impl OnMainThread, this: &NodeCell, flags: u16, message: ak::Utf16String) {
+/// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#custom-validity-error-message
+pub fn set_custom_validity_error_message(cx: impl OnMainThread, this: &NodeCell, message: ak::Utf16String) {
     let (mut main_thread, element) = main_thread_and_node(cx, this);
-    constraint_validation::set_face_validity(&mut main_thread, element, flags, message);
+    constraint_validation::set_custom_validity_error_message(&mut main_thread, element, message);
+}
+
+pub fn invalidate_style_after_validity_change(cx: impl OnMainThread, this: &NodeCell) {
+    let (mut main_thread, element) = main_thread_and_node(cx, this);
+    hooks::invalidate_style_after_validity_change(&mut main_thread, element);
 }
 
 /// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#dom-cva-setcustomvalidity
@@ -1603,6 +1534,27 @@ pub unsafe fn attr_associated_element(
     let (main_thread, element) = main_thread_and_node(cx, this);
     let associated = attr_associated::get_the_attr_associated_element(&main_thread, element, attribute)?;
     Some(cell_of(this, associated))
+}
+
+pub fn is_descendant_of_any_shadow_including_ancestor(
+    cx: impl OnMainThread,
+    attr_element: &NodeCell,
+    this: &NodeCell,
+) -> bool {
+    attr_associated::is_descendant_of_any_shadow_including_ancestor(node(cx, attr_element), node(cx, this))
+}
+
+/// # Safety
+///
+/// The returned node is only guaranteed to stay alive until the caller next calls into C++, which any entry point that
+/// takes a call context may do, so the caller must root it, as wrapping it does, before then.
+pub unsafe fn first_element_with_id_in_the_same_tree<'a>(
+    cx: impl OnMainThread,
+    this: &'a NodeCell,
+    id: ak::Utf16StringUnits<'_>,
+) -> Option<&'a NodeCell> {
+    let candidate = get_an_element_by_id(node(cx, this).root(), id)?;
+    Some(cell_of(this, candidate))
 }
 
 /// The setter steps of the IDL attribute of type Element? of the element that reflects `attribute`, given `value`.
@@ -2158,6 +2110,36 @@ impl DocumentParser {
         self.parser().run(stop_at_insertion_point);
     }
 
+    pub fn is_aborted(self) -> bool {
+        self.parser().is_aborted()
+    }
+
+    pub fn set_allow_declarative_shadow_roots(self, allow: bool) {
+        self.parser().set_allow_declarative_shadow_roots(allow);
+    }
+
+    pub fn switch_the_tokenizer_to_the_plaintext_state(self) {
+        self.parser().switch_the_tokenizer_to_the_plaintext_state();
+    }
+
+    /// Records the input the parser was created with as the source of its document, and runs the parser on it.
+    /// NB: Can run script.
+    pub fn run_and_record_source(self) {
+        self.parser().run_and_record_source();
+    }
+
+    /// The cell of the parser.
+    pub fn as_ptr(self) -> *mut c_void {
+        self.0.as_ptr().cast()
+    }
+
+    /// # Safety
+    ///
+    /// `parser` must be a cell that as_ptr() returned, which is live for as long as the result is used.
+    pub unsafe fn from_raw(parser: *mut c_void) -> Self {
+        Self(NonNull::new(parser.cast()).expect("as_ptr() returns a parser"))
+    }
+
     pub fn run_the_end_when_parsing_stops(self) {
         self.parser().run_the_end_when_parsing_stops();
     }
@@ -2195,6 +2177,12 @@ pub unsafe fn document_active_parser(cx: impl OnMainThread, this: &NodeCell) -> 
     parser::active_parser(node(cx, this)).map(DocumentParser)
 }
 
+/// A number that changes each time the document is associated with a parser.
+#[inline(always)]
+pub fn document_parser_generation(cx: impl OnMainThread, this: &NodeCell) -> u64 {
+    node(cx, this).document_core().parser_generation()
+}
+
 /// https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#script-created-parser
 ///
 /// # Safety
@@ -2203,6 +2191,50 @@ pub unsafe fn document_active_parser(cx: impl OnMainThread, this: &NodeCell) -> 
 pub unsafe fn document_create_script_created_parser(cx: impl OnMainThread, this: &NodeCell) -> DocumentParser {
     let (mut main_thread, document) = main_thread_and_node(cx, this);
     DocumentParser(parser::create_script_created_parser(&mut main_thread, document))
+}
+
+/// Creates a parser of `this`, a document, whose input stream is open, and empty.
+#[cfg(not(test))]
+pub fn document_create_parser_with_open_input_stream(cx: impl OnMainThread, this: &NodeCell) -> DocumentParser {
+    let (mut main_thread, document) = main_thread_and_node(cx, this);
+    DocumentParser(parser::create_parser_with_open_input_stream(
+        &mut main_thread,
+        document,
+        parser::EncodingConfidence::Irrelevant,
+    ))
+}
+
+/// Creates a parser of `this`, a document, whose input is `input`, the bytes of a resource.
+#[cfg(not(test))]
+pub fn document_create_parser_with_uncertain_encoding(
+    cx: impl OnMainThread,
+    this: &NodeCell,
+    input: &[u8],
+    transport_layer_charset: Option<&str>,
+) -> DocumentParser {
+    let (mut main_thread, document) = main_thread_and_node(cx, this);
+    DocumentParser(parser::create_parser_with_uncertain_encoding(
+        &mut main_thread,
+        document,
+        input,
+        transport_layer_charset,
+    ))
+}
+
+/// Runs "the end" for `this`, a document that no HTML parser parses.
+/// https://html.spec.whatwg.org/multipage/parsing.html#the-end
+pub fn document_run_the_end_without_an_html_parser(_cx: impl OnMainThread, this: &NodeCell) {
+    the_end::run_the_end_without_an_html_parser(this);
+}
+
+#[inline(always)]
+pub fn document_has_loading_flag(cx: impl OnMainThread, this: &NodeCell, flag: DocumentLoadingFlag) -> bool {
+    node(cx, this).document_core().has_loading_flag(flag)
+}
+
+#[inline(always)]
+pub fn document_set_loading_flag(cx: impl OnMainThread, this: &NodeCell, flag: DocumentLoadingFlag, value: bool) {
+    node(cx, this).document_core().set_loading_flag(flag, value);
 }
 
 /// https://html.spec.whatwg.org/multipage/dom.html#update-the-current-document-readiness
@@ -2219,7 +2251,7 @@ pub fn document_update_the_current_document_readiness(
 #[inline(always)]
 pub fn document_discard_pending_scripts_for_open(cx: impl OnMainThread, this: &NodeCell) {
     let (mut main_thread, document) = main_thread_and_node(cx, this);
-    script::discard_pending_scripts_for_open(&mut main_thread, document);
+    script::discard_pending_parser_scripts(&mut main_thread, document);
 }
 
 /// https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#ignore-destructive-writes-counter
@@ -3843,7 +3875,7 @@ pub fn set_attribute_ns<E>(
 
 /// The content attribute of an element that an IDL attribute reflects, whose namespace is null: the raw word of its
 /// interned local name, which lives for as long as the program does.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ReflectedAttribute(usize);
 
 impl ReflectedAttribute {
@@ -4038,24 +4070,15 @@ pub unsafe fn set_attribute_node<'a>(
     Ok(old_attr.map(|old_attr| cell_of(this, old_attr)))
 }
 
-/// The element whose attribute list the NamedNodeMap whose cell starts at `map` is.
-///
-/// # Safety
-///
-/// `map` must be the start of the cell of a live NamedNodeMap, and the call must be made on the main thread.
 #[inline(always)]
-pub unsafe fn named_node_map_element<'a>(map: NonNull<c_void>) -> &'a NodeCell {
-    // SAFETY: A NamedNodeMap embeds its core NAMED_NODE_MAP_CORE_OFFSET bytes into its cell, which NamedNodeMap.cpp
-    //         asserts, and the caller passes a live one.
-    let core = unsafe {
-        &*map
-            .as_ptr()
-            .cast_const()
-            .byte_add(NAMED_NODE_MAP_CORE_OFFSET)
-            .cast::<NamedNodeMapCore>()
-    };
+pub fn named_node_map_element(map: &NamedNodeMapCore) -> &NodeCell {
     // SAFETY: The map keeps its element alive.
-    unsafe { decompress(core.element()).as_ref() }
+    unsafe { decompress(map.element()).as_ref() }
+}
+
+pub fn named_node_map_supported_property_names(cx: impl OnMainThread, element: &NodeCell) -> Vec<Utf16FlyString> {
+    let (mut main_thread, element) = main_thread_and_node(cx, element);
+    attr_named_node_map_supported_property_names(&mut main_thread, element)
 }
 
 /// The size of the attribute list of the element whose NamedNodeMap the bindings run on.
@@ -4474,6 +4497,41 @@ pub fn custom_element_registry_of_element(cx: impl OnMainThread, element: &NodeC
 /// The custom element definition of `element`, or null.
 pub fn custom_element_definition_of_element(cx: impl OnMainThread, element: &NodeCell) -> RawCustomElementDefinition {
     custom_element_registry::custom_element_definition(node(cx, element)).into()
+}
+
+/// https://html.spec.whatwg.org/multipage/custom-elements.html#look-up-a-custom-element-definition
+pub fn look_up_a_custom_element_definition_of_element(
+    cx: impl OnMainThread,
+    element: &NodeCell,
+) -> RawCustomElementDefinition {
+    let element = node(cx, element);
+    let core = element.element_core().expect("an element has an element core");
+    let registry = custom_element_registry::look_up_a_custom_element_registry(element);
+    custom_element_registry::look_up_a_custom_element_definition(registry, core.qualified_name().parts(), None).into()
+}
+
+/// https://dom.spec.whatwg.org/#concept-element-is-value
+pub fn is_value(cx: impl OnMainThread, element: &NodeCell) -> Option<ak::Utf16FlyString> {
+    custom_element_registry::is_value(node(cx, element))
+}
+
+/// https://dom.spec.whatwg.org/#concept-element-custom-element-state
+pub fn custom_element_state(cx: impl OnMainThread, element: &NodeCell) -> CustomElementState {
+    element::custom_element_state(node(cx, element))
+}
+
+/// https://html.spec.whatwg.org/multipage/custom-elements.html#attached-internals
+pub fn attached_internals(cx: impl OnMainThread, element: &NodeCell) -> Option<NonNull<c_void>> {
+    html_element::attached_internals(node(cx, element))
+}
+
+/// https://html.spec.whatwg.org/multipage/custom-elements.html#attached-internals
+pub fn set_attached_internals(cx: impl OnMainThread, element: &NodeCell, internals: NonNull<c_void>) {
+    let (mut main_thread, element) = main_thread_and_node(cx, element);
+    ensure_rare_extras(&mut main_thread, element)
+        .ensure_rarer()
+        .attached_internals
+        .set(internals);
 }
 
 /// Step 9.2 of https://html.spec.whatwg.org/multipage/custom-elements.html#concept-upgrade-an-element

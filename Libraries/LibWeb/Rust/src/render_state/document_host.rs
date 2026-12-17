@@ -14,12 +14,10 @@ use super::{
     ArenaChange, ArenaFacts, ChangeQueue, EngineFacts, ForcedRead, Landing, Moves, NoFrameInFlight, Owed, RenderState,
     RenderWait, RowWrite, StateFacts, on_render_side, post_to_render_side,
 };
-use crate::cow_map::CowSet;
 use crate::css::style::rule_writes::{PublishedRules, RuleWrite};
 use crate::css::style::style_job::{SealedStyleInputs, StyleJobAnswer};
 use crate::css::style::tree::StyleNodeID;
 use crate::css::transition::HoverTransitions;
-use crate::layout::node_data::NodeSlotId;
 use crate::layout::row_reads::{MeasuredOverflow, RowIdentities, RowSnapshot, RowStyles};
 use crate::layout::tree_update_marks::{LayoutTreeUpdateMarkWrite, LayoutTreeUpdateMarks};
 use crate::layout::{FlownRound, HostTables, RowsVersion};
@@ -121,6 +119,10 @@ pub struct DocumentHost {
     marks: RefCell<HostMarks>,
     /// The rules the host published to each of its document's style sheets.
     published_rules: PublishedRules,
+    /// The compiled programs the document's sheets share.
+    shared_compiled_sheets: crate::css::style::shared_sheets::SharedCompiledSheets,
+    non_author_sheets: crate::css::style::non_author_sheets::NonAuthorSheets,
+    sheet_inputs: crate::css::style::sheet_input::SheetInputs,
     /// What the host learned of its document's style engine.
     engine_memo: crate::css::style::engine_calls::EngineMemo,
     /// The facts of the render state as the host's last job or frame left it, which a frame in flight forgets.
@@ -238,6 +240,9 @@ impl DocumentHost {
                 written_beside_flight: Vec::new(),
             }),
             published_rules: PublishedRules::default(),
+            shared_compiled_sheets: Default::default(),
+            non_author_sheets: Default::default(),
+            sheet_inputs: Default::default(),
             engine_memo: Default::default(),
             facts: Cell::new(None),
             selector_value_text_names: RefCell::default(),
@@ -301,6 +306,18 @@ impl DocumentHost {
     /// The rules the host published to each of its document's style sheets, which it reads in place of the engine's.
     pub(crate) fn published_rules(&self) -> &PublishedRules {
         &self.published_rules
+    }
+
+    pub(crate) fn shared_compiled_sheets(&self) -> &crate::css::style::shared_sheets::SharedCompiledSheets {
+        &self.shared_compiled_sheets
+    }
+
+    pub(crate) fn non_author_sheets(&self) -> &crate::css::style::non_author_sheets::NonAuthorSheets {
+        &self.non_author_sheets
+    }
+
+    pub(crate) fn sheet_inputs(&self) -> &crate::css::style::sheet_input::SheetInputs {
+        &self.sheet_inputs
     }
 
     /// The style atoms of the process, which the host interns names in.
@@ -843,24 +860,38 @@ impl DocumentHost {
     /// queued since may have moved what `holds` says they read.
     fn facts_where(&self, holds: impl FnOnce(Moves) -> bool) -> Option<StateFacts> {
         let facts = self.facts.get()?;
-        let mut moves = self.changes.moves();
-        // NB: What the host wrote of its elements and has yet to publish moves the engine's facts as a queued write does.
-        moves.engine_facts |= self.engine_memo.has_unpublished_writes();
-        (!self.in_job.get() && holds(moves)).then_some(facts)
+        (!self.in_job.get() && holds(self.changes.moves())).then_some(facts)
     }
 
     /// The facts of the style engine, where the host knows them: it wrote nothing that may move them since its last job
     /// or frame left them, and none runs. A write to the layout boxes alone leaves them known.
     pub(crate) fn known_engine_facts(&self) -> Option<EngineFacts> {
-        self.facts_where(|moves| !moves.engine_facts).map(|facts| facts.engine)
+        // Unpublished element writes can change the engine's facts, but not the selectors, layout or row identities.
+        self.known_engine_facts_ignoring_unpublished_writes()
+            .filter(|_| !self.engine_memo.has_unpublished_writes())
     }
 
     /// The facts of the style engine as the host's last job or frame left it, ignoring unpublished writes in
     /// `engine_memo` (which the caller inspects separately).
     pub(crate) fn known_engine_facts_ignoring_unpublished_writes(&self) -> Option<EngineFacts> {
-        let facts = self.facts.get()?;
-        let moves = self.changes.moves();
-        (!self.in_job.get() && !moves.engine_facts).then_some(facts.engine)
+        self.facts_where(|moves| !moves.engine_facts).map(|facts| facts.engine)
+    }
+
+    /// Consumes any style input still deferred for an element whose identity is retiring.
+    pub(crate) fn consume_element_style_input(&self, node: StyleNodeID) {
+        use crate::css::style::boundary::StyleChange;
+
+        // Unpublished element writes cannot defer an input ahead of this write. A held write,
+        // however, may join the queue after one the host has not seen applied yet.
+        if !self.changes.holds_style.get()
+            && !self.changes.sets_writes_aside()
+            && self
+                .known_engine_facts_ignoring_unpublished_writes()
+                .is_some_and(|facts| !facts.has_deferred_element_style_inputs)
+        {
+            return;
+        }
+        self.queue_change(ArenaChange::Style(StyleChange::ConsumeElementStyleInput { node }));
     }
 
     /// The facts of the arena, where the host knows them: it wrote nothing that may move them since its last job or
@@ -1450,18 +1481,14 @@ impl DocumentHost {
         ))
     }
 
-    /// Answers `read` from the rows as of every write the host made, as [`Self::read_rows`] does, handing it the text
-    /// rows that do not yet carry the text they render.
-    pub(crate) fn read_rows_with_rendered_text<R>(
+    /// Reads the snapshot and its paint data as of every write the host made, without measuring overflow.
+    pub(crate) fn read_rows_with_snapshot<R>(
         &self,
         wait: impl RenderWait,
-        read: impl FnOnce(&PaintSource<'_>, &CowSet<NodeSlotId>) -> R,
+        read: impl FnOnce(&RowSnapshot, &PaintSource<'_>) -> R,
     ) -> R {
         let rows = self.rows_as_of_writes(wait, MeasuredOverflow::None);
-        read(
-            &PaintSource::over_rows(&rows.paintable, &self.absolute_rects),
-            rows.text_awaiting_render(),
-        )
+        read(&rows, &PaintSource::over_rows(&rows.paintable, &self.absolute_rects))
     }
 
     /// The rows as of every write the host made: the ones the host has where it knows they still read as the arena,
@@ -1972,6 +1999,19 @@ mod tests {
     }
 
     #[test]
+    fn assigning_a_first_identity_clears_old_marks_without_rebinding_rows() {
+        let (host, _) = host_with_fresh_layout();
+        let id = StyleNodeID::element(5);
+        host.write_marks(LayoutTreeUpdateMarkWrite::Merge(id, true, 0));
+        assert!(host.read_marks(|marks| marks.needs(id)));
+
+        crate::layout::layout_changes::style_node_changed(&host, None, Some(id), &[]);
+        assert!(!host.read_marks(|marks| marks.needs(id)));
+        assert!(host.changes.is_empty());
+        assert_eq!(host.known_layout_up_to_date_unless_built(), Some(true));
+    }
+
+    #[test]
     fn writes_of_the_paint_state_alone_leave_fresh_layout_known() {
         use crate::layout::layout_changes::LayoutChange;
         use crate::painting::paint_changes::PaintChange;
@@ -1997,6 +2037,48 @@ mod tests {
         crate::painting::paint_changes::render_state_clear_search_text(&host);
         assert!(host.changes.is_empty());
         assert_eq!(host.known_layout_up_to_date_unless_built(), Some(true));
+    }
+
+    #[test]
+    fn only_consume_an_input_that_may_have_been_deferred() {
+        let host = DocumentHost::for_test();
+        let [node] = style_nodes(&host);
+        host.queue_change(ArenaChange::Style(StyleChange::UnlinkStyleNodeFromDomOrder {
+            node,
+            parent: None,
+        }));
+        let queued = host.changes.len();
+        host.consume_element_style_input(node);
+        assert_eq!(host.changes.len(), queued);
+
+        record_input(&host, node);
+        host.consume_element_style_input(node);
+        host.ask(ScriptForcedRead::for_test(), |state| {
+            assert!(!state.engine_mut().has_deferred_element_style_input(node));
+        });
+
+        record_input(&host, node);
+        host.ask(ScriptForcedRead::for_test(), |state| {
+            assert!(state.engine_mut().has_deferred_element_style_input(node));
+        });
+        host.consume_element_style_input(node);
+        host.ask(ScriptForcedRead::for_test(), |state| {
+            assert!(!state.engine_mut().has_deferred_element_style_input(node));
+        });
+    }
+
+    #[test]
+    fn a_held_style_write_can_defer_an_input_before_it_is_consumed() {
+        let host = DocumentHost::for_test();
+        let [node] = style_nodes(&host);
+        assert!(host.take_queued_changes_for_flight(true).is_empty());
+        record_input(&host, node);
+        host.consume_element_style_input(node);
+        begin_drain(&host);
+        host.end_style_drain();
+        host.ask(ScriptForcedRead::for_test(), |state| {
+            assert!(!state.engine_mut().has_deferred_element_style_input(node));
+        });
     }
 
     #[test]
