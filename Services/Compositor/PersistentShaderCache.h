@@ -72,6 +72,8 @@ private:
     HashMap<ByteBuffer, sk_sp<SkData>> m_entries;
     size_t m_size_of_entries { 0 };
     bool m_has_unwritten_entries { false };
+    i64 m_shaders_compiled { 0 };
+    i64 m_shaders_read { 0 };
     // Another Compositor that writes the file keeps this one from writing it, as does a write that failed.
     bool m_may_write { false };
     Optional<MonotonicTime> m_last_written_time;

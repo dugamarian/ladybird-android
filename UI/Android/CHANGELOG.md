@@ -79,6 +79,8 @@ explains how releases are made.
   that such a page made while it scrolled on got a frame of its own between two refreshes of the display. Android
   dropped those frames, and drawing them often made the frame for the next refresh late. A change now waits for the
   next refresh.
+- After an update of Ladybird, pages no longer stutter the first time they show an effect while the GPU compiles its
+  shaders again. Compiled shaders are kept as long as the update builds with the same version of Skia.
 
 ## 0.3.4.2 (2026-12-15)
 

@@ -14,6 +14,7 @@
 #include <core/SkString.h>
 #include <gpu/ganesh/GrDirectContext.h>
 
+#include <android/trace.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -120,9 +121,17 @@ static u64 checksum_of(ReadonlyBytes bytes)
     return hash;
 }
 
-// Names the build of the Compositor, whose Skia compiled the shaders. Installing another build replaces its executable.
+// Names the build of Skia that compiled the shaders. Another build of Ladybird with the same Skia compiles them alike, so
+// they hold for it too: otherwise, the pages that each new version of Ladybird shows first stutter while the GPU compiles
+// their shaders again. Skia's key of a shader names everything that it is compiled from, and the driver checks that the
+// pipeline cache is its own.
 static u64 identity_of_this_build()
 {
+#ifdef SKIA_BUILD_IDENTITY
+    return SKIA_BUILD_IDENTITY;
+#else
+    // NB: Without a name for the build of Skia, the build of the Compositor names it. Installing another build replaces
+    //     its executable.
     auto path = Core::System::current_executable_path();
     if (path.is_error())
         return 0;
@@ -134,6 +143,7 @@ static u64 identity_of_this_build()
     identity = (identity * prime) ^ static_cast<u64>(status.value().st_mtime);
     identity = (identity * prime) ^ static_cast<u64>(status.value().st_ino);
     return identity;
+#endif
 }
 
 static bool read_exactly(int fd, Bytes buffer, off_t offset)
@@ -246,6 +256,14 @@ sk_sp<SkData> PersistentShaderCache::load(SkData const& key)
 {
     auto key_bytes = bytes_of(key);
     auto entry = find_entry(m_entries, key_bytes);
+    // NB: A system trace shows when Skia compiles a shader anew, which takes long, and when it reads one that it compiled
+    //     before. It asks only for those that it does not hold already.
+    if (!is_vulkan_pipeline_cache_key(key_bytes)) {
+        if (entry == m_entries.end())
+            ATrace_setCounter("Compositor: shaders compiled", ++m_shaders_compiled);
+        else
+            ATrace_setCounter("Compositor: shaders read from the cache", ++m_shaders_read);
+    }
     if (entry == m_entries.end())
         return nullptr;
     auto offset = size_of_entry_sizes + key_bytes.size();

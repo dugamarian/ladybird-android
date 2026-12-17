@@ -64,8 +64,20 @@ target_link_libraries(compositorservice PRIVATE LibCore LibGfx LibImageDecoderCl
 if (ANDROID)
     # The Choreographer times frames to the display.
     target_sources(compositorservice PRIVATE VSyncSchedulerAndroid.cpp)
-    # Shaders that the GPU compiled are kept from one run to the next.
+    # Shaders that the GPU compiled are kept from one run to the next, and from one build to the next that builds the same
+    # Skia, which the files that vcpkg builds it from name.
     target_sources(compositorservice PRIVATE PersistentShaderCache.cpp)
+    file(GLOB_RECURSE skia_port_files LIST_DIRECTORIES false "${LADYBIRD_SOURCE_DIR}/Meta/CMake/vcpkg/overlay-ports/skia/*")
+    list(SORT skia_port_files)
+    set(skia_port_file_hashes "")
+    foreach(skia_port_file IN LISTS skia_port_files)
+        file(SHA256 "${skia_port_file}" skia_port_file_hash)
+        string(APPEND skia_port_file_hashes "${skia_port_file_hash}")
+    endforeach()
+    string(SHA256 skia_build_identity "${skia_port_file_hashes}")
+    string(SUBSTRING "${skia_build_identity}" 0 16 skia_build_identity)
+    set_property(SOURCE PersistentShaderCache.cpp APPEND PROPERTY COMPILE_DEFINITIONS "SKIA_BUILD_IDENTITY=0x${skia_build_identity}ULL")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${skia_port_files})
     target_link_libraries(compositorservice PRIVATE android)
     # ANGLE's EGL and GLES functions have the names of the system's, which Skia links in too, and a program exports
     # what a library it links also defines. Exported, ANGLE's would stand in for the system's in the whole process,
