@@ -112,7 +112,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: Ladybird-debug-${{ env.ABI }}-${{ github.sha }}
+          name: Vedalia-debug-${{ env.ABI }}-${{ github.sha }}
           path: UI/Android/build/outputs/apk/debug/Ladybird-debug.apk
           retention-days: 7
           # An APK is a zip already.

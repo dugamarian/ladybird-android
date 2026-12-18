@@ -8,7 +8,7 @@
 # 2. Updates the list of Certificate Transparency's logs (update-ct-logs.py), which expires 70 days after it's made.
 # 3. Turns those notes into the section of <version> and the store listing's changelog, sets the version in
 #    version.properties, commits all of that, and tags the commit v<version>.
-# 4. Builds the native code (build-native.sh) and a release APK, Build/release/Ladybird-<version>-arm64-v8a.apk.
+# 4. Builds the native code (build-native.sh) and a release APK, Build/release/Vedalia-<version>-arm64-v8a.apk.
 # 5. With --publish, pushes the commit and the tag, and makes a GitHub release with the APK and the version's notes.
 #    Then it updates the F-Droid repository (fdroid-repo.sh), if this computer has one.
 #    With --publish-prerelease, it makes a GitHub prerelease instead, which stays out of the F-Droid repository.
@@ -78,7 +78,7 @@ STORE_CHANGELOG="$SCRIPT_DIR/fastlane/metadata/android/en-US/changelogs/$VERSION
 echo "$NOTES" | sed -e '/^### /d' -e 's/`//g' -e 's/\[\([^]]*\)\]([^)]*)/\1/g' | cat -s | sed -e '/./,$!d' > "$STORE_CHANGELOG"
 git add "$CHANGELOG" "$SCRIPT_DIR/version.properties" "$STORE_CHANGELOG" "$SCRIPT_DIR/src/main/res/raw/ct_logs.cnf"
 git commit -q -m "Android: Release $VERSION"
-git tag -a "$TAG" -m "Ladybird for Android $VERSION"
+git tag -a "$TAG" -m "Vedalia (Ladybird for Android) $VERSION"
 echo "Tagged $TAG."
 
 "$SCRIPT_DIR/build-native.sh" "$ABI"
@@ -86,7 +86,7 @@ BUILD_DIR=${LADYBIRD_ANDROID_BUILD_DIR:-$SOURCE_DIR/Build/android-$ABI}
 (cd "$SCRIPT_DIR" && ./gradlew -q assembleRelease "-PladybirdNativeBuildDir=$BUILD_DIR")
 
 mkdir -p Build/release
-APK="$SOURCE_DIR/Build/release/Ladybird-$VERSION-$ABI.apk"
+APK="$SOURCE_DIR/Build/release/Vedalia-$VERSION-$ABI.apk"
 # Gradle leaves the APK in build/outputs, or in build/intermediates when Android Studio's options are passed on.
 newest_apk() { ls -t "$SCRIPT_DIR"/build/outputs/apk/release/$1 "$SCRIPT_DIR"/build/intermediates/apk/release/$1 2>/dev/null | head -1; }
 if [ -n "$LADYBIRD_KEYSTORE" ]; then

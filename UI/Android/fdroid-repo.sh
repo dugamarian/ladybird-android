@@ -49,14 +49,21 @@ TAGS=$(gh release list --repo "$GITHUB_REPO" --limit "$KEEP" --exclude-drafts --
 KEPT=
 for tag in $TAGS; do
     version=${tag#v}
-    apk="Ladybird-$version-arm64-v8a.apk"
-    KEPT="$KEPT $apk"
-    [ -f "$FDROID_DIR/repo/$apk" ] && continue
-    if [ -f "$SOURCE_DIR/Build/release/$apk" ]; then
+    # The APKs are called Vedalia-<version>-arm64-v8a.apk since the app was renamed, and Ladybird-… before.
+    apk=
+    for name in "Vedalia-$version-arm64-v8a.apk" "Ladybird-$version-arm64-v8a.apk"; do
+        if [ -f "$FDROID_DIR/repo/$name" ] || [ -f "$SOURCE_DIR/Build/release/$name" ]; then
+            apk=$name
+            break
+        fi
+    done
+    if [ -z "$apk" ]; then
+        gh release download "$tag" --repo "$GITHUB_REPO" --pattern "*-$version-arm64-v8a.apk" --dir "$FDROID_DIR/repo"
+        apk=$(cd "$FDROID_DIR/repo" && ls -- *-"$version"-arm64-v8a.apk | head -1)
+    elif [ ! -f "$FDROID_DIR/repo/$apk" ]; then
         cp "$SOURCE_DIR/Build/release/$apk" "$FDROID_DIR/repo/"
-    else
-        gh release download "$tag" --repo "$GITHUB_REPO" --pattern "$apk" --dir "$FDROID_DIR/repo"
     fi
+    KEPT="$KEPT $apk"
 done
 for apk in "$FDROID_DIR"/repo/*.apk; do
     case " $KEPT " in

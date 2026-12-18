@@ -94,7 +94,7 @@ The version is in [UI/Android/version.properties](../UI/Android/version.properti
 To make a release:
 
 ```sh
-UI/Android/release.sh 0.2.0                       # Builds Build/release/Ladybird-0.2.0-arm64-v8a.apk
+UI/Android/release.sh 0.2.0                       # Builds Build/release/Vedalia-0.2.0-arm64-v8a.apk
 UI/Android/release.sh 0.2.0 --publish             # Also pushes it, and makes a GitHub release
 UI/Android/release.sh 0.2.0 --publish-prerelease  # Makes a GitHub prerelease instead, which F-Droid doesn't offer
 ```

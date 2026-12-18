@@ -13,6 +13,7 @@ explains how releases are made.
 - A new icon: Ladybird's mark in indigo on flat lilac.
 - The new tab page and About show the new icon, and the new tab page's tiles are lilac. About says what Vedalia is and
   where its name comes from, and its links open in a new tab.
+- The APK is called Vedalia-<version>-arm64-v8a.apk.
 - The Ladybird engine as of 18 December 2026.
 
 ### Fixed
