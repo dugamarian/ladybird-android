@@ -80,7 +80,7 @@ void RemoteViewAndroid::cache_java_methods(JNIEnv* env, jclass clazz)
         return method;
     };
 
-    s_methods.invalidate_layout = get("invalidateLayout", "()V");
+    s_methods.invalidate_layout = get("invalidateLayout", "(Z)V");
     s_methods.on_load_start = get("onLoadStart", "(Ljava/lang/String;Z)V");
     s_methods.on_load_finish = get("onLoadFinish", "(Ljava/lang/String;Z)V");
     s_methods.on_url_change = get("onUrlChange", "(Ljava/lang/String;)V");
@@ -426,13 +426,14 @@ void RemoteViewAndroid::set_presentation_paused(bool paused)
         present();
 }
 
-void RemoteViewAndroid::set_viewport_geometry(int width, int height, int shown_above_viewport)
+void RemoteViewAndroid::set_viewport_geometry(int width, int window_height, int page_height, int shown_above_viewport)
 {
-    if (width <= 0 || height <= 0)
+    if (width <= 0 || window_height <= 0)
         return;
-    shown_above_viewport = clamp(shown_above_viewport, 0, height - 1);
-    m_window_size = { width, height };
-    m_viewport_size = { width, height - shown_above_viewport };
+    page_height = clamp(page_height, 1, window_height);
+    shown_above_viewport = clamp(shown_above_viewport, 0, page_height - 1);
+    m_window_size = { width, window_height };
+    m_viewport_size = { width, page_height - shown_above_viewport };
     auto& hub = HubConnection::the();
     // NB: The Compositor hears of the bars first, so that the frames it presents of the new viewport fill the view.
     if (m_shown_above_viewport != shown_above_viewport) {
@@ -626,7 +627,8 @@ void RemoteViewAndroid::did_present_backing_store(u64 page_id, i32 bitmap_id, Gf
 void RemoteViewAndroid::did_accept_presented_backing_store()
 {
     present();
-    call_java(s_methods.invalidate_layout);
+    auto frame = m_backing_stores.displayed_frame();
+    call_java(s_methods.invalidate_layout, static_cast<jboolean>(frame.has_value() && frame->size == m_window_size));
 }
 
 // Has fill_row write the frame's opaque pixels into the first `columns` of each of its first `rows`, and makes the rest

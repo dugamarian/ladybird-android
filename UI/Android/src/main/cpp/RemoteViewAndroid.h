@@ -77,10 +77,9 @@ public:
 
     void set_surface(ANativeWindow*);
     void set_presentation_paused(bool);
-    // The view is `width` by `height` device pixels, of which the page's viewport is all but the top
-    // `shown_above_viewport`: there, bars of the UI that the user sees the page through cover the view, such as the
-    // status bar, and the frames show what the page scrolled past.
-    void set_viewport_geometry(int width, int height, int shown_above_viewport);
+    // The page reaches under the status bar at the top. The window also reaches under the address bar at the bottom,
+    // so the window's buffer keeps its size when the page grows or shrinks to make room for the address bar.
+    void set_viewport_geometry(int width, int window_height, int page_height, int shown_above_viewport);
     void set_device_pixel_ratio(double);
     void set_screen_size(int width, int height);
     void set_has_focus(bool);
@@ -182,8 +181,7 @@ private:
     SurfacePresenter m_presenter;
     // The size of the frame last copied into the window, which its own buffer has.
     Gfx::IntSize m_window_buffer_size;
-    // The size of the view, whose window the frames are shown in, and of the page's viewport, which is all of the view
-    // below the top `m_shown_above_viewport` device pixels.
+    // The window includes both bars. The viewport excludes them.
     Gfx::IntSize m_window_size;
     Gfx::IntSize m_viewport_size;
     int m_shown_above_viewport { 0 };

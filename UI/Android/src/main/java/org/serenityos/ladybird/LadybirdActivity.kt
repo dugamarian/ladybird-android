@@ -149,6 +149,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     /** Whether the keyboard is up. The address bar stays above it only while it, or find in page, is typed into. */
     private var keyboardShown = false
     private var toolbarTargetVisible = true
+    private var toolbarPage: WebView? = null
     /** Whether the navigation bar is under the address bar, rather than at a side of the screen. */
     private var navigationBarUnderToolbar = true
     /** Which tabs the tab switcher shows: normal or incognito. */
@@ -460,6 +461,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         }
         unregisterReceiver(downloadReceiver)
         menuPopup?.dismiss()
+        cancelToolbarAnimation()
         for ((screen, _) in openScreens.asReversed().toList())
             screen.dismiss()
         // Pages wait for the answers to these.
@@ -569,6 +571,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         // Views lose their focus as they go away, which isn't the user's doing.
         old.urlField.onFocusChangeListener = null
         old.frameRate.removeCallbacks(frameRateTicker)
+        cancelToolbarAnimation()
         (view?.parent as? ViewGroup)?.removeView(view)
         buildUi()
         showActiveTab()
@@ -707,9 +710,11 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             if (fullscreen)
                 binding.browserColumn.setPadding(0, 0, 0, ime.bottom)
             else
-                binding.browserColumn.setPadding(bars.left, 0, bars.right, if (keyboardShown) ime.bottom else 0)
-            binding.navigationBarBackground.updateLayoutParams<LinearLayout.LayoutParams> {
+                binding.browserColumn.setPadding(bars.left, 0, bars.right, if (keyboardShown) ime.bottom else bars.bottom)
+            binding.navigationBarBackground.updateLayoutParams<FrameLayout.LayoutParams> {
                 height = if (fullscreen || keyboardShown) 0 else bars.bottom
+                leftMargin = bars.left
+                rightMargin = bars.right
             }
             binding.tabSwitcher.root.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             updateToolbarVisibility()
@@ -744,51 +749,73 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         updateFrameRateOverlay()
     }
 
-    // --- The status bar, which pages show under ---
+    // --- The address bar ---
 
     override fun onTabAddressBarVisibilityChanged(tab: Tab) {
         if (tab === activeTab)
             updateToolbarVisibility(animate = true)
     }
 
+    private fun cancelToolbarAnimation() {
+        toolbarPage?.onNextFullSizeFrame = null
+        toolbarPage = null
+        binding.toolbarContainer.animate().cancel()
+    }
+
     private fun updateToolbarVisibility(animate: Boolean = false) {
         val tab = activeTab
+        val page = tab?.view
         // Custom tabs and installed sites keep their own identity and close controls. While typing in the
         // page, the keyboard takes the bar's place, but the address and find fields stay above it.
-        val keepBar = tab == null || tab.view == null || tab.webApp != null || tab.customTab != null ||
+        val keepBar = tab == null || page == null || tab.webApp != null || tab.customTab != null ||
             tab.isErrorPage || tab.addressBarVisible || menuPopup?.isShowing == true
         val visible = fullscreenTab == null && (isEditingUrl || isFinding || (!keyboardShown && keepBar))
-        if (visible == toolbarTargetVisible)
-            return
-        toolbarTargetVisible = visible
         val bar = binding.toolbarContainer
-        bar.animate().cancel()
+        val atTarget = bar.isVisible == visible && bar.translationY == 0f
+        // A keyboard or fullscreen change takes effect immediately, even during a slide in the same direction.
+        val immediate = keyboardShown || fullscreenTab != null || isEditingUrl || isFinding
+        if (page === toolbarPage && visible == toolbarTargetVisible && (!immediate || atTarget))
+            return
+        cancelToolbarAnimation()
+        toolbarPage = page
+        toolbarTargetVisible = visible
+        val height = bar.layoutParams.height
 
         fun finish() {
-            bar.isVisible = visible
+            // GONE would make Android measure and lay out the page again at both ends of the slide.
+            bar.visibility = if (visible) View.VISIBLE else View.INVISIBLE
             bar.translationY = 0f
-            bar.updateLayoutParams<LinearLayout.LayoutParams> { topMargin = 0 }
+            page?.toolbarInset = if (visible) height else 0
         }
 
-        val height = bar.height
-        if (!animate || height == 0 || !bar.isAttachedToWindow) {
+        if (!animate || immediate || atTarget || page == null || !bar.isAttachedToWindow) {
             finish()
             return
         }
 
-        // Slide over the expanded page. Resize its SurfaceView only once per transition, never on every
-        // animation frame. A reversal starts at the translation the previous animation reached.
-        bar.updateLayoutParams<LinearLayout.LayoutParams> { topMargin = -height }
-        if (!bar.isVisible) {
-            bar.translationY = height.toFloat()
-            bar.isVisible = true
+        fun slide() {
+            if (!bar.isVisible) {
+                bar.translationY = height.toFloat()
+                bar.isVisible = true
+            }
+            bar.animate()
+                .translationY(if (visible) 0f else height.toFloat())
+                .setDuration(160)
+                .withEndAction { finish() }
+                .start()
         }
-        bar.animate()
-            .translationY(if (visible) 0f else height.toFloat())
-            .setDuration(160)
-            .withEndAction { finish() }
-            .start()
+
+        // Keep the SurfaceView and its window buffer at full size. Uncover the bottom only once the
+        // compositor has painted it. On the way back, shrink the viewport after the bar covers it.
+        if (!visible && page.toolbarInset > 0) {
+            page.onNextFullSizeFrame = ::slide
+            page.toolbarInset = 0
+        } else {
+            slide()
+        }
     }
+
+    // --- The status bar, which pages show under ---
 
     /**
      * Lays the top of the page's area out for the status bar: pages start below it and show under it what they scroll
@@ -1779,6 +1806,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     override fun configureNewView(tab: Tab, view: WebView) {
         view.desktopLayout = store.desktopSiteByDefault
         view.shownAboveViewport = statusBarHeight
+        view.toolbarInset = binding.toolbarContainer.layoutParams.height
         view.presize(binding.webContainer.width, binding.webContainer.height)
         // A tab gets its view when it first loads a page, after it was shown on the new tab page. The Hub doesn't paint a
         // view it thinks is hidden.
@@ -1816,7 +1844,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 toolbarSwipe = null
                 if (!::binding.isInitialized || isEditingUrl || isFinding || binding.tabSwitcher.root.isVisible || menuPopup?.isShowing == true)
                     return false
-                if (activeTab?.webApp != null || activeTab?.customTab != null)
+                if (!binding.toolbarContainer.isVisible || activeTab?.webApp != null || activeTab?.customTab != null)
                     return false
                 val bounds = android.graphics.Rect()
                 if (!binding.toolbarContainer.getGlobalVisibleRect(bounds) || !bounds.contains(event.rawX.toInt(), event.rawY.toInt()))

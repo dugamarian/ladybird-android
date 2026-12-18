@@ -11,9 +11,12 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.NoMatchingRootException
 import androidx.test.espresso.NoMatchingViewException
+import androidx.test.espresso.action.GeneralLocation
+import androidx.test.espresso.action.GeneralSwipeAction
+import androidx.test.espresso.action.Press
+import androidx.test.espresso.action.Swipe
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.swipeDown
-import androidx.test.espresso.action.ViewActions.swipeUp
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
@@ -72,8 +75,7 @@ class SmokeTest {
                 assertEquals(EXPECTED_SUM, server.reportedSum)
                 dismissDefaultBrowserPrompt()
 
-                val pageArea = Rect()
-                scenario.onActivity { it.findViewById<View>(R.id.web_container).getGlobalVisibleRect(pageArea) }
+                val pageArea = visiblePageArea(scenario)
                 assertTrue("The page area is empty", !pageArea.isEmpty)
                 assertTrue(
                     "The page's color didn't show on the screen within $PAINT_TIMEOUT_SECONDS s",
@@ -136,8 +138,7 @@ class SmokeTest {
                 .setClass(instrumentation.targetContext, LadybirdActivity::class.java)
             ActivityScenario.launch<LadybirdActivity>(intent).use { scenario ->
                 dismissDefaultBrowserPrompt()
-                val area = Rect()
-                scenario.onActivity { it.findViewById<View>(R.id.web_container).getGlobalVisibleRect(area) }
+                val area = visiblePageArea(scenario)
                 assertTrue("The pulse test page never painted", waitUntil(LOAD_TIMEOUT_SECONDS) { pageColorCovers(area) })
 
                 // Read the same counter as the FPS overlay. A still page should receive no new frames for a second.
@@ -175,26 +176,33 @@ class SmokeTest {
                 .setClass(instrumentation.targetContext, LadybirdActivity::class.java)
             ActivityScenario.launch<LadybirdActivity>(intent).use { scenario ->
                 dismissDefaultBrowserPrompt()
-                val area = Rect()
-                scenario.onActivity { it.findViewById<View>(R.id.web_container).getGlobalVisibleRect(area) }
+                val area = visiblePageArea(scenario)
                 assertTrue("The toolbar test page never painted", waitUntil(LOAD_TIMEOUT_SECONDS) { pageColorCovers(area) })
 
-                var originalHeight = 0
-                var toolbarHeight = 0
+                val toolbarArea = Rect()
+                var resized = false
                 scenario.onActivity {
-                    originalHeight = it.findViewById<View>(R.id.web_container).height
-                    toolbarHeight = it.findViewById<View>(R.id.toolbar_container).height
+                    it.findViewById<View>(R.id.toolbar_container).getGlobalVisibleRect(toolbarArea)
+                    val page = it.findViewById<ViewGroup>(R.id.web_container).getChildAt(0) as WebView
+                    assertEquals(area.height() + toolbarArea.height(), page.height)
+                    // Even one layout at a different height can stretch the frame on screen.
+                    page.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+                        if (bottom - top != oldBottom - oldTop)
+                            resized = true
+                    }
                 }
-                assertTrue(toolbarHeight > 0)
+                assertTrue(toolbarArea.height() > 0)
 
                 fun expectToolbar(visibility: Int, atTop: Boolean? = null) {
-                    val expectedHeight = if (visibility == View.GONE) originalHeight + toolbarHeight else originalHeight
+                    val expectedInset = if (visibility == View.VISIBLE) toolbarArea.height() else 0
                     fun matchingFrame(): Long? {
                         var frame: Long? = null
                         scenario.onActivity {
                             val page = it.findViewById<ViewGroup>(R.id.web_container).getChildAt(0) as WebView
-                            if (it.findViewById<View>(R.id.toolbar_container).visibility == visibility &&
-                                page.height == expectedHeight && (atTop == null || page.isScrolledToTop == atTop)
+                            val bar = it.findViewById<View>(R.id.toolbar_container)
+                            assertFalse("The address bar resized the page surface", resized)
+                            if (bar.visibility == visibility && bar.translationY == 0f &&
+                                page.toolbarInset == expectedInset && (atTop == null || page.isScrolledToTop == atTop)
                             ) {
                                 frame = page.framesReceived
                             }
@@ -211,15 +219,18 @@ class SmokeTest {
 
                 val page = onView(withId(R.id.web_container))
                 page.perform(swipeUp())
-                expectToolbar(View.GONE, atTop = false)
+                expectToolbar(View.INVISIBLE, atTop = false)
+                assertTrue("The page did not fill the space under the address bar", pageColorCovers(toolbarArea))
                 page.perform(swipeDown())
                 expectToolbar(View.VISIBLE)
                 page.perform(swipeUp())
-                expectToolbar(View.GONE, atTop = false)
+                expectToolbar(View.INVISIBLE, atTop = false)
 
                 // The site adds a purchase bar while scrolled, then returns to the top with the bar still pinned.
                 page.perform(click())
                 expectToolbar(View.VISIBLE, atTop = false)
+                val footerArea = Rect(toolbarArea).apply { offset(0, -height()) }
+                assertFalse("The address bar covered the purchase bar", pageColorCovers(footerArea, minimumPercent = 50))
                 page.perform(click())
                 expectToolbar(View.VISIBLE, atTop = true)
                 page.perform(swipeUp())
@@ -229,7 +240,7 @@ class SmokeTest {
                 page.perform(click())
                 expectToolbar(View.VISIBLE, atTop = true)
                 page.perform(swipeUp())
-                expectToolbar(View.GONE, atTop = false)
+                expectToolbar(View.INVISIBLE, atTop = false)
                 page.perform(click())
                 expectToolbar(View.VISIBLE, atTop = true)
                 page.perform(swipeUp())
@@ -302,6 +313,21 @@ class SmokeTest {
             }
         }
     }
+
+    private fun visiblePageArea(scenario: ActivityScenario<LadybirdActivity>): Rect {
+        val area = Rect()
+        scenario.onActivity {
+            it.findViewById<View>(R.id.web_container).getGlobalVisibleRect(area)
+            val bar = it.findViewById<View>(R.id.toolbar_container)
+            val bounds = Rect()
+            if (bar.isShown && bar.getGlobalVisibleRect(bounds))
+                area.bottom = bounds.top
+        }
+        return area
+    }
+
+    // The bottom of the surface is behind the toolbar. Start the gesture on the page even in landscape.
+    private fun swipeUp() = GeneralSwipeAction(Swipe.FAST, GeneralLocation.CENTER, GeneralLocation.TOP_CENTER, Press.FINGER)
 
     /** Every start of the app asks to be the default browser, until it is, in a dialog that covers the page. */
     private fun dismissDefaultBrowserPrompt() {
