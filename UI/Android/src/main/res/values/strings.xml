@@ -1,5 +1,7 @@
 <resources>
     <string name="app_name">Vedalia</string>
+    <!-- What the app is, under its name on the new tab page: a name, so the same in every language. -->
+    <string name="app_name_subtitle" translatable="false">(Ladybird for Android)</string>
     <string name="tagline">A truly independent web browser</string>
     <string name="url_edit_default">Search or type a web address</string>
     <!-- The address bar's hint, short enough to fit beside the toolbar's buttons. -->
