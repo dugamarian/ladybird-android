@@ -11,20 +11,19 @@
     android:focusableInTouchMode="true"
     tools:context=".LadybirdActivity">
 
-    <LinearLayout
+    <FrameLayout
         android:id="@+id/browser_column"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:orientation="vertical">
+        android:layout_height="match_parent">
 
         <!-- Reaches the top of the screen, as in Safari: the page starts below the status bar, and what it scrolls past
              goes on under it. What else shows here is moved down below the status bar at runtime. -->
         <FrameLayout
             android:id="@+id/content"
             android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1">
+            android:layout_height="match_parent">
 
+            <!-- The page surface extends behind the address bar even when the viewport ends above it. -->
             <FrameLayout
                 android:id="@+id/web_container"
                 android:layout_width="match_parent"
@@ -41,17 +40,24 @@
             <include
                 android:id="@+id/ntp"
                 layout="@layout/view_new_tab_page"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:layout_marginBottom="@dimen/toolbar_height"
                 android:visibility="gone" />
 
             <include
                 android:id="@+id/incognito_ntp"
                 layout="@layout/view_incognito_page"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:layout_marginBottom="@dimen/toolbar_height"
                 android:visibility="gone" />
 
             <LinearLayout
                 android:id="@+id/sad_tab"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
+                android:layout_marginBottom="@dimen/toolbar_height"
                 android:background="@drawable/bg_hero_glow"
                 android:gravity="center"
                 android:orientation="vertical"
@@ -112,6 +118,7 @@
                 android:id="@+id/suggestions"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
+                android:layout_marginBottom="@dimen/toolbar_height"
                 android:background="@color/page_bg"
                 android:paddingBottom="4dp"
                 android:clipToPadding="false"
@@ -122,13 +129,15 @@
         <FrameLayout
             android:id="@+id/toolbar_container"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@color/toolbar_bg">
+            android:layout_height="@dimen/toolbar_height"
+            android:layout_gravity="bottom"
+            android:background="@color/toolbar_bg"
+            android:clickable="true">
 
             <LinearLayout
                 android:id="@+id/toolbar"
                 android:layout_width="match_parent"
-                android:layout_height="60dp"
+                android:layout_height="match_parent"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
                 android:paddingStart="4dp"
@@ -234,7 +243,7 @@
             <LinearLayout
                 android:id="@+id/find_bar"
                 android:layout_width="match_parent"
-                android:layout_height="60dp"
+                android:layout_height="match_parent"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
                 android:paddingStart="10dp"
@@ -326,14 +335,15 @@
                 app:trackCornerRadius="0dp"
                 app:trackThickness="2dp" />
         </FrameLayout>
+    </FrameLayout>
 
-        <!-- Keep the system buttons on the toolbar color even when the address bar slides away. -->
-        <View
-            android:id="@+id/navigation_bar_background"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:importantForAccessibility="no" />
-    </LinearLayout>
+    <!-- Keep the system buttons on the toolbar color even when the address bar slides away. -->
+    <View
+        android:id="@+id/navigation_bar_background"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_gravity="bottom"
+        android:importantForAccessibility="no" />
 
     <include
         android:id="@+id/tab_switcher"

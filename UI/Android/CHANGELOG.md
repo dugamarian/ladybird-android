@@ -43,6 +43,7 @@ explains how releases are made.
   came into view, about ten times a second.
 
 ### Fixed
+- The page no longer flashes or stretches when the address bar slides in or out while scrolling.
 - When a site slides a fixed or sticky header off the top of the page, the menu no longer shows behind the
   clock and battery. The article can still scroll through that area.
 - A badge that pulses or blinks forever no longer keeps a still page drawing frames. Android leaves these

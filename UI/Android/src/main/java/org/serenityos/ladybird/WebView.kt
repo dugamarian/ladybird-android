@@ -110,9 +110,22 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     var client: WebViewClient? = null
     private var zoomLevel = 1f
     private var surface: Surface? = null
-    /** The size the page lays out at, known before the view is on screen (see [presize]). */
+    /** The size of the surface, known before the view is on screen (see [presize]). */
     private var pageWidth = 0
-    private var pageHeight = 0
+    private var surfaceHeight = 0
+    private val pageHeight get() = (surfaceHeight - toolbarInset).coerceAtLeast(1)
+
+    /** The space reserved for the address bar in the page layout. The surface keeps its full height. */
+    var toolbarInset = 0
+        set(value) {
+            if (field == value)
+                return
+            field = value
+            pushViewport()
+        }
+
+    /** Frames for the shorter viewport may still arrive after the address bar asks the page to expand. */
+    var onNextFullSizeFrame: (() -> Unit)? = null
 
     /**
      * How many device pixels at the top of the view bars of the UI cover, such as the status bar, as in Safari: the
@@ -124,8 +137,7 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
             if (field == height)
                 return
             field = height
-            if (impl.isInitialized && pageWidth > 0 && pageHeight > 0)
-                pushGeometry(pageWidth, pageHeight)
+            pushViewport()
         }
 
     var isFocusedEditable = false
@@ -155,12 +167,12 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
 
     fun initialize(isPrivate: Boolean, existingViewId: Long = -1) {
         impl.initialize(isPrivate, existingViewId)
-        if (pageWidth > 0 && pageHeight > 0)
-            pushGeometry(pageWidth, pageHeight)
+        pushGeometry()
         surface?.let { impl.setSurface(it) }
     }
 
     fun dispose() {
+        onNextFullSizeFrame = null
         removeCallbacks(stopPreferringFastRefresh)
         scrollGestureActive = false
         mayBeFlinging = false
@@ -204,10 +216,15 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         private set
 
     /** Called by the native view when a new frame is ready (native code has already presented it). */
-    fun onFrameReady() {
+    fun onFrameReady(fillsSurface: Boolean) {
         ++framesReceived
         lastFrameAt = SystemClock.uptimeMillis()
         (client as? Tab)?.onFrameForTiming()
+        if (fillsSurface) {
+            val action = onNextFullSizeFrame ?: return
+            onNextFullSizeFrame = null
+            action()
+        }
     }
 
     /** What the compositor last said of the page's layers while the developer tools showed them, for the overlay. */
@@ -223,17 +240,16 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
      * lays out and paints at the size it will be shown at.
      */
     fun presize(w: Int, h: Int) {
-        if (w <= 0 || h <= 0 || (pageWidth == w && pageHeight == h))
+        if (w <= 0 || h <= 0 || (pageWidth == w && surfaceHeight == h))
             return
         pageWidth = w
-        pageHeight = h
-        if (impl.isInitialized)
-            pushGeometry(w, h)
+        surfaceHeight = h
+        pushGeometry()
     }
 
     /** A scaled-down copy of the page, for the tab switcher. */
     fun captureThumbnail(maxWidth: Int): Bitmap? {
-        if (!impl.isInitialized || pageWidth <= 0 || pageHeight <= 0)
+        if (!impl.isInitialized || pageWidth <= 0 || surfaceHeight <= 0)
             return null
         val thumbnailHeight = (pageHeight * maxWidth.toFloat() / pageWidth).roundToInt().coerceAtLeast(1)
         // NB: The frame on screen may be in a layer of the system's compositor, which only native code can read.
@@ -275,15 +291,14 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
             if (field == value)
                 return
             field = value
-            if (impl.isInitialized && pageWidth > 0 && pageHeight > 0)
-                pushGeometry(pageWidth, pageHeight)
+            pushGeometry()
         }
 
     /** Device pixels per CSS pixel at the zoom level 1: the screen's, or less for [desktopLayout]. */
-    private fun pageDensity(width: Int = pageWidth): Float {
-        if (!desktopLayout || width <= 0)
+    private fun pageDensity(): Float {
+        if (!desktopLayout || pageWidth <= 0)
             return density
-        return min(density, width / DESKTOP_LAYOUT_WIDTH)
+        return min(density, pageWidth / DESKTOP_LAYOUT_WIDTH)
     }
 
     private var wheelRemainderX = 0f
@@ -307,7 +322,7 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
      * further the finger pulls, and never by the height of the viewport, which starts below the bars of the UI.
      */
     private fun stretchOfPull(distance: Float): Float {
-        if (distance <= 0f || pageHeight <= 0)
+        if (distance <= 0f || surfaceHeight <= 0)
             return 0f
         val height = (pageHeight - shownAboveViewport.coerceIn(0, pageHeight - 1)).toFloat()
         return (1f - 1f / (distance * RUBBER_BAND_COEFFICIENT / height + 1f)) * height
@@ -952,11 +967,18 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
 
     // --- Drawing ---
 
-    private fun pushGeometry(w: Int, h: Int) {
-        impl.setDevicePixelRatio(pageDensity(w))
+    private fun pushGeometry() {
+        if (!impl.isInitialized || surfaceHeight <= 0)
+            return
+        impl.setDevicePixelRatio(pageDensity())
         val screen = screenSize()
         impl.setScreenSize(screen.width(), screen.height())
-        impl.setViewportGeometry(w, h, shownAboveViewport.coerceIn(0, h - 1))
+        pushViewport()
+    }
+
+    private fun pushViewport() {
+        if (impl.isInitialized && surfaceHeight > 0)
+            impl.setViewportGeometry(pageWidth, surfaceHeight, pageHeight, shownAboveViewport)
     }
 
     /** The size of the display, which pages read as screen.width and its kin, as it is turned now. */
@@ -966,12 +988,7 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (w <= 0 || h <= 0 || (w == pageWidth && h == pageHeight))
-            return
-        pageWidth = w
-        pageHeight = h
-        if (impl.isInitialized)
-            pushGeometry(w, h)
+        presize(w, h)
     }
 
     companion object {

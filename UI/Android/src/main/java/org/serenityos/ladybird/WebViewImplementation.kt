@@ -114,12 +114,9 @@ class WebViewImplementation(private val view: WebView) {
      */
     fun endScrollGesture(x: Float, y: Float, rawX: Float, rawY: Float, velocityX: Float, velocityY: Float, deceleration: Float) =
         nativeEndScrollGesture(nativeInstance, x, y, rawX, rawY, velocityX, velocityY, deceleration)
-    /**
-     * The view is [w] by [h] device pixels, of which the page's viewport is all but the top [shownAboveViewport]: bars of
-     * the browser cover that part of the view, such as the status bar, and the page shows what it scrolled past there.
-     * Positions in the view, and those the page tells of, are in the view's pixels.
-     */
-    fun setViewportGeometry(w: Int, h: Int, shownAboveViewport: Int) = nativeSetViewportGeometry(nativeInstance, w, h, shownAboveViewport)
+    /** The page includes the strip under the status bar. Only the surface extends behind the address bar. */
+    fun setViewportGeometry(w: Int, surfaceHeight: Int, pageHeight: Int, shownAboveViewport: Int) =
+        nativeSetViewportGeometry(nativeInstance, w, surfaceHeight, pageHeight, shownAboveViewport)
     fun setDevicePixelRatio(ratio: Float) = nativeSetDevicePixelRatio(nativeInstance, ratio)
     fun setScreenSize(w: Int, h: Int) = nativeSetScreenSize(nativeInstance, w, h)
     fun setHasFocus(focus: Boolean) = nativeSetHasFocus(nativeInstance, focus)
@@ -177,8 +174,8 @@ class WebViewImplementation(private val view: WebView) {
 
     // Functions called from native code. These need block bodies: an expression body returning `Unit?`
     // compiles to a method returning Object, which doesn't match the "...V" signatures JNI looks up.
-    fun invalidateLayout() {
-        view.onFrameReady()
+    fun invalidateLayout(fillsSurface: Boolean) {
+        view.onFrameReady(fillsSurface)
     }
 
     fun onLoadStart(url: String, isRedirect: Boolean) {
@@ -376,7 +373,7 @@ class WebViewImplementation(private val view: WebView) {
     private external fun nativeRestoreStateOfDiscardedTab(instance: Long, id: Long)
     private external fun nativeDeclineDiscard(instance: Long)
     private external fun nativeSetPresentationPaused(instance: Long, paused: Boolean)
-    private external fun nativeSetViewportGeometry(instance: Long, w: Int, h: Int, shownAboveViewport: Int)
+    private external fun nativeSetViewportGeometry(instance: Long, w: Int, surfaceHeight: Int, pageHeight: Int, shownAboveViewport: Int)
     private external fun nativeSetDevicePixelRatio(instance: Long, ratio: Float)
     private external fun nativeSetScreenSize(instance: Long, w: Int, h: Int)
     private external fun nativeSetHasFocus(instance: Long, focus: Boolean)
