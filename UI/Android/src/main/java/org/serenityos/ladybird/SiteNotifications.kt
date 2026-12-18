@@ -107,10 +107,9 @@ class SiteNotifications(context: Context, private val onEvent: (id: Long, event:
     }
 
     private fun ensureSetUp() {
-        if (manager.getNotificationChannel(CHANNEL_ID) == null)
-            manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Notifications from sites", NotificationManager.IMPORTANCE_DEFAULT))
-        if (manager.getNotificationChannel(SILENT_CHANNEL_ID) == null)
-            manager.createNotificationChannel(NotificationChannel(SILENT_CHANNEL_ID, "Silent notifications from sites", NotificationManager.IMPORTANCE_LOW))
+        // Made again each time: that renames an existing channel into the language of the phone, and keeps what the user set.
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, context.getString(R.string.sites_channel), NotificationManager.IMPORTANCE_DEFAULT))
+        manager.createNotificationChannel(NotificationChannel(SILENT_CHANNEL_ID, context.getString(R.string.sites_silent_channel), NotificationManager.IMPORTANCE_LOW))
         if (!isReceiverRegistered) {
             ContextCompat.registerReceiver(context, dismissReceiver, IntentFilter(ACTION_DISMISS), ContextCompat.RECEIVER_NOT_EXPORTED)
             isReceiverRegistered = true

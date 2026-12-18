@@ -6,6 +6,7 @@
 
 package org.serenityos.ladybird
 
+import android.app.ActivityOptions
 import android.content.Context
 import android.icu.util.ULocale
 import android.os.Build
@@ -60,7 +61,13 @@ class PageTranslator(private val context: Context, private val replies: Replies)
             if (creating)
                 return
             creating = true
-            val translationContext = TranslationContext.Builder(spec(source), spec(target)).build()
+            worker.execute { create() }
+        }
+
+        /** Makes the translator, on the worker, for the languages as Android lists them (such as "en", not "en-US"). */
+        private fun create() {
+            val capability = bestCapability(capabilities(), source, target)
+            val translationContext = TranslationContext.Builder(capability?.sourceSpec ?: spec(source), capability?.targetSpec ?: spec(target)).build()
             manager.createOnDeviceTranslator(translationContext, worker) { created ->
                 main.post {
                     if (closed) {
@@ -100,6 +107,14 @@ class PageTranslator(private val context: Context, private val replies: Replies)
             .onFailure { Log.w(TAG, "No translation capabilities: $it") }
             .getOrDefault(emptySet())
 
+    /**
+     * What Android can do to translate between the languages. It may list a pair more than once, such as for each region
+     * of a language, and in different states: what's on the device wins, then what's downloading.
+     */
+    private fun bestCapability(available: Set<TranslationCapability>, source: String, target: String) = available
+        .filter { sameLanguage(it.sourceSpec.locale.toLanguageTag(), source) && sameLanguage(it.targetSpec.locale.toLanguageTag(), target) }
+        .minByOrNull { STATE_PREFERENCE.indexOf(it.state).let { i -> if (i < 0) Int.MAX_VALUE else i } }
+
     private fun sameLanguage(a: String, b: String) = ULocale.forLanguageTag(a).language == ULocale.forLanguageTag(b).language
 
     fun detectLanguage(requestId: Long, declared: String?, text: String) {
@@ -128,9 +143,7 @@ class PageTranslator(private val context: Context, private val replies: Replies)
             val needsDownload = mutableListOf<Boolean>()
             val downloading = mutableListOf<Boolean>()
             for (candidate in candidates) {
-                val capability = available.firstOrNull {
-                    sameLanguage(it.sourceSpec.locale.toLanguageTag(), source) && sameLanguage(it.targetSpec.locale.toLanguageTag(), candidate)
-                } ?: continue
+                val capability = bestCapability(available, source, candidate) ?: continue
                 when (capability.state) {
                     TranslationCapability.STATE_ON_DEVICE -> { needsDownload.add(false); downloading.add(false) }
                     TranslationCapability.STATE_AVAILABLE_TO_DOWNLOAD -> { needsDownload.add(true); downloading.add(false) }
@@ -202,7 +215,19 @@ class PageTranslator(private val context: Context, private val replies: Replies)
 
     /** Android's settings where the languages for translating are downloaded, if the system has such a page. */
     fun openLanguageSettings() {
-        runCatching { manager.onDeviceTranslationSettingsActivityIntent?.send() }
+        val intent = manager.onDeviceTranslationSettingsActivityIntent ?: return
+        runCatching {
+            // Android 14 and later block an activity that a pending intent of the system starts for the app, unless the
+            // app lets it start as its own, which it may while the user sees the app.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                @Suppress("DEPRECATION")
+                val options = ActivityOptions.makeBasic()
+                    .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                intent.send(context, 0, null, null, null, null, options.toBundle())
+            } else {
+                intent.send()
+            }
+        }.onFailure { Log.w(TAG, "Couldn't open the settings for translation: $it") }
     }
 
     companion object {
@@ -210,6 +235,8 @@ class PageTranslator(private val context: Context, private val replies: Replies)
         private const val MINIMUM_SAMPLE_LENGTH = 25
         private const val MAXIMUM_SAMPLE_LENGTH = 2000
         private const val MINIMUM_CONFIDENCE = 0.7f
+        private val STATE_PREFERENCE = listOf(
+            TranslationCapability.STATE_ON_DEVICE, TranslationCapability.STATE_DOWNLOADING, TranslationCapability.STATE_AVAILABLE_TO_DOWNLOAD)
 
         /** Whether Android has a translator on the device that translates text. Call off the main thread. */
         fun isAvailable(context: Context): Boolean {

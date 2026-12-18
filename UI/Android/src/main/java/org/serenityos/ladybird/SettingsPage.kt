@@ -171,7 +171,7 @@ private class SettingsRowsAdapter(private val activity: Activity) : RecyclerView
                 bindRow(view, item.icon, item.title, item.summary)
                 val switch = view.findViewById<MaterialSwitch>(R.id.settings_item_switch)
                 switch.isChecked = item.checked
-                view.contentDescription = "${item.title}, ${if (item.checked) "on" else "off"}"
+                view.contentDescription = "${item.title}, ${view.context.getString(if (item.checked) R.string.on else R.string.off)}"
                 view.setOnClickListener {
                     switch.isChecked = !switch.isChecked
                     item.onToggle(switch.isChecked)

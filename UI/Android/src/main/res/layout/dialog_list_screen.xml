@@ -45,7 +45,7 @@
         android:background="@drawable/bg_omnibox"
         android:drawableStart="@drawable/ic_search"
         android:drawablePadding="12dp"
-        android:hint="Search"
+        android:hint="@string/search"
         android:importantForAutofill="no"
         android:inputType="text"
         android:paddingStart="16dp"

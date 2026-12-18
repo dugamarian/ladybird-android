@@ -26,6 +26,8 @@ object Reader {
         val source = JSONObject.quote(content.html)
         val url = JSONObject.quote(content.url)
         val title = JSONObject.quote(content.title)
+        val readerTitle = context.getString(R.string.reader_view)
+        val noArticle = JSONObject.quote(context.getString(R.string.reader_no_article))
         return """<!DOCTYPE html>
 <html>
 <head>
@@ -34,7 +36,7 @@ object Reader {
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Reader view</title>
+<title>${android.text.TextUtils.htmlEncode(readerTitle)}</title>
 <style nonce="$nonce">
 :root { color-scheme: light dark; --text: #1f1f1f; --muted: #5f6368; --background: #fbfaf7; --link: #3b4fd1; }
 @media (prefers-color-scheme: dark) { :root { --text: #e6e4df; --muted: #a8a49c; --background: #1b1b1d; --link: #a9b5ff; } }
@@ -84,9 +86,9 @@ $script
         header.remove();
         const empty = document.createElement("p");
         empty.className = "empty";
-        empty.textContent = "This page has no article to show in reader view.";
+        empty.textContent = $noArticle;
         document.querySelector("main").replaceWith(empty);
-        document.title = pageTitle || "Reader view";
+        document.title = pageTitle || ${JSONObject.quote(readerTitle)};
         return;
     }
     document.title = article.title || pageTitle;

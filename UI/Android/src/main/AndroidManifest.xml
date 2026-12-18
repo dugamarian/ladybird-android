@@ -149,6 +149,10 @@
             android:exported="false"
             android:isolatedProcess="true"
             android:process=":isolated" />
+        <!-- Closes the incognito tabs when the user taps their notification (IncognitoTabs.kt). -->
+        <receiver
+            android:name=".IncognitoTabsReceiver"
+            android:exported="false" />
         <!-- Tells apps that Ladybird opens custom tabs (CustomTabs.kt). -->
         <service
             android:name=".CustomTabsConnection"

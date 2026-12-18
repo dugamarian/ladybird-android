@@ -136,12 +136,23 @@ class Downloads(private val context: Context) {
 
     /** Removes the entry and deletes its file. */
     fun delete(entry: Entry) {
-        if (entry.id >= 0)
-            manager.remove(entry.id)
-        else
-            entry.contentUri?.let { runCatching { context.contentResolver.delete(Uri.parse(it), null, null) } }
+        deleteFile(entry)
         entries.remove(entry)
         save()
+    }
+
+    /** Removes every entry and deletes their files, stopping the downloads that haven't finished. */
+    fun deleteAll() {
+        entries.forEach { deleteFile(it) }
+        entries.clear()
+        save()
+    }
+
+    private fun deleteFile(entry: Entry) {
+        if (entry.id >= 0)
+            runCatching { manager.remove(entry.id) }
+        else
+            entry.contentUri?.let { runCatching { context.contentResolver.delete(Uri.parse(it), null, null) } }
     }
 
     /** Moves a file that the Hub downloaded into the public Downloads folder and records it. */
@@ -155,8 +166,8 @@ class Downloads(private val context: Context) {
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val resolver = context.contentResolver
-        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("Couldn't create the file")
-        resolver.openOutputStream(uri)?.use { output -> source.inputStream().use { it.copyTo(output) } } ?: error("Couldn't write the file")
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error(context.getString(R.string.file_create_failed))
+        resolver.openOutputStream(uri)?.use { output -> source.inputStream().use { it.copyTo(output) } } ?: error(context.getString(R.string.file_write_failed))
         resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
         source.delete()
         val entry = Entry(-1, name, url, type, System.currentTimeMillis(), uri.toString(), isPrivate)
@@ -183,8 +194,8 @@ class Downloads(private val context: Context) {
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val resolver = context.contentResolver
-        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("Couldn't create the file")
-        resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("Couldn't write the file")
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error(context.getString(R.string.file_create_failed))
+        resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error(context.getString(R.string.file_write_failed))
         resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
         return Entry(-1, name, "data:", type, System.currentTimeMillis(), uri.toString(), isPrivate)
     }
