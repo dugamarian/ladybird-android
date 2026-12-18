@@ -69,7 +69,19 @@ done
 # from metadata/<app id>/<locale>.
 mkdir -p "$FDROID_DIR/metadata"
 # fdroidserver only takes the changelogs of the versions it's told about, as the current one or as builds.
-version_code() { echo "$1" | awk -F. '{ print $1 * 1000000 + $2 * 1000 + $3 }'; }
+# The version code of a version, as build.gradle.kts makes it: major.minor.patch[.fix] gives
+# major * 100000000 + minor * 100000 + patch * 100 + fix, and versions before 0.3.3.1 had major * 1000000 + minor * 1000
+# + patch.
+version_code() {
+    echo "$1" | awk -F. '{
+        fix = NF >= 4 ? $4 : 0
+        old = $1 * 1000000 + $2 * 1000 + $3
+        if (old * 100 + fix < 300301)
+            print old
+        else
+            print $1 * 100000000 + $2 * 100000 + $3 * 100 + fix
+    }'
+}
 CURRENT=$(echo "$TAGS" | sed 's/^v//' | sort -V | tail -1)
 CURRENT_CODE=$(version_code "$CURRENT")
 cat > "$FDROID_DIR/metadata/$APP_ID.yml" <<EOF
