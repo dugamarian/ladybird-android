@@ -1,0 +1,34 @@
+<resources>
+    <plurals name="open_tabs">
+        <item quantity="zero">%d علامة تبويب</item>
+        <item quantity="one">علامة تبويب واحدة</item>
+        <item quantity="two">علامتا تبويب</item>
+        <item quantity="few">%d علامات تبويب</item>
+        <item quantity="many">%d علامة تبويب</item>
+        <item quantity="other">%d علامة تبويب</item>
+    </plurals>
+    <plurals name="sites">
+        <item quantity="zero">%d موقع</item>
+        <item quantity="one">موقع واحد</item>
+        <item quantity="two">موقعان</item>
+        <item quantity="few">%d مواقع</item>
+        <item quantity="many">%d موقعًا</item>
+        <item quantity="other">%d موقع</item>
+    </plurals>
+    <plurals name="tabs_closed">
+        <item quantity="zero">تم إغلاق %d علامة تبويب</item>
+        <item quantity="one">تم إغلاق علامة تبويب واحدة</item>
+        <item quantity="two">تم إغلاق علامتي تبويب</item>
+        <item quantity="few">تم إغلاق %d علامات تبويب</item>
+        <item quantity="many">تم إغلاق %d علامة تبويب</item>
+        <item quantity="other">تم إغلاق %d علامة تبويب</item>
+    </plurals>
+    <plurals name="incognito_tabs_open">
+        <item quantity="zero">%d علامة تبويب متخفية مفتوحة</item>
+        <item quantity="one">علامة تبويب متخفية واحدة مفتوحة</item>
+        <item quantity="two">علامتا تبويب متخفيتان مفتوحتان</item>
+        <item quantity="few">%d علامات تبويب متخفية مفتوحة</item>
+        <item quantity="many">%d علامة تبويب متخفية مفتوحة</item>
+        <item quantity="other">%d علامة تبويب متخفية مفتوحة</item>
+    </plurals>
+</resources>

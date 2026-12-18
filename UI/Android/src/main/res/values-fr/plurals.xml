@@ -1,0 +1,22 @@
+<resources>
+    <plurals name="open_tabs">
+        <item quantity="one">%d onglet</item>
+        <item quantity="many">%d d\'onglets</item>
+        <item quantity="other">%d onglets</item>
+    </plurals>
+    <plurals name="sites">
+        <item quantity="one">%d site</item>
+        <item quantity="many">%d de sites</item>
+        <item quantity="other">%d sites</item>
+    </plurals>
+    <plurals name="tabs_closed">
+        <item quantity="one">%d onglet fermé</item>
+        <item quantity="many">%d d\'onglets fermés</item>
+        <item quantity="other">%d onglets fermés</item>
+    </plurals>
+    <plurals name="incognito_tabs_open">
+        <item quantity="one">%d onglet privé est ouvert</item>
+        <item quantity="many">%d d\'onglets privés sont ouverts</item>
+        <item quantity="other">%d onglets privés sont ouverts</item>
+    </plurals>
+</resources>

@@ -1,0 +1,14 @@
+<resources>
+    <plurals name="open_tabs">
+        <item quantity="other">%d 个标签页</item>
+    </plurals>
+    <plurals name="sites">
+        <item quantity="other">%d 个网站</item>
+    </plurals>
+    <plurals name="tabs_closed">
+        <item quantity="other">已关闭 %d 个标签页</item>
+    </plurals>
+    <plurals name="incognito_tabs_open">
+        <item quantity="other">%d 个无痕标签页已打开</item>
+    </plurals>
+</resources>

@@ -119,9 +119,11 @@ android {
                 jniLibs.srcDir("build/prebuilt-jni")
         }
     }
-    // The app speaks English only, so the libraries' translations would only make a few of their words differ.
+    // The app speaks these languages. The libraries' other translations would only make a few of their words differ.
+    // The list of the languages lets Android offer them in the app's language setting.
     androidResources {
-        localeFilters += "en"
+        localeFilters += listOf("en", "nl", "el", "de", "fr", "es", "it", "pt", "pl", "ru", "hi", "b+zh+Hans", "ar")
+        generateLocaleConfig = true
     }
     packaging {
         jniLibs {

@@ -1,0 +1,26 @@
+<resources>
+    <plurals name="open_tabs">
+        <item quantity="one">%d вкладка</item>
+        <item quantity="few">%d вкладки</item>
+        <item quantity="many">%d вкладок</item>
+        <item quantity="other">%d вкладки</item>
+    </plurals>
+    <plurals name="sites">
+        <item quantity="one">%d сайт</item>
+        <item quantity="few">%d сайта</item>
+        <item quantity="many">%d сайтов</item>
+        <item quantity="other">%d сайта</item>
+    </plurals>
+    <plurals name="tabs_closed">
+        <item quantity="one">Закрыта %d вкладка</item>
+        <item quantity="few">Закрыто %d вкладки</item>
+        <item quantity="many">Закрыто %d вкладок</item>
+        <item quantity="other">Закрыто %d вкладки</item>
+    </plurals>
+    <plurals name="incognito_tabs_open">
+        <item quantity="one">Открыта %d вкладка инкогнито</item>
+        <item quantity="few">Открыто %d вкладки инкогнито</item>
+        <item quantity="many">Открыто %d вкладок инкогнито</item>
+        <item quantity="other">Открыто %d вкладки инкогнито</item>
+    </plurals>
+</resources>
