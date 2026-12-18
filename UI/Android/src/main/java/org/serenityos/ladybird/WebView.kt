@@ -432,6 +432,57 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         impl.scrollGestureStep(event.x, event.y, event.rawX, event.rawY, dx / scale, dy / scale)
     }
 
+    // A finger that scrolls a page rarely moves straight up and down, or straight across. The Compositor routes a gesture by
+    // its first step, to the innermost scroller that can take any part of that step, and keeps the gesture there until the
+    // finger lifts. A step down the page that also went a little sideways latched the gesture to a carousel under the
+    // finger, which only scrolls sideways, and the page stopped following the finger. So a gesture that starts off close to
+    // one axis keeps to it until the finger lifts, as in Firefox, and one that starts off between the axes is routed by the
+    // axis that it mainly moves along, as in Safari.
+
+    private enum class ScrollAxis { NONE, HORIZONTAL, VERTICAL }
+
+    /** The axis that the touch scroll gesture keeps to, or NONE for one that moves freely. */
+    private var scrollAxis = ScrollAxis.NONE
+    /** What the first step of a gesture that moves freely left out across its main axis, which the next step makes up. */
+    private var crossAxisRemainderX = 0f
+    private var crossAxisRemainderY = 0f
+
+    /** Sends a step of a touch scroll gesture, in device pixels, along the axis that the gesture keeps to. */
+    private fun sendTouchScrollStep(distanceX: Float, distanceY: Float, isFirstStep: Boolean, event: MotionEvent) {
+        var dx = distanceX
+        var dy = distanceY
+        if (isFirstStep) {
+            scrollAxis = when {
+                abs(dx) <= abs(dy) * AXIS_LOCK_SLOPE -> ScrollAxis.VERTICAL
+                abs(dy) <= abs(dx) * AXIS_LOCK_SLOPE -> ScrollAxis.HORIZONTAL
+                else -> ScrollAxis.NONE
+            }
+            crossAxisRemainderX = 0f
+            crossAxisRemainderY = 0f
+            if (scrollAxis == ScrollAxis.NONE) {
+                // NB: A step that goes as far across as down counts as one down, in the Compositor too.
+                if (abs(dy) >= abs(dx)) {
+                    crossAxisRemainderX = dx
+                    dx = 0f
+                } else {
+                    crossAxisRemainderY = dy
+                    dy = 0f
+                }
+            }
+        } else {
+            dx += crossAxisRemainderX
+            dy += crossAxisRemainderY
+            crossAxisRemainderX = 0f
+            crossAxisRemainderY = 0f
+        }
+        when (scrollAxis) {
+            ScrollAxis.HORIZONTAL -> dy = 0f
+            ScrollAxis.VERTICAL -> dx = 0f
+            ScrollAxis.NONE -> {}
+        }
+        sendScrollGestureStep(dx, dy, event)
+    }
+
     /** The finger lifts, with the velocity that it had if that was a flick. */
     private fun endScrollGesture(event: MotionEvent, velocityX: Float = 0f, velocityY: Float = 0f) {
         if (!scrollGestureActive)
@@ -499,6 +550,7 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean {
             isScrolling = false
+            scrollAxis = ScrollAxis.NONE
             holdFling(e)
             return true
         }
@@ -538,7 +590,7 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
             // NB: The page stretches past its top by what the finger pulls it down by, and scrolls back by what goes back up.
             if (pulling)
                 pullBy(-distanceY * share)
-            sendScrollGestureStep(distanceX * share, distanceY * share, e2)
+            sendTouchScrollStep(distanceX * share, distanceY * share, isFirstStep, e2)
             return true
         }
 
@@ -547,7 +599,10 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
             if (!scrollGestureActive)
                 return false
-            endScrollGesture(e2, velocityX, velocityY)
+            // The page flies on along the axis that the gesture kept to.
+            val flingX = if (scrollAxis == ScrollAxis.VERTICAL) 0f else velocityX
+            val flingY = if (scrollAxis == ScrollAxis.HORIZONTAL) 0f else velocityY
+            endScrollGesture(e2, flingX, flingY)
             return true
         }
 
@@ -1018,6 +1073,11 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         private const val TAP_STOPS_FLING_SPEED = 20.0
         /** How long a fling that still scrolls a page can go without showing a new frame. */
         private const val LONGEST_FRAME_GAP_OF_A_FLING_MS = 100L
+        /**
+         * How far a finger can start off sideways for each step that it moves along an axis, and still scroll along that
+         * axis only: the tangent of 30°, as in Firefox.
+         */
+        private const val AXIS_LOCK_SLOPE = 0.57735f
         /** How hard a page resists a finger that pulls it past an edge, as the Compositor and UIKit have it. */
         private const val RUBBER_BAND_COEFFICIENT = 0.55f
         /** How far a page is stretched down past its top to refresh it, which leaves room above it for the indicator. */

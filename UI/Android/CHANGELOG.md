@@ -43,6 +43,10 @@ explains how releases are made.
   came into view, about ten times a second.
 
 ### Fixed
+- Scrolling up or down over a row of cards that scrolls sideways, such as the galleries on apple.com/iphone, scrolls
+  the page. The finger used to move the cards instead, and the page only scrolled from a part of it without them. A
+  finger that starts off close to straight up or down, or straight across, now keeps to that direction until it lifts,
+  as in Firefox.
 - The page no longer flashes or stretches when the address bar slides in or out while scrolling.
 - When a site slides a fixed or sticky header off the top of the page, the menu no longer shows behind the
   clock and battery. The article can still scroll through that area.
