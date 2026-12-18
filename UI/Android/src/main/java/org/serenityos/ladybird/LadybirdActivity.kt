@@ -52,6 +52,8 @@ import android.text.Spanned
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.text.format.DateUtils
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -456,8 +458,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         }
         unregisterReceiver(downloadReceiver)
         menuPopup?.dismiss()
-        for ((screen, _) in openScreens.asReversed().toList())
-            screen.dismiss()
+        closeScreens()
         // Pages wait for the answers to these.
         for (dialog in pageDialogs.keys.toList())
             dialog.dismiss()
@@ -4308,10 +4309,24 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(24), dp(28), dp(24), dp(8))
         }
+        // The app's own icon and name, as on the launcher and the new tab page.
         content.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ladybird_logo_full)
-            adjustViewBounds = true
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36))
+            setImageResource(R.mipmap.ic_launcher)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
+        })
+        content.addView(TextView(this).apply {
+            text = getString(R.string.app_name)
+            setTextAppearance(R.style.TextAppearance_Ladybird_Emphasis)
+            textSize = 22f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, 0)
+        })
+        content.addView(TextView(this).apply {
+            text = getString(R.string.app_name_subtitle)
+            setTextAppearance(R.style.TextAppearance_Ladybird_Muted)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(2), 0, 0)
         })
         content.addView(TextView(this).apply {
             text = getString(R.string.tagline)
@@ -4326,15 +4341,35 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, 0)
         })
+        var dialog: DialogInterface? = null
+        // The text ends with the two sites, the same in every language: each opens in a new tab.
+        val text = SpannableStringBuilder(getString(R.string.about_text))
+        for (site in listOf("ladybird.org", "github.com/kleops9/ladybird-android")) {
+            val start = text.lastIndexOf(site)
+            if (start < 0)
+                continue
+            text.setSpan(object : ClickableSpan() {
+                override fun onClick(widget: View) {
+                    dialog?.dismiss()
+                    closeScreens()
+                    openInNewTab("https://$site")
+                }
+            }, start, start + site.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
         content.addView(TextView(this).apply {
-            text = getString(R.string.about_text)
+            this.text = text
             setTextAppearance(R.style.TextAppearance_Ladybird_Body)
+            setLinkTextColor(getColor(R.color.accent))
+            movementMethod = LinkMovementMethod.getInstance()
             gravity = Gravity.CENTER
             setPadding(0, dp(16), 0, 0)
         })
-        menuDialog()
-            .setView(content)
-            .setNeutralButton(getString(R.string.licenses)) { _, _ -> openInNewTab("about:licenses") }
+        dialog = menuDialog()
+            .setView(android.widget.ScrollView(this).apply { addView(content) })
+            .setNeutralButton(getString(R.string.licenses)) { _, _ ->
+                closeScreens()
+                openInNewTab("about:licenses")
+            }
             .setPositiveButton(android.R.string.ok, null)
             .show()
     }
@@ -4550,6 +4585,12 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private fun MaterialAlertDialogBuilder.showAsScreen(reopen: () -> Unit) = keepScreenOpen(show(), reopen)
 
     /** Has [reopen] show [dialog] again when the colors or text sizes it was made with change. */
+    /** Closes the settings and other screens over the tabs, the last opened first. */
+    private fun closeScreens() {
+        for ((screen, _) in openScreens.asReversed().toList())
+            screen.dismiss()
+    }
+
     private fun keepScreenOpen(dialog: Dialog, reopen: () -> Unit, onClosed: (() -> Unit)? = null) {
         openScreens.add(dialog to reopen)
         dialog.setOnDismissListener {

@@ -331,7 +331,7 @@
     <string name="sandbox_pending_off">متوقف بعد إغلاق Vedalia وإعادة فتحه</string>
     <string name="dns_encrypted">%1$s (مشفّر)</string>
     <string name="dns_preset">%1$s (%2$s، مشفّر)</string>
-    <string name="about_text">بمحرك جديد مبني على معايير الويب، دون رمز مستعار من متصفحات أخرى.\n\nهذا إصدار غير رسمي لنظام Android، صُنع خارج مشروع Ladybird الذي لا يدعمه.\n\nVedalia مشروع شخصي يصنعه kleops9 في وقت فراغه باستخدام Claude Code، مساعد البرمجة بالذكاء الاصطناعي من Anthropic. لا يوجد دعم مضمون، لكن البلاغات والأفكار مرحَّب بها.\n\nladybird.org · github.com/kleops9/ladybird-android</string>
+    <string name="about_text">يجلب Vedalia متصفح الويب Ladybird إلى Android. يستخدم Ladybird محركًا جديدًا مبنيًا على معايير الويب، دون رمز مستعار من متصفحات أخرى.\n\nهذا إصدار غير رسمي، صُنع خارج مشروع Ladybird الذي لا يدعمه.\n\nالاسم مأخوذ من الفيداليا، الدعسوقة التي جُلبت إلى كاليفورنيا في ثمانينيات القرن التاسع عشر لإنقاذ محاصيل الحمضيات من الآفات.\n\nVedalia مشروع شخصي يُصنع في أوقات الفراغ على يد kleops9 باستخدام Claude Code، مساعد البرمجة بالذكاء الاصطناعي من Anthropic. لا يوجد دعم مضمون، لكن البلاغات والأفكار مرحَّب بها.\n\nladybird.org · github.com/kleops9/ladybird-android</string>
     <string name="sandbox_off_message">ستعمل الصفحات حينها كأنها Vedalia نفسه. يمكن لصفحة تخترق المحرك أن تقرأ ملفات تعريف الارتباط وكلمات المرور المحفوظة والسجلّ، وأن تستخدم الأذونات التي منحتها لـ Vedalia، مثل الكاميرا.\n\nأوقفه فقط لمعرفة ما إذا كان يمنع صفحة من العمل، ثم أعد تفعيله. يسري التغيير عند إغلاق Vedalia وإعادة فتحه.</string>
     <string name="render_cpu_pending">سيتم عرض الصفحات بواسطة CPU بعد إغلاق التطبيق وإعادة فتحه</string>
     <string name="render_gpu_pending">سيتم عرض الصفحات بواسطة GPU بعد إغلاق التطبيق وإعادة فتحه</string>

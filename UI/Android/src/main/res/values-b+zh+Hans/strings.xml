@@ -331,7 +331,7 @@
     <string name="sandbox_pending_off">Vedalia 关闭并重新打开后关闭</string>
     <string name="dns_encrypted">%1$s（加密）</string>
     <string name="dns_preset">%1$s（%2$s，加密）</string>
-    <string name="about_text">采用基于网络标准的全新引擎，没有借用其他浏览器的代码。\n\n这是非官方的 Android 移植版，在 Ladybird 项目之外制作，Ladybird 项目不为其提供支持。\n\nVedalia 是 kleops9 利用业余时间、借助 Anthropic 的 AI 编程助手 Claude Code 制作的个人项目。不保证提供支持，但欢迎反馈问题和建议。\n\nladybird.org · github.com/kleops9/ladybird-android</string>
+    <string name="about_text">Vedalia 把 Ladybird 网页浏览器带到 Android。Ladybird 采用基于网络标准的全新引擎，没有借用其他浏览器的代码。\n\n这是非官方的移植版，在 Ladybird 项目之外制作，Ladybird 项目不为其提供支持。\n\n名字来自澳洲瓢虫（Vedalia），它在 19 世纪 80 年代被引入加利福尼亚，拯救了遭受虫害的柑橘。\n\nVedalia 是 kleops9 利用业余时间、借助 Anthropic 的 AI 编程助手 Claude Code 制作的个人项目。不保证提供支持，但欢迎反馈问题和建议。\n\nladybird.org · github.com/kleops9/ladybird-android</string>
     <string name="sandbox_off_message">这样网页就会以 Vedalia 本身的身份运行。攻破引擎的网页将可以读取您的 Cookie、已保存的密码和历史记录，并使用您授予 Vedalia 的权限，例如摄像头。\n\n请仅在需要确认它是否导致某个网页无法正常工作时才关闭，之后请重新开启。更改会在 Vedalia 关闭并重新打开后生效。</string>
     <string name="render_cpu_pending">应用关闭并重新打开后，网页将由 CPU 渲染</string>
     <string name="render_gpu_pending">应用关闭并重新打开后，网页将由 GPU 渲染</string>

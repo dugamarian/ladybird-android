@@ -11,7 +11,12 @@ explains how releases are made.
 - The app is called Vedalia, after the ladybird brought to California in the 1880s to save the citrus crop from pests.
   It's still the Ladybird browser for Android, and updates over the versions before, keeping your tabs and settings.
 - A new icon: Ladybird's mark in indigo on flat lilac.
+- The new tab page and About show the new icon, and the new tab page's tiles are lilac. About says what Vedalia is and
+  where its name comes from, and its links open in a new tab.
 - The Ladybird engine as of 18 December 2026.
+
+### Fixed
+- Licenses, in About, opened its page behind the settings.
 
 ## 0.3.5.1 (2026-12-18)
 
