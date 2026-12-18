@@ -21,6 +21,10 @@
 #include <gpu/ganesh/GrDirectContext.h>
 #include <stdlib.h>
 
+#ifdef AK_OS_ANDROID
+#    include <android/trace.h>
+#endif
+
 #ifdef USE_DIRECTX
 #    include <AK/Windows.h>
 #    include <gpu/ganesh/d3d/GrD3DBackendContext.h>
@@ -55,6 +59,13 @@ constexpr bool AllocatedWithSystemAllocator<skgpu::VulkanExtensions> = true;
 namespace Gfx {
 
 static constexpr size_t skia_resource_cache_limit = 96 * MiB;
+// NB: While Skia's cache is over its limit, a budgeted texture that a frame is done with is freed at once rather than
+//     kept for the next frame, which makes it again, at about 0.3ms per MiB on a Pixel 10 Pro XL. Pages with effects,
+//     canvases and videos hold textures that count against the limit, so the limit follows what is held, with room
+//     for the textures that the frames reuse.
+static constexpr size_t skia_resource_cache_room_for_reuse = 64 * MiB;
+static constexpr size_t skia_resource_cache_most_limit = 256 * MiB;
+static constexpr size_t skia_resource_cache_limit_step = 16 * MiB;
 static constexpr auto skia_deferred_cleanup_interval = AK::Duration::from_seconds(1);
 static constexpr auto skia_aggressive_cleanup_interval = AK::Duration::from_seconds(2);
 #ifdef AK_OS_MACOS
@@ -63,8 +74,9 @@ static constexpr auto skia_deferred_cleanup_resource_age = std::chrono::seconds(
 static constexpr auto skia_deferred_cleanup_resource_age = std::chrono::seconds(1);
 #endif
 static constexpr auto skia_idle_cleanup_delay = AK::Duration::from_seconds(1);
-static constexpr auto skia_resource_cache_high_watermark = 144 * MiB;
-static constexpr auto skia_resource_cache_critical_watermark = 192 * MiB;
+
+static size_t high_watermark_for_resource_cache_limit(size_t limit) { return limit + limit / 2; }
+static size_t critical_watermark_for_resource_cache_limit(size_t limit) { return limit * 2; }
 
 static auto& main_thread_context()
 {
@@ -248,11 +260,14 @@ void SkiaBackendContext::perform_post_flush_cleanup()
     purge_unused_resources_once_idle();
 
     auto const now = MonotonicTime::now();
-    if (s_last_deferred_cleanup.has_value() && now - *s_last_deferred_cleanup < skia_deferred_cleanup_interval)
+    if (s_last_deferred_cleanup.has_value() && now - *s_last_deferred_cleanup < skia_deferred_cleanup_interval) {
+        fit_resource_cache_limit_to_what_is_held(*context, ReviewResourceCacheLimit::No);
         return;
+    }
 
     s_last_deferred_cleanup = now;
     context->performDeferredCleanup(skia_deferred_cleanup_resource_age);
+    fit_resource_cache_limit_to_what_is_held(*context, ReviewResourceCacheLimit::Yes);
 #if defined(AK_OS_ANDROID) && defined(USE_VULKAN)
     // NB: A page whose videos or animations never stop keeps the idle timer from firing, so the shaders that it needed
     //     are written while it draws too.
@@ -265,11 +280,12 @@ void SkiaBackendContext::perform_post_flush_cleanup()
 
     size_t resource_bytes = 0;
     context->getResourceCacheUsage(nullptr, &resource_bytes);
-    if (resource_bytes >= skia_resource_cache_high_watermark) {
+    auto const limit = context->getResourceCacheLimit();
+    if (resource_bytes >= high_watermark_for_resource_cache_limit(limit)) {
         s_last_aggressive_cleanup = now;
         context->performDeferredCleanup(std::chrono::milliseconds(0));
         context->getResourceCacheUsage(nullptr, &resource_bytes);
-        if (resource_bytes >= skia_resource_cache_critical_watermark)
+        if (resource_bytes >= critical_watermark_for_resource_cache_limit(limit))
             context->purgeUnlockedResources(GrPurgeResourceOptions::kScratchResourcesOnly);
         return;
     }
@@ -277,10 +293,41 @@ void SkiaBackendContext::perform_post_flush_cleanup()
     // NB: During continuous video playback or animations, m_idle_cleanup_timer keeps resetting and never fires.
     //     When the cache exceeds its target limit, purge unlocked scratch resources so transient GPU textures do not
     //     accumulate while leaving hot scratch textures intact when usage is under budget.
-    if (resource_bytes > skia_resource_cache_limit) {
+    if (resource_bytes > limit) {
         s_last_aggressive_cleanup = now;
         context->purgeUnlockedResources(GrPurgeResourceOptions::kScratchResourcesOnly);
     }
+}
+
+// NB: The limit goes up as soon as a frame holds more, and down only once a second, to the most that the frames of that
+//     second held, so that a frame which holds less does not free the textures that the next one reuses.
+void SkiaBackendContext::fit_resource_cache_limit_to_what_is_held(GrDirectContext& context, ReviewResourceCacheLimit review)
+{
+    size_t budgeted_bytes = 0;
+    context.getResourceCacheUsage(nullptr, &budgeted_bytes);
+    auto const reusable_bytes = context.getResourceCachePurgeableBytes();
+    // NB: The textures of a frame that the GPU has yet to draw are held until it is done.
+    auto const held_bytes = budgeted_bytes > reusable_bytes ? budgeted_bytes - reusable_bytes : 0;
+    m_most_resource_bytes_held_since_review = max(m_most_resource_bytes_held_since_review, held_bytes);
+
+    auto limit = context.getResourceCacheLimit();
+    auto const fitting_limit = clamp(
+        round_up_to_power_of_two(m_most_resource_bytes_held_since_review + skia_resource_cache_room_for_reuse, skia_resource_cache_limit_step),
+        skia_resource_cache_limit, skia_resource_cache_most_limit);
+    if (fitting_limit > limit || (review == ReviewResourceCacheLimit::Yes && fitting_limit != limit)) {
+        context.setResourceCacheLimit(fitting_limit);
+        limit = fitting_limit;
+    }
+    if (review == ReviewResourceCacheLimit::Yes)
+        m_most_resource_bytes_held_since_review = held_bytes;
+
+#ifdef AK_OS_ANDROID
+    if (ATrace_isEnabled()) {
+        ATrace_setCounter("Compositor: Skia KiB held", static_cast<i64>(held_bytes / KiB));
+        ATrace_setCounter("Compositor: Skia KiB kept for reuse", static_cast<i64>(reusable_bytes / KiB));
+        ATrace_setCounter("Compositor: Skia KiB limit", static_cast<i64>(limit / KiB));
+    }
+#endif
 }
 
 size_t SkiaBackendContext::resource_cache_bytes() const

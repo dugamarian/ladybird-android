@@ -47,6 +47,10 @@ explains how releases are made.
   the page. The finger used to move the cards instead, and the page only scrolled from a part of it without them. A
   finger that starts off close to straight up or down, or straight across, now keeps to that direction until it lifts,
   as in Firefox.
+- Pages with effects, canvases and videos scroll more smoothly. Once such a page held more than the 96 MiB that
+  Ladybird keeps for drawing on the GPU, each frame freed the textures it had drawn with and the next frame made them
+  again, which sometimes took a frame 10 to 20 ms. The limit now grows with what the page holds, up to 256 MiB, and
+  shrinks back after the page lets go.
 - The page no longer flashes or stretches when the address bar slides in or out while scrolling.
 - When a site slides a fixed or sticky header off the top of the page, the menu no longer shows behind the
   clock and battery. The article can still scroll through that area.

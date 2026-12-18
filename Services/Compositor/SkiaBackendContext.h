@@ -90,8 +90,14 @@ public:
 
 private:
     void perform_post_flush_cleanup();
+    enum class ReviewResourceCacheLimit {
+        No,
+        Yes,
+    };
+    void fit_resource_cache_limit_to_what_is_held(GrDirectContext&, ReviewResourceCacheLimit);
 
     RefPtr<Core::Timer> m_idle_cleanup_timer;
+    size_t m_most_resource_bytes_held_since_review { 0 };
 };
 
 }
