@@ -39,6 +39,12 @@ const SIZE_OF_TILE_SURFACE: IntSize = IntSize {
     width: TILE_WIDTH_IN_DEVICE_PIXELS + 2 * TILE_BORDER_IN_DEVICE_PIXELS,
     height: TILE_HEIGHT_IN_DEVICE_PIXELS + 2 * TILE_BORDER_IN_DEVICE_PIXELS,
 };
+// Whether a new tile takes the surface of a spare tile, whose pixels are kept for content that comes back, before it
+// makes a surface. A surface the window server can show takes long to make. On Android, so does any surface: the driver
+// makes and clears its memory as the first frame that draws into it is submitted, which took about 0.3 ms per MiB on a
+// Pixel 10 Pro XL, 0.7 ms for a tile. During a flick, the tiles that scroll out of reach are spare for the tiles that
+// scroll in, and the frames that made a surface for each of those missed their refresh.
+const MAKING_A_TILE_SURFACE_TAKES_LONG: bool = cfg!(target_os = "android");
 
 fn rect_surface_of_tile_holds(part_of_cell: IntRect) -> IntRect {
     with_tile_border(TileCoord::of_pixel(part_of_cell.x, part_of_cell.y).cell_rect())
@@ -117,7 +123,8 @@ enum TilePixels {
 }
 
 /// The surfaces of tiles that left the pool, kept for a while for the tiles rastered next, as a surface the window
-/// server can show takes long to make. A tile takes one only once the window server no longer reads it.
+/// server can show, or any surface on Android, takes long to make. A tile takes one only once the window server no
+/// longer reads it.
 #[derive(Default)]
 struct SpareSurfaces {
     least_recently_spared_first: Vec<(Rc<PresentableSurface>, MonotonicTime)>,
@@ -846,7 +853,7 @@ impl LayerTiles {
                     let surface = surface_held_by_this_layer_alone
                         .or_else(|| spare_surfaces.take(SIZE_OF_TILE_SURFACE, surface_can_be_drawn_and_shown))
                         .or_else(|| {
-                            if !window_server_shows_tiles {
+                            if !window_server_shows_tiles && !MAKING_A_TILE_SURFACE_TAKES_LONG {
                                 return None;
                             }
                             let spare_tiles = spare_tiles_to_take_surfaces_of.get_or_insert_with(|| {
@@ -945,19 +952,26 @@ impl LayerTiles {
             let largest_raster_margin_if_every_one_is_known = batch_tiles.iter().try_fold(0i32, |largest, tile| {
                 Some(largest.max(tile.raster_margin_in_device_pixels?))
             });
-            let was_rastered = if largest_raster_margin_if_every_one_is_known == Some(0) && batch_tiles.len() == 1 {
-                let _trace = crate::trace::section(c"Compositor: raster a tile");
-                let TileRasterTarget {
-                    surface,
-                    rect_in_layer_space,
-                    rect_surface_holds,
-                } = pooled_surface_and_rect_to_raster(&self.pool, batch_tiles[0]);
-                let save_count = raster.save(&surface);
-                raster.translate(&surface, -rect_surface_holds.x as f32, -rect_surface_holds.y as f32);
-                raster.clip_rect(&surface, rect_in_layer_space);
-                raster.clear(&surface, clear_color);
-                replay_tiles(&surface, &batch_tiles, headroom);
-                raster.restore_to_count(&surface, save_count);
+            // The pixels of a tile that no filter spreads draws into from beyond it depend on the draws in it alone, so
+            // each such tile is rastered straight into its own surface. Rastered together through a scratch surface
+            // that held all of them, the tiles that a page changed took a scratch surface of another size nearly every
+            // time, along with layers of effects as large, and on a phone the memory of those took longer to make than
+            // the tiles took to raster: up to 30 ms after a page changed a few things as it scrolled.
+            let was_rastered = if largest_raster_margin_if_every_one_is_known == Some(0) {
+                for tile in &batch_tiles {
+                    let _trace = crate::trace::section(c"Compositor: raster a tile");
+                    let TileRasterTarget {
+                        surface,
+                        rect_in_layer_space,
+                        rect_surface_holds,
+                    } = pooled_surface_and_rect_to_raster(&self.pool, tile);
+                    let save_count = raster.save(&surface);
+                    raster.translate(&surface, -rect_surface_holds.x as f32, -rect_surface_holds.y as f32);
+                    raster.clip_rect(&surface, rect_in_layer_space);
+                    raster.clear(&surface, clear_color);
+                    replay_tiles(&surface, std::slice::from_ref(tile), headroom);
+                    raster.restore_to_count(&surface, save_count);
+                }
                 true
             } else {
                 // A backdrop filter reading by an unknown reach needs every shown tile of the layer replayed.

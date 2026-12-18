@@ -81,6 +81,10 @@ explains how releases are made.
   next refresh.
 - After an update of Ladybird, pages no longer stutter the first time they show an effect while the GPU compiles its
   shaders again. Compiled shaders are kept as long as the update builds with the same version of Skia.
+- A flick on pages that change as they scroll, such as apple.com/airpods-pro, no longer misses refreshes while the GPU
+  sets aside memory. Ladybird draws each changed part of the page straight into its tile. It used to draw several
+  parts together into a scratch image, which needed new memory of another size nearly every time. A new tile reuses
+  the memory of a tile that scrolled away, and the address bar sliding away no longer replaces every drawing buffer.
 
 ## 0.3.4.2 (2026-12-15)
 

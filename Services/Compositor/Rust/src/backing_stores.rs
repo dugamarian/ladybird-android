@@ -253,6 +253,11 @@ impl BackingStore {
 const MAXIMUM_BACKING_STORE_COUNT: usize = 8;
 const RESIZE_PADDING: i32 = 256;
 
+// On Android the browser's toolbar slides away as a page scrolls down and back as it scrolls up, which makes the viewport
+// taller and shorter by the toolbar's height. Stores as tall as the taller viewport hold both, so the toolbar going
+// away no longer makes every store anew, which took 14 ms at the start of a flick and made it miss three refreshes.
+const STORES_HOLD_TALLEST_VIEWPORT_OF_ITS_WIDTH: bool = cfg!(target_os = "android");
+
 // A store shown on screen is let go of when the next one is shown, but on macOS the window server is handed the surface
 // itself, and keeps reading it until it has composited the replacement. A third store lets the compositor keep
 // rendering through that window instead of waiting for it.
@@ -293,6 +298,8 @@ pub struct BackingStores {
     next_bitmap_id: i32,
     // What the stores were allocated for, which a new allocation replaces. Empty when the stores need allocating.
     allocated_size: IntSize,
+    // The tallest viewport there was since the viewport last changed its width.
+    tallest_viewport_of_its_width: IntSize,
     store_size: IntSize,
     publication: StorePublication,
     initial_store_count: usize,
@@ -332,22 +339,48 @@ impl BackingStores {
         window_resize_in_progress: bool,
         publication: StorePublication,
     ) -> Option<Allocation> {
+        self.resize_if_needed_holding(
+            viewport_size,
+            window_resize_in_progress,
+            publication,
+            STORES_HOLD_TALLEST_VIEWPORT_OF_ITS_WIDTH,
+        )
+    }
+
+    fn resize_if_needed_holding(
+        &mut self,
+        viewport_size: IntSize,
+        window_resize_in_progress: bool,
+        publication: StorePublication,
+        stores_hold_tallest_viewport_of_its_width: bool,
+    ) -> Option<Allocation> {
         if viewport_size.is_empty() {
             return None;
         }
-        let mut allocation_size = viewport_size;
+        if self.tallest_viewport_of_its_width.width == viewport_size.width {
+            self.tallest_viewport_of_its_width.height =
+                self.tallest_viewport_of_its_width.height.max(viewport_size.height);
+        } else {
+            self.tallest_viewport_of_its_width = viewport_size;
+        }
+        let size_held = if stores_hold_tallest_viewport_of_its_width {
+            self.tallest_viewport_of_its_width
+        } else {
+            viewport_size
+        };
+        let mut allocation_size = size_held;
         let mut needs_allocation = self.allocated_size.is_empty();
         if window_resize_in_progress {
             // The stores are padded so that they need not be reallocated while the window is resized. Ones that still
             // hold the viewport are kept.
             allocation_size = IntSize {
-                width: viewport_size.width + RESIZE_PADDING,
-                height: viewport_size.height + RESIZE_PADDING,
+                width: size_held.width + RESIZE_PADDING,
+                height: size_held.height + RESIZE_PADDING,
             };
             needs_allocation |= !(self.allocated_size.width >= viewport_size.width
                 && self.allocated_size.height >= viewport_size.height);
         } else {
-            needs_allocation |= self.allocated_size != viewport_size;
+            needs_allocation |= self.allocated_size != size_held;
         }
         if !needs_allocation {
             return None;
@@ -792,6 +825,44 @@ mod tests {
                 .resize_if_needed(a_bit_larger, true, StorePublication::Unpublished)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn stores_that_hold_the_tallest_viewport_of_its_width_outlast_a_toolbar_that_slides_away_and_back() {
+        let mut stores = BackingStores::default();
+        let resize = |stores: &mut BackingStores, size: IntSize, window_resize_in_progress: bool| {
+            let allocation = stores.resize_if_needed_holding(
+                size,
+                window_resize_in_progress,
+                StorePublication::Unpublished,
+                true,
+            )?;
+            let allocated_size = allocation.size;
+            stores.allocate(allocation, StorePublication::Unpublished, false, &mut factory(None));
+            Some(allocated_size)
+        };
+        let without_toolbar = IntSize { width: 100, height: 80 };
+        assert_eq!(resize(&mut stores, VIEWPORT, false), Some(VIEWPORT));
+
+        // The toolbar slides away, and the padded stores are made exact once that is done.
+        assert_eq!(
+            resize(&mut stores, without_toolbar, true),
+            Some(IntSize {
+                width: 356,
+                height: 336
+            })
+        );
+        assert_eq!(resize(&mut stores, without_toolbar, false), Some(without_toolbar));
+
+        // From then on, the toolbar comes back and slides away again without a store made anew.
+        assert_eq!(resize(&mut stores, VIEWPORT, true), None);
+        assert_eq!(resize(&mut stores, VIEWPORT, false), None);
+        assert_eq!(resize(&mut stores, without_toolbar, true), None);
+        assert_eq!(resize(&mut stores, without_toolbar, false), None);
+
+        // A viewport of another width is held as it is.
+        let turned = IntSize { width: 80, height: 100 };
+        assert_eq!(resize(&mut stores, turned, false), Some(turned));
     }
 
     #[test]
