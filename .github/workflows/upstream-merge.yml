@@ -22,7 +22,7 @@ permissions: {}
 
 jobs:
   merge:
-    if: github.repository == 'kleops9/ladybird-android'
+    if: github.repository == 'kleops9/ladybird-android' || github.repository == 'kleops9/vedalia'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:

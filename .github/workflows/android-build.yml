@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   build:
-    if: github.repository == 'kleops9/ladybird-android'
+    if: github.repository == 'kleops9/ladybird-android' || github.repository == 'kleops9/vedalia'
     runs-on: ubuntu-24.04
     # The first build, with nothing cached, takes hours on the runner's 4 cores.
     timeout-minutes: 330
