@@ -78,10 +78,13 @@ class SmokeTest {
         }
     }
 
-    /** Every start of the app asks to be the default browser, until it is, in a dialog that covers the page. */
+    /**
+     * Every start of the app asks to be the default browser, until it is, in a dialog that covers the page. Its button is
+     * found by its string, which is in the app's language.
+     */
     private fun dismissDefaultBrowserPrompt() {
         try {
-            onView(withText("Not now")).inRoot(isDialog()).perform(click())
+            onView(withText(R.string.not_now)).inRoot(isDialog()).perform(click())
         } catch (_: NoMatchingRootException) {
         } catch (_: NoMatchingViewException) {
         }
