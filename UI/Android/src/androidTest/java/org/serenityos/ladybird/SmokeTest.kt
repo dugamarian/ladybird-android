@@ -171,6 +171,17 @@ class SmokeTest {
 
     @Test
     fun addressBarFollowsScrollingUnlessThePageHasABottomBarOrFitsTheScreen() {
+        val store = BrowserStore(instrumentation.targetContext)
+        val wasPinned = store.keepAddressBarVisible
+        try {
+            store.keepAddressBarVisible = true
+            checkAddressBarScrolling(store)
+        } finally {
+            store.keepAddressBarVisible = wasPinned
+        }
+    }
+
+    private fun checkAddressBarScrolling(store: BrowserStore) {
         PageServer().use { server ->
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(server.url + "toolbar"))
                 .setClass(instrumentation.targetContext, LadybirdActivity::class.java)
@@ -218,6 +229,13 @@ class SmokeTest {
                 }
 
                 val page = onView(withId(R.id.web_container))
+                // The same swipe must leave the viewport inset intact when the bar is pinned.
+                page.perform(swipeUp())
+                expectToolbar(View.VISIBLE, atTop = false)
+                page.perform(swipeDown())
+                expectToolbar(View.VISIBLE)
+
+                store.keepAddressBarVisible = false
                 page.perform(swipeUp())
                 expectToolbar(View.INVISIBLE, atTop = false)
                 assertTrue("The page did not fill the space under the address bar", pageColorCovers(toolbarArea))

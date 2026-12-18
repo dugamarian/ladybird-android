@@ -71,7 +71,9 @@ android {
 
     buildTypes {
         debug {
-            versionNameSuffix = "-dev"
+            // Identify the installed Actions build even when the release version hasn't changed.
+            val runNumber = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toLongOrNull()
+            versionNameSuffix = if (runNumber != null) "-dev.$runNumber" else "-dev"
             if (prebuiltNativeBuildDir == null) externalNativeBuild {
                 cmake {
                     // A CMake Debug build compiles with -ggdb3, which makes each LibWeb object ~12 MB and every

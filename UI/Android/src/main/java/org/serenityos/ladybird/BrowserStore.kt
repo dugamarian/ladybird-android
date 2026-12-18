@@ -48,6 +48,10 @@ class BrowserStore(context: Context) {
         get() = prefs.getInt("theme", 0)
         set(value) = prefs.edit().putInt("theme", value).apply()
 
+    var keepAddressBarVisible: Boolean
+        get() = prefs.getBoolean("keepAddressBarVisible", false)
+        set(value) = prefs.edit().putBoolean("keepAddressBarVisible", value).apply()
+
     var desktopSiteByDefault: Boolean
         get() = prefs.getBoolean("desktopSite", false)
         set(value) = prefs.edit().putBoolean("desktopSite", value).apply()
