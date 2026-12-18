@@ -8,7 +8,7 @@
 //! records its arrival, and a publication writes the features an element arrives with in the same row.
 
 use core::ffi::c_void;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
@@ -40,7 +40,7 @@ use crate::dom::rooted_nodes::{RootedNodes, with_rooted_nodes};
 use crate::dom::strings::units_equal_ascii;
 use crate::dom::{slots, top_layer};
 use crate::html::custom_states::with_custom_states;
-use crate::html::{directionality, frameset, html_element, table};
+use crate::html::{directionality, frameset, html_element, input_shadow_tree, table};
 use crate::render_state::{ArenaChange, BegunRead, DocumentHost};
 use crate::stage::MainThread;
 
@@ -99,6 +99,9 @@ pub(crate) struct InitialFeatures {
     /// The queue of those waiting to be prepared, in the order noted, with the slot of a canceled one cleared.
     awaiting_preparation: RefCell<Vec<Option<StyleNodeID>>>,
     awaiting_preparation_slots: RefCell<HashMap<StyleNodeID, usize>>,
+    /// Preparation also holds changes to elements with installed styles. Reads of
+    /// those styles must wait for them even if the host's selector state did not move.
+    pub(super) pending_placeholder_styles: Cell<bool>,
     /// The language tag last interned, its atom and the atom generation it was interned in.
     last_language: RefCell<(Vec<u16>, StyleAtomID, u64)>,
 }
@@ -146,24 +149,16 @@ pub(super) fn identified_host(element: &NodeRef) -> Option<&DocumentHost> {
 fn mint_elements(host: &DocumentHost, count: usize) -> Vec<u32> {
     let mut nodes = vec![0; count];
     if count != 0 {
-        super::engine_calls::mint_style_nodes(host, false, &mut nodes);
+        let reused = super::engine_calls::mint_style_nodes(host, false, &mut nodes);
+        // The layout tree keys marks by identity alone. Clear the previous holders' marks
+        // before any element or shadow root takes one of their identities.
+        if reused != 0 && host.host_tables().has_layout_arena() {
+            for &node in &nodes[..reused] {
+                crate::layout::tree_update_marks::render_state_clear_layout_tree_update_marks(host, node);
+            }
+        }
     }
     nodes
-}
-
-/// Gives `text`, which has no identity, its first one.
-fn set_text_style_node_id(host: &DocumentHost, text: NodeRef, style_node: StyleNodeID) {
-    text.set_style_node_id(Some(style_node));
-    if host.host_tables().has_layout_arena() {
-        crate::layout::layout_changes::style_node_changed(host, None, Some(style_node), &[]);
-    }
-}
-
-fn set_shadow_root_style_node_id(host: &DocumentHost, shadow_root: NodeRef, style_node: StyleNodeID) {
-    shadow_root.set_style_node_id(Some(style_node));
-    if host.host_tables().has_layout_arena() {
-        crate::layout::tree_update_marks::render_state_clear_layout_tree_update_marks(host, style_node.raw());
-    }
 }
 
 fn set_element_style_node_id(element: NodeRef, style_node: StyleNodeID) -> u8 {
@@ -188,7 +183,7 @@ pub(crate) fn identity_of_shadow_root(host: &DocumentHost, shadow_root: NodeRef)
     let tree_scope = || host.engine_memo().style_nodes.tree_scope_of(shadow_root);
     if shadow_root.style_node_id().is_none() {
         let style_node = StyleNodeID::from_raw(mint_elements(host, 1)[0]).expect("a minted identity");
-        set_shadow_root_style_node_id(host, shadow_root, style_node);
+        shadow_root.set_style_node_id(Some(style_node));
         register(host, style_node, shadow_root);
         set_tree_scope_root(host, tree_scope(), style_node);
     }
@@ -307,8 +302,9 @@ impl Collected<'_, '_, '_, '_, '_> {
         host: &DocumentHost,
         root: NodeRef,
         scope: TreeScopeID,
+        stack: &mut Vec<(NodeRef, TreeScopeID)>,
     ) {
-        let mut stack = vec![(root, scope)];
+        stack.push((root, scope));
         while let Some((node, scope)) = stack.pop() {
             self.collect(main_thread, node, scope);
             let mut child = node.last_child();
@@ -401,7 +397,8 @@ struct ElementPublication<'r, 'a, 'b, 'c> {
     inherited: Vec<Inherited>,
     asked_their_language: &'r mut RootedNodes<'b>,
     rows: Vec<ElementArrivalRow>,
-    beside_row: Vec<u8>,
+    /// Rows with something more to publish once the block is written, in arrival order.
+    beside_row: Vec<(usize, u8)>,
     custom_states: Vec<u32>,
     elements: &'r mut RootedNodes<'c>,
 }
@@ -699,7 +696,9 @@ impl<'r, 'a, 'b, 'c> ElementPublication<'r, 'a, 'b, 'c> {
             assigned_slot: arriving.map_or(0, |(_, assigned_slot)| assigned_slot),
             has_relations: arriving.is_some(),
         });
-        self.beside_row.push(beside_row);
+        if beside_row != 0 || Some(element) == self.hovered_element {
+            self.beside_row.push((self.elements.len(), beside_row));
+        }
         self.elements.push(element);
     }
 
@@ -718,13 +717,12 @@ impl<'r, 'a, 'b, 'c> ElementPublication<'r, 'a, 'b, 'c> {
             self.rows.clear();
             self.custom_states.clear();
         }
-        for index in 0..self.elements.len() {
+        for &(index, beside_row) in &self.beside_row {
             let element = self.elements.get(index);
             // The hover follows the element the events hover to where it arrives, the place a move took it to.
             if Some(element) == self.hovered_element {
                 record_hover(self.host, self.document, element.style_node_id());
             }
-            let beside_row = self.beside_row[index];
             if beside_row & BESIDE_ROW_PARTS_AND_INLINE_STYLE != 0
                 && !super::element_parts::with_part_names(element, <[ak::Utf16FlyString]>::is_empty)
             {
@@ -756,15 +754,39 @@ pub(super) fn record_hover(host: &DocumentHost, document: NodeRef, target: Optio
         .request_frame_for_first_recorded_input(host, document, false);
 }
 
+/// Script may change the control's value several times before anything needs to
+/// display it. Keep the host in the existing preparation queue once, and let the
+/// next style update read the final value.
+pub(crate) fn defer_placeholder_style(input: NodeRef) -> bool {
+    let Some(host) = identified_host(&input) else {
+        return false;
+    };
+    let memo = host.engine_memo();
+    if !memo.initial_features.pending_placeholder_styles.get() {
+        memo.arrivals
+            .request_frame_for_first_recorded_input(host, input.document(), false);
+        memo.initial_features.pending_placeholder_styles.set(true);
+    }
+    memo.initial_features
+        .note_awaiting_preparation(input.style_node_id().expect("the element has an identity"));
+    true
+}
+
 fn needs_preparation_for_style_computation(element: NodeRef) -> bool {
     let class = element.class_id();
-    if class.is_a(NodeClassId::HTMLImageElement) || class.is_a(NodeClassId::SVGUseElement) {
+    if class.is_a(NodeClassId::SVGUseElement) {
+        return crate::svg::use_element::needs_preparation_for_style_computation(element);
+    }
+    if class.is_a(NodeClassId::HTMLImageElement) {
         let mut facts = FfiElementArrivalFacts::default();
         // SAFETY: The element is live.
         unsafe { web_css_element_arrival_facts(element.cell(), ARRIVAL_ASKS_NEEDS_PREPARATION_ONLY, &mut facts) };
         return facts.answers & ARRIVAL_ANSWERS_NEEDS_PREPARATION != 0;
     }
+    // Departure cancels a queued update. Check an existing placeholder again
+    // when the control reconnects, including in another document.
     class.is_a(NodeClassId::HTMLDetailsElement)
+        || (class.is_a(NodeClassId::HTMLInputElement) && input_shadow_tree::placeholder_element(element).is_some())
 }
 
 fn note_element_awaiting_preparation(host: &DocumentHost, element: NodeRef) {
@@ -946,6 +968,7 @@ fn record_subtree_arrivals_with(
                         slottables_identified_earlier,
                         element_count: 0,
                     };
+                    let mut stack = Vec::new();
                     for (index, &children_wait) in children_wait.iter().enumerate() {
                         let root = roots.get(index);
                         ensure_dom_order_parent_identity(host, root.parent());
@@ -954,9 +977,10 @@ fn record_subtree_arrivals_with(
                             collected.collect(main_thread, root, scope);
                             arrivals::set(root, CPP_NODE_CHILD_STYLE_ARRIVALS_WAIT, true);
                         } else {
-                            collected.collect_subtree(main_thread, host, root, scope);
+                            collected.collect_subtree(main_thread, host, root, scope, &mut stack);
                         }
                     }
+                    drop(stack);
                     let Collected {
                         arrivals: arrival_list,
                         tree_scopes,
@@ -966,14 +990,6 @@ fn record_subtree_arrivals_with(
                         element_count,
                     } = collected;
 
-                    // NB: An arrival reads its language through its parent, which may arrive after it, and whose
-                    //     answer an earlier read left cached from where the subtree stood.
-                    for index in 0..arrival_list.len() {
-                        let node = arrival_list.get(index);
-                        if node.is_element() {
-                            language::invalidate(main_thread, node);
-                        }
-                    }
                     if let Some(publication) = publication.as_deref_mut() {
                         publication.begin();
                     }
@@ -982,11 +998,18 @@ fn record_subtree_arrivals_with(
                         // Text nodes have no selector projection. Their first write can carry
                         // both the identity and everything the engine needs from the text.
                         let mut identities = host.engine_memo().identities.borrow_mut();
+                        let reused = identities.reusable_text_count();
                         let mut arrivals = Vec::with_capacity(texts.len());
                         for index in 0..texts.len() {
                             let text = texts.get(index);
                             let node = identities.mint_text();
-                            set_text_style_node_id(host, text, node);
+                            text.set_style_node_id(Some(node));
+                            // An identity never issued before cannot carry marks from a previous holder.
+                            if index < reused && host.host_tables().has_layout_arena() {
+                                host.write_marks(crate::layout::tree_update_marks::LayoutTreeUpdateMarkWrite::Clear(
+                                    node,
+                                ));
+                            }
                             register(host, node, text);
                             let root = text.root();
                             arrivals.push(TextArrival {
@@ -1016,6 +1039,9 @@ fn record_subtree_arrivals_with(
                                 let style_node = StyleNodeID::from_raw(identities[next_element_identity])
                                     .expect("a minted identity");
                                 next_element_identity += 1;
+                                // Clear every cached language before publishing the first arrival. Its parent
+                                // may arrive later with a language cached from where the subtree stood.
+                                language::invalidate(main_thread, node);
                                 let size_container_facts = set_element_style_node_id(node, style_node);
                                 register(host, style_node, node);
                                 let class = node.class_id();
@@ -1042,7 +1068,7 @@ fn record_subtree_arrivals_with(
                                 let style_node = StyleNodeID::from_raw(identities[next_shadow_root_identity])
                                     .expect("a minted identity");
                                 next_shadow_root_identity += 1;
-                                set_shadow_root_style_node_id(host, node, style_node);
+                                node.set_style_node_id(Some(style_node));
                                 register(host, style_node, node);
                                 set_tree_scope_root(host, tree_scope, style_node);
                             }
@@ -1119,10 +1145,12 @@ fn record_subtree_arrivals_with(
                     }
 
                     // The top layer is published whole, naming only the members that have arrived.
-                    if arrival_list.as_slice().iter().any(|node| {
-                        node.element_core()
-                            .is_some_and(|core| core.extra_flags() & ELEMENT_EXTRA_IN_TOP_LAYER != 0)
-                    }) {
+                    if top_layer::top_layer_len(document) != 0
+                        && arrival_list.as_slice().iter().any(|node| {
+                            node.element_core()
+                                .is_some_and(|core| core.extra_flags() & ELEMENT_EXTRA_IN_TOP_LAYER != 0)
+                        })
+                    {
                         record_top_layer_changed(document);
                     }
                     true
@@ -1220,19 +1248,30 @@ pub extern "C" fn style_engine_note_element_awaiting_preparation(host: &Document
     }
 }
 
-/// Hands `append` each identity of an element of the document of `host` that waits to be prepared for its style
-/// computation, and forgets them.
+/// Prepares input placeholders and hands `append` each remaining identity awaiting preparation.
 ///
 /// # Safety
 ///
-/// `append` must be callable with `context`.
+/// The call must be on the document's thread with script forbidden. `append` must be callable with `context`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn style_engine_take_elements_awaiting_preparation(
     host: &DocumentHost,
     context: *mut c_void,
     append: unsafe extern "C" fn(context: *mut c_void, style_node: u32),
 ) {
-    for node in host.engine_memo().initial_features.take_awaiting_preparation() {
+    let memo = host.engine_memo();
+    memo.initial_features.pending_placeholder_styles.set(false);
+    for node in memo.initial_features.take_awaiting_preparation() {
+        if let Some(element) = memo.style_nodes.node(node)
+            && element.class_id().is_a(NodeClassId::HTMLInputElement)
+        {
+            if element.is_connected() {
+                // SAFETY: Guaranteed by the caller.
+                let mut main_thread = unsafe { main_thread() };
+                input_shadow_tree::prepare_placeholder_for_style(&mut main_thread, element);
+            }
+            continue;
+        }
         // SAFETY: Guaranteed by the caller.
         unsafe { append(context, node.raw()) };
     }

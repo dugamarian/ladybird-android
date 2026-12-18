@@ -63,11 +63,18 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
         let mark = self.scratch.len();
         self.scratch.push(first);
         while self.eat(T::Comma) {
+            self.discard_last_item();
             let next = self.parse_assign(no_in, cover_ok);
             self.scratch.push(next);
         }
         let list = self.finish_list(mark);
         self.ast.push(tag::SEQUENCE, start, list, 0)
+    }
+
+    fn discard_last_item(&mut self) {
+        let item = *self.scratch.last().expect("a comma comes after something");
+        self.note_result_use(item, result_use::NONE);
+        self.mark(tag::MARK_DISCARD, 0);
     }
 
     pub(crate) fn parse_assign(&mut self, no_in: bool, cover_ok: bool) -> u32 {
@@ -155,6 +162,7 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
             return test;
         }
         let operator_pos = self.tok_start;
+        self.note_result_use(test, result_use::TEST);
         self.mark(tag::MARK_CONDITIONAL_TEST, 0);
         self.next();
         let consequent = self.parse_assign(false, false);
@@ -203,9 +211,7 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
             let right_start = self.tok_start;
             let operand = self.parse_unary(false, false, no_in);
             let right = self.parse_binary_operators(operand, right_start, right_precedence, no_in);
-            if self.ast.tag[right as usize] == tag::PRIVATE_NAME {
-                self.fail(right_start, "A private name can only be the left side of `in`");
-            }
+            self.check_right_operand(right, right_start);
             let _ = left_start;
             left = self.ast.push(
                 tag::BINARY_BASE + (kind as u8 - T::Nullish as u8),
@@ -219,6 +225,12 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                     "`??` cannot be mixed with `||` or `&&` without parentheses",
                 );
             }
+        }
+    }
+
+    fn check_right_operand(&mut self, right: u32, start: u32) {
+        if self.ast.tag[right as usize] == tag::PRIVATE_NAME {
+            self.fail(start, "A private name can only be the left side of `in`");
         }
     }
 
@@ -276,6 +288,9 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                     if kind == T::KTypeof {
                         self.mark_at(tag::MARK_TYPEOF, 0, start);
                     }
+                    if kind == T::KVoid {
+                        self.note_result_use(argument, result_use::NONE);
+                    }
                     if kind == T::KDelete {
                         self.note_arguments_property_called_or_deleted(argument);
                         self.mark_at(tag::MARK_DELETE, 0, start);
@@ -323,7 +338,9 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
             }
             let operator_pos = self.tok_start;
             self.next();
+            let right_start = self.tok_start;
             let right = self.parse_operand(false, false, no_in);
+            self.check_right_operand(right, right_start);
             return self.ast.push(
                 tag::BINARY_BASE + (T::StarStar as u8 - T::Nullish as u8),
                 operator_pos,
@@ -1332,6 +1349,7 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                     last_is_comma = true;
                     break;
                 }
+                self.discard_last_item();
             }
             first = false;
             if self.tok == T::Ellipsis {

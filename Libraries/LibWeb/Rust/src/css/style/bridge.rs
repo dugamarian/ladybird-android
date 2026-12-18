@@ -1643,6 +1643,11 @@ pub enum FfiNodeRecordReads {
     /// properties either declares: a change of the media features, of the element's environment
     /// or of the `@function` definitions reaches the records.
     CustomFunction = 1 << 4,
+    /// An `ident()` or a `random-item()` substitution, in the element's winners, its pseudo-elements'
+    /// or the custom properties either declares: the numbers it computes can resolve against the
+    /// element's place among its siblings, the viewport or the root element's font, which what it
+    /// substitutes to no longer shows.
+    ElementNumbers = 1 << 5,
 }
 
 /// Interns the UTF-16 name `units` in `engine` as a native style atom.
@@ -1697,13 +1702,10 @@ pub(crate) unsafe fn run_style_update(
         )
     };
     engine.document_style_computation_inputs = computation_inputs;
-    let mut output = FfiStyleUpdateOutput::default();
-    engine.run_style_update(root, |answers| {
-        assert!(output.answers.is_empty(), "a style update emitted more than one batch");
-        output.answers.extend_from_slice(answers);
-    });
-    output.reclaimed_style_atoms = std::mem::take(&mut engine.host.reclaimed_style_atoms);
-    output
+    FfiStyleUpdateOutput {
+        answers: engine.run_style_update(root),
+        reclaimed_style_atoms: std::mem::take(&mut engine.host.reclaimed_style_atoms),
+    }
 }
 
 impl FfiStyleUpdateOutput {

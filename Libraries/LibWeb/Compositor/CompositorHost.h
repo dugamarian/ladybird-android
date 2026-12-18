@@ -24,6 +24,7 @@
 #include <LibGfx/Point.h>
 #include <LibGfx/Rect.h>
 #include <LibGfx/Size.h>
+#include <LibWeb/Compositor/Snapshot.h>
 #include <LibWeb/Export.h>
 #include <LibWeb/Forward.h>
 #include <LibWebCommon/Page/InputTrace.h>
@@ -38,7 +39,6 @@ struct NodeSlotId;
 namespace Web::Layout::RustFFI {
 
 struct DocumentHost;
-struct FfiElementRasterTarget;
 struct FfiImageRasterization;
 struct FfiRecordingInputs;
 struct FfiRecordingPublishCallbacks;
@@ -155,9 +155,16 @@ public:
     // alpha. Returns false if nothing was drawn.
     bool rasterize_image(Layout::RustFFI::FfiImageRasterization const&, NonnullRefPtr<Gfx::Bitmap> target) const;
     // Has the compositor draw the recording the document of the host took in last into the target, a bitmap as
-    // rasterize_image() takes, the size of the document's viewport. Returns false if nothing was drawn.
+    // rasterize_image() takes, the size of the document's viewport. Does not wait for it: the target holds the raster
+    // for what is sent to the compositor after this. Returns false if nothing will be drawn.
     bool rasterize_last_recording(Layout::RustFFI::DocumentHost const&, Layout::BegunRead const&, NonnullRefPtr<Gfx::Bitmap> target) const;
-    bool rasterize_element(DOM::Document const&, Layout::RustFFI::DocumentHost const&, Layout::BegunRead const&, Compositing::RustFFI::NodeSlotId viewport, Layout::RustFFI::FfiRecordingInputs const&, ReadonlySpan<GC::Ref<DOM::Range>> text_fragment_ranges, Compositing::RustFFI::NodeSlotId element, Layout::RustFFI::FfiRecordingPublishCallbacks const&, Optional<CSSPixelSize> maximum_size, Optional<CSSPixelPoint> point_in_viewport, Layout::RustFFI::FfiElementRasterTarget const&, CSSPixelSize& size, CSSPixelPoint& point_in_raster) const;
+    // Has the compositor keep a snapshot of an image of the size, or of what an element draws. Returns none if the
+    // compositor makes none.
+    Optional<Snapshot> snapshot_image(Layout::RustFFI::FfiImageRasterization const&, Gfx::IntSize) const;
+    Optional<Snapshot> snapshot_element(DOM::Document const&, Layout::RustFFI::DocumentHost const&, Layout::BegunRead const&, Compositing::RustFFI::NodeSlotId viewport, Layout::RustFFI::FfiRecordingInputs const&, ReadonlySpan<GC::Ref<DOM::Range>> text_fragment_ranges, Compositing::RustFFI::NodeSlotId element, Layout::RustFFI::FfiRecordingPublishCallbacks const&, Optional<CSSPixelSize> maximum_size, Optional<CSSPixelPoint> point_in_viewport, CSSPixelSize& size, CSSPixelPoint& point_in_raster) const;
+    // The rect of the drag image shown over the outermost context that the context is nested in, in device pixels, and
+    // the color of a pixel of its snapshot.
+    Optional<Gfx::FloatRect> drag_image_for_testing(Web::CompositorContextId, Gfx::IntPoint pixel, Optional<Gfx::Color>& pixel_color);
 
     void destroy_context(Web::CompositorContextId);
     void set_parent_context(Web::CompositorContextId, Optional<Web::CompositorContextId>);

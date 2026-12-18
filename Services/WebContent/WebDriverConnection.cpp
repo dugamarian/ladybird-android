@@ -44,7 +44,6 @@
 #include <LibWeb/DOM/Position.h>
 #include <LibWeb/DOM/ShadowRoot.h>
 #include <LibWeb/Geometry/DOMRect.h>
-#include <LibWeb/HTML/AnimationFrameCallbackDriver.h>
 #include <LibWeb/HTML/AttributeNames.h>
 #include <LibWeb/HTML/BrowsingContext.h>
 #include <LibWeb/HTML/FormAssociatedElement.h>
@@ -144,19 +143,14 @@ static Gfx::IntRect compute_window_rect(Web::Page const& page)
 static void scroll_element_into_view(Web::DOM::Element& element)
 {
     // 1. Let options be the following ScrollIntoViewOptions:
-    Web::DOM::Element::ScrollIntoViewOptions options {};
     // "behavior"
     //     "instant"
-    options.behavior = Web::DOM::Element::ScrollBehavior::Instant;
     // Logical scroll position "block"
     //     "end"
-    options.block = Web::DOM::Element::ScrollLogicalPosition::End;
     // Logical scroll position "inline"
     //     "nearest"
-    options.inline_ = Web::DOM::Element::ScrollLogicalPosition::Nearest;
-
     // 2. Run Function.[[Call]](scrollIntoView, options) with element as the this value.
-    element.scroll_into_view(options, nullptr);
+    Web::DOM::scroll_element_into_view(element, Web::Bindings::ScrollBehavior::Instant, Web::Bindings::ScrollLogicalPosition::End, Web::Bindings::ScrollLogicalPosition::Nearest);
 }
 
 // https://w3c.github.io/webdriver/#dfn-container
@@ -2552,7 +2546,7 @@ Web::WebDriver::Response WebDriverConnection::take_screenshot(Optional<Compositi
         auto window = document->window();
 
         // 2. When the user agent is next to run the animation frame callbacks:
-        (void)window->animation_frame_callback_driver().add(GC::create_function(GC::Heap::the(), GC::captures(connection, document, request_id), [](auto& connection, auto& document, auto& request_id, double) {
+        window->add_animation_frame_steps(GC::create_function(GC::Heap::the(), GC::captures(connection, document, request_id), [](auto& connection, auto& document, auto& request_id, double) {
             if (!connection)
                 return;
             // a. Let root rect be session's current top-level browsing context's document element's rectangle.
@@ -2604,7 +2598,7 @@ Web::WebDriver::Response WebDriverConnection::take_element_screenshot(String ele
         scroll_element_into_view(element);
 
         // 5. When the user agent is next to run the animation frame callbacks:
-        (void)window->animation_frame_callback_driver().add(GC::create_function(GC::Heap::the(), GC::captures(connection, element, request_id), [](auto& connection, auto& element, auto& request_id, double) {
+        window->add_animation_frame_steps(GC::create_function(GC::Heap::the(), GC::captures(connection, element, request_id), [](auto& connection, auto& element, auto& request_id, double) {
             if (!connection)
                 return;
             // a. Let element rect be element's rectangle.
@@ -2916,9 +2910,7 @@ public:
         GC::Ref<GC::Timer> timer)
         : m_browsing_context(browsing_context)
         , m_location_strategy(location_strategy)
-        , m_selector(location_strategy == Web::WebDriver::LocationStrategy::TagName
-                  ? Variant<String, Utf16FlyString> { Utf16FlyString::from_utf8(selector) }
-                  : Variant<String, Utf16FlyString> { move(selector) })
+        , m_selector(move(selector))
         , m_get_start_node(get_start_node)
         , m_on_complete(on_complete)
         , m_timer(timer)
@@ -2992,7 +2984,7 @@ private:
     GC::Ref<Web::HTML::BrowsingContext const> m_browsing_context;
 
     Web::WebDriver::LocationStrategy m_location_strategy;
-    Variant<String, Utf16FlyString> m_selector;
+    String m_selector;
 
     WebDriverConnection::GetStartNode m_get_start_node;
     WebDriverConnection::OnFindComplete m_on_complete;

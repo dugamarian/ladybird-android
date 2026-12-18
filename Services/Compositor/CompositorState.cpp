@@ -10,7 +10,6 @@
 #include <AK/TemporaryChange.h>
 #include <AK/kmalloc.h>
 #include <Compositor/BackingStoreFactory.h>
-#include <Compositor/Canvas2DCommandPlayer.h>
 #include <Compositor/CanvasHost.h>
 #include <Compositor/CompositorState.h>
 #include <Compositor/ConnectionFromPresentation.h>
@@ -19,7 +18,6 @@
 #include <Compositor/SkiaUtils.h>
 #include <Compositor/VideoFrameSkia.h>
 #include <LibCompositing/CanvasColorSpace.h>
-#include <LibCompositing/DisplayList/DisplayListCommand.h>
 #include <LibCompositing/DisplayList/RegisteredImageFrames.h>
 #include <LibCompositing/RustFFI.h>
 #include <LibCore/AnonymousBuffer.h>
@@ -185,22 +183,9 @@ IPC::RawMessage::OutcomeInRust CompositorState::handle_message_from_render_clock
 CompositorState::PresentedContext::PresentedContext(CompositorState& state, ConnectionFromWebContent& web_content_client, OwnedCanvasSurfaces canvas_surfaces)
     : web_content_client(web_content_client)
     , raster_targets(canvas_surfaces)
-    , page_painter_resources {
-        .skia_backend_context = state.m_skia_backend_context,
-        .fonts = raster_targets.fonts(),
-        .raster_cache = raster_targets.raster_cache(),
-        .image_frames = &raster_targets.image_frames(),
-        .canvas_surfaces = &raster_targets.canvas_surfaces(),
-        .current_video_frame = [&state, &web_content_client](Media::VideoSinkHandle handle) { return state.current_video_frame(web_content_client, handle); },
-    }
-    , overlay_painter_resources {
-        .skia_backend_context = state.m_skia_backend_context,
-        .fonts = raster_targets.overlay_fonts(),
-        .raster_cache = raster_targets.overlay_raster_cache(),
-        .image_frames = nullptr,
-        .canvas_surfaces = nullptr,
-        .current_video_frame = nullptr,
-    }
+    , page_painter_resources(state.m_skia_backend_context, raster_targets.fonts(), raster_targets.raster_cache(), &raster_targets.image_frames(), &raster_targets.canvas_surfaces(),
+          [&state, &web_content_client](Media::VideoSinkHandle handle) { return state.current_video_frame(web_content_client, handle); })
+    , overlay_painter_resources(state.m_skia_backend_context, raster_targets.overlay_fonts(), raster_targets.overlay_raster_cache())
 {
 }
 
@@ -1232,9 +1217,10 @@ bool CompositorState::context_holds_fonts(Web::CompositorContextId context_id, R
     return true;
 }
 
-bool CompositorState::stage_rasterization(ConnectionFromWebContent& client, u64 token, ReadonlySpan<Compositing::DisplayListFontDescription> fonts, ReadonlySpan<Compositing::ImageFrameResourceId> image_frame_ids, Compositing::RegisteredTypefaces const& registered_typefaces, Gfx::ShareableBitmap target_bitmap)
+bool CompositorState::stage_rasterization(ConnectionFromWebContent& client, u64 token, ReadonlySpan<Compositing::DisplayListFontDescription> fonts, ReadonlySpan<Compositing::ImageFrameResourceId> image_frame_ids, Compositing::RegisteredTypefaces const& registered_typefaces, Optional<Gfx::ShareableBitmap> target_bitmap)
 {
-    // WebContent waits for each rasterization it stages, so it has only the one in flight per thread that rasterizes.
+    // WebContent stages each rasterization right before the message that uses it up, so it has only the one in flight per
+    // thread that rasterizes.
     static constexpr size_t maximum_staged_rasterizations_per_client = 16;
     auto& staged = m_staged_rasterizations.ensure(client.web_content_client_id());
     if (staged.contains(token) || staged.size() >= maximum_staged_rasterizations_per_client)
@@ -1249,9 +1235,26 @@ bool CompositorState::stage_rasterization(ConnectionFromWebContent& client, u64 
     if (!rasterization->image_frames.take_registered(ids_of_image_frames, client.registered_image_frames()))
         return false;
     rasterization->canvas_surfaces = OwnedCanvasSurfaces { m_canvas_surface_registry, client.canvas_surface_owner_id() };
-    rasterization->target_bitmap = move(target_bitmap);
+    if (target_bitmap.has_value())
+        rasterization->target_bitmap = target_bitmap.release_value();
     staged.set(token, move(rasterization));
     return true;
+}
+
+Optional<Gfx::FloatRect> CompositorState::drag_image_for_testing(ConnectionFromWebContent& client, Web::CompositorContextId context_id, Gfx::IntPoint pixel, Optional<Gfx::Color>& pixel_color)
+{
+    Gfx::FloatRect rect;
+    auto const* snapshot_surface = RustFFI::compositor_core_drag_image_for_testing(m_core, client.web_content_client_id().value(), context_id.value(), &rect);
+    if (!snapshot_surface)
+        return {};
+    auto snapshot = adopt_ref(const_cast<Gfx::PaintingSurface&>(*snapshot_surface));
+    if (snapshot->rect().contains(pixel)) {
+        if (auto bitmap = Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, Gfx::AlphaType::Premultiplied, snapshot->size()); !bitmap.is_error()) {
+            snapshot->read_into_bitmap(*bitmap.value());
+            pixel_color = bitmap.value()->get_pixel(pixel.x(), pixel.y());
+        }
+    }
+    return rect;
 }
 
 CompositorState::StagedRasterization* CompositorState::staged_rasterization(WebContentClientId client, u64 token)
@@ -1297,47 +1300,51 @@ void CompositorState::begin_canvas_2d_painting(WebContentClientId client_id, Com
     VERIFY(client);
     VERIFY(!m_canvas_host_painting_2d_context);
     m_canvas_host_painting_2d_context = &client->canvas_host();
-    auto& player = m_canvas_host_painting_2d_context->begin_2d_painting(canvas_id, client->registered_image_frames());
+    auto& canvas_painter = m_canvas_host_painting_2d_context->begin_2d_painting(canvas_id, client->registered_image_frames());
     painter = {
-        .player = &player,
-        .play_command = [](void* player, Compositing::DisplayListCommandType command_type, ReadonlyBytes payload) { static_cast<Canvas2DCommandPlayer*>(player)->play_command(command_type, payload); },
+        .painter = canvas_painter.raster_painter(),
+        .canvas_host = m_canvas_host_painting_2d_context,
+        .clear = [](void* host, Gfx::Color color) { static_cast<CanvasHost*>(host)->clear_painted_2d_context(color); },
+        .put_image_frame = [](void* host, Compositing::ImageFrameResourceId id, Gfx::IntPoint position) { static_cast<CanvasHost*>(host)->put_image_frame_into_painted_2d_context(id, position); },
+        .put_pixels = [](void* host, ReadonlySpan<u32> pixels, Gfx::IntPoint position, Gfx::IntSize size, Compositing::Canvas2DColorSpace color_space) { static_cast<CanvasHost*>(host)->put_pixels_into_painted_2d_context(pixels, position, size, color_space); },
     };
 }
 
-bool CompositorState::end_canvas_2d_painting_reporting_whether_video_frames_were_sampled_on_gpu()
+bool CompositorState::end_canvas_2d_painting_reporting_whether_it_read_gpu_pixels_that_change_outside_skia()
 {
-    return exchange(m_canvas_host_painting_2d_context, nullptr)->end_2d_painting_reporting_whether_video_frames_were_sampled_on_gpu();
+    return exchange(m_canvas_host_painting_2d_context, nullptr)->end_2d_painting_reporting_whether_it_read_gpu_pixels_that_change_outside_skia();
 }
 
-bool CompositorState::begin_staged_rasterization(WebContentClientId client, u64 token, Compositing::RustFFI::FfiRasterPainter& painter)
+bool CompositorState::begin_staged_rasterization(WebContentClientId client, u64 token, Gfx::PaintingSurface* snapshot, Compositing::RustFFI::FfiRasterPainter& painter)
 {
     auto* rasterization = staged_rasterization(client, token);
-    if (!rasterization || !rasterization->target_bitmap.is_valid() || !rasterization->target_bitmap.bitmap())
+    // A snapshot is rasterized into a surface of the compositor, and any other display list into its target bitmap.
+    if (!rasterization || rasterization->target_bitmap.is_valid() == (snapshot != nullptr))
         return false;
-    auto& target = *rasterization->target_bitmap.bitmap();
-    if (target.format() != Gfx::BitmapFormat::BGRA8888 || target.alpha_type() != Gfx::AlphaType::Premultiplied) {
-        dbgln("Compositor: Not rasterizing display list from WebContent: Target bitmap is not BGRA8888 with premultiplied alpha");
-        return false;
+    if (snapshot) {
+        rasterization->target_surface = *snapshot;
+    } else {
+        if (!rasterization->target_bitmap.bitmap())
+            return false;
+        auto& target = *rasterization->target_bitmap.bitmap();
+        if (target.format() != Gfx::BitmapFormat::BGRA8888 || target.alpha_type() != Gfx::AlphaType::Premultiplied) {
+            dbgln("Compositor: Not rasterizing display list from WebContent: Target bitmap is not BGRA8888 with premultiplied alpha");
+            return false;
+        }
+        if (target.width() > max_rasterization_target_dimension || target.height() > max_rasterization_target_dimension) {
+            dbgln("Compositor: Not rasterizing display list from WebContent: Target bitmap is too large");
+            return false;
+        }
+        __builtin_memset(target.scanline_u8(0), 0, target.size_in_bytes());
+        rasterization->target_surface = Gfx::PaintingSurface::wrap_bitmap(target);
     }
-    if (target.width() > max_rasterization_target_dimension || target.height() > max_rasterization_target_dimension) {
-        dbgln("Compositor: Not rasterizing display list from WebContent: Target bitmap is too large");
-        return false;
-    }
-    __builtin_memset(target.scanline_u8(0), 0, target.size_in_bytes());
-    rasterization->target_surface = Gfx::PaintingSurface::wrap_bitmap(target);
-    rasterization->painter_resources.emplace(PainterResources {
-        .skia_backend_context = nullptr,
-        .fonts = rasterization->fonts,
-        .raster_cache = rasterization->raster_cache,
-        .image_frames = &rasterization->image_frames,
-        .canvas_surfaces = &*rasterization->canvas_surfaces,
-        .current_video_frame = nullptr,
-    });
+    Function<Optional<RetainedVideoFrame>(Media::VideoSinkHandle)> current_video_frame;
     if (auto web_content_client = m_web_content_clients.get(client); web_content_client.has_value()) {
-        rasterization->painter_resources->current_video_frame = [this, &web_content_client = *web_content_client.value()](Media::VideoSinkHandle handle) {
+        current_video_frame = [this, &web_content_client = *web_content_client.value()](Media::VideoSinkHandle handle) {
             return this->current_video_frame(web_content_client, handle);
         };
     }
+    rasterization->painter_resources.emplace(rasterization->target_surface->skia_backend_context(), rasterization->fonts, rasterization->raster_cache, &rasterization->image_frames, &*rasterization->canvas_surfaces, move(current_video_frame));
     Compositing::RustFFI::CanvasAtStart whole_surface_as_it_is { .matrix = Gfx::FloatMatrix4x4::identity(), .clip_bounds = rasterization->target_surface->rect(), .allows_lcd_text = false };
     rasterization->painter = make<SkiaPainter>(*rasterization->target_surface, whole_surface_as_it_is, *rasterization->painter_resources, PainterOptions { .gain_map_headroom = 1.f });
     painter = rasterization->painter->raster_painter();
@@ -1822,7 +1829,7 @@ RustFFI::FfiRasterHost CompositorState::raster_host(CompositorState& state)
         .set_drawn_resources = [](void* host, u64 context_id, RustFFI::FfiDrawnResources const* resources) { state_of(host).set_drawn_resources(Context { context_id }, *resources); },
         .context_holds_fonts = [](void* host, u64 context_id, ReadonlySpan<u64> font_ids) { return state_of(host).context_holds_fonts(Context { context_id }, font_ids); },
         .staged_rasterization_has_resources = [](void* host, u64 client, u64 token, ReadonlySpan<u64> font_ids, ReadonlySpan<u64> image_frame_ids) { return state_of(host).staged_rasterization_has_resources(WebContentClientId { client }, token, font_ids, image_frame_ids); },
-        .begin_staged_rasterization = [](void* host, u64 client, u64 token, Compositing::RustFFI::FfiRasterPainter* painter) { return state_of(host).begin_staged_rasterization(WebContentClientId { client }, token, *painter); },
+        .begin_staged_rasterization = [](void* host, u64 client, u64 token, Gfx::PaintingSurface const* snapshot, Compositing::RustFFI::FfiRasterPainter* painter) { return state_of(host).begin_staged_rasterization(WebContentClientId { client }, token, const_cast<Gfx::PaintingSurface*>(snapshot), *painter); },
         .finish_staged_rasterization = [](void* host, u64 client, u64 token) { state_of(host).finish_staged_rasterization(WebContentClientId { client }, token); },
         .reserve_canvas_ids = [](void* host, u64 count) { return state_of(host).m_canvas_surface_registry.reserve_canvas_ids(count).value(); },
         .create_canvas_2d_context = [](void* host, u64 client, Compositing::CanvasId canvas_id, Gfx::IntSize size, bool alpha, bool will_read_frequently, Web::Bindings::PredefinedColorSpace color_space) { return state_of(host).canvas_host_of(WebContentClientId { client }).create_2d_context(canvas_id, size, alpha, will_read_frequently, Compositing::gfx_color_space_for(color_space)); },
@@ -1835,7 +1842,7 @@ RustFFI::FfiRasterHost CompositorState::raster_host(CompositorState& state)
             *size = *read_size;
             return true; },
         .begin_canvas_2d_painting = [](void* host, u64 client, Compositing::CanvasId canvas_id, RustFFI::FfiCanvas2DPainter* painter) { state_of(host).begin_canvas_2d_painting(WebContentClientId { client }, canvas_id, *painter); },
-        .end_canvas_2d_painting = [](void* host) { return state_of(host).end_canvas_2d_painting_reporting_whether_video_frames_were_sampled_on_gpu(); },
+        .end_canvas_2d_painting = [](void* host) { return state_of(host).end_canvas_2d_painting_reporting_whether_it_read_gpu_pixels_that_change_outside_skia(); },
         .present_canvas_2d_context = [](void* host, u64 client, Compositing::CanvasId canvas_id) { return state_of(host).canvas_host_of(WebContentClientId { client }).try_present_2d_context(canvas_id); },
         .stop_double_buffering_canvas_2d_context = [](void* host, u64 client, Compositing::CanvasId canvas_id) { return state_of(host).canvas_host_of(WebContentClientId { client }).try_stop_double_buffering_2d_context(canvas_id); },
         .resume_double_buffering_canvas_2d_context = [](void* host, u64 client, Compositing::CanvasId canvas_id) { return state_of(host).canvas_host_of(WebContentClientId { client }).try_resume_double_buffering_2d_context(canvas_id); },

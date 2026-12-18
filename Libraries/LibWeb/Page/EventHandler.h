@@ -67,7 +67,6 @@ struct RemoteInputEventTarget {
 };
 
 class WEB_API EventHandler {
-    friend class AutoScrollHandler;
 
 public:
     EventHandler(Badge<HTML::LocalNavigable>, HTML::LocalNavigable&);
@@ -97,7 +96,7 @@ public:
     void set_pending_pointer_capture_target_override(Badge<DOM::Element>, i32 pointer_id, DOM::Element&);
     void clear_pending_pointer_capture_target_override(Badge<DOM::Element>, i32 pointer_id);
     EventResult insert_replacement_text(Utf16String const&);
-    bool select_word_for_dictionary_lookup(CSSPixelPoint visual_viewport_position);
+    GC::Ptr<DOM::Range> dictionary_lookup_range_at(CSSPixelPoint visual_viewport_position);
     void update_hover_at_last_known_mouse_position(Optional<i64> visual_animation_sample_time_nanoseconds = {});
     void update_hover_from_embedder(Optional<CSSPixelPoint> position, CSSPixelPoint screen_position, unsigned buttons, unsigned modifiers);
     void did_change_browser_zoom(double previous_device_pixels_per_css_pixel);
@@ -192,27 +191,20 @@ public:
         CSS::StyleNodeID anchor_child;
         Optional<CSSPixelRect> scrollport;
     };
-    Optional<SelectionDragForLanes> selection_drag_for_lanes(Layout::BegunRead const&) const;
+    Optional<SelectionDragForLanes> selection_drag_for_lanes() const;
 
     void reset_mouse_input_tracking(Badge<Page>);
     void end_primary_press(Badge<Page>);
     // The hover stood still while the pointer was locked, and catches up with where the pointer rests.
     void note_hover_may_be_stale_after_pointer_lock(Badge<Page>) { note_hover_may_be_stale(); }
     void reset_hover_for_document_replacement(Badge<HTML::LocalNavigable>);
+    void drop_drag_image(Badge<HTML::LocalNavigable>);
 
     void update_middle_button_scroll(Badge<Page>, CSSPixelPoint screen_position);
     void end_middle_button_scroll_for_press(Badge<Page>);
     void end_middle_button_scroll_after_release_elsewhere(Badge<Page>, u32 button);
 
-    Optional<MiddleButtonScrollHandler&> middle_button_scroll_handler() const
-    {
-        if (m_middle_button_scroll_handler)
-            return *m_middle_button_scroll_handler;
-        return {};
-    }
-
     // For a held key whose release will not reach the page, as when the window loses focus.
-    void release_held_scroll_key();
 
     void clear_per_test_input_state();
     void clear_hover_for_next_test();
@@ -225,7 +217,6 @@ private:
 
     void fill_key_input_state(DOM::RustFFI::KeyInputState&) const;
     EventResult insert_text(DOM::RustFFI::InputType, Utf16String const& text, Utf16String const* html);
-    void scroll_for_key(DOM::Document&, UIEvents::KeyCode, DOM::RustFFI::KeyScroll);
 
     EventResult insert_pasted_content(Utf16View plain_text, Optional<Utf16String> const& html);
 
@@ -428,14 +419,10 @@ private:
     PointerState m_mouse_pointer;
     HashMap<i32, NonnullRefPtr<AdditionalPointerState>> m_additional_pointers;
 
-    OwnPtr<AutoScrollHandler> m_auto_scroll_handler;
-    OwnPtr<MiddleButtonScrollHandler> m_middle_button_scroll_handler;
     // The drag-and-drop operation in progress, a cell of Bindings/Rust/src/html/drag_and_drop.rs.
     GC::Ptr<GC::ForeignCell> m_drag_and_drop_operation;
 
     GC::Weak<DOM::Element> m_keyboard_activation_target;
-    Optional<UIEvents::KeyCode> m_held_scroll_key;
-    OwnPtr<HTML::UserScrollGestureHold> m_scroll_key_gesture_hold;
 
     // The target of the wheel gesture in progress, which the gesture's later wheel events go to without hit testing.
     // The compositor latches the scroller of the gesture.

@@ -21,11 +21,11 @@ use super::element_tree_positions::ElementTreePositionsField;
 use super::event_target::EventTargetMember;
 use super::id_map::IdMapField;
 use super::node_ref::NodeRef;
+use super::slots::NodeListField;
 use super::strings::FlyStringField;
 use super::strings::OptionalStringField;
 use super::strings::StringField;
 use super::trace::WrappableMember;
-use super::weak_cells::WeakCellRegistryField;
 use super::weak_cells::WeakCoreListField;
 use crate::css::style::tree::StyleNodeID;
 use crate::css::style::tree::TreeScopeID;
@@ -320,7 +320,7 @@ pub struct TextCore {
 pub const TEXT_NO_MAX_LENGTH: u32 = u32::MAX;
 
 /// Where DOM::Text::RareData keeps its TextCore, in bytes from its start, which Text.cpp asserts.
-pub const TEXT_RARE_DATA_CORE_OFFSET: usize = 88;
+pub const TEXT_RARE_DATA_CORE_OFFSET: usize = 80;
 
 impl TextCore {
     /// https://dom.spec.whatwg.org/#slotable-assigned-slot
@@ -512,6 +512,23 @@ pub const DOCUMENT_EXTRA_COUNTER_STYLE_SCOPES_NEED_UPDATE: u8 = 1 << 5;
 /// before those of the controls inside it. Disconnecting the element leaves the bit set.
 pub const DOCUMENT_EXTRA_HAS_FORM_OR_FIELDSET_ELEMENT: u8 = 1 << 7;
 
+// The flags of a document's core that concern document.open(), document.write() and the loads of iframes, a bit each in
+// its open flags byte.
+/// Whether a nested document.write() went past the limit of nested writes, which suppresses further writes until the
+/// outermost one returns.
+pub const DOCUMENT_OPEN_WRITE_LIMIT_REACHED: u8 = 1 << 0;
+/// https://html.spec.whatwg.org/multipage/iframe-embed-object.html#iframe-load-in-progress
+pub const DOCUMENT_OPEN_IFRAME_LOAD_IN_PROGRESS: u8 = 1 << 1;
+/// https://html.spec.whatwg.org/multipage/iframe-embed-object.html#mute-iframe-load
+pub const DOCUMENT_OPEN_MUTE_IFRAME_LOAD: u8 = 1 << 2;
+/// Whether document.open() aborted the parser that a navigation that loads the document was to create.
+pub const DOCUMENT_OPEN_NAVIGATION_PARSER_WAS_ABORTED: u8 = 1 << 3;
+
+// The values of a document's visibility state, which C++ sets, laid out as Bindings::DocumentVisibilityState.
+// https://html.spec.whatwg.org/multipage/interaction.html#visibility-state
+pub const DOCUMENT_VISIBILITY_STATE_VISIBLE: u8 = 0;
+pub const DOCUMENT_VISIBILITY_STATE_HIDDEN: u8 = 1;
+
 // The flags of a document's core that concern its style engine, a bit each in its style flags byte, which C++ keeps but
 // where noted.
 
@@ -598,11 +615,10 @@ pub struct DocumentCore {
     /// How many registered observers were appended to the registered observer lists of nodes whose node document is
     /// the document, wrapping, in what was padding before the live ranges, see mutation_observers.rs.
     registered_observer_appends: Cell<u32>,
-    /// The live ranges whose start node's node document is the document, as its DOM::WeakCellRegistry of them mirrors
-    /// them, see weak_cells.rs.
+    /// The live ranges whose start node's node document is the document, see range.rs.
     /// https://dom.spec.whatwg.org/#concept-live-range
     #[gc(untraced = "the document holds its live ranges weakly")]
-    live_ranges: WeakCellRegistryField,
+    live_ranges: WeakCoreListField,
     /// The NodeIterator objects whose root's node document is the document, see traversal.rs.
     /// https://dom.spec.whatwg.org/#nodeiterator
     #[gc(untraced = "the document holds its NodeIterators weakly")]
@@ -613,8 +629,8 @@ pub struct DocumentCore {
     /// The stamp of the last change to the children of a node whose node document is the document that added or
     /// removed an element.
     element_tree_version: Cell<u64>,
-    /// The stamps the last changes to the attributes of the elements whose node document is the document that the
-    /// filters of collections read took, one for each HTMLCollection::AttributeInvalidationType but None.
+    /// The stamps the last changes to the state of the elements whose node document is the document that the filters
+    /// of collections read took, one for each CollectionAttributeType but None.
     collection_attribute_versions: [Cell<u64>; COLLECTION_ATTRIBUTE_TYPE_COUNT],
     /// The version counters of the trees whose root is an element whose node document is the document, see
     /// tree_version.rs.
@@ -646,6 +662,8 @@ pub struct DocumentCore {
     sequential_focus_navigation_starting_point: NodeMember,
     /// The editing host that has the focus, whose selection the user edits, see html/key_input.rs.
     active_editing_host: NodeMember,
+    /// https://html.spec.whatwg.org/multipage/browsing-the-web.html#unload-counter
+    unload_counter: Cell<u32>,
     /// When the cursor last restarted its blink cycle, in nanoseconds of the monotonic clock.
     cursor_blink_cycle_start_time_ns: Cell<i64>,
     /// The tree positions of the document's elements, see element_tree_positions.rs.
@@ -664,6 +682,13 @@ pub struct DocumentCore {
     parser_generation: Cell<u64>,
     /// The HTML parser associated with the document, or null.
     parser: HtmlParserMember,
+    /// How deeply calls of document.write() on the document nest, see Bindings/Rust/src/dom/document.rs.
+    document_write_depth: Cell<u8>,
+    /// The DOCUMENT_OPEN_* flags.
+    open_flags: Cell<u8>,
+    /// The visibility state of the document, a DOCUMENT_VISIBILITY_STATE_* value.
+    /// https://html.spec.whatwg.org/multipage/interaction.html#visibility-state
+    visibility_state: Cell<u8>,
     /// https://html.spec.whatwg.org/multipage/semantics.html#pragma-set-default-language
     pragma_set_default_language: OptionalStringField,
     /// The language the Content-Language header of the response the document was created from gave, which C++ sets as
@@ -675,10 +700,15 @@ pub struct DocumentCore {
     style_environment_version: Cell<u64>,
     /// The style sheets of the document, see css/style/scope_sheets.rs.
     style_scope: StyleScopeField,
+    /// The Picture-in-Picture element of the document, which C++ sets.
+    /// https://w3c.github.io/picture-in-picture/#picture-in-picture-element
+    picture_in_picture_element: ElementMember,
+    /// The potentially named elements of the document, in tree order, see html/named_properties.rs.
+    potentially_named_elements: NodeListField,
 }
 
 /// The number of attribute types whose changes DocumentCore counts for the collections.
-pub const COLLECTION_ATTRIBUTE_TYPE_COUNT: usize = 5;
+pub const COLLECTION_ATTRIBUTE_TYPE_COUNT: usize = 6;
 
 // NB: The style flags and the count of registered observers appended take what was padding, so the core keeps its size.
 const _: () = assert!(core::mem::offset_of!(DocumentCore, window) == 4);
@@ -686,6 +716,9 @@ const _: () = assert!(
     core::mem::offset_of!(DocumentCore, registered_observer_appends) == 12
         && core::mem::offset_of!(DocumentCore, live_ranges) == 16
 );
+// NB: The unload counter, the depth of document.write() calls, the open flags and the visibility state take what was
+//     padding.
+const _: () = assert!(size_of::<DocumentCore>() == 280);
 
 impl DocumentCore {
     pub(super) const CURRENT_SCRIPT_OFFSET: usize = core::mem::offset_of!(DocumentCore, current_script);
@@ -706,7 +739,7 @@ impl DocumentCore {
             window: WindowMember(EventTargetMember::null()),
             current_script: ElementMember::new(None),
             registered_observer_appends: Cell::new(0),
-            live_ranges: WeakCellRegistryField::empty(),
+            live_ranges: WeakCoreListField::empty(),
             node_iterators: WeakCoreListField::empty(),
             node_tree_version: Cell::new(0),
             element_tree_version: Cell::new(0),
@@ -722,6 +755,7 @@ impl DocumentCore {
             focused_area: NodeMember::null(),
             sequential_focus_navigation_starting_point: NodeMember::null(),
             active_editing_host: NodeMember::null(),
+            unload_counter: Cell::new(0),
             cursor_blink_cycle_start_time_ns: Cell::new(0),
             element_tree_positions: ElementTreePositionsField::empty(),
             throw_on_dynamic_markup_insertion_counter: Cell::new(0),
@@ -736,11 +770,16 @@ impl DocumentCore {
             style_scope_flags: Cell::new(STYLE_SCOPE_INITIAL_FLAGS),
             parser_generation: Cell::new(0),
             parser: HtmlParserMember::null(),
+            document_write_depth: Cell::new(0),
+            open_flags: Cell::new(0),
+            visibility_state: Cell::new(DOCUMENT_VISIBILITY_STATE_HIDDEN),
             pragma_set_default_language: OptionalStringField::none(),
             http_content_language: OptionalStringField::none(),
             style_sheet_set_generation: Cell::new(0),
             style_environment_version: Cell::new(0),
             style_scope: StyleScopeField::new(),
+            picture_in_picture_element: ElementMember::new(None),
+            potentially_named_elements: NodeListField::new(),
         }
     }
 
@@ -768,16 +807,24 @@ impl DocumentCore {
     ///
     /// # Safety
     ///
-    /// The core must be that of a document that is being destroyed, and nothing may read the map or the NodeIterators
-    /// after.
+    /// The core must be that of a document that is being destroyed, and nothing may read the map, the live ranges or the
+    /// NodeIterators after.
     pub(super) unsafe fn release(&self, main_thread: &mut MainThread<'_>) {
         self.style_scope.release();
         self.ids.release(main_thread);
+        self.live_ranges.release();
         self.node_iterators.release();
         self.element_tree_positions.release();
         // SAFETY: Nothing reads the editing state of a document that is being destroyed.
         unsafe { self.editing.release() };
         self.parser_end_state.set(None);
+        self.potentially_named_elements.free();
+    }
+
+    /// The potentially named elements of the document, see html/named_properties.rs.
+    #[inline(always)]
+    pub(crate) fn potentially_named_elements(&self) -> &NodeListField {
+        &self.potentially_named_elements
     }
 
     /// The cell of the selection associated with the document, whatever its browsing context.
@@ -913,6 +960,37 @@ impl DocumentCore {
     pub(crate) fn decrement_throw_on_dynamic_markup_insertion_counter(&self) {
         let counter = &self.throw_on_dynamic_markup_insertion_counter;
         counter.set(counter.get().checked_sub(1).expect("the counter was incremented"));
+    }
+
+    /// https://html.spec.whatwg.org/multipage/browsing-the-web.html#unload-counter
+    #[inline(always)]
+    pub(crate) fn unload_counter(&self) -> u32 {
+        self.unload_counter.get()
+    }
+
+    /// How deeply calls of document.write() on the document nest.
+    #[inline(always)]
+    pub(crate) fn document_write_depth(&self) -> &Cell<u8> {
+        &self.document_write_depth
+    }
+
+    /// https://html.spec.whatwg.org/multipage/interaction.html#visibility-state
+    #[inline(always)]
+    pub(crate) fn is_hidden(&self) -> bool {
+        self.visibility_state.get() == DOCUMENT_VISIBILITY_STATE_HIDDEN
+    }
+
+    /// Whether the DOCUMENT_OPEN_* flag `flag` is set.
+    #[inline(always)]
+    pub(crate) fn has_open_flag(&self, flag: u8) -> bool {
+        self.open_flags.get() & flag != 0
+    }
+
+    /// Sets the DOCUMENT_OPEN_* flag `flag` where `value` holds, and clears it otherwise.
+    #[inline(always)]
+    pub(crate) fn set_open_flag(&self, flag: u8, value: bool) {
+        let flags = self.open_flags.get();
+        self.open_flags.set(if value { flags | flag } else { flags & !flag });
     }
 
     /// Notes whether a state override or a value override of the document is set.
@@ -1130,6 +1208,15 @@ impl DocumentCore {
         self.current_script.set(script.map(|script| script.pointer()));
     }
 
+    /// https://w3c.github.io/picture-in-picture/#picture-in-picture-element
+    #[inline(always)]
+    pub(crate) fn picture_in_picture_element(&self) -> Option<NodeRef> {
+        // SAFETY: The document keeps its Picture-in-Picture element alive.
+        self.picture_in_picture_element
+            .get()
+            .map(|element| unsafe { NodeRef::from_pointer(element) })
+    }
+
     /// The focused area of the document, or none where its viewport is focused.
     #[inline(always)]
     pub(crate) fn focused_area(&self) -> Option<NodeRef> {
@@ -1178,7 +1265,7 @@ impl DocumentCore {
     }
 
     #[inline(always)]
-    pub fn live_ranges(&self) -> &WeakCellRegistryField {
+    pub fn live_ranges(&self) -> &WeakCoreListField {
         &self.live_ranges
     }
 
@@ -1661,13 +1748,6 @@ impl TreeVersions {
     #[inline(always)]
     pub(super) fn set_character_data_version(&self, version: u64) {
         self.character_data_version.set(version);
-    }
-}
-
-#[cfg(test)]
-impl NodeMember {
-    pub(crate) fn null_for_test() -> Self {
-        Self(Cell::new(0))
     }
 }
 

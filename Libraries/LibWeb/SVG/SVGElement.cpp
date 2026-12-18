@@ -8,7 +8,6 @@
 
 #include <AK/HashMap.h>
 #include <AK/NeverDestroyed.h>
-#include <LibGC/WeakHashSet.h>
 #include <LibWeb/CSS/PropertyID.h>
 #include <LibWeb/CSS/StyleComputer.h>
 #include <LibWeb/CSS/StyleEngineInput.h>
@@ -16,64 +15,22 @@
 #include <LibWeb/CSS/StyleValues/NumberStyleValue.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/ElementRareData.h>
-#include <LibWeb/DOM/ShadowRoot.h>
 #include <LibWeb/HTML/AttributeNames.h>
 #include <LibWeb/Layout/LayoutRustBridge.h>
 #include <LibWeb/Layout/Node.h>
 #include <LibWeb/Painting/BoxViews.h>
 #include <LibWeb/SVG/ParserRustFFI.h>
 #include <LibWeb/SVG/SVGClipPathElement.h>
-#include <LibWeb/SVG/SVGDescElement.h>
 #include <LibWeb/SVG/SVGElement.h>
 #include <LibWeb/SVG/SVGFilterElement.h>
-#include <LibWeb/SVG/SVGForeignObjectElement.h>
 #include <LibWeb/SVG/SVGGradientElement.h>
 #include <LibWeb/SVG/SVGGraphicsElement.h>
 #include <LibWeb/SVG/SVGMaskElement.h>
 #include <LibWeb/SVG/SVGPatternElement.h>
-#include <LibWeb/SVG/SVGSVGElement.h>
-#include <LibWeb/SVG/SVGSymbolElement.h>
-#include <LibWeb/SVG/SVGTitleElement.h>
 #include <LibWeb/SVG/SVGUseElement.h>
 #include <LibWeb/SVG/TagNames.h>
 
 namespace Web::SVG {
-
-struct SVGElement::RareData final : DOM::Element::RareData {
-    AK_ALLOC_WITH_KMALLOC;
-
-    virtual void visit_edges(Cell::Visitor& visitor) override
-    {
-        DOM::Element::RareData::visit_edges(visitor);
-        visitor.visit(corresponding_element);
-    }
-
-    Array<Utf16FlyString, 3> referenced_marker_ids;
-    GC::Ptr<SVGElement> corresponding_element;
-
-    // https://svgwg.org/svg2-draft/struct.html#TermElementInstance
-    GC::WeakHashSet<SVGElement> element_instances;
-};
-
-OwnPtr<DOM::Node::RareData> SVGElement::create_rare_data() const
-{
-    return make<RareData>();
-}
-
-// https://svgwg.org/svg2-draft/struct.html#TermCorrespondingElement
-GC::Ptr<SVGElement const> SVGElement::corresponding_element() const
-{
-    auto const* data = static_cast<RareData const*>(rare_data());
-    if (!data)
-        return nullptr;
-    return data->corresponding_element;
-}
-
-void SVGElement::set_corresponding_element(Badge<SVGUseElement>, SVGElement& corresponding_element)
-{
-    static_cast<RareData&>(ensure_rare_data()).corresponding_element = corresponding_element;
-    static_cast<RareData&>(corresponding_element.ensure_rare_data()).element_instances.set(*this);
-}
 
 SVGElement::SVGElement(DOM::RustMadePrefix prefix)
     : Element(prefix)
@@ -376,47 +333,6 @@ void SVGElement::publish_presentation_attribute_style()
     (void)CSS::StyleComputer::collect_presentational_hint_properties({ *this });
 }
 
-bool SVGElement::should_include_in_accessibility_tree() const
-{
-    bool has_title_or_desc = false;
-    // Whether the element has a role token decides inclusion, so the name-dependent landmark check doesn't apply
-    // here. It computes the accessible name, and computing that asks for this element's default role, which depends
-    // on this check — so applying it here would recurse until the stack overflows.
-    auto role = role_from_role_value(this->role(), RoleSource::DefaultSemantics);
-    for_each_child_of_type<SVGElement>([&has_title_or_desc](auto& child) {
-        if ((is<SVGTitleElement>(child) || is<SVGDescElement>(child)) && !child.text_content()->utf16_view().trim_ascii_whitespace().is_empty()) {
-            has_title_or_desc = true;
-            return IterationDecision::Break;
-        }
-        return IterationDecision::Continue;
-    });
-    // https://w3c.github.io/svg-aam/#include_elements
-    // TODO: Add support for the SVG tabindex attribute, and include a check for it here.
-    return has_title_or_desc
-        || (aria_label().has_value() && !aria_label()->utf16_view().trim_ascii_whitespace().is_empty())
-        || (aria_labelled_by().has_value() && !aria_labelled_by()->utf16_view().trim_ascii_whitespace().is_empty())
-        || (aria_described_by().has_value() && !aria_described_by()->utf16_view().trim_ascii_whitespace().is_empty())
-        || (role.has_value() && ARIA::is_abstract_role(role.value()) && role != ARIA::Role::none && role != ARIA::Role::presentation);
-}
-
-Optional<ARIA::Role> SVGElement::default_role() const
-{
-    // https://w3c.github.io/svg-aam/#mapping_role_table
-    if (local_name() == TagNames::a && (has_attribute(SVG::AttributeNames::href) || has_attribute(AttributeNames::xlink_href)))
-        return ARIA::Role::link;
-    if (local_name().is_one_of(TagNames::foreignObject, TagNames::g)
-        && should_include_in_accessibility_tree())
-        return ARIA::Role::group;
-    if (local_name() == TagNames::image && should_include_in_accessibility_tree())
-        return ARIA::Role::image;
-    if (local_name() == TagNames::circle && should_include_in_accessibility_tree())
-        return ARIA::Role::graphicssymbol;
-    if (local_name().is_one_of(TagNames::ellipse, TagNames::path, TagNames::polygon, TagNames::polyline)
-        && should_include_in_accessibility_tree())
-        return ARIA::Role::graphicssymbol;
-    return ARIA::Role::generic;
-}
-
 void SVGElement::visit_edges(Cell::Visitor& visitor)
 {
     Base::visit_edges(visitor);
@@ -444,8 +360,7 @@ void SVGElement::attribute_changed(Utf16FlyString const& local_name, Optional<Ut
 
     if (old_value != value) {
         update_presentation_attribute_style(local_name, value, namespace_);
-        invalidate_element_instances(ElementInstancesToInvalidate::All);
-        update_use_elements_that_reference_this();
+        DOM::RustFFI::rust_svg_element_changed(this);
         if (is_connected())
             note_svg_paint_resource_description_may_have_changed();
     }
@@ -458,17 +373,6 @@ bool SVGElement::describes_svg_paint_resource() const
             return true;
     }
     return false;
-}
-
-void SVGElement::set_referenced_marker_ids(Array<Utf16FlyString, 3> const& ids)
-{
-    if (!rare_data() && ids == Array<Utf16FlyString, 3> {})
-        return;
-    auto& previous = static_cast<RareData&>(ensure_rare_data()).referenced_marker_ids;
-    if (ids != previous) {
-        document().update_svg_marker_references({}, *this, previous, ids);
-        previous = ids;
-    }
 }
 
 bool SVGElement::is_resource_element() const
@@ -519,7 +423,7 @@ void SVGElement::inserted()
     Base::inserted();
     HTMLOrSVGOrMathMLElement::inserted();
 
-    update_use_elements_that_reference_this();
+    DOM::RustFFI::rust_svg_element_inserted(this);
     note_svg_paint_resource_description_may_have_changed();
 }
 
@@ -527,74 +431,32 @@ void SVGElement::children_changed(ChildrenChangedMetadata const& metadata)
 {
     Base::children_changed(metadata);
 
-    invalidate_element_instances(ElementInstancesToInvalidate::All);
-    update_use_elements_that_reference_this();
+    DOM::RustFFI::rust_svg_element_changed(this);
     note_svg_paint_resource_description_may_have_changed();
 }
 
-bool SVGElement::is_use_element_shadow_root(DOM::Node const& node)
+// NB: The state of a use element and its shadow root are made in Rust, see Rust/src/svg/use_element.rs.
+void SVGElement::initialize_element()
 {
-    auto const* shadow_root = as_if<DOM::ShadowRoot>(node);
-    return shadow_root && is<SVGUseElement>(shadow_root->host());
+    if (is<SVGUseElement>(*this))
+        DOM::RustFFI::rust_svg_use_element_initialize(this);
 }
 
-void SVGElement::update_use_elements_that_reference_this()
+// NB: A use element clones its shadow tree anew as it is prepared for its style computation, if it needs it then, see
+//     Rust/src/svg/use_element.rs.
+void SVGElement::prepare_for_style_computation()
 {
-    if (!is_connected() || !id().has_value() || is<SVGUseElement>(this) || is_use_element_shadow_root(root()))
-        return;
-
-    for (auto& use_element : document().svg_use_elements()) {
-        if (&use_element.root() != &root())
-            continue;
-        if (document().readiness() != HTML::DocumentReadyState::Loading)
-            use_element.svg_element_changed(*this);
-        else
-            use_element.svg_element_changed_before_parsing_complete(*this);
-    }
-}
-
-void SVGElement::invalidate_element_instances(ElementInstancesToInvalidate element_instances_to_invalidate)
-{
-    auto* data = static_cast<RareData*>(rare_data());
-    if (!data)
-        return;
-
-    GC::RootVector<GC::Ref<SVGElement>> invalidated_element_instances;
-    for (auto& element_instance : data->element_instances) {
-        if (element_instances_to_invalidate == ElementInstancesToInvalidate::All || element_instance.shadow_including_root().is_document())
-            invalidated_element_instances.append(element_instance);
-    }
-
-    for (auto& element_instance : invalidated_element_instances) {
-        data->element_instances.remove(element_instance);
-        static_cast<RareData&>(*element_instance->rare_data()).corresponding_element = nullptr;
-        auto* shadow_root = as_if<DOM::ShadowRoot>(element_instance->root());
-        if (auto* use_element = shadow_root ? as_if<SVGUseElement>(shadow_root->host()) : nullptr)
-            use_element->element_instance_changed({});
-    }
+    if (is<SVGUseElement>(*this))
+        DOM::RustFFI::rust_svg_use_element_prepare_for_style_computation(this);
 }
 
 void SVGElement::removed_from(IsSubtreeRoot is_subtree_root, Node* old_ancestor, Node& old_root)
 {
     Base::removed_from(is_subtree_root, old_ancestor, old_root);
-    set_referenced_marker_ids({});
     note_svg_paint_resource_description_may_have_changed();
 
-    if (auto* data = static_cast<RareData*>(rare_data()); data && data->corresponding_element && !is_use_element_shadow_root(root())) {
-        static_cast<RareData&>(*data->corresponding_element->rare_data()).element_instances.remove(*this);
-        data->corresponding_element = nullptr;
-    }
-
-    // If this element is in a shadow root hosted by a use element,
-    // it already represents a clone and is not itself referenced.
-    // NB: We check both old_root (for when the element is removed from the shadow tree directly)
-    //     and root() (for when the use element host is removed from the document).
-    if (is_use_element_shadow_root(old_root) || is_use_element_shadow_root(root()))
+    if (!DOM::RustFFI::rust_svg_element_removed(this, &old_root))
         return;
-
-    if (!root().is_shadow_root())
-        remove_from_use_element_that_reference_this(old_root);
-    invalidate_element_instances(ElementInstancesToInvalidate::InDocument);
 
     // A <mask>, <clipPath>, or <pattern> referenced via url(#id) is laid out as a resource box attached to the
     // referencing element's layout subtree. So it outlives this element's own DOM node. Rebuild those referencing
@@ -661,83 +523,12 @@ void SVGElement::mark_resource_box_referencing_elements_for_layout_update()
         weak_referencing_element->set_needs_layout_update(DOM::SetNeedsLayoutReason::SVGResourceElementAttributeChange);
 }
 
-void SVGElement::remove_from_use_element_that_reference_this(DOM::Node const& old_root)
-{
-    if (is<SVGUseElement>(this) || !id().has_value()) {
-        return;
-    }
-
-    for (auto& use_element : document().svg_use_elements()) {
-        if (&use_element.root() != &old_root)
-            continue;
-        use_element.svg_element_removed(*this);
-    }
-}
-
 void SVGElement::publish_svg_attribute_facts()
 {
     // An element that has not been named by the style tree yet publishes when it is: its style node is what the
     // publication is keyed by.
     if (style_node_id() != 0)
         Layout::publish_svg_attribute_facts(*this);
-}
-
-// https://svgwg.org/svg2-draft/types.html#__svg__SVGElement__ownerSVGElement
-GC::Ptr<SVGSVGElement> SVGElement::owner_svg_element()
-{
-    // The ownerSVGElement IDL attribute represents the nearest ancestor ‘svg’ element.
-    // On getting ownerSVGElement, the nearest ancestor ‘svg’ element is returned;
-    // if the current element is the outermost svg element, then null is returned.
-    if (is_svg_svg_element()) {
-        auto const* parent = this->parent();
-
-        if (!parent)
-            return nullptr;
-
-        if (is<SVGForeignObjectElement>(parent))
-            return nullptr;
-
-        // NB: A shadow root belonging to a use element is the only non-SVG parent node for which we are not the
-        //     outermost svg element.
-        if (auto const* shadow_root = as_if<DOM::ShadowRoot>(parent)) {
-            if (!is<SVGUseElement>(shadow_root->host()))
-                return nullptr;
-        } else if (!is<SVGElement>(parent)) {
-            return nullptr;
-        }
-    }
-
-    for (auto* element = parent_or_shadow_host_element(); element; element = element->parent_or_shadow_host_element()) {
-        if (auto* svg_element = as_if<SVGSVGElement>(element))
-            return svg_element;
-    }
-
-    return nullptr;
-}
-
-// https://svgwg.org/svg2-draft/struct.html#TermOutermostSVGElement
-GC::Ptr<SVGSVGElement> SVGElement::outermost_svg_element()
-{
-    // The furthest ‘svg’ ancestor element that remains in the current SVG document fragment.
-    GC::Ptr<SVGSVGElement> outermost_svg_element = as_if<SVGSVGElement>(*this);
-    for (auto ancestor = owner_svg_element(); ancestor; ancestor = ancestor->owner_svg_element())
-        outermost_svg_element = ancestor;
-    return outermost_svg_element;
-}
-
-// https://svgwg.org/svg2-draft/types.html#__svg__SVGElement__viewportElement
-GC::Ptr<SVGElement> SVGElement::viewport_element()
-{
-    for (auto* node = parent(); node; node = node->parent_or_shadow_host()) {
-        // https://svgwg.org/svg2-draft/coords.html#EstablishingANewSVGViewport
-        // The following elements establish new SVG viewports:
-        // - The ‘svg’ element
-        // - A ‘symbol’ element that is instanced by a ‘use’ element.
-        if (is<SVGSVGElement>(*node) || is<SVGSymbolElement>(*node)) {
-            return static_cast<SVGElement*>(node);
-        }
-    }
-    return nullptr;
 }
 
 Gfx::Size<double> SVGElement::viewport_size_for_percentage_resolution(Layout::BegunRead const& read)
@@ -756,14 +547,25 @@ Gfx::Size<double> SVGElement::viewport_size_for_percentage_resolution(Layout::Be
         return geometry->viewport_user_rect.size().to_type<double>();
 
     // An element without geometry resolves against the SVG viewport that its nearest svg ancestor establishes.
-    auto viewport_element = owner_svg_element();
+    auto* viewport_element = static_cast<SVGElement*>(const_cast<DOM::Node*>(Layout::RustFFI::rust_svg_owner_svg_element(this)));
     if (!viewport_element)
         return {};
     if (auto geometry = committed_geometry(*viewport_element); geometry.has_value() && geometry->establishes_viewport)
         return geometry->established_viewport_user_rect.size().to_type<double>();
-    if (auto view_box = viewport_element->active_view_box(); view_box.has_value() && view_box->width > 0 && view_box->height > 0)
-        return { view_box->width, view_box->height };
+    if (Layout::RustFFI::FfiSvgViewBox view_box; Layout::RustFFI::rust_svg_active_view_box(viewport_element, &view_box) && view_box.width > 0 && view_box.height > 0)
+        return { view_box.width, view_box.height };
     return {};
 }
 
+}
+
+void Web::DOM::RustFFI::web_svg_request_layout_tree_rebuild(Node* element, LayoutTreeRebuild reason)
+{
+    switch (reason) {
+    case LayoutTreeRebuild::UseElementShadowTree:
+        return element->set_needs_layout_tree_update(true, SetNeedsLayoutTreeUpdateReason::SVGUseElementShadowTreeRebuild);
+    case LayoutTreeRebuild::ResourceContentChange:
+        return element->set_needs_layout_tree_update(true, SetNeedsLayoutTreeUpdateReason::SVGResourceContentChange);
+    }
+    VERIFY_NOT_REACHED();
 }

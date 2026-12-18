@@ -30,7 +30,6 @@ use libjs_parser::token::N_PROTO;
 use libjs_parser::token::T;
 pub(crate) use libjs_parser::tree::CapturedName;
 pub use libjs_parser::tree::DeclarationKind;
-pub use libjs_parser::tree::LocalType;
 pub use libjs_parser::tree::Name;
 pub use libjs_parser::tree::PatternMode;
 pub(crate) use libjs_parser::tree::Resolution;
@@ -1719,11 +1718,6 @@ pub struct FunctionDeclarationData<'a> {
     pub function_id: FunctionId,
     pub name: Option<Identifier<'a>>,
     pub kind: FunctionKind,
-}
-
-/// The digits of the source text of a BigInt literal, which ends in `n`.
-pub fn bigint_literal_digits(literal: Utf16View<'_>) -> Utf16View<'_> {
-    literal.substring_view(0, literal.length_in_code_units() - 1)
 }
 
 #[derive(Clone, Copy)]

@@ -17,7 +17,7 @@ use ak::Utf16FlyString;
 use crate::breakpoint::BreakpointID;
 use crate::bytecode::class_blueprint::ClassBlueprint;
 use crate::bytecode::constant::{AbstractOperationKind, WellKnownSymbolKind};
-use crate::bytecode::dump::{count_basic_blocks, dump_bytecode};
+use crate::bytecode::dump::{collect_basic_block_start_offsets, dump_bytecode};
 use crate::bytecode::encoding::{IdentifierTableIndex, PropertyKeyTableIndex, StringTableIndex};
 use crate::bytecode::executable_data::{ConstantValue, ExceptionHandler, MAXIMUM_INTERNED_CONSTANT_LENGTH};
 use crate::bytecode::executable_data::{ExecutableData, LocalVariableMetadata};
@@ -477,9 +477,8 @@ impl PropertyLookupCache {
         &[]
     }
 
-    /// The entries for `shape` and `key` (see PropertyLookupCacheEntry::key; 0 for named accesses). A megamorphic cache
-    /// finds the one for them and moves it first, where the interpreter looks. The entries must not be held across
-    /// anything that may update the cache.
+    /// Returns the entries for `shape` and `key`, which is 0 for named accesses. A hit in a megamorphic cache is copied
+    /// to the entry that the interpreter checks. Do not hold the entries across anything that may update the cache.
     #[inline(always)]
     pub fn entry_slots_for_shape(&self, shape: Gc<Shape>, key: u64) -> impl Iterator<Item = &PropertyLookupCacheEntry> {
         self.entry_slots_that_may_match(shape, key).iter().filter(move |entry| {
@@ -1210,21 +1209,6 @@ impl TemplateObjectCache {
     }
 }
 
-impl Default for ObjectShapeCache {
-    fn default() -> Self {
-        Self {
-            shape: Cell::new(None),
-            property_offsets: InterpreterBuffer::new(),
-        }
-    }
-}
-
-impl Drop for ObjectShapeCache {
-    fn drop(&mut self) {
-        self.property_offsets.clear();
-    }
-}
-
 /// The parts of an ObjectPropertyIteratorCacheData the interpreter does not read.
 #[derive(Default, Trace)]
 pub struct ObjectPropertyIteratorCacheDataStorage {
@@ -1566,8 +1550,8 @@ impl Executable {
             }
         }
         for cache in &self.head.object_shape_caches {
-            if cache.shape.get().is_some_and(|shape| sweep.is_dead_or_moving(shape)) {
-                cache.shape.set(None);
+            if cache.get().is_some_and(|shape| sweep.is_dead_or_moving(shape)) {
+                cache.set(None);
             }
         }
         if let Some(feedback) = self.feedback() {
@@ -1658,7 +1642,7 @@ impl Executable {
         // NB: The code compiles the same every time, so it creates as many functions and has as many template objects.
         let flushed_code = flushed_code.filter(|flushed_code| {
             let fits = flushed_code.shared_function_data.len() == data.shared_function_data.len()
-                && flushed_code.template_object_caches.len() == data.template_object_cache_count() as usize;
+                && flushed_code.template_object_caches.len() == data.template_strings().len();
             debug_assert!(fits, "flushed code compiles to the same functions and template objects");
             fits
         });
@@ -1764,7 +1748,7 @@ impl Executable {
         let constants = tables.slice(data.constants.iter().map(|constant| constant_value(vm, constant)));
         let template_object_caches: ThinSlice<Gc<TemplateObjectCache>> = match template_object_caches {
             Some(caches) => caches.iter().copied().collect(),
-            None => (0..data.template_object_cache_count())
+            None => (0..data.template_strings().len())
                 .map(|_| TemplateObjectCache::create(vm))
                 .collect(),
         };
@@ -2298,10 +2282,11 @@ impl Executable {
 
     pub fn dump(&self, function: Option<&SharedFunctionInstanceData>) {
         let mut output = Vec::new();
+        let block_offsets = collect_basic_block_start_offsets(self.bytecode(), self.exception_handlers());
         dump_header(&mut output, self);
-        dump_metadata(&mut output, self, function);
+        dump_metadata(&mut output, self, function, block_offsets.len());
         output.push(b'\n');
-        dump_bytecode(&mut output, self);
+        dump_bytecode(&mut output, self, &block_offsets);
         output.extend_from_slice(b"\n\n");
         let _ = std::io::stderr().write_all(&output);
     }
@@ -2382,7 +2367,12 @@ fn dump_header(output: &mut Vec<u8>, executable: &Executable) {
     output.push(b'\n');
 }
 
-fn dump_metadata(output: &mut Vec<u8>, executable: &Executable, function: Option<&SharedFunctionInstanceData>) {
+fn dump_metadata(
+    output: &mut Vec<u8>,
+    executable: &Executable,
+    function: Option<&SharedFunctionInstanceData>,
+    block_count: usize,
+) {
     const GREEN: &str = "\x1b[32m";
     const YELLOW: &str = "\x1b[33m";
     const BLUE: &str = "\x1b[34m";
@@ -2394,7 +2384,7 @@ fn dump_metadata(output: &mut Vec<u8>, executable: &Executable, function: Option
         "  {GREEN}Registers{RESET}: {}",
         executable.number_of_registers()
     );
-    let _ = writeln!(output, "  {GREEN}Blocks{RESET}:    {}", count_basic_blocks(executable));
+    let _ = writeln!(output, "  {GREEN}Blocks{RESET}:    {block_count}");
 
     if !executable.local_variable_names().is_empty() {
         let _ = write!(output, "  {GREEN}Locals{RESET}:    ");
@@ -2533,7 +2523,7 @@ fn constant_value(vm: &Vm, constant: &ConstantValue) -> Value {
             }
             Value::from_string(PrimitiveString::create_interned(vm, &to_utf16_fly_string(string)))
         }
-        ConstantValue::BigInt(literal) => Value::from_bigint(BigInt::create(vm, parse_big_int_literal(literal))),
+        ConstantValue::BigInt(bigint) => Value::from_bigint(BigInt::create(vm, SignedBigInteger::clone(bigint))),
         ConstantValue::WellKnownSymbol(WellKnownSymbolKind::SymbolIterator) => {
             Value::from_symbol(vm.well_known_symbols().iterator)
         }
@@ -2564,18 +2554,6 @@ fn constant_value(vm: &Vm, constant: &ConstantValue) -> Value {
             Value::from_object(function)
         }
     }
-}
-
-/// The value of a BigInt literal without its `n` suffix, in any of the radixes a literal can use.
-fn parse_big_int_literal(literal: &str) -> SignedBigInteger {
-    let bytes = literal.as_bytes();
-    let (radix, digits) = match bytes {
-        [b'0', b'x' | b'X', _, ..] => (16, &bytes[2..]),
-        [b'0', b'o' | b'O', _, ..] => (8, &bytes[2..]),
-        [b'0', b'b' | b'B', _, ..] => (2, &bytes[2..]),
-        _ => (10, bytes),
-    };
-    SignedBigInteger::parse_bytes(digits, radix).expect("the frontend only emits valid BigInt literals")
 }
 
 // SAFETY: Visits the constants, the only cells that the head holds. Its inline caches do not keep what they remember

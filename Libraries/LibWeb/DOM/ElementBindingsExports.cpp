@@ -16,7 +16,6 @@
 #include <LibWeb/HTML/HTMLElement.h>
 #include <LibWeb/MathML/MathMLElement.h>
 #include <LibWeb/SVG/SVGElement.h>
-#include <LibWeb/SVG/SVGSVGElement.h>
 #include <LibWeb/WebIDL/Promise.h>
 
 // NB: The engine functions that the Rust bindings of the members of Element and HTMLElement that query the layout
@@ -59,8 +58,6 @@ enum class HTMLOrSVGObject : u8 {
     Dataset,
     Style,
     AttributeStyleMap,
-    OwnerSVGElement,
-    ViewportElement,
 };
 
 // The focus steps of an HTML, SVG or MathML element that web_html_or_svg_element_focus() runs.
@@ -89,17 +86,13 @@ FlatPtr web_html_element_get_the_text(HTML::HTMLElement*);
 void* web_dom_element_object(Element*, ElementObject);
 bool web_dom_element_matches(RustFFI::HookException*, Element*, FlatPtr selectors, bool* result);
 bool web_dom_element_closest(RustFFI::HookException*, Element*, FlatPtr selectors, Element** result);
-bool web_dom_element_insert_adjacent(RustFFI::HookException*, Element*, FlatPtr where, Element* element, FlatPtr data, Element** result);
 bool web_dom_element_check_visibility(Element*, u8 flags);
-void web_dom_element_scroll_into_view(Element*, u8 behavior, u8 block, u8 inline_, u8 container, WebIDL::Promise*);
 bool web_dom_element_attach_shadow(RustFFI::HookException*, Element*, u8 mode, bool delegates_focus, u8 slot_assignment, bool clonable, bool serializable, bool has_registry, HTML::CustomElementRegistry* registry, ShadowRoot** result);
 bool web_dom_element_pointer_capture(RustFFI::HookException*, Element*, PointerCapture, i32 pointer_id, bool* result);
 void web_dom_element_request_fullscreen(Element*, WebIDL::Promise*);
 void* web_html_or_svg_element_object(Element*, HTMLOrSVGObject);
 FlatPtr web_html_or_svg_element_nonce(Element*);
 void web_html_or_svg_element_set_nonce(Element*, FlatPtr);
-i32 web_dom_element_tab_index(Element*);
-void web_dom_element_set_tab_index(Element*, i32);
 void web_html_or_svg_element_focus(Element*, FocusSteps, bool prevent_scroll, bool has_focus_visible, bool focus_visible);
 
 double web_dom_element_metric(Element* element, ElementMetric metric)
@@ -158,21 +151,6 @@ bool web_dom_element_closest(RustFFI::HookException* exception, Element* element
     return true;
 }
 
-bool web_dom_element_insert_adjacent(RustFFI::HookException* exception, Element* element, FlatPtr raw_where, Element* new_element, FlatPtr data, Element** result)
-{
-    *result = nullptr;
-    auto where = Utf16String::from_raw(raw_where);
-    if (!new_element) {
-        auto inserted_text = element->insert_adjacent_text(where, Utf16String::from_raw(data));
-        return completed_normally(*exception, inserted_text);
-    }
-    auto inserted = element->insert_adjacent_element(where, *new_element);
-    if (!completed_normally(*exception, inserted))
-        return false;
-    *result = inserted.release_value().ptr();
-    return true;
-}
-
 bool web_dom_element_check_visibility(Element* element, u8 flags)
 {
     auto has = [&](CheckVisibilityFlag flag) { return (flags & to_underlying(flag)) != 0; };
@@ -183,16 +161,6 @@ bool web_dom_element_check_visibility(Element* element, u8 flags)
         .opacity_property = has(CheckVisibilityFlag::OpacityProperty),
         .visibility_property = has(CheckVisibilityFlag::VisibilityProperty),
     });
-}
-
-void web_dom_element_scroll_into_view(Element* element, u8 behavior, u8 block, u8 inline_, u8 container, WebIDL::Promise* promise)
-{
-    HTML::ScrollIntoViewOptions options;
-    options.behavior = static_cast<Bindings::ScrollBehavior>(behavior);
-    options.block = static_cast<Bindings::ScrollLogicalPosition>(block);
-    options.inline_ = static_cast<Bindings::ScrollLogicalPosition>(inline_);
-    options.container = static_cast<Bindings::ScrollIntoViewContainer>(container);
-    element->scroll_into_view(options, promise);
 }
 
 bool web_dom_element_attach_shadow(RustFFI::HookException* exception, Element* element, u8 mode, bool delegates_focus, u8 slot_assignment, bool clonable, bool serializable, bool has_registry, HTML::CustomElementRegistry* registry, ShadowRoot** result)
@@ -250,10 +218,6 @@ void* web_html_or_svg_element_object(Element* element, HTMLOrSVGObject which)
         return &element->style()->ensure_owner();
     case HTMLOrSVGObject::AttributeStyleMap:
         return element->attribute_style_map().ptr();
-    case HTMLOrSVGObject::OwnerSVGElement:
-        return static_cast<Element*>(as<SVG::SVGElement>(*element).owner_svg_element().ptr());
-    case HTMLOrSVGObject::ViewportElement:
-        return static_cast<Element*>(as<SVG::SVGElement>(*element).viewport_element().ptr());
     }
     VERIFY_NOT_REACHED();
 }
@@ -266,16 +230,6 @@ FlatPtr web_html_or_svg_element_nonce(Element* element)
 void web_html_or_svg_element_set_nonce(Element* element, FlatPtr nonce)
 {
     visit_html_or_svg_or_mathml_element(*element, [&](auto& element) { element.set_nonce(Utf16String::from_raw(nonce)); });
-}
-
-i32 web_dom_element_tab_index(Element* element)
-{
-    return element->tab_index();
-}
-
-void web_dom_element_set_tab_index(Element* element, i32 tab_index)
-{
-    element->set_tab_index(tab_index);
 }
 
 void web_html_or_svg_element_focus(Element* element, FocusSteps steps, bool prevent_scroll, bool has_focus_visible, bool focus_visible)

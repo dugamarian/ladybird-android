@@ -23,9 +23,14 @@ use std::ffi::c_void;
 mod main_thread_entries;
 
 pub(crate) use main_thread_entries::{
-    MainThreadFfiEntry, all_point_hits, caret_at_point, hit_caret_position, layout_row_paintable_maximum_scroll_offset,
-    layout_row_paintable_minimum_scroll_offset, layout_row_paintable_wheel_scrollable_axes, main_visual_context_tree,
-    render_state_is_scroll_snap_container, render_state_sticky_device_offset, take_recording_traces, topmost_point_hit,
+    MainThreadFfiEntry, all_point_hits, caret_at_point,
+    first_wheel_scrollable_box_along_axis_in_containing_block_chain, hit_caret_position,
+    layout_row_paintable_maximum_scroll_offset, layout_row_paintable_minimum_scroll_offset,
+    layout_row_paintable_wheel_scrollable_axes, layout_row_scroll_snapport_rect, main_visual_context_tree,
+    render_state_box_ending_scroll_chain, render_state_first_wheel_scrollable_box_in_containing_block_chain,
+    render_state_is_scroll_snap_container, render_state_sticky_device_offset,
+    render_state_translations_snap_to_device_pixels, select_resnap_destination, select_snap_destination,
+    take_recording_traces, topmost_point_hit,
 };
 
 crate::render_state::held_node_entries!();
@@ -112,12 +117,6 @@ pub extern "C" fn render_state_has_paintable_row(host: &DocumentHost, slot: Node
     read_arena(host, node_read(), slot, |arena, slot| {
         arena.paintable_rows().paintable_row_is_populated(slot)
     })
-}
-
-#[repr(C)]
-pub struct FfiPhysicalOverflowDirections {
-    pub horizontal_axis_is_positive: bool,
-    pub vertical_axis_is_positive: bool,
 }
 
 /// # Safety
@@ -299,20 +298,15 @@ pub(crate) fn committed_transform_reference_box(rows: &impl PaintRead, slot: Nod
     ))
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn render_state_physical_overflow_directions(
+pub(crate) fn physical_overflow_directions(
     host: &DocumentHost,
     paintable: NodeSlotId,
-) -> FfiPhysicalOverflowDirections {
+) -> crate::painting::scrollable_overflow::PhysicalOverflowDirections {
     read_arena(host, node_read(), paintable, |arena, paintable| {
-        let directions = if arena.paintable_row_is_populated(paintable) {
+        if arena.paintable_row_is_populated(paintable) {
             crate::painting::scrollable_overflow::physical_overflow_directions(arena, paintable)
         } else {
             crate::painting::scrollable_overflow::PhysicalOverflowDirections::default()
-        };
-        FfiPhysicalOverflowDirections {
-            horizontal_axis_is_positive: directions.horizontal_axis_is_positive,
-            vertical_axis_is_positive: directions.vertical_axis_is_positive,
         }
     })
 }
@@ -489,8 +483,7 @@ pub extern "C" fn render_state_inline_paintable_first_piece_position(
 }
 
 /// Whether a line holds rendered text of the DOM text whose layout node is `primary`.
-#[unsafe(no_mangle)]
-pub extern "C" fn render_state_text_has_rendered_text(host: &DocumentHost, primary: NodeSlotId) -> bool {
+pub(crate) fn render_state_text_has_rendered_text(host: &DocumentHost, primary: NodeSlotId) -> bool {
     read_arena(host, node_read(), primary, |arena, primary| {
         InlineCursor::new(&arena.paintable_rows())
             .lines_of_text(primary)

@@ -49,12 +49,6 @@ pub(crate) fn object_bounding_box_content_units_transform(
 /// The masking area of the mask that `target` references, in the target's user space, as layout resolved it. A mask
 /// layer with an empty area clips the target away entirely.
 pub(crate) fn mask_area(arena: &impl PaintRead, target: NodeSlotId) -> Option<CssPixelRect> {
-    if !arena
-        .node_kind_if_live(target)
-        .is_some_and(node_painting::supports_svg_masking)
-    {
-        return None;
-    }
     let mask_box = first_child_paintable_of_kind(arena, target, NodeKind::SVGMaskBox)?;
     paintable_geometry::committed_svg_mask_area_in_target_user_space(arena, mask_box).map(css_pixel_rect_of)
 }
@@ -241,6 +235,17 @@ pub(crate) fn css_box_clip_path_mask_area(arena: &impl PaintRead, target: NodeSl
 
 pub(crate) fn mask_kind(arena: &impl PaintRead, target: NodeSlotId) -> MaskKind {
     use crate::css::css_enums::keyword;
+    if let Some(style) = arena.node_style_if_live(target)
+        && let Some(mode) = style_queries::handle_value(&style.mask().mask_mode)
+        && let Some(crate::css::style_value::StyleValueData::Keyword { keyword }) =
+            style_queries::comma_items(mode).first()
+    {
+        match *keyword {
+            keyword::ALPHA => return MaskKind::Alpha,
+            keyword::LUMINANCE => return MaskKind::Luminance,
+            _ => {}
+        }
+    }
     let Some(mask_box) = first_child_paintable_of_kind(arena, target, NodeKind::SVGMaskBox) else {
         return MaskKind::Alpha;
     };

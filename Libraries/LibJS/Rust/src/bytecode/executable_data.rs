@@ -10,10 +10,11 @@ use std::sync::Arc;
 
 use ak::Utf16String;
 use libjs_abi::ClassElementKind;
+use num_bigint::BigInt;
 
 use super::constant::AbstractOperationKind;
 use super::constant::WellKnownSymbolKind;
-use super::operand::IdentifierTableIndex;
+use super::operand::{IdentifierTableIndex, StringTableIndex};
 use super::source_map::{SourceMapEntries, SourceOffset};
 use crate::compile::SharedFunctionDescription;
 use crate::compile::utf16_string_memory_size;
@@ -44,8 +45,8 @@ pub enum ConstantValue {
     Undefined,
     Empty,
     String(Utf16String),
-    /// The text of the literal, boxed once more so that a constant takes 16 bytes: a BigInt literal is rare.
-    BigInt(Box<Box<str>>),
+    /// Boxed to keep constants at 16 bytes, as BigInts are rare.
+    BigInt(Box<BigInt>),
     /// A VM-specific well-known symbol resolved when the Executable is materialized.
     WellKnownSymbol(WellKnownSymbolKind),
     /// A NativeJavaScriptBackedFunction intrinsic resolved when the Executable is materialized.
@@ -240,6 +241,8 @@ pub struct ExecutableData {
     /// Whether the code only reads its rest parameter to spread it into calls (CallWithRestArguments), which pass on
     /// the arguments of the frame, so that CreateRestParams creates no array.
     pub rest_parameter_is_only_forwarded: bool,
+    /// Whether a derived constructor always returns the object it got from super() on normal completion.
+    pub returns_object_from_super: bool,
     pub cache_counts: ExecutableCacheCounts,
     pub identifier_table: BlockSlice<ak::Utf16FlyString>,
     /// The names of the local variables, then the names of the arguments.
@@ -263,6 +266,14 @@ pub struct ExecutableData {
 // NB: Every compiled function has these bytes.
 const _: () = assert!(size_of::<ExecutableData>() == 136);
 
+/// One string of a tagged template. It has no cooked value if it has an invalid escape.
+pub struct TemplateString {
+    pub cooked: Option<StringTableIndex>,
+    pub raw: StringTableIndex,
+}
+
+pub type TemplateStrings = Box<[TemplateString]>;
+
 /// The parts of code that few codes have.
 #[derive(Default)]
 pub(super) struct RareExecutableData {
@@ -272,7 +283,7 @@ pub(super) struct RareExecutableData {
     pub(super) strict_ranges: Box<[StrictRange]>,
     pub(super) string_table: Box<[ak::Utf16FlyString]>,
     pub(super) binding_names: Box<[IdentifierTableIndex]>,
-    pub(super) template_object_cache_count: u32,
+    pub(super) template_strings: BlockSlice<TemplateStrings>,
     pub(super) object_property_iterator_cache_count: u32,
     pub(super) environment_layouts: BlockSlice<Option<Arc<EnvironmentLayout>>>,
 }
@@ -283,7 +294,7 @@ impl RareExecutableData {
             && self.strict_ranges.is_empty()
             && self.string_table.is_empty()
             && self.binding_names.is_empty()
-            && self.template_object_cache_count == 0
+            && self.template_strings.is_empty()
             && self.object_property_iterator_cache_count == 0
             && self.environment_layouts.is_empty();
         (!is_empty).then(|| Box::new(self))
@@ -293,7 +304,7 @@ impl RareExecutableData {
 fn constant_memory_size(constant: &ConstantValue) -> usize {
     match constant {
         ConstantValue::String(string) => utf16_string_memory_size(string),
-        ConstantValue::BigInt(literal) => size_of::<Box<str>>() + literal.len(),
+        ConstantValue::BigInt(bigint) => size_of::<BigInt>() + bigint.bits().div_ceil(8) as usize,
         _ => 0,
     }
 }
@@ -308,10 +319,11 @@ unsafe impl crate::gc::lint_markers::HoldsNoCells for ExecutableData {}
 unsafe impl crate::gc::lint_markers::HoldsNoCells for RareExecutableData {}
 
 impl ExecutableData {
-    pub fn template_object_cache_count(&self) -> u32 {
+    /// The strings of each tagged template in the code.
+    pub fn template_strings(&self) -> &[TemplateStrings] {
         self.rare_data
             .as_deref()
-            .map_or(0, |rare_data| rare_data.template_object_cache_count)
+            .map_or(&[], |rare_data| &rare_data.template_strings)
     }
 
     pub fn object_property_iterator_cache_count(&self) -> u32 {
@@ -344,8 +356,7 @@ impl ExecutableData {
             .map_or(&[], |rare_data| &rare_data.string_table)
     }
 
-    /// The names of the bindings that instructions have the coordinates of, in the order of those instructions, if
-    /// bytecode gets dumped.
+    /// For bytecode dumps, the names of the bindings addressed by coordinate or import index, in instruction order.
     pub fn binding_names(&self) -> &[IdentifierTableIndex] {
         self.rare_data
             .as_deref()
@@ -384,6 +395,12 @@ impl ExecutableData {
                     + size_of_val(&*rare_data.strict_ranges)
                     + size_of_val(&*rare_data.string_table)
                     + size_of_val(&*rare_data.binding_names)
+                    + size_of_val(&*rare_data.template_strings)
+                    + rare_data
+                        .template_strings
+                        .iter()
+                        .map(|strings| size_of_val(&**strings))
+                        .sum::<usize>()
                     + size_of_val(&*rare_data.environment_layouts)
                     + rare_data
                         .environment_layouts

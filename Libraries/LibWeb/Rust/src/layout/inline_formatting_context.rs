@@ -3476,6 +3476,7 @@ impl<'context> InlineFormattingContext<'context> {
         let Some(mut remaining) = line_builder.remaining_inline_size_for_soft_wrap() else {
             return;
         };
+        let mut added_struts = false;
         while let [space, word, tail @ ..] = iterator.remaining_items() {
             let prepared = iterator.prepared_content();
             let plain_text = |item: &inline_level_iterator::Item| {
@@ -3511,16 +3512,17 @@ impl<'context> InlineFormattingContext<'context> {
             }
             remaining -= space.inline_size;
             remaining -= word.inline_size;
-            let mut space = iterator.take_next_item();
             // This space follows a word on the same line, so it survives collapsing.
-            if space.is_collapsible_whitespace {
+            // Every pair here belongs to the same node on the same line. A strut
+            // keeps the position of the first space that added it.
+            if space.is_collapsible_whitespace && !added_struts {
                 line_builder.add_struts_of_inline_boxes_around(node, CssPixels::default());
+                added_struts = true;
             }
-            line_builder.append_text_item(&mut space, iterator.prepared_content(), style);
-            let mut word = iterator.take_next_item();
             item_index += 2;
             self.set_current_line_start_offset(item_index, word.offset_in_node);
-            line_builder.append_text_item(&mut word, iterator.prepared_content(), style);
+            line_builder.append_fitting_pair(space, word, prepared, style);
+            iterator.skip_items(2);
         }
     }
 
@@ -4376,13 +4378,14 @@ impl<'context> InlineFormattingContext<'context> {
             let content_inline_size = self.inline_size_of_block_container_holding_lines();
             let mut lines_after_clamp_point_rect = CssPixelRect::default();
             let mut atomic_inlines_after_clamp_point = Vec::new();
+            let lines_are_flipped = self.style(self.containing_block).writing_mode() == writing_mode::VERTICAL_LR;
             for line in self.line_data().line_boxes[state_at_clamp_point.current_line_index..]
                 .iter()
                 .filter(|line| !line.is_empty())
             {
                 lines_after_clamp_point_rect.unite(line_rect(line, content_inline_size).into());
                 for fragment in line.visible_fragments() {
-                    let (x, y) = fragment.offset();
+                    let (x, y) = Self::offset_of_fragment_in_line(line, fragment, lines_are_flipped);
                     let relative_insets =
                         self.relative_insets_of_inline_ancestors(self.pass.parent(fragment.layout_node));
                     let position = FfiCssPixelPoint {
@@ -4606,7 +4609,7 @@ impl<'context> InlineFormattingContext<'context> {
         }
 
         self.place_atomic_inlines();
-        self.register_contained_abspos_children(&absolute_boxes, lines_are_fragmented);
+        self.register_contained_abspos_children(&absolute_boxes, lines_are_fragmented, None);
         // Every piece belongs to an inline box the iterator entered. Without one there are
         // no edges to collect and no inline containing block to find for a positioned box.
         if self.run.fragments.is_some() && !iterator.entered_inline_boxes().is_empty() {
@@ -4616,10 +4619,28 @@ impl<'context> InlineFormattingContext<'context> {
         self.parent.append_floating_boxes(floating_boxes_after_clamp_point);
     }
 
+    /// Where `fragment` is placed on `line`, mirrored within the line where its lines are flipped, as in vertical-lr.
+    fn offset_of_fragment_in_line(
+        line: &line_box::LineBoxData,
+        fragment: &line_box_fragment::LineBoxFragmentData,
+        lines_are_flipped: bool,
+    ) -> (CssPixels, CssPixels) {
+        // NOTE: An interrupting block-level box is placed without line mirroring.
+        if !lines_are_flipped || line.has_block_level_box {
+            return fragment.offset();
+        }
+        let block_offset = line.mirrored_block_offset(fragment.block_offset, fragment.block_length);
+        geometry::to_physical(fragment.writing_mode, fragment.inline_offset, block_offset)
+    }
+
     fn place_atomic_inlines(&self) {
         if self.placed_atomic_inlines.borrow().is_empty() {
             return;
         }
+        // https://drafts.csswg.org/css-writing-modes-4/#line-orientation
+        // NB: The line-over side of a vertical-lr line is its block-end side, so the line is laid out mirrored within
+        //     itself, and its atomic inlines are mirrored along with its text where they are placed.
+        let lines_are_flipped = self.style(self.containing_block).writing_mode() == writing_mode::VERTICAL_LR;
         for (line_index, line) in self.line_data().line_boxes.iter().enumerate() {
             if line.has_block_level_box {
                 continue;
@@ -4628,7 +4649,7 @@ impl<'context> InlineFormattingContext<'context> {
                 if !fragment.is_atomic_inline {
                     continue;
                 }
-                let (x, y) = fragment.offset();
+                let (x, y) = Self::offset_of_fragment_in_line(line, fragment, lines_are_flipped);
                 // Atomic boxes are painted independently of their line fragments. Apply the inline ancestors'
                 // relative insets to their placement as well as to the line data folded below.
                 let relative_insets = self.relative_insets_of_inline_ancestors(self.pass.parent(fragment.layout_node));
@@ -4653,19 +4674,21 @@ impl<'context> InlineFormattingContext<'context> {
     /// Lay out the markers on an otherwise empty first line, with the usual alignment,
     /// indentation and avoidance of floats. Return the first child after them.
     pub(super) fn place_leading_static_position_markers(self, mut child: Node) -> Node {
-        let mut line_builder = line_builder::LineBuilder::new(&self);
         let mut boxes = smallvec::SmallVec::<[Node; 2]>::new();
         while !child.is_invalid() && self.facts(child).is_leading_static_position_marker() {
-            line_builder.append_static_position_marker(child, false);
             boxes.push(child);
             child = self.pass.next_sibling(child);
         }
-        line_builder.update_last_line(false);
-        self.register_contained_abspos_children(&boxes, false);
+        self.place_markers_on_empty_line(&boxes);
         child
     }
 
-    fn register_contained_abspos_children(&self, absolute_boxes: &[Node], lines_are_fragmented: bool) {
+    fn register_contained_abspos_children(
+        &self,
+        absolute_boxes: &[Node],
+        lines_are_fragmented: bool,
+        empty_line_offset: Option<CssPixels>,
+    ) {
         if absolute_boxes.is_empty() || self.run.fragments.is_none() {
             return;
         }
@@ -4687,22 +4710,25 @@ impl<'context> InlineFormattingContext<'context> {
                 inline_safe_fallback: None,
                 block_safe_fallback: None,
             };
-            if let Some((line, marker)) = markers.next_if(|(_, marker)| marker.box_ == box_) {
+            let position = empty_line_offset.map(|x| (x, CssPixels::default(), None)).or_else(|| {
+                let (line, marker) = markers.next_if(|(_, marker)| marker.box_ == box_)?;
+                let (x, y) = marker.offset();
+                Some((
+                    x,
+                    y,
+                    marker.preceded_by_in_flow_content.then(|| line.physical_vertical_end()),
+                ))
+            });
+            if let Some((x, y, after_content)) = position {
                 if self
                     .facts(box_)
                     .display_before_box_type_transformation_is_block_outside()
                 {
-                    let block_position = if marker.preceded_by_in_flow_content {
-                        line.physical_vertical_end()
-                    } else {
-                        marker.offset().1
-                    };
                     let inline_size = self.input.containing_block_constraints.inline_basis();
                     static_position.rect.offset.inline_offset = CssPixels::default();
-                    static_position.rect.offset.block_offset = block_position;
+                    static_position.rect.offset.block_offset = after_content.unwrap_or(y);
                     static_position.rect.size.inline_size = inline_size;
                 } else {
-                    let (x, y) = marker.offset();
                     static_position.rect.offset.inline_offset = x;
                     static_position.rect.offset.block_offset = y;
                 }
@@ -4726,14 +4752,189 @@ impl<'context> InlineFormattingContext<'context> {
         debug_assert!(markers.next().is_none(), "static position markers follow box order");
     }
 
-    pub(crate) fn run(&mut self) -> block_formatting_context::ChildrenSummary {
-        assert!(self.facts(self.containing_block).children_are_inline());
+    /// An inline-level absolute box before a block can end up in an anonymous block of its own.
+    /// When all the children are such boxes there are no inline edges, struts or breaks to prepare.
+    /// Position their markers as on an empty line, including indentation, alignment and floats.
+    fn position_children_on_empty_line(&self) -> bool {
+        if !self.facts(self.containing_block).is_anonymous()
+            || self.run.fragmentainer.is_some()
+            || self.parent.has_line_clamp()
+            || self.parent.pending_outside_marker_line().is_some()
+            || self.text_overflow_applies()
+        {
+            return false;
+        }
+        let mut boxes = smallvec::SmallVec::<[Node; 2]>::new();
+        for child in self.pass.children(self.containing_block) {
+            let facts = self.facts(child);
+            if !facts.is_box() || !facts.is_absolutely_positioned() {
+                return false;
+            }
+            boxes.push(child);
+        }
+        if boxes.is_empty() {
+            return false;
+        }
+
+        self.place_markers_on_empty_line(&boxes);
+        true
+    }
+
+    fn place_markers_on_empty_line(&self, boxes: &[Node]) {
+        // With only the strut of the block container the first line is also
+        // the last, and the indent is its entire advance. Every marker sits
+        // there. Record the float read even if no float reaches the line.
+        if !self.text_box_trim_sides.start
+            && !self.text_box_trim_sides.end
+            && !self.facts(self.containing_block).document_in_line_height_quirks_mode()
+            && self.parent.pending_outside_marker_line().is_none()
+        {
+            let style = self.style(self.containing_block);
+            let floats = self.intrusion_by_floats_into_containing_block(
+                CssPixels::default(),
+                style.line_height().max(CssPixels::default()),
+            );
+            let available = match self.input.available_space.inline_size {
+                AvailableSize::Definite(width) => floats.space_left_in(width),
+                other => other,
+            };
+            let indent = TextIndentation::of(style, self.input.containing_block_constraints.inline_basis())
+                .indent_of_line(true, false);
+            let start = line_builder::aligned_line_start(
+                available,
+                indent,
+                floats.left,
+                style.direction(),
+                line_builder::line_text_align(style, true),
+            );
+            let offset = if style.direction() == direction::RTL {
+                start
+            } else {
+                start + indent
+            };
+            self.register_contained_abspos_children(boxes, false, Some(offset));
+            return;
+        }
+
+        let mut builder = line_builder::LineBuilder::new(self);
+        for &box_ in boxes {
+            builder.append_static_position_marker(box_, false);
+        }
+        builder.update_last_line(false);
+        self.register_contained_abspos_children(boxes, false, None);
+        builder.remove_last_line_if_empty();
+    }
+
+    pub(super) fn prepare_inline_content(&self) -> std::sync::Arc<prepared_inline_content::PreparedInlineContent> {
+        let inline_basis = self.input.containing_block_constraints.inline_basis();
+        prepared_inline_content::PreparedInlineContent::for_block_container(
+            self.pass,
+            self.containing_block,
+            inline_basis,
+        )
+    }
+
+    /// One text node with ordinary spaces can go straight from its prepared
+    /// words to a line if no break could shorten it. Check the whole line
+    /// before the builder commits any pending block margin.
+    fn try_single_text_line(&self, prepared: &prepared_inline_content::PreparedInlineContent) -> bool {
+        use inline_level_iterator::{Item, ItemType};
+        use prepared_inline_content::PreparedItem;
+
+        let AvailableSize::Definite(mut remaining) = self.input.available_space.inline_size else {
+            return false;
+        };
+        if !prepared.box_events.is_empty()
+            || !prepared.tab_stops.is_empty()
+            || prepared.bidi.is_some()
+            || prepared.has_soft_hyphen
+            || prepared.items.len().is_multiple_of(2)
+            || self.parent.floating_box_count() != 0
+            || self.parent.has_line_clamp()
+            || self.parent.keeps_column_box_layouts()
+            || self.parent.pending_outside_marker_line().is_some()
+            || self.pass.is_discarded_run()
+            || self.text_box_trim_sides.start
+            || self.text_box_trim_sides.end
+            || self.facts(self.containing_block).display().is_math_inside()
+            || self.text_overflow_applies()
+        {
+            return false;
+        }
+        let first = &prepared.items[0];
+        if first.type_() != ItemType::Text || self.parent_node(first.node()) != self.containing_block {
+            return false;
+        }
+        let style = self.style(self.containing_block);
+        if style.text_wrap_mode() != text_wrap_mode::WRAP
+            || style.text_wrap_style() == text_wrap_style::BALANCE
+            || line_builder::may_justify_lines(style)
+            || TextIndentation::of(style, self.input.containing_block_constraints.inline_basis())
+                .indent_of_line(true, false)
+                != CssPixels::default()
+        {
+            return false;
+        }
+        for (index, item) in prepared.items.iter().enumerate() {
+            if item.type_() != ItemType::Text
+                || item.node() != first.node()
+                || item.length_in_node() == 0
+                || item.has(
+                    PreparedItem::CONTINUES_GRAPHEME
+                        | PreparedItem::COLLAPSES_INTO_PRECEDING_SPACE
+                        | PreparedItem::PRESERVED_ASCII_WHITESPACE,
+                )
+            {
+                return false;
+            }
+            let width = CssPixels::nearest_value_for_f32(item.shape().width());
+            if width < CssPixels::default() || width > remaining {
+                return false;
+            }
+            if index % 2 == 1 {
+                if !item.has(PreparedItem::COLLAPSIBLE_WHITESPACE) || item.has(PreparedItem::SOFT_WRAPS) {
+                    return false;
+                }
+            } else {
+                if item.has(PreparedItem::COLLAPSIBLE_WHITESPACE | PreparedItem::TRAILING_WHITESPACE_IS_WHOLE_ITEM)
+                    || item.shape().trailing_whitespace_length_in_code_units() != 0
+                {
+                    return false;
+                }
+                // As in append_fitting_words, a prefix shaped on its own
+                // can be wider than the whole word.
+                if index != 0
+                    && item.has(PreparedItem::SOFT_WRAPS)
+                    && let Some((_, prefix)) =
+                        Item::from_prepared_text(index, item).first_soft_wrap_with_width(self, prepared, style)
+                    && prefix > remaining
+                {
+                    return false;
+                }
+            }
+            remaining -= width;
+        }
+
+        let mut builder = line_builder::LineBuilder::new(self);
+        builder.append_prepared_line(prepared, style);
+        builder.update_last_line(false);
+        builder.remove_last_line_if_empty();
+        true
+    }
+
+    fn lay_out_lines(&mut self) {
         let run = self.run;
         let iterator = match run.fragmentainer.as_ref() {
             Some(fragmentainer) => {
                 inline_level_iterator::InlineLevelIterator::new_sharing_items(self, &fragmentainer.inline_items)
             }
-            None => inline_level_iterator::InlineLevelIterator::new(self),
+            None => {
+                let prepared = self.prepare_inline_content();
+                if self.try_single_text_line(&prepared) {
+                    return;
+                }
+                prepared.resolve_items_for_run(self, inline_level_iterator::AtomicInlineSizing::Layout)
+            }
         };
         let uses_token_ink_metrics = self.facts(self.containing_block).display().is_math_inside()
             && matches!(
@@ -4751,13 +4952,24 @@ impl<'context> InlineFormattingContext<'context> {
         if uses_token_ink_metrics && let [line] = self.line_data.get_mut().line_boxes.as_mut_slice() {
             math_formatting_context::size_token_line_to_ink(line);
         }
+    }
+
+    pub(crate) fn run(&mut self) -> block_formatting_context::ChildrenSummary {
+        assert!(self.facts(self.containing_block).children_are_inline());
+        if self.position_children_on_empty_line() {
+            return block_formatting_context::ChildrenSummary {
+                lines: Some(std::mem::take(self.line_data.get_mut())),
+                ..Default::default()
+            };
+        }
+        self.lay_out_lines();
         if self.text_box_trim_sides.end && self.fragmentainer_stop_token.borrow().is_none() {
             self.trim_block_end_of_last_formatted_line();
         }
         // Every inline box that parents fragments gets a piece.
         if !self.line_data.get_mut().inline_box_pieces.is_empty() {
             self.fold_inline_ancestor_relative_insets_into_line_data();
-            self.register_inline_anchor_candidates();
+            self.finish_inline_boxes();
         }
         self.leave_atomic_inlines_without_a_line_unplaced();
         let last_line = self
@@ -4766,9 +4978,13 @@ impl<'context> InlineFormattingContext<'context> {
             .line_boxes
             .last()
             .map(line_box::LineBoxData::retained_metrics);
-        let lines_are_flipped = self.style(self.containing_block).writing_mode() == writing_mode::VERTICAL_LR;
-        let baselines =
-            formatting_context::derive_baselines_from_lines(&self.line_data.get_mut().line_boxes, lines_are_flipped);
+        let containing_style = self.style(self.containing_block);
+        let lines_are_flipped = containing_style.writing_mode() == writing_mode::VERTICAL_LR;
+        let baselines = formatting_context::derive_baselines_from_lines(
+            &self.line_data.get_mut().line_boxes,
+            lines_are_flipped,
+            formatting_context::distance_from_alphabetic_to_dominant_baseline(containing_style),
+        );
         // https://drafts.csswg.org/css2/#adjoining-margins
         // - no line boxes, no clearance, no padding and no border separate them (Note that certain zero-height line boxes
         //   (see 9.4.2) are ignored for this purpose.)
@@ -4911,7 +5127,7 @@ impl<'context> InlineFormattingContext<'context> {
         }
     }
 
-    fn register_inline_anchor_candidates(&self) {
+    fn finish_inline_boxes(&self) {
         let Some(fragments) = self.run.fragments else {
             return;
         };
@@ -4919,8 +5135,12 @@ impl<'context> InlineFormattingContext<'context> {
         // Keep discovery order so that repeated layout runs produce the same propagated candidates.
         let mut candidates = Vec::<(Node, CssPixelRect)>::new();
         let mut indices = HashMap::<Node, usize>::default();
+        let has_mask = |node| {
+            let last = self.pass.last_child(node);
+            !last.is_invalid() && self.facts(last).is_svg_mask_box()
+        };
         for piece in &self.line_data().inline_box_pieces {
-            if !self.facts(piece.node).is_anchor_candidate() {
+            if !self.facts(piece.node).is_anchor_candidate() && !has_mask(piece.node) {
                 continue;
             }
             let rect = CssPixelRect::from(piece.border_box_rect).translated_by(piece.relpos_delta.into());
@@ -4932,7 +5152,16 @@ impl<'context> InlineFormattingContext<'context> {
             }
         }
         for (node, rect) in candidates {
-            fragments.register_inline_anchor_candidate(node, rect, self.containing_block);
+            if self.facts(node).is_anchor_candidate() {
+                fragments.register_inline_anchor_candidate(node, rect, self.containing_block);
+            }
+            if has_mask(node) {
+                svg_formatting_context::lay_out_css_box_resources(
+                    self.run,
+                    node,
+                    self.pass.frame.size_to_physical(rect.width, rect.height),
+                );
+            }
         }
     }
 

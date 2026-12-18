@@ -56,7 +56,6 @@ set(AK_TEST_SOURCES
     TestQueue.cpp
     TestQuickSort.cpp
     TestRandom.cpp
-    TestRedBlackTree.cpp
     TestRefPtr.cpp
     TestSaturatingMath.cpp
     TestSeqLock.cpp
@@ -76,7 +75,6 @@ set(AK_TEST_SOURCES
     TestTuple.cpp
     TestTypedTransfer.cpp
     TestTypeTraits.cpp
-    TestUFixedBigInt.cpp
     TestUtf16FlyString.cpp
     TestUtf16String.cpp
     TestUtf16StringBuilder.cpp

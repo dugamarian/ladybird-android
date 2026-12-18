@@ -5,7 +5,9 @@
  */
 
 use super::*;
-use crate::color::coding_independent_code_points::{ColorPrimaries, MatrixCoefficients};
+use crate::color::coding_independent_code_points::{
+    CodingIndependentCodePoints, ColorPrimaries, MatrixCoefficients, TransferCharacteristics, VideoFullRangeFlag,
+};
 use crate::color::color_metadata::ColorMetadata;
 use crate::gfx::Size;
 use crate::test_support::{create_test_frame, create_test_frame_pixels, create_test_frame_with_release_callback};
@@ -149,6 +151,19 @@ fn a_received_frame_is_made_of_a_buffer_that_holds_its_planes() {
 }
 
 #[test]
+fn a_received_frame_keeps_reserved_color_code_points() {
+    let mut reserved_metadata = metadata(IntSize::new(2, 2));
+    reserved_metadata.color_metadata.cicp = CodingIndependentCodePoints::new(
+        ColorPrimaries::Reserved,
+        TransferCharacteristics::Reserved,
+        MatrixCoefficients::Reserved,
+        VideoFullRangeFlag::Unknown,
+    );
+    let frame = create_received_video_frame(&reserved_metadata, buffer_pixels(129), None, 1, None).unwrap();
+    assert_eq!(VideoFrameMetadata::for_frame(&frame), reserved_metadata);
+}
+
+#[test]
 fn a_received_frame_that_its_pixels_could_not_hold_is_refused_and_released() {
     let refused = |metadata: VideoFrameMetadata, pixels: VideoFramePixels, alpha: Option<VideoFramePixels>| {
         let (releases, on_release) = counting_release_callback();
@@ -178,15 +193,6 @@ fn a_received_frame_that_its_pixels_could_not_hold_is_refused_and_released() {
     invalid_metadata.bit_depth = 9;
     assert_eq!(
         refused(invalid_metadata, buffer_pixels(129), None),
-        "Video frame metadata describes a frame that could not have been decoded"
-    );
-    let mut unknown_primaries = metadata(IntSize::new(2, 2));
-    unknown_primaries
-        .color_metadata
-        .cicp
-        .set_color_primaries(ColorPrimaries::Reserved);
-    assert_eq!(
-        refused(unknown_primaries, buffer_pixels(129), None),
         "Video frame metadata describes a frame that could not have been decoded"
     );
 
@@ -435,6 +441,44 @@ mod surfaces {
             None,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn attached_alpha_must_use_the_same_kind_of_storage_and_surface_size() {
+        let Some(surface) = test_surface(64, 48, b"420v") else {
+            return;
+        };
+        let Some(taller_surface) = test_surface(64, 64, b"420v") else {
+            return;
+        };
+
+        // Both surfaces hold the same picture size, but one has more rows of padding.
+        let metadata = metadata(IntSize::new(64, 48));
+        let receive = |pixels| create_received_video_frame(&metadata, pixels, None, 1, None).unwrap();
+        let receive_surface = |surface| {
+            receive(VideoFramePixels::Surface(Arc::new(
+                VideoSurface::create(surface).unwrap(),
+            )))
+        };
+        let in_surface = receive_surface(surface);
+        let in_taller_surface = receive_surface(taller_surface);
+        let layout = frame_plane_layout(metadata.size, metadata.bit_depth, metadata.subsampling, false).unwrap();
+        let in_buffer = receive(buffer_pixels(layout.total_byte_count));
+
+        let refused =
+            |color: &VideoFrame, alpha: &VideoFrame| error_of(color.with_alpha_from(alpha, AlphaType::Unpremultiplied));
+        for (color, alpha) in [(&in_surface, &in_buffer), (&in_buffer, &in_surface)] {
+            assert_eq!(
+                refused(color, alpha),
+                "A video frame and its alpha are not stored alike"
+            );
+        }
+        for (color, alpha) in [(&in_surface, &in_taller_surface), (&in_taller_surface, &in_surface)] {
+            assert_eq!(
+                refused(color, alpha),
+                "A video frame and its alpha are in surfaces of different sizes"
+            );
+        }
     }
 
     #[test]

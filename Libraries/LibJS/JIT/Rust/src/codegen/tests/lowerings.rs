@@ -1152,24 +1152,18 @@ fn compare_jump_instruction(
             JumpStrictlyEqualsRhsInt32,
             JumpStrictlyEqualsLoopRhsInt32
         ),
-        Comparison::StrictlyInequals => pick!(
-            JumpStrictlyInequals,
-            JumpStrictlyInequalsLoop,
-            JumpStrictlyInequalsRhsInt32,
-            JumpStrictlyInequalsLoopRhsInt32
-        ),
+        Comparison::StrictlyInequals => {
+            compare_jump_instruction(Comparison::StrictlyEquals, lhs, rhs, is_loop, false_target, true_target)
+        }
         Comparison::LooselyEquals => pick!(
             JumpLooselyEquals,
             JumpLooselyEqualsLoop,
             JumpLooselyEqualsRhsInt32,
             JumpLooselyEqualsLoopRhsInt32
         ),
-        Comparison::LooselyInequals => pick!(
-            JumpLooselyInequals,
-            JumpLooselyInequalsLoop,
-            JumpLooselyInequalsRhsInt32,
-            JumpLooselyInequalsLoopRhsInt32
-        ),
+        Comparison::LooselyInequals => {
+            compare_jump_instruction(Comparison::LooselyEquals, lhs, rhs, is_loop, false_target, true_target)
+        }
         Comparison::Below | Comparison::BelowOrEqual | Comparison::Above | Comparison::AboveOrEqual => {
             unreachable!("JavaScript has no unsigned comparisons")
         }
@@ -1276,14 +1270,10 @@ fn conditional_jumps() {
                             }
                             None => {
                                 assert_eq!(slow_jumps, 1, "{context}");
-                                let found_equal = calls_strict_equality(comparison, *lhs, rhs_bits);
+                                // NB: The fake jumps to true_target, the false branch of != and !==.
                                 let is_inequality =
                                     matches!(comparison, Comparison::StrictlyInequals | Comparison::LooselyInequals);
-                                let value = if found_equal && is_inequality {
-                                    false_value
-                                } else {
-                                    true_value
-                                };
+                                let value = if is_inequality { false_value } else { true_value };
                                 assert_eq!(result, returned(value), "{context}");
                             }
                         }
@@ -1410,9 +1400,6 @@ fn fake_object_layout() -> RuntimeLayout {
         array_iterator_index: 0,
         array_iterator_kind: 0,
         array_iterator_kind_value: 0,
-        generator_object_class: 0,
-        generator_object_pending_completion_value: 0,
-        generator_object_pending_completion_type: 0,
         proxy_object_class: 0,
         declarative_environment_binding_values: 48,
         declarative_environment_serial: 64,
@@ -2146,16 +2133,10 @@ fn bindings() {
     assert_eq!(get(2, 1, true, &[]), returned(value::UNDEFINED));
 
     // A direct store needs only the slot value, even with no binding flags.
-    let set = |environment_kind: crate::ir::FrameField, hops, index| {
-        let set = match environment_kind {
-            crate::ir::FrameField::LexicalEnvironment => Instruction::SetLexicalBinding {
-                src: argument(0),
-                cache: coordinate(hops, index),
-            },
-            _ => Instruction::SetVariableBinding {
-                src: argument(0),
-                cache: coordinate(hops, index),
-            },
+    let set = |hops, index| {
+        let set = Instruction::SetLexicalBinding {
+            src: argument(0),
+            cache: coordinate(hops, index),
         };
         run_with_environments(
             vec![Instruction::Enter, set, Instruction::Return { value: c(0) }],
@@ -2165,14 +2146,13 @@ fn bindings() {
             &[],
         )
     };
-    use crate::ir::FrameField::{LexicalEnvironment, VariableEnvironment};
-    assert_eq!(set(LexicalEnvironment, 0, 0), returned(value::int32(0)));
+    assert_eq!(set(0, 0), returned(value::int32(0)));
     assert_eq!(inner.values[0], value::int32(77));
-    assert_eq!(set(VariableEnvironment, 0, 3), returned(value::int32(0)));
+    assert_eq!(set(2, 3), returned(value::int32(0)));
     assert_eq!(outer.values[3], value::int32(77));
-    assert_eq!(set(LexicalEnvironment, 2, 0), returned(value::int32(0)));
+    assert_eq!(set(2, 0), returned(value::int32(0)));
     assert_eq!(outer.values[0], value::int32(77));
-    assert_eq!(set(LexicalEnvironment, 2, 1).status, EXIT_INTERPRETER);
+    assert_eq!(set(2, 1).status, EXIT_INTERPRETER);
     assert_eq!(outer.values[1], value::EMPTY);
 
     // Initialization stores unconditionally.
@@ -3340,20 +3320,15 @@ fn direct_indexed_getters_check_the_class_bounds_and_cache() {
     let getter = DirectIndexedGetter {
         classes: &[0x1234, 0x5678],
         wrapper_implementation: 80,
-        wrappers: Default::default(),
+        main_world_wrapper: 0,
+        item_wrappers: Default::default(),
         generation: 8,
         current_generation: core::ptr::from_ref(&GENERATION) as u64,
-        extra_state: 16,
-        fixed: Some(FixedIndexedStorage {
-            flags: 17,
-            mask: 8,
-            length: 24,
-            items: 40,
-        }),
+        fixed: Some(FixedIndexedStorage { flags: 17, mask: 8 }),
         length: 20,
         items: 32,
-        cached_item: 48,
-        cached_index: 52,
+        cached_item: 40,
+        cached_index: 44,
     };
     let program = assemble(|_| {
         vec![
@@ -3381,19 +3356,16 @@ fn direct_indexed_getters_check_the_class_bounds_and_cache() {
             }
         });
         let mut object = [0u64; 11];
-        let mut weak = [object.as_ptr() as u64];
         let result = [0u64; 2];
         let mut result_weak = [result.as_ptr() as u64];
         let target = low_cell(&[result_weak.as_ptr() as u64]);
         let items = [0, compressed(target) as u32];
-        let fixed_items = [target.as_ptr() as u64];
         let mut implementation = [
-            weak.as_ptr() as u64,
+            object.as_ptr() as u64,
             GENERATION,
             2 << 32,
-            1,
+            0,
             items.as_ptr() as u64,
-            fixed_items.as_ptr() as u64,
             0, // A single cached entry and its index
         ];
         object[1] = u64::from(FLAG_IS_PLATFORM_OBJECT);
@@ -3412,19 +3384,16 @@ fn direct_indexed_getters_check_the_class_bounds_and_cache() {
         object[9] += 1;
         assert_eq!(read(&object, 1), fallback);
         object[9] -= 1;
-        implementation[2] |= 1;
-        assert_eq!(read(&object, 1), fallback);
-        implementation[2] &= !1;
         implementation[1] = 0;
         assert_eq!(read(&object, 1), fallback);
         implementation[2] |= 8 << 8;
-        assert_eq!(read(&object, 0), object_value(&result));
+        assert_eq!(read(&object, 1), object_value(&result));
+        assert_eq!(read(&object, 2), fallback);
+        implementation[0] = 0;
         assert_eq!(read(&object, 1), fallback);
-        weak[0] = 0;
-        assert_eq!(read(&object, 0), fallback);
-        weak[0] = object.as_ptr() as u64;
+        implementation[0] = object.as_ptr() as u64;
         result_weak[0] = 0;
-        assert_eq!(read(&object, 0), fallback);
+        assert_eq!(read(&object, 1), fallback);
 
         // A live list with no known length or no cached items needs the ordinary getter.
         result_weak[0] = result.as_ptr() as u64;
@@ -3434,13 +3403,13 @@ fn direct_indexed_getters_check_the_class_bounds_and_cache() {
         implementation[2] = 2 << 32;
         implementation[4] = 0;
         assert_eq!(read(&object, 1), fallback);
-        implementation[6] = compressed(target) | (1 << 32);
+        implementation[5] = compressed(target) | (1 << 32);
         assert_eq!(read(&object, 1), object_value(&result));
         assert_eq!(read(&object, 0), fallback);
-        assert_eq!(implementation[6], compressed(target) | (1 << 32));
+        assert_eq!(implementation[5], compressed(target) | (1 << 32));
         implementation[1] = 0;
         assert_eq!(read(&object, 1), fallback);
-        std::hint::black_box((&object, &weak, &implementation, &items, &fixed_items, &result_weak));
+        std::hint::black_box((&object, &implementation, &items, &result_weak));
     }
 }
 
@@ -3452,10 +3421,8 @@ fn cached_direct_getters_need_a_current_value_or_a_fixed_field() {
     #[repr(C)]
     struct Implementation {
         generation: u64,
-        cached: u32,
-        fixed: u32,
+        length: u32,
         flags: u8,
-        extra_state: u8,
     }
 
     let function = low_cell(&[0; 4]);
@@ -3466,27 +3433,20 @@ fn cached_direct_getters_need_a_current_value_or_a_fixed_field() {
     let generation = 1_u64 << 32;
     let mut implementation = Implementation {
         generation,
-        cached: 21,
-        fixed: 42,
+        length: 21,
         flags: 0,
-        extra_state: 0,
     };
     fake.object[10] = core::ptr::from_ref(&implementation) as u64;
-    let fixed = Some(FixedIndexedStorage {
-        flags: 16,
-        mask: 8,
-        length: 12,
-        items: 0,
-    });
+    let fixed = Some(FixedIndexedStorage { flags: 12, mask: 8 });
     fake.object[9] = 0x1234;
     let read = |fixed| {
         let storage = DirectIndexedGetter {
             classes: &[0x1234],
             wrapper_implementation: 80,
-            wrappers: Default::default(),
+            main_world_wrapper: 0,
+            item_wrappers: Default::default(),
             generation: 0,
             current_generation: core::ptr::from_ref(&generation) as u64,
-            extra_state: 17,
             fixed,
             length: 8,
             items: 0,
@@ -3513,16 +3473,13 @@ fn cached_direct_getters_need_a_current_value_or_a_fixed_field() {
         .0
     };
     assert_eq!(read(fixed), value::int32(21));
-    implementation.extra_state = 1;
-    assert_eq!(read(fixed), EXITED);
-    implementation.extra_state = 0;
     implementation.generation = 0;
     assert_eq!(read(fixed), EXITED);
     implementation.flags = 8;
-    assert_eq!(read(fixed), value::int32(42));
+    assert_eq!(read(fixed), value::int32(21));
     assert_eq!(read(None), EXITED);
     implementation.generation = generation;
-    implementation.cached = u32::MAX;
+    implementation.length = u32::MAX;
     assert_eq!(read(None), EXITED);
     std::hint::black_box((&accessor, &implementation, &generation));
 }

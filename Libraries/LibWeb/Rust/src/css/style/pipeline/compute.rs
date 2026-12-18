@@ -191,7 +191,7 @@ impl RetainedState {
             parent: None,
             facts: 0,
         };
-        let store = WinnerStore::new(Vec::new());
+        let store = WinnerStore::new(self, Vec::new());
         let inputs = self.document_style_computation_inputs;
         let mut suspended_font = None;
         // The initial values compute from nothing: from the default groups, which hold no values.
@@ -269,7 +269,7 @@ impl RetainedState {
             parent: None,
             facts: 0,
         };
-        let store = WinnerStore::new(Vec::new());
+        let store = WinnerStore::new(self, Vec::new());
         let inputs = self.document_style_computation_inputs;
         let mut suspended_font = None;
         let held = shared.values();
@@ -861,6 +861,7 @@ impl RetainedState {
         let mut container_units = 0;
         let (length, font, author_disables_native_appearance) = if runs_drive {
             let store = WinnerStore::new(
+                self,
                 winners
                     .iter()
                     .zip(&substituted)
@@ -893,7 +894,7 @@ impl RetainedState {
                     )
                     .collect(),
             );
-            container_units = store.container_unit_mask(self);
+            container_units = store.container_unit_mask;
             // https://drafts.csswg.org/css-values-5/#random-caching
             // A random function computes against the base value its random caching key draws
             // once. The keys not drawn yet are drawn between passes, and the element waits.
@@ -1745,6 +1746,10 @@ impl RetainedState {
             let reads_subject = super::custom_property_cascade::value_reads_substitution_subject(written.data())
                 || super::custom_property_cascade::value_reads_inherited_values(written.data());
             let substitution = super::custom_property_cascade::substitution_reads(written.data());
+            // NB: The tree-counting functions an `ident()` or a `random-item()` key reads are gone from what it
+            //     substitutes to.
+            let computes_element_numbers =
+                super::custom_property_cascade::value_computes_element_numbers(written.data());
             let mut custom_properties = Vec::new();
             let unnamed_custom_properties = !super::custom_property_cascade::append_named_custom_property_reads(
                 written.data(),
@@ -1777,7 +1782,7 @@ impl RetainedState {
                         element: reads_subject,
                         parent_reset_value,
                         css_wide_keyword: Some(operator),
-                        sibling_position: false,
+                        sibling_position: computes_element_numbers,
                         root_font: RootFontReads::None,
                         font_metrics: false,
                         environment: StyleEnvironment::default(),
@@ -1803,7 +1808,8 @@ impl RetainedState {
                 .optional_data()
                 .map(crate::css::style_compute::try_external_value_dependencies);
             let element_dependent = reads_subject || substituted_dependencies.is_none_or(depends_on_element);
-            let sibling_position = substituted_dependencies.is_none_or(reads_sibling_position);
+            let sibling_position =
+                computes_element_numbers || substituted_dependencies.is_none_or(reads_sibling_position);
             let root_font = reads_root_font(value.optional_data(), substituted_dependencies.flatten());
             let font_metrics = reads_font_metrics(value.optional_data(), substituted_dependencies.flatten());
             let environment = environment_reads(value.optional_data(), substituted_dependencies.flatten());

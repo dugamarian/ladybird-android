@@ -218,6 +218,32 @@ impl NativeStyleSheet {
         self.imports.borrow().get(&identity).cloned()
     }
 
+    /// An empty media list matches in every environment. If there are no media or import
+    /// rules either, an initial or unchanged match needs only the document's baseline.
+    pub(crate) fn match_without_media_queries(&self, document: &Rc<()>) -> bool {
+        if self.media.length() != 0
+            || self
+                .rules
+                .visit_media_holding_rules(&mut |_| ControlFlow::Break(()))
+                .is_break()
+        {
+            return false;
+        }
+        self.with_document_media_state(document, |state| {
+            // Let the ordinary evaluation handle changes, including rules removed by CSSOM.
+            if !state.rules.is_empty() || state.sheets.len() > 1 {
+                return false;
+            }
+            if state.sheets.is_empty() {
+                state.sheets.insert(self.identity(), true);
+            } else if state.sheets.get(&self.identity()) != Some(&true) {
+                return false;
+            }
+            self.media_state.set(NativeStyleSheetMediaState::Matched);
+            true
+        })
+    }
+
     pub(crate) fn evaluate_media_queries(
         &self,
         environment: MediaEnvironment<'_>,
@@ -403,6 +429,14 @@ impl NativeStyleSheet {
         }
     }
 
+    pub(crate) fn may_name_layers(&self) -> bool {
+        // An import can introduce layers even without a layer name of its own. Once CSSOM
+        // exposes or edits a rule, shared_contents() no longer vouches for the whole tree.
+        self.rules
+            .shared_contents()
+            .is_none_or(|sheet| sheet.has_layer_or_import_rules)
+    }
+
     pub(crate) fn visit_layer_names(&self, prefix: &mut Vec<u16>, visit_name: &mut impl FnMut(&[u16])) {
         fn append_name(prefix: &mut Vec<u16>, name: &[u16]) {
             if !prefix.is_empty() {
@@ -451,13 +485,7 @@ impl NativeStyleSheet {
             }
             prefix.truncate(prefix_length);
         }
-        // An import can introduce layers even without a layer name of its own. Once CSSOM
-        // exposes or edits a rule, shared_contents() no longer vouches for the whole tree.
-        if self
-            .rules
-            .shared_contents()
-            .is_some_and(|sheet| !sheet.has_layer_or_import_rules)
-        {
+        if !self.may_name_layers() {
             return;
         }
         if self.media.matches() {
@@ -958,6 +986,37 @@ mod tests {
         sheet
             .media
             .set_text(crate::css::css_tokenizer::TokenizerInput::Utf16(&units));
+    }
+
+    #[test]
+    fn unconditional_sheet_records_a_media_baseline_per_document() {
+        let first = Rc::new(());
+        let second = Rc::new(());
+        let plain = sheet(&parse(".target { color: red }"));
+        assert!(plain.match_without_media_queries(&first));
+        assert!(plain.media_state() == NativeStyleSheetMediaState::Matched);
+        assert!(plain.match_without_media_queries(&first));
+
+        let evaluate = || {
+            plain.with_document_media_state(&first, |state| {
+                plain.evaluate_media_queries(FfiMediaEnvironment::new(&[], None).borrow(), state, &mut |_, _| {})
+            })
+        };
+        set_media(&plain, "not all");
+        assert!(!plain.match_without_media_queries(&first));
+        assert!(evaluate().sheet_changed);
+        set_media(&plain, "");
+        assert!(plain.match_without_media_queries(&second));
+        assert!(!plain.match_without_media_queries(&first));
+        assert!(evaluate().sheet_changed);
+        assert!(plain.match_without_media_queries(&first));
+
+        for source in [
+            "@import 'sheet.css';",
+            "@layer a { @media all { .target { color: red } } }",
+        ] {
+            assert!(!sheet(&parse(source)).match_without_media_queries(&first));
+        }
     }
 
     #[test]

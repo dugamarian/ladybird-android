@@ -24,8 +24,6 @@
 #include <LibWeb/HTML/LocalNavigable.h>
 #include <LibWeb/HTML/Parser/HTMLParser.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
-#include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
-#include <LibWeb/HTML/Window.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
 #include <LibWeb/Layout/Node.h>
 #include <LibWeb/Page/EventHandler.h>
@@ -108,11 +106,7 @@ bool FormAssociatedElement::show_validation_message()
     // A focus handler can hide the anchor. Keep the focus decision, and omit the prompt for the hidden field.
     if (!anchor.check_visibility({}))
         return true;
-    DOM::Element::ScrollIntoViewOptions options;
-    options.block = DOM::Element::ScrollLogicalPosition::Nearest;
-    options.inline_ = DOM::Element::ScrollLogicalPosition::Nearest;
-    options.behavior = DOM::Element::ScrollBehavior::Instant;
-    anchor.scroll_into_view(options, nullptr);
+    DOM::web_dom_scroll_into_view(&anchor, nullptr, Bindings::ScrollBehavior::Instant, Bindings::ScrollLogicalPosition::Nearest, Bindings::ScrollLogicalPosition::Nearest);
 
     auto& document = anchor.document();
     auto navigable = document.navigable();
@@ -215,12 +209,6 @@ void FormAssociatedTextControlElement::run_text_control_step(DOM::RustFFI::TextC
     case DOM::RustFFI::TextControlStep::SelectionWasChangedBySource:
         selection_was_changed(source);
         return;
-    case DOM::RustFFI::TextControlStep::MoveCursorToPreviousPage:
-        move_cursor_by_page(false, flag);
-        return;
-    case DOM::RustFFI::TextControlStep::MoveCursorToNextPage:
-        move_cursor_by_page(true, flag);
-        return;
     }
     VERIFY_NOT_REACHED();
 }
@@ -264,12 +252,10 @@ static void reveal_cursor_in_scrolling_boxes(HTMLElement& element, DOM::Text* te
         return;
     if (!text_node || !text_node->is_connected())
         return;
-    auto& document = text_node->document();
-    Layout::ForcedReadScope read { document };
     auto offset = min<WebIDL::UnsignedLong>(selection_end, text_node->length());
     // OPTIMIZATION: A live range would stay registered with the document until it is garbage collected, and every change
     //               to the DOM would have to adjust it until then.
-    auto cursor = text_node->heap().allocate<DOM::StaticRange>(*text_node, offset, *text_node, offset);
+    auto cursor = DOM::StaticRange::create(*text_node, offset, *text_node, offset);
     // NB: A cursor on an empty line has no client rect to bring into view, and the text control already shows it.
     bool cursor_has_rect = false;
     DOM::RustFFI::rust_dom_range_client_rects(cursor.ptr(), &cursor_has_rect, [](void* has_rect, DOM::RustFFI::ClientRect) {
@@ -277,7 +263,7 @@ static void reveal_cursor_in_scrolling_boxes(HTMLElement& element, DOM::Text* te
     });
     if (!cursor_has_rect)
         return;
-    DOM::scroll_a_target_into_view(read, DOM::ScrollIntoViewTarget { static_cast<DOM::AbstractRange*>(cursor.ptr()) }, DOM::Element::ScrollBehavior::Instant, DOM::Element::ScrollLogicalPosition::Nearest, DOM::Element::ScrollLogicalPosition::Nearest);
+    DOM::web_dom_scroll_into_view(nullptr, cursor.ptr(), Bindings::ScrollBehavior::Instant, Bindings::ScrollLogicalPosition::Nearest, Bindings::ScrollLogicalPosition::Nearest);
 }
 
 void FormAssociatedTextControlElement::reveal_cursor_after_edit()
@@ -368,33 +354,6 @@ void FormAssociatedTextControlElement::selection_was_changed(SelectionSource sou
     }
 }
 
-void FormAssociatedTextControlElement::move_cursor_by_page(bool forward, bool collapse)
-{
-    auto& element = text_control_to_html_element();
-    TemporaryExecutionContext temporary_execution_context { element.document().relevant_settings_object() };
-    Layout::ForcedReadScope read { element.document() };
-    element.document().update_layout_if_needed_for_node(element, DOM::UpdateLayoutReason::CursorLineNavigation);
-    auto* layout = element.layout_node(read);
-    auto window = element.document().window();
-    if (!layout || !window)
-        return;
-    auto page_height = min(Painting::absolute_padding_box_rect(*layout).height().to_int(), window->inner_height());
-    if (page_height <= 0)
-        return;
-    auto distance = static_cast<i32>(page_height * 0.875);
-#ifdef AK_OS_MACOS
-    distance = max(distance, page_height - 40);
-#endif
-    distance = max(distance, 1);
-
-    // NB: Moving the cursor by a page scrolls the text control by the same page, so the cursor keeps its place in the
-    //     view. Extending the selection by a page only reveals its end, as any selection change does.
-    if (collapse)
-        DOM::RustFFI::rust_dom_element_set_scroll_position(&element, DOM::RustFFI::LayoutMetric::ScrollTop, DOM::RustFFI::rust_dom_element_layout_metric(&element, DOM::RustFFI::LayoutMetric::ScrollTop) + (forward ? distance : -distance));
-
-    DOM::RustFFI::rust_html_text_control_move_cursor_by_page(&element, forward, collapse, CSSPixels(distance).raw_value());
-}
-
 GC::Ptr<DOM::Position> FormAssociatedTextControlElement::cursor_position() const
 {
     auto node = form_associated_element_to_text_node();
@@ -425,6 +384,8 @@ void set_associated_shadow_host_pseudo_element(DOM::Node* element, DOM::RustFFI:
             return CSS::PseudoElement::SliderThumb;
         case DOM::RustFFI::ShadowHostPseudoElement::FileSelectorButton:
             return CSS::PseudoElement::FileSelectorButton;
+        case DOM::RustFFI::ShadowHostPseudoElement::DetailsContent:
+            return CSS::PseudoElement::DetailsContent;
         }
         VERIFY_NOT_REACHED();
     }();

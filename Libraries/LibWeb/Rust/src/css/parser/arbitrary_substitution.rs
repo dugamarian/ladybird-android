@@ -14,8 +14,10 @@ pub(crate) enum ArbitrarySubstitutionFunction {
     Attr,
     DashedFunction,
     Env,
+    Ident,
     If,
     Inherit,
+    RandomItem,
     Var,
 }
 
@@ -24,14 +26,23 @@ pub(crate) struct SubstitutionFunctionsPresence {
     pub attr: bool,
     pub dashed_function: bool,
     pub env: bool,
+    pub ident: bool,
     pub if_: bool,
     pub inherit: bool,
+    pub random_item: bool,
     pub var: bool,
 }
 
 impl SubstitutionFunctionsPresence {
     pub(crate) fn has_any(self) -> bool {
-        self.attr || self.dashed_function || self.env || self.if_ || self.inherit || self.var
+        self.attr
+            || self.dashed_function
+            || self.env
+            || self.ident
+            || self.if_
+            || self.inherit
+            || self.random_item
+            || self.var
     }
 }
 
@@ -45,11 +56,17 @@ pub(crate) fn arbitrary_substitution_function(name: &[u16]) -> Option<ArbitraryS
     if equals_ascii_case_insensitive(name, b"env") {
         return Some(ArbitrarySubstitutionFunction::Env);
     }
+    if equals_ascii_case_insensitive(name, b"ident") {
+        return Some(ArbitrarySubstitutionFunction::Ident);
+    }
     if equals_ascii_case_insensitive(name, b"if") {
         return Some(ArbitrarySubstitutionFunction::If);
     }
     if equals_ascii_case_insensitive(name, b"inherit") {
         return Some(ArbitrarySubstitutionFunction::Inherit);
+    }
+    if equals_ascii_case_insensitive(name, b"random-item") {
+        return Some(ArbitrarySubstitutionFunction::RandomItem);
     }
     if equals_ascii_case_insensitive(name, b"var") {
         return Some(ArbitrarySubstitutionFunction::Var);
@@ -216,15 +233,23 @@ fn first_argument(values: &[ComponentValue]) -> &[ComponentValue] {
 // var() = var( <custom-property-name> , <declaration-value>? )
 // AD-HOC: The argument grammar of var() takes any <declaration-value> as the name, which only the replacement algorithm
 //         checks, at computed-value time. A name that isn't a <custom-property-name> makes the declaration invalid at
-//         parse time instead, so that a var() with a typo in it doesn't override an earlier declaration.
+//         parse time instead, so that a var() with a typo in it doesn't override an earlier declaration. A name that
+//         ident() builds is only checked at computed-value time.
 // FIXME: Remove this check, and the one for env() below, once checking the name only at substitution time, as the
 //        argument grammar does, is web-compatible.
 fn names_a_custom_property(values: &[ComponentValue]) -> bool {
     let name = first_argument(values);
-    name.len() == 1
-        && name[0]
-            .ident()
-            .is_some_and(|ident| ident.len() > 2 && ident[0] == b'-' as u16 && ident[1] == b'-' as u16)
+    let [name] = name else {
+        return false;
+    };
+    if let Some((function, _)) = name.function() {
+        return matches!(
+            arbitrary_substitution_function(function),
+            Some(ArbitrarySubstitutionFunction::Ident)
+        );
+    }
+    name.ident()
+        .is_some_and(|ident| ident.len() > 2 && ident[0] == b'-' as u16 && ident[1] == b'-' as u16)
 }
 
 // https://drafts.csswg.org/css-env-1/#env-function
@@ -261,9 +286,41 @@ pub(crate) fn arguments_are_valid(function: ArbitrarySubstitutionFunction, value
                 && position == values.len()
                 && names_an_environment_variable(values)
         }
+        // https://drafts.csswg.org/css-values-5/#ident
+        // <ident-args> = ident( <declaration-value> )
+        ArbitrarySubstitutionFunction::Ident => {
+            discard_whitespace(values, &mut position);
+            consume_declaration_value_as_span(values, &mut position, Some(EndToken::Comma), true)
+                && position == values.len()
+        }
         ArbitrarySubstitutionFunction::Inherit => {
             parse_declaration_value_then_optional_declaration_value(values, &mut position, EndToken::Comma)
                 && position == values.len()
+        }
+        // https://drafts.csswg.org/css-values-5/#random-item
+        // <random-item-args> = random-item( <declaration-value>, [ <declaration-value>? ]# )
+        ArbitrarySubstitutionFunction::RandomItem => {
+            if !parse_dashed_function_argument(values, &mut position) {
+                return false;
+            }
+            discard_whitespace(values, &mut position);
+            let mut item_count = 0;
+            while position < values.len() {
+                if !values[position].is_comma() {
+                    return false;
+                }
+                position += 1;
+                item_count += 1;
+                discard_whitespace(values, &mut position);
+                if position == values.len() || values[position].is_comma() {
+                    continue;
+                }
+                if !parse_dashed_function_argument(values, &mut position) {
+                    return false;
+                }
+                discard_whitespace(values, &mut position);
+            }
+            item_count != 0
         }
         ArbitrarySubstitutionFunction::Var => {
             parse_declaration_value_then_optional_declaration_value(values, &mut position, EndToken::Comma)
@@ -338,8 +395,10 @@ fn collect_presence_from_value(value: &ComponentValue, presence: &mut Substituti
                     ArbitrarySubstitutionFunction::Attr => presence.attr = true,
                     ArbitrarySubstitutionFunction::DashedFunction => presence.dashed_function = true,
                     ArbitrarySubstitutionFunction::Env => presence.env = true,
+                    ArbitrarySubstitutionFunction::Ident => presence.ident = true,
                     ArbitrarySubstitutionFunction::If => presence.if_ = true,
                     ArbitrarySubstitutionFunction::Inherit => presence.inherit = true,
+                    ArbitrarySubstitutionFunction::RandomItem => presence.random_item = true,
                     ArbitrarySubstitutionFunction::Var => presence.var = true,
                 }
             }
@@ -543,7 +602,7 @@ mod tests {
                 ..Default::default()
             })
         );
-        assert!(!collect("random-item(--choice, one, two)").unwrap().has_any());
+        assert!(collect("random-item(--choice, one, two)").unwrap().random_item);
     }
 
     #[test]
@@ -552,6 +611,9 @@ mod tests {
             "var(--name)",
             "var(--name,)",
             "var( --name ,fallback)",
+            "var(ident(\"--\" name))",
+            "ident(my \"name\" 3)",
+            "random-item(auto, , {a, b}, c)",
             "env(name 0 1, fallback)",
             "attr(data-name type(<string>), fallback)",
             "env(safe-area-inset-top, 0px)",
@@ -569,6 +631,12 @@ mod tests {
             "var(name)",
             "var(--)",
             "var(var(--name))",
+            "ident()",
+            "ident(a, b)",
+            "ident(a {})",
+            "random-item(auto)",
+            "random-item(, a)",
+            "random-item(auto, {a, b} c)",
             "env(name 0px)",
             "env(name -1)",
             "env(name 1.5, fallback)",

@@ -548,6 +548,7 @@ pub(super) fn record_stylesheet_attached(
 
     // Naming the successor rather than a position is what lets the engine keep order as tokens: an insertion writes one
     // label and renumbers nothing.
+    let conditions_at_attachment = sheet.conditions_hold();
     if let Some(sheet_id) = sheet_number(sheet_id) {
         queue_style_change(
             host,
@@ -556,7 +557,7 @@ pub(super) fn record_stylesheet_attached(
                 tree_scope,
                 identity: sheet.occurrence_id(),
                 before: before.map_or(0, NativeStyleSheet::occurrence_id),
-                conditions_hold: sheet.conditions_hold(),
+                conditions_hold: conditions_at_attachment,
             },
         );
     }
@@ -566,14 +567,17 @@ pub(super) fn record_stylesheet_attached(
     if sheet.constructed() {
         // SAFETY: The state of an attaching sheet is live, as is the document.
         evaluate_media_queries(sheet, document);
-        queue_style_change(
-            host,
-            StyleChange::SetSheetOccurrenceConditions {
-                tree_scope,
-                identity: sheet.occurrence_id(),
-                conditions_hold: sheet.conditions_hold(),
-            },
-        );
+        let conditions_hold = sheet.conditions_hold();
+        if conditions_hold != conditions_at_attachment || sheet_id == 0 {
+            queue_style_change(
+                host,
+                StyleChange::SetSheetOccurrenceConditions {
+                    tree_scope,
+                    identity: sheet.occurrence_id(),
+                    conditions_hold,
+                },
+            );
+        }
     }
 
     // Layer ranks belong to the attachment's tree scope. Publishing them while attaching keeps the first transaction
@@ -607,6 +611,28 @@ pub(super) fn record_stylesheet_attached(
     if unsafe { web_css_streams_rule_writes(document.cell()) } {
         super::rule_writes::style_engine_stream_rule_writes(host);
     }
+}
+
+/// Attaches `sheet`, the dynamic view transition sheet of `document`, in the user agent origin after every other sheet.
+/// Unlike the user agent sheets, which the process keeps, it is the document's own and changes: its rules are compiled
+/// for the document, and a change to them is recorded as for an author sheet.
+pub(super) fn record_view_transition_sheet_attached(sheet: &NativeStyleSheet, document: NodeRef) {
+    flush_deferred_style_change_event(document);
+    document.document_core().note_style_sheet_set_change();
+    let host = host_of(document);
+    publish_document_kind(host, document);
+    let sheet_id = super::rule_writes::add_sheet(host, FfiCascadeOrigin::UserAgent);
+    set_sheet_id_for(host, sheet, sheet_id);
+    attach_sheet(host, sheet_id, TreeScopeID::DOCUMENT, 0);
+    compile_rules_into(
+        host,
+        document,
+        sheet_id,
+        sheet,
+        0,
+        NativeCompilationPurpose::Rules,
+        MayNameLayers::No,
+    );
 }
 
 fn record_stylesheet_rule_conditions(engine_sheet: &NativeStyleSheet, document: NodeRef, gates_non_author_sheet: bool) {
@@ -724,18 +750,8 @@ pub extern "C" fn rust_style_sheet_owners_external_memory_size(sheet: &NativeSty
     sheet.owners_heap_bytes()
 }
 
-/// Called once `sheet` has left the sheet list of `document_or_shadow_root`.
-///
-/// # Safety
-///
-/// The node must be live, and the sheet a live sheet of a live state, on the main thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_sheet_record_detached(sheet: &NativeStyleSheet, document_or_shadow_root: &NodeCell) {
-    // SAFETY: Guaranteed by the caller.
-    record_stylesheet_detached(sheet, unsafe { node(document_or_shadow_root) });
-}
-
-pub(super) fn record_stylesheet_detached(sheet: &NativeStyleSheet, node: NodeRef) {
+/// Called once `sheet` has left the sheet list of `node`, a document or a shadow root.
+pub(crate) fn record_stylesheet_detached(sheet: &NativeStyleSheet, node: NodeRef) {
     let document = node.document();
     flush_deferred_style_change_event(document);
     document.document_core().note_style_sheet_set_change();
@@ -781,7 +797,7 @@ fn record_conditions_for_owners(sheet: &NativeStyleSheet) {
 
 /// # Safety
 ///
-/// As for [`rust_sheet_record_detached`].
+/// As for [`rust_sheet_evaluate_media_queries`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_sheet_record_conditions_for_owners(sheet: &NativeStyleSheet) {
     record_conditions_for_owners(sheet);
@@ -789,10 +805,13 @@ pub unsafe extern "C" fn rust_sheet_record_conditions_for_owners(sheet: &NativeS
 
 /// Evaluates the media queries of `sheet` and of the sheets it imports in `document`, and answers how what they hold
 /// changed.
-pub(super) fn evaluate_media_queries(sheet: &NativeStyleSheet, document: NodeRef) -> NativeStyleSheetMediaEvaluation {
+pub(crate) fn evaluate_media_queries(sheet: &NativeStyleSheet, document: NodeRef) -> NativeStyleSheetMediaEvaluation {
     let sheet = &*sheet.retained();
     flush_deferred_style_change_event(document);
     let host = host_of(document);
+    if sheet.match_without_media_queries(&host.sheet_inputs().media_states_token) {
+        return NativeStyleSheetMediaEvaluation::default();
+    }
     let mut result = NativeStyleSheetMediaEvaluation::default();
     let mut conditions = Vec::new();
     with_media_environment(document, &mut |environment| {
@@ -870,7 +889,7 @@ pub fn set_disabled(_: impl OnMainThread, sheet: &NativeStyleSheet, disabled: bo
 ///
 /// # Safety
 ///
-/// As for [`rust_sheet_record_detached`].
+/// The node must be live, and the sheet a live sheet of a live state, on the main thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_sheet_evaluate_media_queries(
     sheet: &NativeStyleSheet,
@@ -883,7 +902,7 @@ pub unsafe extern "C" fn rust_sheet_evaluate_media_queries(
 
 /// # Safety
 ///
-/// As for [`rust_sheet_record_detached`].
+/// As for [`rust_sheet_evaluate_media_queries`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_sheet_invalidate_owners(sheet: &NativeStyleSheet) {
     invalidate_owners(sheet);
@@ -891,7 +910,7 @@ pub unsafe extern "C" fn rust_sheet_invalidate_owners(sheet: &NativeStyleSheet) 
 
 /// # Safety
 ///
-/// As for [`rust_sheet_record_detached`].
+/// As for [`rust_sheet_evaluate_media_queries`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_sheet_set_disabled(sheet: &NativeStyleSheet, disabled: bool) {
     // SAFETY: Guaranteed by the caller.
@@ -906,7 +925,7 @@ pub unsafe extern "C" fn rust_sheet_set_disabled(sheet: &NativeStyleSheet, disab
 ///
 /// # Safety
 ///
-/// As for [`rust_sheet_record_detached`].
+/// As for [`rust_sheet_evaluate_media_queries`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_sheet_record_rule_conditions(sheet: &NativeStyleSheet, document: &NodeCell) {
     // SAFETY: Guaranteed by the caller.
@@ -1047,7 +1066,7 @@ fn record_rule_declarations_changed(sheet: &NativeStyleSheet, rule: &NativeRule)
 
 /// # Safety
 ///
-/// As for [`rust_sheet_record_detached`], and the rule and the import must be live.
+/// As for [`rust_sheet_evaluate_media_queries`], and the rule and the import must be live.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_sheet_record_rule_inserted(
     sheet: &NativeStyleSheet,
@@ -1296,7 +1315,7 @@ pub(super) fn record_rules_replaced(sheet: &NativeStyleSheet) {
 ///
 /// # Safety
 ///
-/// As for [`rust_sheet_record_detached`].
+/// As for [`rust_sheet_evaluate_media_queries`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_sheet_flush_deferred_style_change_events(sheet: &NativeStyleSheet) {
     if let Some(sheet) = sheet.compiled_sheet() {
@@ -1308,7 +1327,7 @@ pub unsafe extern "C" fn rust_sheet_flush_deferred_style_change_events(sheet: &N
 ///
 /// # Safety
 ///
-/// As for [`rust_sheet_record_detached`].
+/// As for [`rust_sheet_evaluate_media_queries`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_sheet_publish_user_agent_sheet(sheet: &NativeStyleSheet, document: &NodeCell) {
     // SAFETY: Guaranteed by the caller.

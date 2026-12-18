@@ -5,14 +5,15 @@
  */
 
 //! The style sheets of a document or shadow root, in the order they cascade: its CSS style sheets in tree order, its
-//! adopted sheets, and a document's view transition sheet and injected author sheets.
+//! adopted sheets, and a document's injected author sheets. A document also holds its view transition sheet, which
+//! cascades in the user agent origin.
 
 use super::rule_cache::{PublishedPositionTryRules, StyleRuleCache};
 use super::sheet_input::{self, FfiSheetFontsChange, RecordInEngine, node};
 use crate::css::counter_representation::RegisteredCounterStyles;
 use crate::css::counter_style::CounterStyleRules;
 use crate::css::style_sheet::{NativeStyleSheet, NativeStyleSheetFlag};
-use crate::dom::bindings::{OnMainThread, OnMainThreadByContract};
+use crate::dom::bindings::OnMainThread;
 use crate::dom::element::as_element;
 use crate::dom::node::NodeCell;
 use crate::dom::node_ref::NodeRef;
@@ -102,6 +103,15 @@ impl ScopeSheet {
     pub(crate) fn new(sheet: &NativeStyleSheet) -> Self {
         // SAFETY: The state of a sheet that joins a scope is live.
         unsafe { web_css_sheet_state_ref(sheet.companion()) };
+        Self(sheet.retained())
+    }
+
+    /// Takes over a reference to the state of `sheet` that the caller holds.
+    ///
+    /// # Safety
+    ///
+    /// The caller must hold a reference to the state of the sheet, which it gives up.
+    pub(crate) unsafe fn adopt(sheet: &NativeStyleSheet) -> Self {
         Self(sheet.retained())
     }
 
@@ -383,14 +393,6 @@ fn for_each_sheet(scope: NodeRef, which: FfiScopeSheets, callback: &mut dyn FnMu
         if which == FfiScopeSheets::ListAndAdopted {
             return;
         }
-        let view_transition_sheet = data
-            .view_transition_sheet
-            .borrow()
-            .as_ref()
-            .map(|sheet| sheet.0.clone());
-        if let Some(sheet) = view_transition_sheet {
-            callback(&sheet);
-        }
     }
     let origin = if which == FfiScopeSheets::Active {
         FfiInjectedOrigin::Author
@@ -480,21 +482,25 @@ pub(super) fn publish_cascade_layer_order(scope: NodeRef, mut pending_attachment
         if pending_attachment.is_some_and(|pending| std::ptr::eq(pending, sheet)) {
             pending_attachment = None;
         }
-        if sheet.media_matches() {
+        if sheet.media_matches() && sheet.rule_sheet().may_name_layers() {
             sheets.push(sheet.retained());
         }
     });
     if let Some(pending) = pending_attachment
         && !pending.flag(NativeStyleSheetFlag::Disabled)
         && pending.media_matches()
+        && pending.rule_sheet().may_name_layers()
     {
         sheets.push(pending.retained());
+    }
+    let flags = flags_of(scope);
+    let previously_had_layers = flags.get() & STYLE_SCOPE_HAS_PUBLISHED_NAMED_LAYER_ORDER != 0;
+    if sheets.is_empty() && !previously_had_layers {
+        return;
     }
     let document = scope.document();
     let host = sheet_input::host_of(document);
     let tree_scope = sheet_input::tree_scope_of(host, scope);
-    let flags = flags_of(scope);
-    let previously_had_layers = flags.get() & STYLE_SCOPE_HAS_PUBLISHED_NAMED_LAYER_ORDER != 0;
     let has_layers =
         crate::css::style_sheet::publish_layer_order(&sheets, host, tree_scope.0, previously_had_layers, || {
             sheet_input::flush_deferred_style_change_event(document);
@@ -692,44 +698,25 @@ pub(crate) fn move_sheet(sheet: &NativeStyleSheet) {
     invalidate_rule_cache_after_style_sheet_change(source, sheet);
 }
 
-/// # Safety
-///
-/// The sheet must be a sheet of a live state with an owner node, and the call made on the main thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_style_scope_move_sheet(sheet: &NativeStyleSheet) {
-    move_sheet(sheet);
-}
-
 /// Removes `sheet`, the associated CSS style sheet of a style element, from the list that holds it. Where the style
 /// engine compiled the sheet for itself alone, it leaves the sheet in the engine for the sheet that replaces it to
 /// take over, and answers the scope, which records its detachment if no sheet does.
-///
-/// # Safety
-///
-/// As for [`rust_style_scope_move_sheet`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_style_element_remove_sheet(sheet: &NativeStyleSheet) -> *const NodeCell {
+pub(crate) fn style_element_remove_sheet(sheet: &NativeStyleSheet) -> Option<NodeRef> {
     let defer = sheet.engine.engine_sheet_id.get() != 0 && !sheet.shares_compiled_style_sheet();
     let scope = single_owner(sheet);
     let record = if defer { RecordInEngine::No } else { RecordInEngine::Yes };
     remove_a_css_style_sheet(scope, sheet, record);
-    if defer { scope.cell() } else { std::ptr::null() }
+    defer.then_some(scope)
 }
 
 /// Adds `sheet`, the new associated CSS style sheet of the style element `element`, to its list. It takes over the
-/// style engine's program of `replaced` where that is not null, see [`rust_style_element_remove_sheet`].
-///
-/// # Safety
-///
-/// The element must be live, the sheets sheets of live states, and the call made on the main thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_style_element_add_sheet(
-    element: &NodeCell,
+/// style engine's program of `replaced` where that is some, see [`style_element_remove_sheet`].
+pub(crate) fn style_element_add_sheet(
+    cx: impl OnMainThread,
+    element: NodeRef,
     sheet: &NativeStyleSheet,
     replaced: Option<&NativeStyleSheet>,
 ) {
-    // SAFETY: Guaranteed by the caller.
-    let (element, cx) = unsafe { (node(element), OnMainThreadByContract::new()) };
     let record = if replaced.is_some() {
         RecordInEngine::No
     } else {
@@ -800,7 +787,9 @@ pub unsafe extern "C" fn rust_style_scope_publish_cascade_layer_order(scope: &No
     publish_cascade_layer_order(unsafe { node(scope) }, None);
 }
 
-/// The view transition sheet of `document`, which becomes `sheet` where it has none and `sheet` is not null.
+/// The view transition sheet of `document`, which becomes `sheet` where it has none and `sheet` is not null. The sheet
+/// cascades in the user agent origin, after the user agent sheets.
+/// https://drafts.csswg.org/css-view-transitions-1/#document-dynamic-view-transition-style-sheet
 ///
 /// # Safety
 ///
@@ -820,11 +809,18 @@ pub unsafe extern "C" fn rust_style_scope_view_transition_sheet(
     }) else {
         return std::ptr::null();
     };
-    let mut slot = data.view_transition_sheet.borrow_mut();
-    if let Some(sheet) = sheet {
-        slot.get_or_insert_with(|| ScopeSheet::new(sheet));
+    if let Some(sheet) = sheet
+        && data.view_transition_sheet.borrow().is_none()
+    {
+        *data.view_transition_sheet.borrow_mut() = Some(ScopeSheet::new(sheet));
+        // NB: The document owns the sheet, so that a change to its rules reaches the document.
+        sheet_input::add_owner(sheet, document);
+        sheet_input::record_view_transition_sheet_attached(sheet, document);
     }
-    slot.as_ref().map_or(std::ptr::null(), |sheet| sheet.0.companion())
+    data.view_transition_sheet
+        .borrow()
+        .as_ref()
+        .map_or(std::ptr::null(), |sheet| sheet.0.companion())
 }
 
 /// Adds `sheet`, parsed from `text`, to the injected sheets of `document` with `handle` and `origin`. A sheet of the
@@ -832,7 +828,7 @@ pub unsafe extern "C" fn rust_style_scope_view_transition_sheet(
 ///
 /// # Safety
 ///
-/// As for [`rust_style_element_add_sheet`].
+/// The document must be live, the sheet a sheet of a live state, and the call made on the main thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_style_scope_add_injected_sheet(
     document: &NodeCell,
@@ -1428,7 +1424,7 @@ fn build_counter_style_cache(scope: NodeRef, read: &BegunRead) {
     set_flag(scope, STYLE_SCOPE_NEEDS_COUNTER_STYLE_CACHE_UPDATE, false);
 }
 
-fn with_document_length_resolution_context(
+pub(crate) fn with_document_length_resolution_context(
     document: NodeRef,
     visit: &mut dyn FnMut(Option<&crate::css::style_compute::FfiLengthResolutionContext>),
 ) {

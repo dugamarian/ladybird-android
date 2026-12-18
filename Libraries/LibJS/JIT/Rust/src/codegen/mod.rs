@@ -100,7 +100,6 @@ use crate::ir::Graph;
 use crate::ir::NodeId;
 use crate::ir::Op;
 use crate::ir::ShapeCheck;
-use crate::ir::SuspendKind;
 use crate::ir::value;
 use crate::regalloc::Allocation;
 use crate::regalloc::Location;
@@ -1669,24 +1668,12 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
             }
             Op::Suspend { continuation, kind } => {
                 let offsets = self.runtime.offsets;
-                let mut fields = [
-                    (
-                        offsets.execution_context_yield_continuation,
-                        4,
-                        Field::Bits(u64::from(*continuation)),
-                    ),
-                    (
-                        offsets.execution_context_yield_is_await,
-                        1,
-                        Field::Bits(u64::from(*kind == SuspendKind::Await)),
-                    ),
-                    (
-                        offsets.execution_context_yield_value_is_iterator_result,
-                        1,
-                        Field::Bits(u64::from(*kind == SuspendKind::YieldIteratorResult)),
-                    ),
-                ];
-                self.emit_constant_fields(self.pinned.frame, self.pinned.scratch, &mut fields)?;
+                self.masm.store_imm32(
+                    &self.frame_field(offsets.execution_context_yield_continuation),
+                    *continuation,
+                );
+                self.masm
+                    .store_imm8(&self.frame_field(offsets.execution_context_suspend_kind), *kind as u8);
             }
             Op::KeepOwnEnvironments => {
                 let (scratch, function, without_function) =
@@ -2192,16 +2179,6 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
             Op::OpenPropertyIteration => self.emit_open_iteration(node_id, self.runtime.open_property_iteration),
             Op::LoadArrayIteratorArray => self.emit_load_array_iterator_array(node_id),
             Op::LoadArrayIteratorIndex => self.emit_load_array_iterator_index(node_id),
-            Op::LoadGeneratorCompletionType => {
-                let (generator, output) = (self.input(node_id, 0), self.output(node_id));
-                let offset = self.runtime.layout.generator_object_pending_completion_type;
-                self.masm.load32(output, &Address::new(generator, offset as i32));
-            }
-            Op::LoadGeneratorCompletionValue => {
-                let (generator, output) = (self.input(node_id, 0), self.output(node_id));
-                let offset = self.runtime.layout.generator_object_pending_completion_value;
-                self.masm.load64(output, &Address::new(generator, offset as i32));
-            }
             Op::StoreArrayIteratorIndex => self.emit_store_array_iterator_index(node_id),
             Op::FinishArrayIterator => self.emit_finish_array_iterator(node_id),
             Op::SlowPathOutput { index } => self.emit_slow_path_output(node_id, *index)?,
@@ -2375,7 +2352,6 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
         let output = self.output(node_id);
         let offset = match field {
             FrameField::LexicalEnvironment => offsets.execution_context_lexical_environment,
-            FrameField::VariableEnvironment => offsets.execution_context_variable_environment,
             FrameField::PrivateEnvironment => offsets.execution_context_private_environment,
             FrameField::Function => offsets.execution_context_function,
             // NB: The running frame runs in the current realm.
@@ -2786,12 +2762,9 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
             BranchCondition::Shape(_) => unreachable!("only refinements of shape switch cases test one shape"),
             BranchCondition::Float64(_) => unreachable!("float64 comparisons branch above"),
             BranchCondition::ArrayIterator => self.emit_branch_on_array_iterator(input, target, invert),
-            BranchCondition::GeneratorObject | BranchCondition::ProxyObject => {
+            BranchCondition::ProxyObject => {
                 self.emit_load_class(scratch, input);
-                let class = match condition {
-                    BranchCondition::GeneratorObject => self.runtime.layout.generator_object_class,
-                    _ => self.runtime.layout.proxy_object_class,
-                };
+                let class = self.runtime.layout.proxy_object_class;
                 self.masm
                     .branch64_imm(when(Condition::Equal), scratch, class as i64, target);
             }

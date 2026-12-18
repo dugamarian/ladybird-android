@@ -15,16 +15,17 @@ use liburl_rust::origin::{Host, Origin};
 use liburl_rust::{FfiOrigin, FfiUrlHost, Url};
 use libweb_rust::dom::bindings::{
     self as dom_bindings, AdoptNodeError, CollectionFilter, CreateCDATASectionError, CreateElementError,
-    CreateProcessingInstructionError, DocumentBodyColor, DocumentParser, HookException, ImportNodeError, RangeCell,
-    SetBodyError,
+    CreateProcessingInstructionError, DocumentBodyColor, DocumentParser, HookException, ImportNodeError,
+    OnMainThreadByContract, SetBodyError,
 };
 use libweb_rust::dom::node::NodeCell;
 use libweb_rust::dom::node_class::node_classes;
+use libweb_rust::dom::node_core::{DOCUMENT_OPEN_IFRAME_LOAD_IN_PROGRESS, DOCUMENT_OPEN_MUTE_IFRAME_LOAD};
 use libweb_rust::editing::exec_command::{self, ExecCommandError, QueryCommand};
 use libweb_rust::html::custom_element_registry::RawCustomElementRegistry;
 use libweb_rust::web_animations::TimelineRecordRef;
 
-use super::document_or_shadow_root::{NodeCollection, node_collection};
+use super::collection::new_collection;
 use super::dom_implementation::DOMImplementation;
 use super::fragment_directive::FragmentDirective;
 use super::node::node_of;
@@ -44,11 +45,10 @@ use crate::bindings::conversions::{
 use crate::bindings::cpp_cell::{CppCell, LentCppCell, WeakCppCell, cpp_class, vm_of_cell};
 use crate::bindings::dom_node::{
     DomNode, check_validity, dom_exception, hook_exception, kept_collection, validate_and_extract_exception,
-    validity_exception, wrapped_cpp_object,
+    validity_exception,
 };
-use crate::bindings::dom_range::DomRange;
 use crate::bindings::environment_settings_object::{CppEnvironmentSettingsObject, on_url, relevant_settings_object};
-use crate::bindings::event_target::{CppEvent, UIEventKind, current_high_resolution_time_of_node_document};
+use crate::bindings::event_target::current_high_resolution_time_of_node_document;
 use crate::bindings::global_object::{CppWindow, window_from_global_object};
 use crate::bindings::interface::{Ref, cell_from_abi, cell_into_abi};
 use crate::bindings::services::web_bindings_relevant_settings_object_of_node_document;
@@ -57,12 +57,16 @@ use crate::bindings::world::StoredPromise;
 use crate::bindings::{Exception, WebIdlResult};
 use crate::css::font_face_set::FontFaceSet;
 use crate::dom::custom_event::create_custom_event_for_create_event;
-use crate::dom::event::create_event_for_create_event;
+use crate::dom::event::{AnyEvent, Event};
+use crate::dom::html_collection::HTMLCollection;
+use crate::dom::node_list::NodeList;
+use crate::dom::range::Range;
 use crate::html::before_unload_event::create_before_unload_event_for_create_event;
 use crate::html::custom_element_registry::CustomElementRegistry;
-use crate::html::drag_event::initialize_drag_event_for_create_event;
+use crate::html::drag_event::DragEvent;
 use crate::html::exports::create_storage_event_for_create_event;
 use crate::html::hash_change_event::create_hash_change_event_for_create_event;
+use crate::html::html_all_collection::HTMLAllCollection;
 use crate::html::html_insertion::is_in_xml_document;
 use crate::html::message_event::MessageEvent;
 use crate::html::navigable::CppNavigable;
@@ -84,13 +88,13 @@ use crate::trusted_types::trusted_type_policy::{
     DocumentType, TrustedTypeName, TrustedTypeOrString, get_trusted_type_compliant_input,
     get_trusted_type_compliant_string_for_script,
 };
-use crate::ui_events::composition_event::initialize_composition_event_for_create_event;
-use crate::ui_events::focus_event::initialize_focus_event;
-use crate::ui_events::keyboard_event::initialize_keyboard_event_for_create_event;
-use crate::ui_events::mouse_event::initialize_mouse_event_for_create_event;
-use crate::ui_events::text_event::initialize_text_event_for_create_event;
-use crate::ui_events::touch_event::initialize_touch_event_for_create_event;
-use crate::ui_events::ui_event::create_ui_event_for_create_event;
+use crate::ui_events::composition_event::CompositionEvent;
+use crate::ui_events::focus_event::FocusEvent;
+use crate::ui_events::keyboard_event::create_keyboard_event_for_create_event;
+use crate::ui_events::mouse_event::MouseEvent;
+use crate::ui_events::text_event::TextEvent;
+use crate::ui_events::touch_event::create_touch_event_for_create_event;
+use crate::ui_events::ui_event::UIEvent;
 use crate::x_path::x_path_expression::XPathExpression;
 use crate::x_path::x_path_result::XPathResult;
 use crate::x_path::{self, XPathNSResolver};
@@ -115,7 +119,6 @@ unsafe extern "C" {
     fn web_bindings_document_window(document: *mut c_void) -> *mut c_void;
     fn web_bindings_document_is_fully_active(document: *mut c_void) -> bool;
     fn web_bindings_document_is_allowed_to_use_feature(document: *mut c_void, feature: u8) -> bool;
-    fn web_bindings_document_visibility_state(document: *mut c_void) -> u8;
     fn web_bindings_document_origin(
         document: *mut c_void,
         origin: *mut c_void,
@@ -286,11 +289,11 @@ impl CppDocument {
 
     /// https://html.spec.whatwg.org/multipage/interaction.html#visibility-state
     pub(crate) fn visibility_state(&self) -> VisibilityState {
-        // SAFETY: The Document is live.
-        match unsafe { web_bindings_document_visibility_state(self.0.as_ptr()) } {
-            0 => VisibilityState::Visible,
-            1 => VisibilityState::Hidden,
-            _ => unreachable!("LibWeb returns a VisibilityState"),
+        // SAFETY: A Document is only used on the main thread.
+        if dom_bindings::document_is_hidden(unsafe { OnMainThreadByContract::new() }, self.cell()) {
+            VisibilityState::Hidden
+        } else {
+            VisibilityState::Visible
         }
     }
 
@@ -633,55 +636,55 @@ pub(crate) fn release_events(_: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlR
 }
 
 /// https://html.spec.whatwg.org/multipage/dom.html#dom-document-images
-pub(crate) fn images(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<CppInterface> {
+pub(crate) fn images(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<Ref<HTMLCollection>> {
     // The images attribute must return an HTMLCollection rooted at the Document node, whose filter matches only img
     // elements.
     Ok(kept_collection(this, cx, CollectionFilter::ImageElements))
 }
 
 /// https://html.spec.whatwg.org/multipage/dom.html#dom-document-embeds
-pub(crate) fn embeds(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<CppInterface> {
+pub(crate) fn embeds(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<Ref<HTMLCollection>> {
     // The embeds attribute must return an HTMLCollection rooted at the Document node, whose filter matches only embed
     // elements.
     Ok(kept_collection(this, cx, CollectionFilter::EmbedElements))
 }
 
 /// https://html.spec.whatwg.org/multipage/dom.html#dom-document-plugins
-pub(crate) fn plugins(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<CppInterface> {
+pub(crate) fn plugins(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<Ref<HTMLCollection>> {
     // The plugins attribute must return the same object as that returned by the embeds attribute.
     embeds(this, cx)
 }
 
 /// https://html.spec.whatwg.org/multipage/dom.html#dom-document-links
-pub(crate) fn links(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<CppInterface> {
+pub(crate) fn links(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<Ref<HTMLCollection>> {
     // The links attribute must return an HTMLCollection rooted at the Document node, whose filter matches only a
     // elements with href attributes and area elements with href attributes.
     Ok(kept_collection(this, cx, CollectionFilter::LinkElements))
 }
 
 /// https://html.spec.whatwg.org/multipage/dom.html#dom-document-forms
-pub(crate) fn forms(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<CppInterface> {
+pub(crate) fn forms(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<Ref<HTMLCollection>> {
     // The forms attribute must return an HTMLCollection rooted at the Document node, whose filter matches only form
     // elements.
     Ok(kept_collection(this, cx, CollectionFilter::FormElements))
 }
 
 /// https://html.spec.whatwg.org/multipage/dom.html#dom-document-scripts
-pub(crate) fn scripts(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<CppInterface> {
+pub(crate) fn scripts(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<Ref<HTMLCollection>> {
     // The scripts attribute must return an HTMLCollection rooted at the Document node, whose filter matches only script
     // elements.
     Ok(kept_collection(this, cx, CollectionFilter::ScriptElements))
 }
 
 /// https://html.spec.whatwg.org/multipage/obsolete.html#dom-document-anchors
-pub(crate) fn anchors(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<CppInterface> {
+pub(crate) fn anchors(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<Ref<HTMLCollection>> {
     // The anchors attribute must return an HTMLCollection rooted at the Document node, whose filter matches only a
     // elements with name attributes.
     Ok(kept_collection(this, cx, CollectionFilter::NamedAnchorElements))
 }
 
 /// https://html.spec.whatwg.org/multipage/obsolete.html#dom-document-applets
-pub(crate) fn applets(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<CppInterface> {
+pub(crate) fn applets(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<Ref<HTMLCollection>> {
     // The applets attribute must return an HTMLCollection rooted at the Document node, whose filter matches nothing.
     Ok(kept_collection(this, cx, CollectionFilter::NoElements))
 }
@@ -919,29 +922,17 @@ enum DocumentString {
     ContentType = 2,
     Referrer = 3,
     LastModified = 4,
-    CompatMode = 5,
-    DesignMode = 6,
-    Domain = 7,
+    DesignMode = 5,
+    Domain = 6,
 }
 
 /// The booleans of a document that web_dom_document_boolean() reads.
 #[derive(Clone, Copy)]
 #[repr(u8)]
 enum DocumentBoolean {
-    Hidden = 0,
-    HasFocus = 1,
-    Fullscreen = 2,
-    FullscreenEnabled = 3,
-    PictureInPictureEnabled = 4,
-}
-
-/// The elements of a document that web_dom_document_element() reads.
-#[derive(Clone, Copy)]
-#[repr(u8)]
-pub(crate) enum DocumentElement {
-    Head = 0,
-    ScrollingElement = 1,
-    RootElement = 2,
+    HasFocus = 0,
+    FullscreenEnabled = 1,
+    PictureInPictureEnabled = 2,
 }
 
 /// The strings of a document that web_dom_document_set_string() sets.
@@ -959,10 +950,8 @@ enum DocumentSetString {
 enum DocumentObject {
     Implementation = 0,
     FragmentDirective = 1,
-    All = 2,
-    Fonts = 3,
-    Selection = 4,
-    Range = 5,
+    Fonts = 2,
+    Selection = 3,
 }
 
 /// The steps of a document without arguments that web_dom_document_run() runs.
@@ -982,31 +971,22 @@ unsafe extern "C" {
         value: usize,
     ) -> bool;
     fn web_dom_document_boolean(document: *mut c_void, which: DocumentBoolean) -> bool;
-    pub(crate) fn web_dom_document_element(document: *mut c_void, which: DocumentElement) -> *mut NodeCell;
+    pub(crate) fn web_dom_document_scrolling_element(document: *mut c_void) -> *mut NodeCell;
     fn web_dom_document_object(document: *mut c_void, which: DocumentObject) -> *mut c_void;
     fn web_dom_document_default_view(document: *mut c_void) -> *mut c_void;
-    fn web_dom_document_unload_counter(document: *mut c_void) -> u32;
-    fn web_dom_document_document_write_depth(document: *mut c_void, depth: *mut usize, limit_reached: *mut bool);
-    fn web_dom_document_set_document_write_depth(document: *mut c_void, depth: usize, limit_reached: bool);
     fn web_dom_document_entry_document() -> *mut c_void;
-    fn web_dom_document_is_same_origin(document: *mut c_void, other: *mut c_void) -> bool;
+    pub(crate) fn web_dom_document_is_same_origin(document: *mut c_void, other: *mut c_void) -> bool;
     fn web_dom_document_node_navigable(document: *mut c_void) -> *mut c_void;
-    fn web_dom_document_erase_all_event_listeners_and_handlers_of_shadow_including_inclusive_descendants(
-        document: *mut c_void,
-    );
     fn web_dom_document_erase_all_event_listeners_and_handlers_of_relevant_global_object_if_associated(
         document: *mut c_void,
     );
     fn web_dom_document_abort_pending_navigation_parser_for_open(document: *mut c_void);
-    fn web_dom_document_reset_editing_state_for_open(document: *mut c_void);
     fn web_dom_document_is_fully_active(document: *mut c_void) -> bool;
     fn web_dom_document_run_the_url_and_history_update_steps_for_open(
         document: *mut c_void,
         entry_document: *mut c_void,
     );
     fn web_dom_document_set_was_initial_about_blank_opened(document: *mut c_void);
-    fn web_dom_document_iframe_load_in_progress(document: *mut c_void) -> bool;
-    fn web_dom_document_set_mute_iframe_load(document: *mut c_void, value: bool);
     fn web_dom_document_set_no_quirks_mode(document: *mut c_void);
     fn web_dom_document_reset_load_completion_for_open(document: *mut c_void);
     fn web_dom_document_set_page_showing(document: *mut c_void, value: bool);
@@ -1044,17 +1024,6 @@ fn document_boolean(this: &DomNode, which: DocumentBoolean) -> WebIdlResult<bool
     Ok(unsafe { web_dom_document_boolean(NonNull::from(this.cell()).cast().as_ptr(), which) })
 }
 
-/// The element of the document, which C++ finds.
-fn document_element_of(this: &DomNode, which: DocumentElement) -> WebIdlResult<Option<DomNode>> {
-    // SAFETY: The node is a live document, the bindings run on the main thread, and LibWeb returns a live element or
-    //         null.
-    Ok(unsafe {
-        web_dom_document_element(NonNull::from(this.cell()).cast().as_ptr(), which)
-            .as_ref()
-            .map(|element| DomNode::from_cell(element))
-    })
-}
-
 /// https://dom.spec.whatwg.org/#dom-document-url
 pub(crate) fn url(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<Utf16String> {
     document_string(this, DocumentString::Url)
@@ -1081,8 +1050,9 @@ pub(crate) fn last_modified(this: &DomNode, _: &BrandedCallContext<'_>) -> WebId
 }
 
 /// https://html.spec.whatwg.org/multipage/interaction.html#dom-document-hidden
-pub(crate) fn hidden(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
-    document_boolean(this, DocumentBoolean::Hidden)
+pub(crate) fn hidden(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
+    // The hidden getter steps are to return true if this's visibility state is "hidden", otherwise false.
+    Ok(dom_bindings::document_is_hidden(cx, this.cell()))
 }
 
 /// https://html.spec.whatwg.org/multipage/interaction.html#dom-document-hasfocus
@@ -1091,8 +1061,8 @@ pub(crate) fn has_focus(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlRes
 }
 
 /// https://fullscreen.spec.whatwg.org/#dom-document-fullscreen
-pub(crate) fn fullscreen(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
-    document_boolean(this, DocumentBoolean::Fullscreen)
+pub(crate) fn fullscreen(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
+    Ok(dom_bindings::document_fullscreen(cx, this.cell()))
 }
 
 /// https://fullscreen.spec.whatwg.org/#dom-document-fullscreenenabled
@@ -1101,13 +1071,20 @@ pub(crate) fn fullscreen_enabled(this: &DomNode, _: &BrandedCallContext<'_>) -> 
 }
 
 /// https://html.spec.whatwg.org/multipage/dom.html#dom-document-head
-pub(crate) fn head(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<Option<DomNode>> {
-    document_element_of(this, DocumentElement::Head)
+pub(crate) fn head(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<Option<DomNode>> {
+    // SAFETY: The bindings hold the head element at once.
+    Ok(unsafe { dom_bindings::document_head(cx, this.cell()) }.map(node_of))
 }
 
 /// https://drafts.csswg.org/cssom-view/#dom-document-scrollingelement
 pub(crate) fn scrolling_element(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<Option<DomNode>> {
-    document_element_of(this, DocumentElement::ScrollingElement)
+    // SAFETY: The node is a live document, the bindings run on the main thread, and LibWeb returns a live element or
+    //         null.
+    Ok(unsafe {
+        web_dom_document_scrolling_element(NonNull::from(this.cell()).cast().as_ptr())
+            .as_ref()
+            .map(|element| DomNode::from_cell(element))
+    })
 }
 
 /// https://html.spec.whatwg.org/multipage/dom.html#documentreadystate
@@ -1199,13 +1176,6 @@ fn registry_pointer(registry: Option<Ref<CustomElementRegistry>>) -> *mut c_void
     registry.map_or(core::ptr::null_mut(), cell_into_abi)
 }
 
-/// The object of the document, which LibWeb keeps or makes, as its wrapper in the realm of the call.
-fn document_object(this: &DomNode, cx: &BrandedCallContext<'_>, which: DocumentObject) -> Option<CppInterface> {
-    // SAFETY: The node is a live document, and LibWeb returns null or a live wrappable of the interface that the IDL
-    //         names.
-    unsafe { wrapped_cpp_object(cx, web_dom_document_object(document_ptr(this), which)) }
-}
-
 fn set_document_string(this: &DomNode, which: DocumentSetString, value: &Utf16String) -> WebIdlResult<()> {
     // SAFETY: The node is a live document, and the string is lent for the call.
     run_document_steps(this, |exception| unsafe {
@@ -1223,11 +1193,11 @@ pub(crate) fn implementation(this: &DomNode, _: &BrandedCallContext<'_>) -> WebI
 }
 
 /// https://dom.spec.whatwg.org/#dom-document-compatmode
-pub(crate) fn compat_mode(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<Utf16FlyString> {
-    // SAFETY: The node is a live document, and LibWeb returns an owned fly string for the compat mode.
-    Ok(unsafe {
-        Utf16FlyString::from_raw_owned(web_dom_document_string(document_ptr(this), DocumentString::CompatMode))
-    })
+pub(crate) fn compat_mode(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<Utf16FlyString> {
+    Ok(Utf16FlyString::from_utf8(dom_bindings::document_compat_mode(
+        cx,
+        this.cell(),
+    )))
 }
 
 /// https://wicg.github.io/scroll-to-text-fragment/#dom-document-fragmentdirective
@@ -1294,20 +1264,18 @@ pub(crate) fn set_design_mode(this: &DomNode, _: &BrandedCallContext<'_>, value:
 }
 
 /// https://html.spec.whatwg.org/multipage/interaction.html#dom-document-visibilitystate
-pub(crate) fn visibility_state(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<DocumentVisibilityState> {
-    // SAFETY: The node is a live document.
-    Ok(
-        match unsafe { web_bindings_document_visibility_state(document_ptr(this)) } {
-            0 => DocumentVisibilityState::Visible,
-            1 => DocumentVisibilityState::Hidden,
-            _ => unreachable!("LibWeb returns a VisibilityState"),
-        },
-    )
+pub(crate) fn visibility_state(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<DocumentVisibilityState> {
+    // The visibilityState getter steps are to return this's visibility state.
+    Ok(if dom_bindings::document_is_hidden(cx, this.cell()) {
+        DocumentVisibilityState::Hidden
+    } else {
+        DocumentVisibilityState::Visible
+    })
 }
 
 /// https://html.spec.whatwg.org/multipage/obsolete.html#dom-document-all
-pub(crate) fn all(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<CppInterface> {
-    Ok(document_object(this, cx, DocumentObject::All).expect("a document keeps its HTMLAllCollection"))
+pub(crate) fn all(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<Ref<HTMLAllCollection>> {
+    Ok(crate::html::html_all_collection::all(this, cx))
 }
 
 /// https://w3c.github.io/picture-in-picture/#dom-document-pictureinpictureenabled
@@ -1316,8 +1284,9 @@ pub(crate) fn picture_in_picture_enabled(this: &DomNode, _: &BrandedCallContext<
 }
 
 /// https://svgwg.org/svg2-draft/struct.html#__svg__SVGDocument__rootElement
-pub(crate) fn root_element(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<Option<DomNode>> {
-    document_element_of(this, DocumentElement::RootElement)
+pub(crate) fn root_element(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<Option<DomNode>> {
+    // SAFETY: The bindings hold the root element at once.
+    Ok(unsafe { dom_bindings::document_root_element(cx, this.cell()) }.map(node_of))
 }
 
 /// https://drafts.csswg.org/css-font-loading/#dom-documentorshadowroot-fonts
@@ -1435,91 +1404,68 @@ pub(crate) fn create_event(
     this: &DomNode,
     cx: &BrandedCallContext<'_>,
     interface: Utf16String,
-) -> WebIdlResult<CppInterface> {
+) -> WebIdlResult<AnyEvent> {
     let vm = cx.vm();
     // SAFETY: The node is a live document.
     let time_stamp = unsafe { current_high_resolution_time_of_node_document(document_ptr(this)) };
 
-    // NB: A RustUIEvent whose type is the empty string, for an object of an interface that inherits from UIEvent to own.
-    let ui_event = |kind| {
-        // SAFETY: The view is null.
-        unsafe {
-            CppEvent::create_ui_event_for_owner_at(
-                time_stamp,
-                &Utf16String::default(),
-                false,
-                false,
-                false,
-                core::ptr::null_mut(),
-                0,
-                kind,
-            )
-        }
-    };
-    let owned_by = |initialize: fn(&Vm, CppEvent), kind| {
-        let event = ui_event(kind);
-        let cell = event.as_ptr();
-        initialize(vm, event);
-        cell
-    };
-
     // NB: This is named event here, since we do step 5 and 6 as soon as possible for each case.
     // 1. Let constructor be null.
-    let mut event = core::ptr::null_mut();
+    let mut event: Option<AnyEvent> = None;
 
     // 2. If interface is an ASCII case-insensitive match for any of the strings in the first column in the following
     //    table, then set constructor to the interface in the second column on the same row as the matching string:
     if let Utf16StringUnits::Ascii(interface) = interface.as_units() {
         let is = |name: &str| interface.eq_ignore_ascii_case(name.as_bytes());
         if is("beforeunloadevent") {
-            event = create_before_unload_event_for_create_event(vm, time_stamp);
+            event = Some(create_before_unload_event_for_create_event(vm, time_stamp).into());
         } else if is("compositionevent") {
-            event = owned_by(initialize_composition_event_for_create_event, UIEventKind::UIEvent);
+            event = Some(CompositionEvent::create_for_create_event(vm, time_stamp).into());
         } else if is("customevent") {
-            event = create_custom_event_for_create_event(vm, time_stamp);
+            event = Some(create_custom_event_for_create_event(vm, time_stamp).into());
         } else if is("devicemotionevent") {
             // FIXME: Create DeviceMotionEvent
-            event = create_event_for_create_event(time_stamp);
+            event = Some(Event::create_for_create_event(vm, time_stamp).into());
         } else if is("deviceorientationevent") {
             // FIXME: Create DeviceOrientationEvent
-            event = create_event_for_create_event(time_stamp);
+            event = Some(Event::create_for_create_event(vm, time_stamp).into());
         } else if is("dragevent") {
-            event = owned_by(initialize_drag_event_for_create_event, UIEventKind::MouseEvent);
+            event = Some(DragEvent::create_for_create_event(vm, time_stamp).into());
         } else if is("event") || is("events") {
-            event = create_event_for_create_event(time_stamp);
+            event = Some(Event::create_for_create_event(vm, time_stamp).into());
         } else if is("focusevent") {
-            event = owned_by(initialize_focus_event, UIEventKind::UIEvent);
+            event = Some(FocusEvent::create_for_create_event(vm, time_stamp).into());
         } else if is("hashchangeevent") {
-            event = create_hash_change_event_for_create_event(vm, time_stamp);
+            event = Some(create_hash_change_event_for_create_event(vm, time_stamp).into());
         } else if is("htmlevents") {
-            event = create_event_for_create_event(time_stamp);
+            event = Some(Event::create_for_create_event(vm, time_stamp).into());
         } else if is("keyboardevent") {
-            event = owned_by(initialize_keyboard_event_for_create_event, UIEventKind::UIEvent);
+            event = Some(create_keyboard_event_for_create_event(vm, time_stamp).into());
         } else if is("messageevent") {
-            event = MessageEvent::create_for_create_event(vm, time_stamp).event().as_ptr();
+            event = Some(MessageEvent::create_for_create_event(vm, time_stamp).into());
         } else if is("mouseevent") || is("mouseevents") {
-            event = owned_by(initialize_mouse_event_for_create_event, UIEventKind::MouseEvent);
+            event = Some(MouseEvent::create_for_create_event(vm, time_stamp).into());
         } else if is("storageevent") {
-            event = create_storage_event_for_create_event(vm, time_stamp);
+            event = Some(create_storage_event_for_create_event(vm, time_stamp).into());
         } else if is("svgevents") {
-            event = create_event_for_create_event(time_stamp);
+            event = Some(Event::create_for_create_event(vm, time_stamp).into());
         } else if is("textevent") {
-            event = owned_by(initialize_text_event_for_create_event, UIEventKind::UIEvent);
+            event = Some(TextEvent::create_for_create_event(vm, time_stamp).into());
         } else if is("touchevent") {
             // INTEROP: Blink gates this legacy factory on touch feature detection even though its constructor is
             //          exposed.
             if maximum_touch_points() > 0 {
-                event = owned_by(initialize_touch_event_for_create_event, UIEventKind::UIEvent);
+                event = Some(create_touch_event_for_create_event(vm, time_stamp).into());
             }
         } else if is("uievent") || is("uievents") {
-            event = create_ui_event_for_create_event(time_stamp);
+            event = Some(UIEvent::create_for_create_event(vm, time_stamp).into());
         }
     }
 
     // 3. If constructor is null, then throw a "NotSupportedError" DOMException.
-    if event.is_null() {
+    let Some(event) = event else {
         return Err(dom_exception("NotSupportedError", "No constructor for interface found"));
-    }
+    };
 
     // FIXME: 4. If the interface indicated by constructor is not exposed on the relevant global object of this, then
     //           throw a "NotSupportedError" DOMException.
@@ -1531,35 +1477,33 @@ pub(crate) fn create_event(
     //    relevant global object.
     // NOTE: This is handled by each constructor.
 
-    // SAFETY: The event is a new live event.
-    let event = unsafe { CppEvent::from_raw(event) };
-
     // 8. Initialize event’s isTrusted attribute to false.
-    event.set_is_trusted(false);
+    event.core().set_is_trusted(false);
 
     // 9. Unset event’s initialized flag.
-    event.set_initialized(false);
+    event.core().set_initialized(false);
 
     // 10. Return event.
-    // SAFETY: The event is live.
-    Ok(unsafe { wrapped_cpp_object(cx, event.as_ptr()) }.expect("the event is not null"))
+    Ok(event)
 }
 
 /// https://dom.spec.whatwg.org/#dom-document-createrange
-pub(crate) fn create_range(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<DomRange> {
-    // SAFETY: The node is a live document, and LibWeb returns a live range.
-    let range = unsafe { web_dom_document_object(document_ptr(this), DocumentObject::Range) };
-    // SAFETY: LibWeb returns the cell of a new live Range.
-    Ok(unsafe { DomRange::from_cell(&*range.cast::<RangeCell>()) })
+pub(crate) fn create_range(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<Ref<Range>> {
+    // The createRange() method steps are to return a new Range object with (this, 0) as its start and end.
+    Ok(Range::create(cx.vm(), cx, (this.cell(), 0), (this.cell(), 0)))
 }
 
 /// https://html.spec.whatwg.org/multipage/dom.html#dom-document-getelementsbyname
 pub(crate) fn get_elements_by_name(
     this: &DomNode,
-    cx: &BrandedCallContext<'_>,
+    _: &BrandedCallContext<'_>,
     element_name: Utf16String,
-) -> WebIdlResult<CppInterface> {
-    node_collection(this, cx, NodeCollection::Name, Some(&element_name), None)
+) -> WebIdlResult<Ref<NodeList>> {
+    let recipe = dom_bindings::elements_by_name_recipe(Utf16FlyString::from_utf16_string(&element_name));
+    // SAFETY: The document is live, and the bindings run on the main thread.
+    let collection = unsafe { new_collection(this.cell(), recipe) };
+    // SAFETY: The cell is that of a new NodeList, which nothing else holds before it is wrapped.
+    Ok(unsafe { cell_from_abi(collection.as_ptr()) })
 }
 
 /// https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#dom-document-open
@@ -1619,8 +1563,7 @@ fn document_open_steps(document: &DomNode, cx: &BrandedCallContext<'_>) -> WebId
     // 6. Similarly, if document's unload counter is greater than 0, then return document.
     // NOTE: This basically causes document.open() to be ignored when it's called from a beforeunload, pagehide, or
     //       unload event handler while the Document is being unloaded.
-    // SAFETY: The node is a live document, and the bindings run on the main thread.
-    if unsafe { web_dom_document_unload_counter(document_pointer) } > 0 {
+    if dom_bindings::document_unload_counter(cx, document.cell()) > 0 {
         return Ok(*document);
     }
 
@@ -1650,12 +1593,7 @@ fn document_open_steps(document: &DomNode, cx: &BrandedCallContext<'_>) -> WebId
 
     // 9. For each shadow-including inclusive descendant node of document, erase all event listeners and handlers
     //    given node.
-    // SAFETY: The node is a live document, and the bindings run on the main thread.
-    unsafe {
-        web_dom_document_erase_all_event_listeners_and_handlers_of_shadow_including_inclusive_descendants(
-            document_pointer,
-        );
-    }
+    dom_bindings::erase_all_event_listeners_and_handlers_of_shadow_including_inclusive_descendants(cx, document.cell());
 
     // 10. If document is the associated Document of document's relevant global object, then erase all event
     //     listeners and handlers given document's relevant global object.
@@ -1685,8 +1623,7 @@ fn document_open_steps(document: &DomNode, cx: &BrandedCallContext<'_>) -> WebId
     // When document.open() is called and a document's singleton objects are all replaced by new instances of those
     // objects, editing state associated with that document (including the CSS styling flag, default single-line
     // container name, and any state overrides or value overrides) must be reset.
-    // SAFETY: The node is a live document, and the bindings run on the main thread.
-    unsafe { web_dom_document_reset_editing_state_for_open(document_pointer) };
+    dom_bindings::document_reset_editing_state_for_open(cx, document.cell());
 
     // 13. If document is fully active, then:
     // SAFETY: The node is a live document, and the bindings run on the main thread.
@@ -1712,13 +1649,12 @@ fn document_open_steps(document: &DomNode, cx: &BrandedCallContext<'_>) -> WebId
     // 15. If document's iframe load in progress flag is set, then set document's mute iframe load flag.
     // AD-HOC: Other engines only skip the load of a document opened during its iframe load, so opening it again
     //         later unmutes it. See https://github.com/whatwg/html/issues/4292
-    // SAFETY: The node is a live document, and the bindings run on the main thread.
-    unsafe {
-        web_dom_document_set_mute_iframe_load(
-            document_pointer,
-            web_dom_document_iframe_load_in_progress(document_pointer),
-        );
-    }
+    dom_bindings::set_document_open_flag(
+        cx,
+        document.cell(),
+        DOCUMENT_OPEN_MUTE_IFRAME_LOAD,
+        dom_bindings::document_has_open_flag(cx, document.cell(), DOCUMENT_OPEN_IFRAME_LOAD_IN_PROGRESS),
+    );
 
     // 16. Set document to no-quirks mode.
     // SAFETY: The node is a live document, and the bindings run on the main thread.
@@ -1899,7 +1835,6 @@ fn run_the_document_write_steps(
     }
 
     let document = this;
-    let document_pointer = document_ptr(document);
 
     // 5. If lineFeed is true, append U+000A LINE FEED to string.
     if is_writeln {
@@ -1929,24 +1864,17 @@ fn run_the_document_write_steps(
 
     // AD-HOC: The document write steps don't bound recursive parser invocations. Limit nested writes so a script
     //         can't keep writing itself indefinitely, and suppress further writes until the outermost call returns.
-    const MAXIMUM_WRITE_DEPTH: usize = 21;
-    let (mut depth, mut limit_reached) = (0, false);
-    // SAFETY: The node is a live document, and the bindings run on the main thread.
-    unsafe { web_dom_document_document_write_depth(document_pointer, &raw mut depth, &raw mut limit_reached) };
+    const MAXIMUM_WRITE_DEPTH: u8 = 21;
+    let (depth, limit_reached) = dom_bindings::document_write_depth(cx, document.cell());
     if depth >= MAXIMUM_WRITE_DEPTH || limit_reached {
-        // SAFETY: The node is a live document, and the bindings run on the main thread.
-        unsafe { web_dom_document_set_document_write_depth(document_pointer, depth, true) };
+        dom_bindings::set_document_write_depth(cx, document.cell(), depth, true);
         return Ok(());
     }
-    // SAFETY: The node is a live document, and the bindings run on the main thread.
-    unsafe { web_dom_document_set_document_write_depth(document_pointer, depth + 1, limit_reached) };
+    dom_bindings::set_document_write_depth(cx, document.cell(), depth + 1, limit_reached);
     let result = run_the_document_write_steps_from_step_9(document, cx, &string);
-    // SAFETY: The node is a live document, and the bindings run on the main thread.
-    unsafe {
-        web_dom_document_document_write_depth(document_pointer, &raw mut depth, &raw mut limit_reached);
-        depth -= 1;
-        web_dom_document_set_document_write_depth(document_pointer, depth, limit_reached && depth != 0);
-    }
+    let (depth, limit_reached) = dom_bindings::document_write_depth(cx, document.cell());
+    let depth = depth - 1;
+    dom_bindings::set_document_write_depth(cx, document.cell(), depth, limit_reached && depth != 0);
     result
 }
 
@@ -1956,19 +1884,15 @@ fn run_the_document_write_steps_from_step_9(
     cx: &BrandedCallContext<'_>,
     string: &Utf16String,
 ) -> WebIdlResult<()> {
-    let document_pointer = document_ptr(document);
-
     // 9. If the insertion point is undefined, then:
     // SAFETY: The stack keeps the parser.
     let parser = unsafe { dom_bindings::document_parser(cx, document.cell()) };
     if !parser.is_some_and(DocumentParser::is_insertion_point_defined) {
         // 1. If document's unload counter is greater than 0 or document's ignore-destructive-writes counter is greater
         //    than 0, then return.
-        // SAFETY: The node is a live document, and the bindings run on the main thread.
-        if unsafe {
-            web_dom_document_unload_counter(document_pointer) > 0
-                || dom_bindings::document_ignore_destructive_writes_counter(cx, document.cell()) > 0
-        } {
+        if dom_bindings::document_unload_counter(cx, document.cell()) > 0
+            || dom_bindings::document_ignore_destructive_writes_counter(cx, document.cell()) > 0
+        {
             return Ok(());
         }
 

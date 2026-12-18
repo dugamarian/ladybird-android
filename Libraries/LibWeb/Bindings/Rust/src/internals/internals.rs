@@ -19,17 +19,26 @@ use libweb_rust::dom::bindings::HookException;
 use libweb_rust::dom::node::NodeCell;
 use libweb_rust::dom::render_state_testing;
 
+use crate::animations::animation_timeline::{AnyAnimationTimeline, timeline_object_of_record};
 use crate::bindings::WebIdlResult;
 use crate::bindings::conversions::{CppInterface, UsvString, window_proxy_cell, window_proxy_from_object};
 use crate::bindings::dom_node::{hook_exception, wrap_node_in_realm};
 use crate::bindings::environment_settings_object::settings_object_of_realm;
-use crate::bindings::global_object::realm_window_associated_document;
+use crate::bindings::global_object::{CppWindow, realm_window_associated_document, window_cell_of_global_object};
 use crate::bindings::interface::Ref;
+use crate::bindings::interface::{Inherits, allocate};
 use crate::bindings::world::{self, BrandedCallContext, StoredValue, ToWorldValue, ValueOfOtherWorlds};
 use crate::bindings::wrapper::wrap_wrappable_in_realm;
+use crate::dom::html_collection::AnyHTMLCollection;
+use crate::dom::node_iterator::node_of_wrapper;
+use crate::geometry::dom_point_read_only::DOMPointReadOnly;
+use crate::geometry::dom_rect::DOMRect;
+use crate::html::animation_frame_callbacks::web_html_global_scope_has_animation_frame_callbacks;
 use crate::html::devtools_object_table::{DebuggerObjectProperties, LoggedObjects, OwnedObjectTable, PropertiesError};
 use crate::html::environments::realm_execution_context_of_cell;
 use crate::html::scripts::javascript_state_of;
+use crate::html::timers::{GlobalTimersRef, timers_of, timers_of_window_if_any};
+use crate::internals::internal_animation_timeline::InternalAnimationTimeline;
 use crate::web_assembly::is_object_of_webassembly;
 use crate::web_rtc::rtc_encoded_audio_frame::{self, RTCEncodedAudioFrame};
 use crate::web_rtc::rtc_encoded_video_frame::{self, RTCEncodedVideoFrame};
@@ -37,6 +46,9 @@ use crate::webdriver::json::{
     ErrorSlot, Json, JsonBuilder, JsonCloneSteps, JsonNode, JsonNodeSteps, js_value_of_json_nodes, json_clone_steps,
     json_node_steps,
 };
+use libweb_rust::dom::collection::has_valid_cache;
+use libweb_rust::dom::node_directory::live_node_from_unique_id;
+use libweb_rust::web_animations::{TimelineDescription, TimelineRecordRef};
 
 unsafe extern "C" {
     /// The RealmExecutionContext cell of the realm that the window of the Internals object has in the world of the
@@ -65,17 +77,6 @@ unsafe extern "C" {
     /// Whether the wrappable, a global object, is a Window whose associated document has been destroyed.
     fn web_internals_window_has_destroyed_document(global: NonNull<c_void>) -> bool;
 
-    fn web_internals_active_timer_count(internals: *mut c_void, window: NonNull<c_void>) -> u64;
-
-    /// Writes the IDs of the active timers of the window to `ids`, up to `capacity` of them, and returns how many there
-    /// are.
-    fn web_internals_active_timer_ids(
-        internals: *mut c_void,
-        window: NonNull<c_void>,
-        ids: *mut i32,
-        capacity: usize,
-    ) -> usize;
-
     fn web_internals_compare_layout_tree_with_full_rebuild(
         internals: *mut c_void,
         context: *mut c_void,
@@ -83,7 +84,6 @@ unsafe extern "C" {
     );
     fn web_internals_style_engine_counters(internals: *mut c_void, context: *mut c_void, steps: JsonNodeSteps);
     fn web_internals_style_memory_report(internals: *mut c_void, context: *mut c_void, steps: JsonNodeSteps);
-    fn web_internals_layout_memory_report(internals: *mut c_void, context: *mut c_void, steps: JsonNodeSteps);
 
     /// Lends the scrolling state of the compositor to the steps, and returns the document that it names, if any.
     fn web_internals_compositor_scroll_state(
@@ -133,8 +133,6 @@ unsafe extern "C" {
         steps: JsonNodeSteps,
     ) -> bool;
 
-    /// The node with the unique ID, or null if there is none.
-    fn web_internals_node_with_unique_id(node_id: i64) -> *const NodeCell;
     /// The cell of the DevTools objects of the Internals object, or null before the bindings give it one.
     fn web_internals_devtools_objects(internals: *mut c_void) -> *mut c_void;
     /// Gives the Internals object the cell of its DevTools objects, which it keeps alive.
@@ -217,9 +215,9 @@ fn replace_node_ids(cx: &BrandedCallContext<'_>, object: Gc<Object>, node_keys: 
         if !node_id.is_number() {
             continue;
         }
-        // SAFETY: C++ returns a live node or null.
-        let node = match unsafe { web_internals_node_with_unique_id(node_id.as_f64() as i64).as_ref() } {
-            Some(node) => Value::from_object(wrap_node_in_realm(cx.realm(), node)),
+        let node = match live_node_from_unique_id(cx, node_id.as_f64() as i64) {
+            // SAFETY: The node directory names only live nodes.
+            Some(node) => Value::from_object(wrap_node_in_realm(cx.realm(), unsafe { node.as_ref() })),
             None => Value::NULL,
         };
         object
@@ -283,14 +281,27 @@ pub(crate) fn style_memory_report<'w>(
 }
 
 pub(crate) fn layout_memory_report<'w>(
-    this: &CppInterface,
+    _this: &CppInterface,
     cx: &mut BrandedCallContext<'w>,
 ) -> WebIdlResult<world::Value<'w>> {
-    let internals = this.cell().as_ptr();
-    // SAFETY: The Internals object is live, and the steps outlive the call.
-    let (report, ()) = report(cx, |context, steps| unsafe {
-        web_internals_layout_memory_report(internals, context, steps);
-    });
+    let memory = render_state_testing::layout_memory(&*cx, associated_document(cx));
+    let vm = cx.vm();
+    let define = |object: Gc<Object>, name: &str, value: usize| {
+        object
+            .create_data_property_or_throw(vm, &PropertyKey::from_utf8(name), Value::from_f64(value as f64))
+            .expect("CreateDataPropertyOrThrow does not throw on a new ordinary object");
+    };
+    let owners = Object::create(vm, cx.realm(), None);
+    for (name, bytes) in memory.owners {
+        define(owners, name, bytes);
+    }
+    let report = Object::create(vm, cx.realm(), None);
+    report
+        .create_data_property_or_throw(vm, &PropertyKey::from_utf8("owners"), Value::from_object(owners))
+        .expect("CreateDataPropertyOrThrow does not throw on a new ordinary object");
+    define(report, "slots", memory.slots);
+    define(report, "liveRows", memory.live_rows);
+    define(report, "layoutNodes", memory.layout_nodes);
     Ok(of_world_of_call(cx, report))
 }
 
@@ -768,34 +779,61 @@ fn window_of_object(object: Gc<Object>) -> Option<NonNull<c_void>> {
 
 /// The number of active timers of the window of the object, a WindowProxy or a Window.
 pub(crate) fn active_timer_count<'w>(
-    this: &CppInterface,
-    _cx: &mut BrandedCallContext<'w>,
+    _this: &CppInterface,
+    cx: &mut BrandedCallContext<'w>,
     object: world::Object<'w>,
 ) -> WebIdlResult<u64> {
-    let Some(window) = window_of_object(object.raw()) else {
-        return Ok(0);
-    };
-    // SAFETY: The Internals object and the window are live.
-    Ok(unsafe { web_internals_active_timer_count(this.cell_ptr().as_ptr(), window) })
+    Ok(timers_of_window_object(cx.vm(), object.raw()).map_or(0, |timers| timers.active_timer_count() as u64))
 }
 
 /// The IDs of the active timers of the window of the object, a WindowProxy or a Window.
 pub(crate) fn active_timer_ids<'w>(
-    this: &CppInterface,
-    _cx: &mut BrandedCallContext<'w>,
+    _this: &CppInterface,
+    cx: &mut BrandedCallContext<'w>,
     object: world::Object<'w>,
 ) -> WebIdlResult<Vec<i32>> {
-    let Some(window) = window_of_object(object.raw()) else {
-        return Ok(Vec::new());
-    };
-    let internals = this.cell_ptr().as_ptr();
-    // SAFETY: The Internals object and the window are live.
-    let count = unsafe { web_internals_active_timer_count(internals, window) };
-    let mut ids = vec![0; count as usize];
-    // SAFETY: As above, and `ids` has room for `count` IDs.
-    let written = unsafe { web_internals_active_timer_ids(internals, window, ids.as_mut_ptr(), ids.len()) };
-    ids.truncate(written);
-    Ok(ids)
+    Ok(timers_of_window_object(cx.vm(), object.raw()).map_or_else(Vec::new, |timers| timers.active_timer_ids()))
+}
+
+/// The timers of the window of the object, a WindowProxy or a Window, if it has one that armed any.
+fn timers_of_window_object(vm: &Vm, object: Gc<Object>) -> Option<GlobalTimersRef> {
+    let window = window_of_object(object)?;
+    // SAFETY: The object keeps its window alive.
+    timers_of_window_if_any(vm, &unsafe { CppWindow::from_raw(window.as_ptr()) })
+}
+
+/// The timers of the Window of the Internals object.
+fn timers_of_internals_window(cx: &BrandedCallContext<'_>) -> GlobalTimersRef {
+    // NB: The realm of the call is that of the Internals object, whose relevant global object is its window.
+    let vm = cx.vm();
+    timers_of(vm, settings_object_of_realm(vm, cx.realm()).global_object())
+}
+
+/// Sets the interval between the wake-ups that the timers of the window wait for while its document is hidden.
+pub(crate) fn set_hidden_document_timer_wake_up_interval(
+    _this: &CppInterface,
+    cx: &BrandedCallContext<'_>,
+    milliseconds: f64,
+) -> WebIdlResult<()> {
+    timers_of_internals_window(cx).set_hidden_document_timer_wake_up_interval(milliseconds);
+    Ok(())
+}
+
+/// Sets the interval between the rarer wake-ups of the chained timers of the window once its document has been hidden
+/// for the grace period, and the grace periods for a document that had or had not finished loading as it hid.
+pub(crate) fn set_hidden_document_intensive_timer_throttling(
+    _this: &CppInterface,
+    cx: &BrandedCallContext<'_>,
+    wake_up_interval: f64,
+    grace_period_once_loaded: f64,
+    grace_period_while_loading: f64,
+) -> WebIdlResult<()> {
+    timers_of_internals_window(cx).set_hidden_document_intensive_timer_throttling(
+        wake_up_interval,
+        grace_period_once_loaded,
+        grace_period_while_loading,
+    );
+    Ok(())
 }
 
 /// Defines the internals property of the global object of the realm, a Window, whose value is the wrapper in the realm
@@ -898,6 +936,71 @@ pub(crate) fn begin_visual_context_trace(_this: &CppInterface, cx: &BrandedCallC
     Ok(())
 }
 
+pub(crate) fn take_visual_context_trace(
+    _this: &CppInterface,
+    cx: &BrandedCallContext<'_>,
+) -> WebIdlResult<Utf16String> {
+    Ok(render_state_testing::take_visual_context_trace(
+        cx,
+        associated_document(cx),
+    ))
+}
+
+pub(crate) fn style_self_check(_this: &CppInterface, cx: &BrandedCallContext<'_>) -> WebIdlResult<Vec<Utf16String>> {
+    Ok(render_state_testing::style_self_check(cx, associated_document(cx))
+        .iter()
+        .map(|line| Utf16String::from_utf8(line))
+        .collect())
+}
+
+pub(crate) fn begin_style_trace(_this: &CppInterface, cx: &BrandedCallContext<'_>) -> WebIdlResult<()> {
+    render_state_testing::begin_style_trace(cx, associated_document(cx));
+    Ok(())
+}
+
+pub(crate) fn take_style_trace(_this: &CppInterface, cx: &BrandedCallContext<'_>) -> WebIdlResult<Utf16String> {
+    Ok(render_state_testing::take_style_trace(cx, associated_document(cx)))
+}
+
+pub(crate) fn html_collection_has_valid_cache(
+    _this: &CppInterface,
+    cx: &BrandedCallContext<'_>,
+    collection: AnyHTMLCollection,
+) -> WebIdlResult<bool> {
+    let collection = match &collection {
+        AnyHTMLCollection::HTMLCollection(collection) => collection.collection(),
+        AnyHTMLCollection::HTMLFormControlsCollection(collection) => collection.parent().collection(),
+        AnyHTMLCollection::HTMLOptionsCollection(collection) => collection.parent().collection(),
+    };
+    Ok(has_valid_cache(cx, collection))
+}
+
+pub(crate) fn create_internal_animation_timeline(
+    _this: &CppInterface,
+    cx: &BrandedCallContext<'_>,
+) -> WebIdlResult<Ref<InternalAnimationTimeline>> {
+    let record = TimelineRecordRef::new(
+        NonNull::from(associated_document(cx)).cast(),
+        TimelineDescription::Internal,
+    );
+    let AnyAnimationTimeline::InternalAnimationTimeline(timeline) = timeline_object_of_record(cx.vm(), &record) else {
+        unreachable!("the record is of an internal timeline");
+    };
+    Ok(timeline)
+}
+
+pub(crate) fn has_animation_frame_callbacks(_this: &CppInterface, cx: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
+    let window = window_cell_of_global_object(cx.realm().global_object()).expect("the global object is a Window");
+    // SAFETY: The global object keeps its Window alive.
+    Ok(web_html_global_scope_has_animation_frame_callbacks(unsafe {
+        window.cast().as_ref()
+    }))
+}
+
+pub(crate) fn web_content_process_id(_this: &CppInterface, _cx: &BrandedCallContext<'_>) -> WebIdlResult<i32> {
+    Ok(std::process::id() as i32)
+}
+
 pub(crate) fn force_parallel_layout(_this: &CppInterface, cx: &BrandedCallContext<'_>) -> WebIdlResult<()> {
     render_state_testing::force_parallel_layout(cx, associated_document(cx));
     Ok(())
@@ -915,4 +1018,154 @@ pub(crate) fn panic_render_state_for_testing(_this: &CppInterface, cx: &BrandedC
 
 pub(crate) fn discard_decoded_image_frames(_this: &CppInterface, cx: &BrandedCallContext<'_>) -> WebIdlResult<u64> {
     Ok(libweb_rust::html::bitmap_image::discard_all_discardable_frames(cx) as u64)
+}
+
+/// The time `frame_time_ms` milliseconds after the time origin of the window of the Internals object, in nanoseconds.
+fn frame_time_nanoseconds(cx: &BrandedCallContext<'_>, frame_time_ms: f64) -> i64 {
+    let frame_time = settings_object_of_realm(cx.vm(), cx.realm()).time_origin() + frame_time_ms;
+    (frame_time * 1_000_000.0) as i64
+}
+
+pub(crate) fn inject_clock_tick(
+    _this: &CppInterface,
+    cx: &BrandedCallContext<'_>,
+    frame_time_ms: f64,
+    viewport_scroll_y: Option<f64>,
+) -> WebIdlResult<()> {
+    let document = associated_document(cx);
+    let scroll_offset = viewport_scroll_y.map(|y| (document, 0.0, y));
+    render_state_testing::inject_clock_tick(cx, document, frame_time_nanoseconds(cx, frame_time_ms), scroll_offset);
+    Ok(())
+}
+
+pub(crate) fn inject_clock_tick_scrolling_element(
+    _this: &CppInterface,
+    cx: &BrandedCallContext<'_>,
+    frame_time_ms: f64,
+    scroller: CppInterface,
+    x: f64,
+    y: f64,
+) -> WebIdlResult<()> {
+    let scroller = node_of_wrapper(scroller);
+    let scroll_offset = Some((scroller.cell(), x, y));
+    render_state_testing::inject_clock_tick(
+        cx,
+        associated_document(cx),
+        frame_time_nanoseconds(cx, frame_time_ms),
+        scroll_offset,
+    );
+    Ok(())
+}
+
+pub(crate) fn inject_hover_pointer_left(
+    _this: &CppInterface,
+    cx: &BrandedCallContext<'_>,
+    frame_time_ms: f64,
+) -> WebIdlResult<()> {
+    render_state_testing::inject_pointer_left(cx, associated_document(cx), frame_time_nanoseconds(cx, frame_time_ms));
+    Ok(())
+}
+
+pub(crate) fn inject_pointer_rests_on_moving_content(
+    _this: &CppInterface,
+    cx: &BrandedCallContext<'_>,
+    frame_time_ms: f64,
+) -> WebIdlResult<()> {
+    render_state_testing::inject_pointer_rest(cx, associated_document(cx), frame_time_nanoseconds(cx, frame_time_ms));
+    Ok(())
+}
+
+pub(crate) fn clock_lane_state(
+    _this: &CppInterface,
+    cx: &BrandedCallContext<'_>,
+    document: CppInterface,
+) -> WebIdlResult<Utf16String> {
+    Ok(Utf16String::from_utf8(render_state_testing::clock_lane_state(
+        cx,
+        node_of_wrapper(document).cell(),
+    )))
+}
+
+pub(crate) fn clock_lane_is_coming(
+    _this: &CppInterface,
+    cx: &BrandedCallContext<'_>,
+    document: CppInterface,
+) -> WebIdlResult<bool> {
+    Ok(render_state_testing::clock_lane_is_coming(
+        cx,
+        node_of_wrapper(document).cell(),
+    ))
+}
+
+pub(crate) fn presented_color(
+    _this: &CppInterface,
+    cx: &BrandedCallContext<'_>,
+    element: CppInterface,
+    pseudo_element: Option<Utf16String>,
+) -> WebIdlResult<Option<Utf16String>> {
+    Ok(render_state_testing::presented_color(
+        cx,
+        node_of_wrapper(element).cell(),
+        pseudo_element.as_ref(),
+    ))
+}
+
+pub(crate) fn presented_selection(_this: &CppInterface, cx: &BrandedCallContext<'_>) -> WebIdlResult<Utf16String> {
+    Ok(render_state_testing::selection(cx, associated_document(cx), true))
+}
+
+pub(crate) fn painted_selection(_this: &CppInterface, cx: &BrandedCallContext<'_>) -> WebIdlResult<Utf16String> {
+    Ok(render_state_testing::selection(cx, associated_document(cx), false))
+}
+
+pub(crate) fn presented_border_box(
+    _this: &CppInterface,
+    cx: &BrandedCallContext<'_>,
+    element: CppInterface,
+) -> WebIdlResult<Option<Ref<DOMRect>>> {
+    Ok(
+        render_state_testing::presented_border_box(cx, node_of_wrapper(element).cell()).map(|rect| {
+            allocate(cx.vm(), |_| {
+                DOMRect::new(
+                    rect.x.to_double(),
+                    rect.y.to_double(),
+                    rect.width.to_double(),
+                    rect.height.to_double(),
+                )
+            })
+        }),
+    )
+}
+
+pub(crate) fn presented_scroll_offset(
+    _this: &CppInterface,
+    cx: &BrandedCallContext<'_>,
+    scroller: CppInterface,
+) -> WebIdlResult<Option<Ref<DOMPointReadOnly>>> {
+    Ok(
+        render_state_testing::presented_scroll_offset(cx, node_of_wrapper(scroller).cell()).map(|offset| {
+            allocate(cx.vm(), |_| {
+                DOMPointReadOnly::new(offset.x.to_double(), offset.y.to_double(), 0.0, 1.0)
+            })
+        }),
+    )
+}
+
+pub(crate) fn presented_compositor_animations(
+    _this: &CppInterface,
+    cx: &BrandedCallContext<'_>,
+    element: CppInterface,
+) -> WebIdlResult<Option<Vec<Utf16String>>> {
+    Ok(
+        render_state_testing::presented_compositor_animations(cx, node_of_wrapper(element).cell())
+            .map(|properties| properties.into_iter().map(Utf16String::from_utf8).collect()),
+    )
+}
+
+pub(crate) fn presented_opacity(
+    _this: &CppInterface,
+    cx: &BrandedCallContext<'_>,
+    element: CppInterface,
+) -> WebIdlResult<Option<f64>> {
+    Ok(render_state_testing::presented_opacity(cx, node_of_wrapper(element).cell()).map(f64::from))
 }

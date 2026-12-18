@@ -22,6 +22,7 @@ use super::permissions;
 use super::registered_content_scripts::{ExtensionFileSource, RegisteredContentScripts};
 use super::registry::Extension;
 use super::storage::{self, AccessLevel, AreaName, ExtensionStorage, Outcome};
+use super::tabs;
 use super::web_navigation::WebNavigationListeners;
 use super::web_request::{DocumentKey, WebRequestListeners};
 
@@ -86,7 +87,8 @@ fn system_languages(languages: &str) -> Vec<&str> {
 /// What the pages of the extension need from their start, as JSON, from which the renderer builds their API: the
 /// extension's ID, the base of its URLs, its manifest and the permissions it asks for, its messages in the user's
 /// locale, what the browser is, and the quotas of its storage if it may use storage.
-pub fn bootstrap(extension: &Extension, base_url: &str, browser: &BrowserInfo) -> String {
+/// What the API of the extension is built from, in a session that is private or not.
+pub fn bootstrap(extension: &Extension, base_url: &str, browser: &BrowserInfo, incognito: bool) -> String {
     let permissions = &extension.manifest.permissions;
     let storage = if permissions.has("storage") {
         storage::quota_constants()
@@ -95,14 +97,20 @@ pub fn bootstrap(extension: &Extension, base_url: &str, browser: &BrowserInfo) -
     };
     json!({
         "id": extension.id,
+        "identityRedirectURL": permissions.has("identity").then(|| super::identity::redirect_url(&extension.id)),
         "baseURL": base_url,
         // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/runtime/getBrowserInfo
         // NB: The browser has no build ID to give.
         "browserInfo": { "name": browser.name, "vendor": browser.name, "version": browser.version },
         "manifest": extension.manifest_json,
         "messages": extension.messages.bootstrap_catalog(),
+        "dataCollection": {
+            "common": super::permission_text::common_data_collection_permissions(),
+            "optionalOnly": super::permission_text::OPTIONAL_ONLY_DATA_COLLECTION,
+        },
         "uiLanguage": extension.messages.ui_locale(),
         "storage": storage,
+        "tabQueryKeys": tabs::QUERY_KEYS,
         "webRequest": permissions.has("webRequest"),
         "alarms": permissions.has("alarms"),
         "webNavigation": permissions.has("webNavigation"),
@@ -114,6 +122,9 @@ pub fn bootstrap(extension: &Extension, base_url: &str, browser: &BrowserInfo) -
         "permissions": { "api": extension.manifest.permissions.api, "hosts": extension.manifest.permissions.hosts },
         // NB: The names of the settings of the privacy and browserSettings APIs that the extension may read.
         "settings": browser_settings::names(permissions),
+        // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/extension/inIncognitoContext
+        "incognito": incognito,
+        "privateBrowsingAllowed": extension.private_browsing_allowed,
     })
     .to_string()
 }
@@ -134,13 +145,17 @@ pub enum Answer {
     /// the ID of the port.
     Connect(String),
     /// Sends the message, as JSON, to the other end of the port with the ID.
-    PostPortMessage { port_id: u64, message_json: String },
+    PostPortMessage {
+        port_id: u64,
+        message_json: String,
+    },
     /// Closes the port with the ID.
     DisconnectPort(u64),
     /// runtime.reload()
     Reload,
     /// dns.resolve(): the browser looks up the hostname, and the call resolves with dns::record() of what it finds.
     ResolveHost(String),
+    LaunchWebAuthFlow(String),
     /// permissions.request(): the browser asks the user for the permissions, as JSON, unless permissions::needs_prompt()
     /// says it need not, and the call resolves with whether they were granted.
     RequestPermissions(String),
@@ -373,6 +388,12 @@ pub fn handle_request(context: Context, namespace: &str, function: &str, argumen
         ("runtime", "connectNative" | "sendNativeMessage") => {
             native_application(context.permissions, &arguments).map(|never| match never {})
         }
+        ("identity", "launchWebAuthFlow") => {
+            if context.is_content_script || !context.permissions.has("identity") {
+                return Answer::Error("This document can't use the identity API".to_owned());
+            }
+            super::identity::launch(context.extension_id, &arguments).map(Answer::LaunchWebAuthFlow)
+        }
         ("dns", "resolve") if !context.permissions.has("dns") => {
             Err("The extension does not have the dns permission".to_owned())
         }
@@ -421,6 +442,7 @@ fn arguments_limit(namespace: &str, function: &str) -> Option<usize> {
         // NB: The origins of a permissions object may be many URL patterns.
         ("permissions", "contains" | "request" | "remove") => Some(MAX_WEB_REQUEST_FILTER_LENGTH),
         ("permissions", "getAll") => Some(SMALL_ARGUMENTS_LENGTH),
+        ("identity", "launchWebAuthFlow") => Some(MAX_TABS_URL_ARGUMENTS_LENGTH),
         ("dns", "resolve") => Some(SMALL_ARGUMENTS_LENGTH),
         ("sessions", "getRecentlyClosed" | "restore") => Some(SMALL_ARGUMENTS_LENGTH),
         // NB: JSON writes a character of the text in at most six bytes.
@@ -681,7 +703,9 @@ fn platform_info() -> Value {
     } else if cfg!(target_arch = "x86") {
         "x86-32"
     } else if cfg!(target_arch = "aarch64") {
-        "aarch64"
+        "arm64"
+    } else if cfg!(target_arch = "riscv64") {
+        "riscv64"
     } else if cfg!(target_arch = "arm") {
         "arm"
     } else {
@@ -791,6 +815,14 @@ mod tests {
         let info: Value = serde_json::from_str(&info).unwrap();
         assert!(info["os"].is_string());
         assert!(info["arch"].is_string());
+        assert!(info.get("nacl_arch").is_none());
+        if cfg!(target_arch = "aarch64") {
+            assert_eq!(info["arch"], "arm64");
+        } else if cfg!(target_arch = "x86_64") {
+            assert_eq!(info["arch"], "x86-64");
+        } else if cfg!(target_arch = "riscv64") {
+            assert_eq!(info["arch"], "riscv64");
+        }
         assert!(!is_error(&handle_request(
             context(None),
             "runtime",
@@ -997,6 +1029,75 @@ mod tests {
         assert_eq!(
             handle_request(context(None), "storage.local", "get", "[null]"),
             Answer::Error("The extension does not have the storage permission".to_owned())
+        );
+    }
+
+    #[test]
+    fn only_an_extension_page_with_identity_can_start_a_flow() {
+        let permissions = Permissions {
+            api: vec!["identity".to_owned()],
+            ..Default::default()
+        };
+        let launch = |permissions: &Permissions, is_content_script| {
+            let mut caller = context(None);
+            caller.permissions = permissions;
+            caller.is_content_script = is_content_script;
+            handle_request(
+                caller,
+                "identity",
+                "launchWebAuthFlow",
+                r#"[{"url":"https://example.org/"}]"#,
+            )
+        };
+        assert!(is_error(&launch(&NO_PERMISSIONS, false)));
+        assert!(is_error(&launch(&permissions, true)));
+        assert!(!is_error(&launch(&permissions, false)));
+    }
+
+    #[test]
+    fn identity_checks_the_decoded_redirect_against_the_callers_id() {
+        let permissions = Permissions {
+            api: vec!["identity".to_owned()],
+            ..Default::default()
+        };
+        let launch = |url: &str| {
+            let mut caller = context(None);
+            caller.permissions = &permissions;
+            caller.extension_id = "abc";
+            handle_request(
+                caller,
+                "identity",
+                "launchWebAuthFlow",
+                &json!([{ "url": url }]).to_string(),
+            )
+        };
+        let hash = "a9993e364706816aba3e25717850c26c9cd0d89d";
+        let start = "https://example.org/?redirect_uri=";
+        let host = format!("{hash}.extensions.allizom.org");
+        assert!(!is_error(&launch(&format!("{start}https%3A%2F%2F{host}%2Fdone"))));
+        assert!(!is_error(&launch(&format!(
+            "{start}http://127.0.0.1/mozoauth2/{hash}/done"
+        ))));
+        for redirect in [
+            format!("https://{host}.example.org/"),
+            format!("https://{host}@example.org/"),
+            format!("https://{host}:8000/"),
+            format!("http://127.0.0.1:8000/mozoauth2/{hash}"),
+            format!("http://127.0.0.1/mozoauth2/{hash}/../other"),
+            "https://other.extensions.allizom.org/".to_owned(),
+        ] {
+            assert_eq!(
+                launch(&format!("{start}{redirect}")),
+                Answer::Error("redirect_uri not allowed".to_owned())
+            );
+        }
+        assert_eq!(
+            launch(&format!("{start}%")),
+            Answer::Error("redirect_uri is invalid".to_owned())
+        );
+        assert_eq!(
+            launch("file:///home"),
+            Answer::Error("details.url is invalid".to_owned())
         );
     }
 

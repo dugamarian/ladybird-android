@@ -11,7 +11,8 @@ use crate::coded_frame::CodedFrame;
 use crate::container_id::{ContainerID, ContainerMediaType, ContainerMimeType};
 use crate::containers::adts::reader::{FrameIterator, Reader, Resynchronize};
 use crate::containers::frame_scan_timeline::{
-    self, DurationSource, FrameScanTimeline, SampleDuration, absorb_data_errors,
+    self, DurationSource, FrameScanTimeline, SampleDuration, absorb_data_errors, duration_from_ticks,
+    frame_duration_in_ticks,
 };
 use crate::decoder_error::{DecoderError, DecoderErrorCategory, DecoderErrorOr, try_copy_bytes};
 use crate::demuxer::{
@@ -27,7 +28,7 @@ use crate::time_ranges::{BufferedRangesScan, TimeRanges};
 use crate::track::{self, AudioData, Track};
 use crate::track_type::TrackType;
 use ak::time::Duration;
-use libaudio_rust::channel_map::ChannelMap;
+use libaudio_rust::channel_map::{Channel, ChannelMap};
 use libaudio_rust::sample_specification::SampleSpecification;
 use libcore_rust::event_loop_handle::EventLoopHandle;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -86,9 +87,31 @@ fn channel_map_from_channel_count(channel_count: u8) -> ChannelMap {
     match channel_count {
         1 => ChannelMap::mono(),
         2 => ChannelMap::stereo(),
-        4 => ChannelMap::quadrophonic(),
+        3 => ChannelMap::new([Channel::FrontLeft, Channel::FrontRight, Channel::FrontCenter]),
+        4 => ChannelMap::new([
+            Channel::FrontLeft,
+            Channel::FrontRight,
+            Channel::FrontCenter,
+            Channel::BackCenter,
+        ]),
+        5 => ChannelMap::new([
+            Channel::FrontLeft,
+            Channel::FrontRight,
+            Channel::FrontCenter,
+            Channel::BackLeft,
+            Channel::BackRight,
+        ]),
         6 => ChannelMap::surround_5_1(),
-        8 => ChannelMap::surround_7_1(),
+        8 => ChannelMap::new([
+            Channel::FrontLeft,
+            Channel::FrontRight,
+            Channel::FrontCenter,
+            Channel::LowFrequency,
+            Channel::BackLeft,
+            Channel::BackRight,
+            Channel::FrontLeftOfCenter,
+            Channel::FrontRightOfCenter,
+        ]),
         _ => ChannelMap::invalid(),
     }
 }
@@ -171,7 +194,7 @@ impl ADTSDemuxer {
         let track = create_track(&reader, &codec_configuration)?;
 
         let mut demuxer = ADTSDemuxer::new(stream, reader, track, codec_configuration);
-        demuxer.start_buffered_scan_thread();
+        demuxer.start_buffered_scan_thread()?;
         Ok(Arc::new(demuxer))
     }
 
@@ -197,7 +220,7 @@ impl ADTSDemuxer {
         }
     }
 
-    fn start_buffered_scan_thread(&mut self) {
+    fn start_buffered_scan_thread(&mut self) -> DecoderErrorOr<()> {
         let mut scan_cursor = self.stream.create_cursor();
         scan_cursor.set_is_blocking(false);
 
@@ -222,7 +245,8 @@ impl ADTSDemuxer {
                     availability.closing_bytes_are_available(),
                 )
             }),
-        ));
+        )?);
+        Ok(())
     }
 
     fn buffered_scan_thread(&self) -> &Arc<DemuxerScanThread> {
@@ -264,7 +288,8 @@ impl Demuxer for ADTSDemuxer {
             seek_scanning_cursor: self.seek_scanning_cursor.clone(),
             status: TrackStatus {
                 iterator: FrameIterator::new(cursor, self.reader.first_frame_position(), Resynchronize::Yes),
-                next_timestamp: Duration::zero(),
+                read_start_timestamp: Duration::zero(),
+                ticks_read_since_start: 0,
                 needs_codec_configuration: true,
             },
             control,
@@ -320,7 +345,8 @@ impl Demuxer for ADTSDemuxer {
 
 struct TrackStatus {
     iterator: FrameIterator<Box<dyn MediaStreamCursor>>,
-    next_timestamp: Duration,
+    read_start_timestamp: Duration,
+    ticks_read_since_start: u64,
     needs_codec_configuration: bool,
 }
 
@@ -345,9 +371,15 @@ impl DemuxerTrackReader for TrackContext {
             ));
         };
 
+        let sample_duration = SampleDuration {
+            sample_count: u32::from(frame.header.sample_count),
+            sample_rate: frame.header.sample_rate,
+        };
         let duration = Duration::from_time_units(i64::from(frame.header.sample_count), 1, frame.header.sample_rate);
-        let timestamp = status.next_timestamp;
-        status.next_timestamp += duration;
+        let timestamp = status.read_start_timestamp + duration_from_ticks(status.ticks_read_since_start);
+        status.ticks_read_since_start = status
+            .ticks_read_since_start
+            .saturating_add(frame_duration_in_ticks(&sample_duration));
 
         let mut codec_configuration = None;
         if status.needs_codec_configuration {
@@ -387,7 +419,8 @@ impl DemuxerTrackReader for TrackContext {
         status
             .iterator
             .restart_at(seeked.byte_position as usize, Resynchronize::Yes);
-        status.next_timestamp = seeked.timestamp;
+        status.read_start_timestamp = seeked.timestamp;
+        status.ticks_read_since_start = 0;
         Ok(DemuxerSeekResult::MovedPosition)
     }
 

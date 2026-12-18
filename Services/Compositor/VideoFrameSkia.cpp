@@ -93,6 +93,18 @@ static SkYUVAInfo::Subsampling skia_subsampling(Media::Subsampling subsampling)
 
 Gfx::ColorSpace color_space_of(Media::CodingIndependentCodePoints cicp)
 {
+    if (cicp.color_primaries() == Media::ColorPrimaries::Reserved)
+        cicp.set_color_primaries(Media::ColorPrimaries::Unspecified);
+    switch (cicp.transfer_characteristics()) {
+    case Media::TransferCharacteristics::Reserved:
+    case Media::TransferCharacteristics::Log100:
+    case Media::TransferCharacteristics::Log100Sqrt10:
+    case Media::TransferCharacteristics::BT1361:
+        cicp.set_transfer_characteristics(Media::TransferCharacteristics::Unspecified);
+        break;
+    default:
+        break;
+    }
     auto color_space = Gfx::ColorSpace::from_cicp(cicp);
     if (color_space.is_error())
         return {};

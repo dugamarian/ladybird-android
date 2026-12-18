@@ -14,6 +14,7 @@
 
 use super::ReplacedContentInput;
 use super::StyleEngine;
+use super::TransitionBaselines;
 use super::bridge::{ElementBoxKind, borrow};
 use super::bridge::{FfiFrameSetBorder, FfiFrameSetDimension};
 use super::engine_calls::with_engine;
@@ -87,6 +88,8 @@ carried! {
     Box<[CssString]>: FfiSpan<usize> as "ReadonlySpan<FlatPtr>" =
         |span| unsafe { borrow(span.data, span.size) }.iter().map(|&raw| unsafe { CssString::from_borrowed_raw(raw) }).collect();
     Box<[u32]>: FfiSpan<u32> as "ReadonlySpan<u32>" = |span| unsafe { borrow(span.data, span.size) }.into();
+    TransitionBaselines: FfiSpan<u64> as "ReadonlySpan<u64>" =
+        |span| TransitionBaselines::for_targets_without_style(unsafe { borrow(span.data, span.size) });
     Box<[u64]>: FfiSpan<u64> as "ReadonlySpan<u64>" = |span| unsafe { borrow(span.data, span.size) }.into();
     Box<[StyleAtomID]>: FfiSpan<u32> as "ReadonlySpan<StyleAtomID>" =
         |span| unsafe { borrow(span.data, span.size) }.iter().copied().map(StyleAtomID).collect();
@@ -317,6 +320,9 @@ style_boundary! {
         set_custom_highlight_observing_elements => SetCustomHighlightObservingElements {
             nodes: Box<[StyleNodeID]>, names: Box<[StyleAtomID]>
         } => engine.set_custom_highlight_observing_elements(&nodes, &names);
+        set_view_transition_classes => SetViewTransitionClasses {
+            document_element: Option<StyleNodeID>, names: Box<[StyleAtomID]>, classes: Box<[StyleAtomID]>
+        } => engine.set_view_transition_classes(document_element, &names, &classes);
         set_fold_id_and_class_name_case => SetFoldIdAndClassNameCase { fold: bool };
         mark_relation_only_style_node => MarkRelationOnlyStyleNode { node: StyleNodeID };
         set_node_dom_paint_facts => SetNodeDomPaintFacts { node: StyleNodeID, facts: u8 };
@@ -339,6 +345,8 @@ style_boundary! {
         record_transition_baseline => RecordTransitionBaseline {
             node: StyleNodeID, pseudo_kind: u8, style_record: HeldHostRecord
         } => engine.record_transition_baseline(node, pseudo_kind, style_record.0);
+        record_empty_transition_baselines => RecordEmptyTransitionBaselines { targets: TransitionBaselines } =>
+            engine.record_empty_transition_baselines(&targets);
         release_transition_baselines => ReleaseTransitionBaselines;
         release_starting_style => ReleaseStartingStyle { node: StyleNodeID };
         begin_style_record_view_epoch => BeginStyleRecordViewEpoch;
@@ -359,7 +367,7 @@ style_boundary! {
         } => {
             let target = super::pipeline::PseudoElementTarget {
                 kind: pseudo_kind,
-                highlight_name,
+                name: highlight_name,
             };
             engine.set_held_pseudo_style_record(node, target, style_record);
             drop(released);
@@ -414,23 +422,6 @@ style_boundary! {
         defer_pending_transaction_for_geometry_read() -> ();
         begin_deferred_geometry_transaction_flush() -> bool;
         has_deferred_geometry_transaction() -> bool;
-        begin_style_trace() -> bool => {
-            engine.retained.live_counters.begin_trace();
-            true
-        };
-        end_style_trace() -> bool => {
-            engine.retained.live_counters.end_trace();
-            true
-        };
-        style_trace_size(root: Option<StyleNodeID>) -> u32 => root.map_or(0, |root| {
-            let retained = &mut engine.retained;
-            retained.live_counters.trace_entries(&retained.projection, root).len() as u32
-        });
-        style_trace_entry(root: Option<StyleNodeID>, index: u32) -> u64 => root.map_or(0, |root| {
-            let retained = &mut engine.retained;
-            let entries = retained.live_counters.trace_entries(&retained.projection, root);
-            entries.get(index as usize).copied().unwrap_or(0)
-        });
     }
 }
 

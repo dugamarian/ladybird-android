@@ -790,7 +790,7 @@ impl PseudoComputedRow {
     fn new(target: super::pipeline::PseudoElementTarget) -> Self {
         Self {
             kind: target.kind,
-            highlight_name: target.highlight_name,
+            highlight_name: target.name,
             published: false,
             installed: None,
             installed_overlay_slot: None,
@@ -804,7 +804,7 @@ impl PseudoComputedRow {
     fn target(&self) -> super::pipeline::PseudoElementTarget {
         super::pipeline::PseudoElementTarget {
             kind: self.kind,
-            highlight_name: self.highlight_name,
+            name: self.highlight_name,
         }
     }
 }
@@ -846,7 +846,7 @@ impl ComputedStyleTarget {
         Self {
             node,
             pseudo_kind: target.kind,
-            highlight_name: target.highlight_name,
+            highlight_name: target.name,
         }
     }
 
@@ -854,7 +854,7 @@ impl ComputedStyleTarget {
     pub(super) fn pseudo_element(self) -> super::pipeline::PseudoElementTarget {
         super::pipeline::PseudoElementTarget {
             kind: self.pseudo_kind,
-            highlight_name: self.highlight_name,
+            name: self.highlight_name,
         }
     }
 
@@ -984,6 +984,9 @@ pub struct ComputedGroupSets {
     leases: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     live_animation_overlay_assignments: usize,
     next_animation_overlay_generation: u64,
+    /// Which elements have entries in pseudo_rows_by_node. Both installation and layout check
+    /// every element, but few need to read any of the rows.
+    elements_with_pseudo_rows: super::column::BitColumn,
     pseudo_rows_by_node: crate::cow_map::CowMap<StyleNodeID, PseudoComputedRows>,
     /// How many installed records were freed since what they named was last reclaimed.
     records_freed_since_reclamation: usize,
@@ -1008,6 +1011,7 @@ impl Default for ComputedGroupSets {
             leases: std::sync::Arc::default(),
             live_animation_overlay_assignments: 0,
             next_animation_overlay_generation: 0,
+            elements_with_pseudo_rows: Default::default(),
             pseudo_rows_by_node: Default::default(),
             records_freed_since_reclamation: 0,
             next_reclamation_after: 1024,
@@ -1035,6 +1039,7 @@ impl ComputedGroupSets {
                 + self.animation_overlay_slots_by_record.heap_size()
                 + vec_bytes(&self.held_animation_overlay_slots)
                 + vec_bytes(&self.released_animation_overlay_records.records)
+                + self.elements_with_pseudo_rows.heap_size()
                 + pseudo_rows.heap_size()
                 + pseudo_rows.iter().map(|(_, rows)| small_vec_bytes(rows)).sum::<usize>(),
         );
@@ -1127,10 +1132,15 @@ impl ComputedGroupSets {
 
     /// Whether the node holds a record for no pseudo-element.
     pub(super) fn has_no_pseudo_rows(&self, node: StyleNodeID) -> bool {
-        self.pseudo_rows(node).is_empty()
+        let has_rows = self.elements_with_pseudo_rows.contains(node.element_slot());
+        debug_assert_eq!(has_rows, self.pseudo_rows_by_node.contains_key(&node));
+        !has_rows
     }
 
     fn pseudo_rows(&self, node: StyleNodeID) -> &[PseudoComputedRow] {
+        if self.has_no_pseudo_rows(node) {
+            return &[];
+        }
         self.pseudo_rows_by_node.get(&node).map_or(&[], |rows| rows.as_slice())
     }
 
@@ -1159,7 +1169,11 @@ impl ComputedGroupSets {
         target: super::pipeline::PseudoElementTarget,
     ) -> &mut PseudoComputedRow {
         self.pseudo_rows_moved.push(node);
+        let index = node.element_index().expect("only elements hold pseudo-element records") as usize;
         let rows = self.pseudo_rows_by_node.entry(node).or_default();
+        if rows.is_empty() {
+            self.elements_with_pseudo_rows.set(index, true);
+        }
         let row_index = rows.iter().position(|row| row.target() == target).unwrap_or_else(|| {
             rows.push(PseudoComputedRow::new(target));
             rows.len() - 1
@@ -1179,6 +1193,7 @@ impl ComputedGroupSets {
         rows.remove(row_index);
         if rows.is_empty() {
             self.pseudo_rows_by_node.remove(&node);
+            self.elements_with_pseudo_rows.set(node.element_slot(), false);
         }
     }
 
@@ -1233,20 +1248,27 @@ impl ComputedGroupSets {
     }
 
     /// Assign `node` the installed `record` in place of what it held, which it lets go of.
+    #[cfg(test)]
     pub(super) fn assign_installed_record(&mut self, node: StyleNodeID, record: FinalStyleRecordID) {
+        self.assign_installed_record_and_read(node, record, |_| ());
+    }
+
+    /// Read the record in its slot as the element takes its reference to it. A slot can
+    /// hold a local copy of a record that another fork installed first.
+    pub(super) fn assign_installed_record_and_read<T>(
+        &mut self,
+        node: StyleNodeID,
+        record: FinalStyleRecordID,
+        read: impl FnOnce(&std::sync::Arc<super::pipeline::Record>) -> T,
+    ) -> T {
         let installed = record.installed_record().expect("an installed record");
         let index = node.element_index().expect("only elements are assigned records") as usize;
-        self.installed.hold(installed);
+        let record = self.installed.hold(installed).record().clone();
+        let result = read(&record);
         if let Some(slot) = self.animation_overlay_column.take(index) {
             self.release_animation_overlay_assignment(slot);
         }
         self.installed_column.grow_to(index + 1);
-        let record = self
-            .installed
-            .get(installed)
-            .expect("an assigned record is installed")
-            .record()
-            .clone();
         let previous = self
             .installed_column
             .replace(index, Some(InstalledStyle { id: installed, record }))
@@ -1254,6 +1276,7 @@ impl ComputedGroupSets {
         if let Some(previous) = previous {
             self.installed.release(previous.id);
         }
+        result
     }
 
     /// Assign `node`'s pseudo-element of `pseudo_kind` the installed `record` in place of what it
@@ -1445,8 +1468,17 @@ impl ComputedGroupSets {
         node: StyleNodeID,
         record: &std::sync::Arc<super::pipeline::Record>,
     ) -> Option<StyleRecordView<'_>> {
+        self.composition_if(node, || self.holds_record(node, record))
+    }
+
+    /// Check the base record only where the element has an animation overlay.
+    pub(super) fn composition_if(
+        &self,
+        node: StyleNodeID,
+        holds_base_record: impl FnOnce() -> bool,
+    ) -> Option<StyleRecordView<'_>> {
         let slot = self.animation_overlay_column.get(node.element_index()? as usize)?;
-        if !self.holds_record(node, record) {
+        if !holds_base_record() {
             return None;
         }
         let overlay = self.animation_overlay_slots.get(slot)?;
@@ -1849,6 +1881,7 @@ impl ComputedGroupSets {
         }
         self.pseudo_rows_moved.push(node);
         if let Some(rows) = self.pseudo_rows_by_node.remove(&node) {
+            self.elements_with_pseudo_rows.set(index, false);
             for row in rows {
                 if let Some(installed) = row.installed {
                     self.installed.release(installed);
@@ -2204,6 +2237,33 @@ mod tests {
             false,
         )
         .expect("the target holds a record")
+    }
+
+    #[test]
+    fn pseudo_rows_remain_until_the_last_target_leaves_each_fork() {
+        use super::super::pipeline::PseudoElementTarget;
+        use super::super::publication::pseudo_kind::BEFORE;
+
+        let mut sets = ComputedGroupSets::default();
+        let node = StyleNodeID::element(70);
+        assert!(sets.has_no_pseudo_rows(node));
+        let record = assign(&mut sets, ComputedStyleTarget::new(node, BEFORE), 0, 0);
+        let named = PseudoElementTarget::custom_highlight(super::StyleAtomID(7));
+        sets.assign_installed_pseudo_record_of(node, named, record);
+        let mut fork = sets.clone();
+
+        assert_eq!(
+            sets.remove_pseudo_of(node, PseudoElementTarget::of_kind(BEFORE)),
+            Some(record)
+        );
+        assert!(!sets.has_no_pseudo_rows(node));
+        assert_eq!(sets.remove_pseudo_of(node, named), Some(record));
+        assert!(sets.has_no_pseudo_rows(node));
+
+        assert!(!fork.has_no_pseudo_rows(node));
+        assert_eq!(fork.pseudo_style_record(node, BEFORE), Some(record));
+        fork.remove(node);
+        assert!(fork.has_no_pseudo_rows(node));
     }
 
     #[test]

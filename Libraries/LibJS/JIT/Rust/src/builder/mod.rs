@@ -51,10 +51,6 @@ pub use handling::GenericInfo;
 pub use handling::Handling;
 pub use handling::handling;
 pub use speculation::OperationInput;
-// NB: Only tests outside the builder need it.
-#[cfg(test)]
-#[cfg(all(test, target_arch = "x86_64"))]
-pub(crate) use osr::is_loop_back_edge;
 
 use crate::CompileFailure;
 use crate::bytecode::DecodedInstruction;
@@ -1552,7 +1548,7 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
     fn build_instruction(&mut self) -> Result<Flow, CompileFailure> {
         let instructions = self.function.instructions;
         let instruction = &instructions[self.function.instruction_index].instruction;
-        if osr::is_loop_back_edge(instruction.opcode()) {
+        if instruction.opcode().is_loop_back_edge() {
             self.emit_checked(Op::CheckInterrupt, &[], None);
         }
         if replaces_environments(instruction.opcode()) {
@@ -1594,10 +1590,6 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
             }
             // NB: Only what decodes the next instruction reads its operands.
             Instruction::WideNameIndices { .. } => {}
-            Instruction::MovSrcUndefined { dst } => {
-                let undefined = self.constant(value::UNDEFINED);
-                self.write(dst, undefined)?;
-            }
             Instruction::Jump { target } | Instruction::JumpLoop { target } => {
                 let target = self.block_for_label(target)?;
                 self.end_with_jump(target)?;
@@ -1638,13 +1630,9 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
             | Instruction::StrictlyEqualsRhsInt32 { .. }
             | Instruction::StrictlyInequalsRhsInt32 { .. }
             | Instruction::JumpStrictlyEquals { .. }
-            | Instruction::JumpStrictlyInequals { .. }
             | Instruction::JumpStrictlyEqualsRhsInt32 { .. }
-            | Instruction::JumpStrictlyInequalsRhsInt32 { .. }
             | Instruction::JumpStrictlyEqualsLoop { .. }
-            | Instruction::JumpStrictlyInequalsLoop { .. }
-            | Instruction::JumpStrictlyEqualsLoopRhsInt32 { .. }
-            | Instruction::JumpStrictlyInequalsLoopRhsInt32 { .. } => {
+            | Instruction::JumpStrictlyEqualsLoopRhsInt32 { .. } => {
                 return self.build_strict_equality(instruction).map(Some);
             }
             Instruction::Return { value } => {
@@ -1676,30 +1664,11 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
                 self.set_control(Op::Return, &[value]);
                 return Ok(Some(Flow::Ended));
             }
-            Instruction::Yield {
-                continuation_label,
-                value,
-            } => {
-                return self
-                    .build_suspend(continuation_label, value, SuspendKind::Yield)
-                    .map(Some);
+            Instruction::Yield { value } => return self.build_suspend(value, SuspendKind::Yield).map(Some),
+            Instruction::YieldIteratorResult { value } => {
+                return self.build_suspend(value, SuspendKind::YieldIteratorResult).map(Some);
             }
-            Instruction::YieldIteratorResult {
-                continuation_label,
-                value,
-            } => {
-                return self
-                    .build_suspend(continuation_label, value, SuspendKind::YieldIteratorResult)
-                    .map(Some);
-            }
-            Instruction::Await {
-                continuation_label,
-                argument,
-            } => {
-                return self
-                    .build_suspend(continuation_label, argument, SuspendKind::Await)
-                    .map(Some);
-            }
+            Instruction::Await { argument } => return self.build_suspend(argument, SuspendKind::Await).map(Some),
             Instruction::GetInitializedBinding { dst, cache, .. } => {
                 return self.build_get_binding(dst, cache, BindingRead::Initialized).map(Some);
             }
@@ -1709,12 +1678,7 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
             Instruction::InitializeLexicalBinding { src, cache }
             | Instruction::SetInitializedBinding { src, cache } => {
                 return self
-                    .build_store_binding(FrameField::LexicalEnvironment, src, cache, InitializationCheck::Elided)
-                    .map(Some);
-            }
-            Instruction::SetVariableBinding { src, cache } => {
-                return self
-                    .build_store_binding(FrameField::VariableEnvironment, src, cache, InitializationCheck::Elided)
+                    .build_store_binding(src, cache, InitializationCheck::Elided)
                     .map(Some);
             }
             Instruction::GetLexicalEnvironment { dst } => {
@@ -1805,10 +1769,10 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
                 object,
                 src,
                 shape_cache_index,
-                property_slot,
+                property_offset,
                 ..
             } => {
-                if !self.try_build_init_object_literal_property(object, src, shape_cache_index, property_slot.into())? {
+                if !self.try_build_init_object_literal_property(object, src, shape_cache_index, property_offset)? {
                     return Ok(None);
                 }
             }
@@ -1958,7 +1922,7 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
                     return Ok(None);
                 }
             }
-            Instruction::GetImport { dst, import_index, .. } => {
+            Instruction::GetImport { dst, import_index } => {
                 if !self.try_build_get_import(dst, import_index)? {
                     return Ok(None);
                 }
@@ -2060,12 +2024,7 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
     /// continuation in frame memory, where the resume entry of the
     /// continuation (see `osr`) finds them, and records the continuation in
     /// the frame like the interpreter's instruction.
-    fn build_suspend(
-        &mut self,
-        continuation: Label,
-        value: Operand,
-        kind: SuspendKind,
-    ) -> Result<Flow, CompileFailure> {
+    fn build_suspend(&mut self, value: Operand, kind: SuspendKind) -> Result<Flow, CompileFailure> {
         if self.function.is_virtual() {
             return Err(CompileFailure::InvalidBytecode {
                 pc: self.function.pc,
@@ -2074,9 +2033,8 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
         }
         let value = self.read(value)?;
         self.check_not_returning_virtual_arguments(value)?;
-        let block = self.block_for_label(continuation)?;
-        let start = self.function.cfg.blocks[block].instructions.start;
-        let live = self.live_in(start);
+        let continuation = self.function.instructions[self.function.instruction_index].next_pc();
+        let live = self.live_in(self.function.instruction_index + 1);
         for slot in live.iter() {
             self.sync_slot(slot);
         }
@@ -2090,41 +2048,9 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
         } else {
             self.emit(Op::EmptyToUndefined, &[value], Some(Repr::Tagged))
         };
-        self.emit(
-            Op::Suspend {
-                continuation: continuation.0,
-                kind,
-            },
-            &[],
-            None,
-        );
+        self.emit(Op::Suspend { continuation, kind }, &[], None);
         self.set_control(Op::Return, &[value]);
         Ok(Flow::Ended)
-    }
-
-    /// Builds `GetCompletionFields` (`Handling::Expanded`), which a
-    /// resumed generator or async function starts with: the type and the
-    /// value of the completion it resumed with, which the generator object
-    /// it finds in its accumulator holds, and the slow path for other
-    /// completion sources (async generators).
-    pub(super) fn build_get_completion_fields(
-        &mut self,
-        type_dst: Operand,
-        value_dst: Operand,
-        completion: Operand,
-    ) -> Result<Flow, CompileFailure> {
-        let source = self.read(completion)?;
-        let mut slow_paths = self.start_slow_paths(Some(Repr::Tagged))?;
-        let object = self.branch_to_slow_path(&mut slow_paths, BranchCondition::Object, &[source], true);
-        let object = self.cell_address(object);
-        let generator = self.branch_to_slow_path(&mut slow_paths, BranchCondition::GeneratorObject, &[object], true);
-        let completion_type = self.emit(Op::LoadGeneratorCompletionType, &[generator], Some(Repr::Int32));
-        let completion_type = self.emit(Op::BoxInt32, &[completion_type], Some(Repr::Tagged));
-        let value = self.emit(Op::LoadGeneratorCompletionValue, &[generator], Some(Repr::Tagged));
-        let outputs = self.join_paths(slow_paths, &[completion_type, value], |_, _| {});
-        self.write(type_dst, outputs[0])?;
-        self.write(value_dst, outputs[1])?;
-        Ok(Flow::Continue)
     }
 
     /// Builds an instruction as its handling table entry says.

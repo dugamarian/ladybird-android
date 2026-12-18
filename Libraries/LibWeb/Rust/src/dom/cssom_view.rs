@@ -17,9 +17,17 @@ use libgc_api::Trace;
 
 use crate::css::css_pixels::{CssPixelPoint, CssPixelRect, CssPixels, FfiCssPixelPoint};
 use crate::css::style::scope_sheets::layout_node_arena_host;
+use core::ffi::c_void;
+use core::ptr::NonNull;
+
+use libcompositing_rust::scrolling::scroll_snap_selection::SnapSelectionStrategy;
+use libcompositing_rust::scrolling::{SnapDestination, SnappedAreas};
+
+use crate::dom::bindings::OnMainThreadByContract;
+use crate::dom::box_description::FfiAsyncScrollNodeStableId;
 use crate::dom::dispatch::{self, EVENT_INIT_BUBBLES};
 use crate::dom::event_target::{EventTargetCell, EventTargetMember, EventTargetRef};
-use crate::dom::hooks::{self, GeometryRead, GeometryReadFacts, ScrollStep, ScrollStepArguments};
+use crate::dom::hooks::{self, GeometryRead, GeometryReadFacts};
 use crate::dom::node::NodeCell;
 use crate::dom::node_class::NodeClassId;
 use crate::dom::node_core::NodeType;
@@ -27,10 +35,13 @@ use crate::dom::node_ref::NodeRef;
 use crate::dom::range::{RangeCell, range_boundary_points, range_contains_node};
 use crate::dom::rare_extras::{ensure_rare_extras, rare_extras};
 use crate::html::input_shadow_tree;
+pub use crate::html::key_input::KeyScroll;
 use crate::layout::FfiCssPixelRect;
 use crate::layout::layout_changes::set_element_scroll_offset;
 use crate::layout::node_data::{NodeKind, NodeSlotId};
 use crate::layout::script_entries::{TextRange, text_range_rects};
+use crate::layout::used_values::FfiCssPixelSize;
+use crate::painting::ffi::render_state_has_paintable_row;
 use crate::painting::paint_read::{GeometryRead as _, PaintRead, PaintRow};
 use crate::painting::paintable_data::{
     SELECTION_STATE_END, SELECTION_STATE_FULL, SELECTION_STATE_START, SELECTION_STATE_START_AND_END,
@@ -40,6 +51,7 @@ use crate::painting::{client_rects, paintable_geometry, style_queries};
 use crate::render_state::{DocumentHost, ScriptForcedRead};
 use crate::stage::MainThread;
 use crate::stage::OnMainThread;
+use libcompositing_rust::scrolling::AsyncScrollNodeKind;
 
 crate::stage::main_thread_ffi_entries!(without_host);
 
@@ -160,7 +172,7 @@ fn root_and_body(element: NodeRef) -> (bool, bool) {
 
 /// https://drafts.csswg.org/cssom-view/#dom-element-scrolltop
 /// https://drafts.csswg.org/cssom-view/#dom-element-scrollleft
-fn scroll_position(main_thread: &mut MainThread<'_>, element: NodeRef, metric: LayoutMetric) -> f64 {
+pub(crate) fn scroll_position(main_thread: &mut MainThread<'_>, element: NodeRef, metric: LayoutMetric) -> f64 {
     let element = element_for_scrolling(main_thread, element);
     let is_top = metric == LayoutMetric::ScrollTop;
 
@@ -541,33 +553,16 @@ fn offset_position(main_thread: &mut MainThread<'_>, element: NodeRef, metric: L
 }
 
 /// https://drafts.csswg.org/cssom-view/#normalize-non-finite-values
-fn normalize_non_finite_values(value: f64) -> f64 {
+pub fn normalize_non_finite_values(value: f64) -> f64 {
     // When asked to normalize non-finite values for a value x, if x is one of the three special floating point literal
     // values (Infinity, -Infinity or NaN), then x must be changed to the value 0. [WEBIDL]
     if value.is_finite() { value } else { 0.0 }
 }
 
 /// Resolves `promise`, a WebIDL::Promise, or null.
-fn resolve_promise(main_thread: &mut MainThread<'_>, element: NodeRef, promise: *mut core::ffi::c_void) {
+fn resolve_promise(main_thread: &mut MainThread<'_>, _: NodeRef, promise: *mut core::ffi::c_void) {
     if !promise.is_null() {
-        hooks::scroll_step(
-            main_thread,
-            element,
-            ScrollStep::ResolvePromise,
-            &ScrollStepArguments::default(),
-            promise,
-        );
-    }
-}
-
-/// The arguments of a scroll step for a scrollBy() call that is `relative_displacement`, if any.
-fn scroll_step_arguments(relative_displacement: Option<CssPixelPoint>) -> ScrollStepArguments {
-    let displacement = relative_displacement.unwrap_or_default();
-    ScrollStepArguments {
-        has_relative_displacement: relative_displacement.is_some(),
-        relative_displacement_x: displacement.x.raw_value(),
-        relative_displacement_y: displacement.y.raw_value(),
-        ..ScrollStepArguments::default()
+        hooks::resolve_promise(main_thread, promise);
     }
 }
 
@@ -581,12 +576,8 @@ fn scroll_window(
     relative_displacement: Option<CssPixelPoint>,
     promise: *mut core::ffi::c_void,
 ) {
-    let arguments = ScrollStepArguments {
-        x,
-        y,
-        ..scroll_step_arguments(relative_displacement)
-    };
-    hooks::scroll_step(main_thread, element, ScrollStep::ScrollWindow, &arguments, promise);
+    let window = element.document().window().expect("a scrolled document has a window");
+    hooks::scroll_window(main_thread, window, x, y, relative_displacement, promise);
 }
 
 /// The element whose box scrolls for the scrolling members of `element`.
@@ -630,7 +621,12 @@ fn scrolling_box_of(main_thread: &MainThread<'_>, element: NodeRef) -> Option<(C
 
 /// https://drafts.csswg.org/cssom-view/#dom-element-scrolltop
 /// https://drafts.csswg.org/cssom-view/#dom-element-scrollleft
-fn set_scroll_position(main_thread: &mut MainThread<'_>, element: NodeRef, metric: LayoutMetric, value: f64) {
+pub(crate) fn set_scroll_position(
+    main_thread: &mut MainThread<'_>,
+    element: NodeRef,
+    metric: LayoutMetric,
+    value: f64,
+) {
     let element = element_for_scrolling(main_thread, element);
     let is_top = metric == LayoutMetric::ScrollTop;
 
@@ -716,17 +712,12 @@ fn set_scroll_position(main_thread: &mut MainThread<'_>, element: NodeRef, metri
     } else {
         scroll_offset.x = scaled;
     }
-    let arguments = ScrollStepArguments {
-        position_x: scroll_offset.x.raw_value(),
-        position_y: scroll_offset.y.raw_value(),
-        behavior: SCROLL_BEHAVIOR_AUTO,
-        ..ScrollStepArguments::default()
-    };
-    hooks::scroll_step(
+    hooks::perform_a_scroll(
         main_thread,
         element,
-        ScrollStep::ScrollElement,
-        &arguments,
+        scroll_offset,
+        SCROLL_BEHAVIOR_AUTO,
+        None,
         core::ptr::null_mut(),
     );
 }
@@ -803,13 +794,7 @@ fn scroll(
         && !is_body
         && !is_root
         && element_scroll_offset(element).is_zero()
-        && hooks::scroll_step(
-            main_thread,
-            element,
-            ScrollStep::DoesNotSnap,
-            &ScrollStepArguments::default(),
-            core::ptr::null_mut(),
-        )
+        && hooks::does_not_snap(main_thread, element)
     {
         resolve_promise(main_thread, element, promise);
         return;
@@ -853,13 +838,18 @@ fn scroll(
             CssPixels::nearest_value_for(displacement.y.to_double() * zoom),
         )
     });
-    let arguments = ScrollStepArguments {
-        position_x: CssPixels::nearest_value_for(x * zoom).raw_value(),
-        position_y: CssPixels::nearest_value_for(y * zoom).raw_value(),
-        behavior: options.behavior,
-        ..scroll_step_arguments(relative_displacement)
-    };
-    hooks::scroll_step(main_thread, element, ScrollStep::ScrollElement, &arguments, promise);
+    let position = CssPixelPoint::new(
+        CssPixels::nearest_value_for(x * zoom),
+        CssPixels::nearest_value_for(y * zoom),
+    );
+    hooks::perform_a_scroll(
+        main_thread,
+        element,
+        position,
+        options.behavior,
+        relative_displacement,
+        promise,
+    );
 }
 
 /// https://drafts.csswg.org/cssom-view/#dom-element-scrollby
@@ -929,24 +919,6 @@ pub fn element_set_scroll_position(cx: impl OnMainThread, element: &NodeCell, me
     assert!(matches!(metric, LayoutMetric::ScrollTop | LayoutMetric::ScrollLeft));
     let (mut main_thread, element) = crate::dom::bindings::main_thread_and_node(cx, element);
     set_scroll_position(&mut main_thread, element, metric, value);
-}
-
-/// Sets scrollTop or scrollLeft, as `metric` names, of `element` to `value`, for C++.
-///
-/// # Safety
-///
-/// The element must be live, and the call must be made on the main thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_dom_element_set_scroll_position(element: &NodeCell, metric: LayoutMetric, value: f64) {
-    // SAFETY: Guaranteed by the caller.
-    unsafe {
-        element_set_scroll_position(
-            crate::dom::bindings::OnMainThreadByContract::new(),
-            element,
-            metric,
-            value,
-        );
-    }
 }
 
 /// The member `metric` of `element`, an HTML element for the members of HTMLElement.
@@ -1105,7 +1077,7 @@ pub(crate) fn client_rects_of(main_thread: &mut MainThread<'_>, element: NodeRef
 }
 
 /// https://drafts.csswg.org/cssom-view/#dom-element-getboundingclientrect
-fn bounding_client_rect_of(main_thread: &mut MainThread<'_>, element: NodeRef) -> CssPixelRect {
+pub(crate) fn bounding_client_rect_of(main_thread: &mut MainThread<'_>, element: NodeRef) -> CssPixelRect {
     // 1. Let list be the result of invoking getClientRects() on element.
     query_client_rects(main_thread, element, |rows, slot, viewport_mapping, take_off| {
         client_rects::bounding_client_rect(rows, slot, viewport_mapping).translated(-take_off.x, -take_off.y)
@@ -1854,4 +1826,567 @@ pub unsafe extern "C" fn rust_dom_run_the_scroll_steps(document: &NodeCell) {
         document,
     );
     run_the_scroll_steps(&mut main_thread, document);
+}
+
+/// How the scrolls of a navigable find the box of a scroll node.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ScrollBoxLookup {
+    /// The box of the layout tree.
+    Layout,
+    /// The committed box, of a viewport or an element only, which a scroll the compositor reports reads, as layout can
+    /// be out of date then.
+    Committed,
+    /// The box of the layout tree, if it has a committed box.
+    LayoutWithCommittedBox,
+}
+
+/// What a scroll reads of a box of the layout of a document.
+pub struct ScrollBoxFacts {
+    pub has_committed_box: bool,
+    pub stable_id: Option<FfiAsyncScrollNodeStableId>,
+    pub scroll_offset: CssPixelPoint,
+    pub scrolls_horizontally_by_wheel: bool,
+    pub scrolls_vertically_by_wheel: bool,
+    pub is_viewport: bool,
+}
+
+pub(crate) fn document_and_host(main_thread: &MainThread<'_>, document: NodeRef) -> Option<&'static DocumentHost> {
+    let host = host_of(main_thread, document).filter(|host| host.host_tables().has_layout_arena())?;
+    // SAFETY: The host lives as long as the document, which the caller holds for the call.
+    Some(unsafe { &*core::ptr::from_ref(host) })
+}
+
+/// The element a scroll node of `document` stands for, or generates its pseudo-element, if it is in the document.
+fn element_of_scroll_node(main_thread: &mut MainThread<'_>, document: NodeRef, node_id: i64) -> Option<NodeRef> {
+    crate::dom::node_directory::node_from_unique_id(main_thread, node_id)
+        .filter(|node| node.is_element() && node.document() == document)
+}
+
+// INTEROP: The text of a text field scrolls in a box inside the field's shadow tree, which authors cannot listen on and
+//          whose scroll events do not leave it. Other engines fire those events at the field instead.
+fn scroll_event_target_for_element(element: NodeRef) -> NodeRef {
+    let root = element.root();
+    match root
+        .host()
+        .filter(|host| root.is_shadow_root() && host.class_id() == NodeClassId::HTMLInputElement)
+    {
+        Some(input) if input_shadow_tree::inner_text_element(input) == Some(element) => input,
+        _ => element,
+    }
+}
+
+/// The unique ID of `node`.
+pub fn unique_id_of(cx: impl OnMainThread, node: &NodeCell) -> i64 {
+    let (mut main_thread, node) = crate::dom::bindings::main_thread_and_node(cx, node);
+    crate::dom::node_directory::unique_id(&mut main_thread, node)
+}
+
+/// The element of the element scroll node `node_id` of `document`.
+pub fn element_of(cx: impl OnMainThread, document: &NodeCell, node_id: i64) -> Option<NonNull<c_void>> {
+    let (mut main_thread, document) = crate::dom::bindings::main_thread_and_node(cx, document);
+    Some(NonNull::from(element_of_scroll_node(&mut main_thread, document, node_id)?.cell()).cast())
+}
+
+/// The target of the scroll events of the element scroll node `node_id` of `document`, or none if the element is not in
+/// the document.
+pub fn scroll_event_target_of_element(
+    cx: impl OnMainThread,
+    document: &NodeCell,
+    node_id: i64,
+) -> Option<NonNull<c_void>> {
+    let (mut main_thread, document) = crate::dom::bindings::main_thread_and_node(cx, document);
+    let element = element_of_scroll_node(&mut main_thread, document, node_id)?;
+    NonNull::new(
+        EventTargetRef::from(scroll_event_target_for_element(element))
+            .as_ptr()
+            .cast_mut()
+            .cast(),
+    )
+}
+
+/// Whether `target`, the target of the scroll events of a box, is an element in `document`.
+///
+/// # Safety
+///
+/// `target` must be a live event target.
+pub unsafe fn is_element_in_document(cx: impl OnMainThread, document: &NodeCell, target: NonNull<c_void>) -> bool {
+    let (main_thread, document) = crate::dom::bindings::main_thread_and_node(cx, document);
+    // SAFETY: Guaranteed by the caller.
+    let target = unsafe { EventTargetRef::from_cell(target.cast().as_ref(), &main_thread) };
+    target
+        .as_node()
+        .is_some_and(|node| node.is_element() && node.document() == document && node.is_connected())
+}
+
+/// What the element scroll node `node_id` of `document` has scrolled to, if the element is in the document.
+pub fn element_scroll_offset_of(cx: impl OnMainThread, document: &NodeCell, node_id: i64) -> Option<CssPixelPoint> {
+    let (mut main_thread, document) = crate::dom::bindings::main_thread_and_node(cx, document);
+    element_of_scroll_node(&mut main_thread, document, node_id).map(element_scroll_offset)
+}
+
+/// Stores what the element scroll node `node_id` of `document` has scrolled to, and answers whether that moved it.
+pub fn store_element_scroll_offset_of(
+    cx: impl OnMainThread,
+    document: &NodeCell,
+    node_id: i64,
+    offset: CssPixelPoint,
+) -> bool {
+    let (mut main_thread, document) = crate::dom::bindings::main_thread_and_node(cx, document);
+    let Some(element) = element_of_scroll_node(&mut main_thread, document, node_id) else {
+        return false;
+    };
+    if !store_element_scroll_offset(&mut main_thread, element, offset) {
+        return false;
+    }
+    note_element_scrolled(cx, document.cell(), element);
+    true
+}
+
+/// https://drafts.csswg.org/cssom-view-1/#scrolling-events
+fn note_element_scrolled(cx: impl OnMainThread, document: &NodeCell, element: NodeRef) {
+    // Whenever an element gets scrolled (whether in response to user interaction or by an API), the user agent must
+    // run these steps:
+
+    // 1. Let doc be the element’s node document.
+
+    // FIXME: 2. If the element is a snap container, run the steps to update snapchanging targets for the element
+    //           with the element’s eventual snap target in the block axis as newBlockTarget and the element’s
+    //           eventual snap target in the inline axis as newInlineTarget.
+
+    // 3. If (element, "scroll") is already in doc’s pending scroll events, abort these steps.
+    // 4. Append (element, "scroll") to doc’s pending scroll events.
+    let target = EventTargetRef::from(scroll_event_target_for_element(element));
+    // SAFETY: The target is live.
+    let target = unsafe { &*target.as_ptr() };
+    append_pending_scroll_event(cx, document, target, PendingScrollEventType::Scroll);
+}
+
+/// Appends (the target of the scroll events of the element scroll node `node_id`, "scroll") to the pending scroll
+/// events of `document`, as a scroll of a pseudo-element of the element does.
+pub fn note_pseudo_element_scrolled(cx: impl OnMainThread, document: &NodeCell, node_id: i64) {
+    let (mut main_thread, document) = crate::dom::bindings::main_thread_and_node(cx, document);
+    if let Some(element) = element_of_scroll_node(&mut main_thread, document, node_id) {
+        note_element_scrolled(cx, document.cell(), element);
+    }
+}
+
+/// A box of the layout of `document`, in the row `slot`, as the scrolls of its navigable read it.
+#[derive(Clone, Copy)]
+pub struct ScrollBox<'a> {
+    pub cx: OnMainThreadByContract,
+    pub document: &'a NodeCell,
+    pub slot: NodeSlotId,
+}
+
+// NB: The methods are not generic, so that the exports of this crate they call are called from this crate.
+impl<'a> ScrollBox<'a> {
+    /// The box of the scroll node `id` of `document` that `lookup` finds, if any.
+    pub fn of(
+        cx: OnMainThreadByContract,
+        document: &'a NodeCell,
+        id: FfiAsyncScrollNodeStableId,
+        lookup: ScrollBoxLookup,
+    ) -> Option<Self> {
+        use crate::layout::node_data::GENERATED_FOR_LAST_SYNTHETIC;
+        let (mut main_thread, document_ref) = crate::dom::bindings::main_thread_and_node(cx, document);
+        let host = document_and_host(&main_thread, document_ref)?;
+        let slot = if id.kind == AsyncScrollNodeKind::Viewport {
+            if id.node_id != crate::dom::node_directory::unique_id(&mut main_thread, document_ref) {
+                return None;
+            }
+            host.row_identities(forced_read()).bound_viewport_row()?
+        } else {
+            let element = element_of_scroll_node(&mut main_thread, document_ref, id.node_id)?;
+            let style_node = element.read(&main_thread).core().style_node_id()?;
+            let identities = host.row_identities(forced_read());
+            match id.kind {
+                AsyncScrollNodeKind::Element => identities.bound_row(style_node)?,
+                // NB: Only a synthetic pseudo-element has a box of its own, which its generating element names.
+                AsyncScrollNodeKind::PseudoElement
+                    if lookup != ScrollBoxLookup::Committed
+                        && id.pseudo_element_type < GENERATED_FOR_LAST_SYNTHETIC =>
+                {
+                    identities.bound_pseudo_element_row(style_node, id.pseudo_element_type + 1)?
+                }
+                _ => return None,
+            }
+        };
+        (render_state_has_paintable_row(host, slot) || lookup == ScrollBoxLookup::Layout).then_some(Self {
+            cx,
+            document,
+            slot,
+        })
+    }
+
+    fn main_thread_document_and_host(self) -> (MainThread<'static>, NodeRef, &'static DocumentHost) {
+        let (main_thread, document) = crate::dom::bindings::main_thread_and_node(self.cx, self.document);
+        let host = document_and_host(&main_thread, document).expect("a document with a box has a layout");
+        (main_thread, document, host)
+    }
+
+    pub(crate) fn host(self) -> &'static DocumentHost {
+        self.main_thread_document_and_host().2
+    }
+
+    pub fn facts(self) -> ScrollBoxFacts {
+        let (mut main_thread, document, host) = self.main_thread_document_and_host();
+        let slot = self.slot;
+        let stable_id = crate::dom::box_description::async_scroll_node_stable_id(
+            &mut main_thread,
+            document,
+            host,
+            forced_read(),
+            slot,
+        );
+        let has_committed_box = render_state_has_paintable_row(host, slot);
+        let mut scroll_offset = FfiCssPixelPoint::default();
+        if has_committed_box {
+            crate::layout::render_state_row_scroll_offset(host, slot, &mut scroll_offset);
+        }
+        let axes = crate::painting::ffi::layout_row_paintable_wheel_scrollable_axes(host, slot);
+        let is_viewport =
+            host.read_rows(forced_read(), false, |rows| rows.node_kind_if_live(slot)) == Some(NodeKind::Viewport);
+        ScrollBoxFacts {
+            has_committed_box,
+            stable_id,
+            scroll_offset: scroll_offset.into(),
+            scrolls_horizontally_by_wheel: axes.horizontal,
+            scrolls_vertically_by_wheel: axes.vertical,
+            is_viewport,
+        }
+    }
+
+    /// The minimum and maximum scroll offsets of the box.
+    pub fn scroll_range(self) -> (CssPixelPoint, CssPixelPoint) {
+        let host = self.host();
+        let (mut minimum, mut maximum) = (FfiCssPixelPoint::default(), FfiCssPixelPoint::default());
+        crate::painting::ffi::layout_row_paintable_minimum_scroll_offset(host, self.slot, &mut minimum);
+        crate::painting::ffi::layout_row_paintable_maximum_scroll_offset(host, self.slot, &mut maximum);
+        (minimum.into(), maximum.into())
+    }
+
+    fn has_scrollable_overflow_ignoring_committed_box(self) -> bool {
+        let mut overflow = crate::painting::ffi::FfiOptionalOverflowData::default();
+        crate::painting::ffi::render_state_paintable_scrollable_overflow(self.host(), self.slot, &mut overflow);
+        overflow.has_value
+    }
+
+    /// Whether the box has a committed box with scrollable overflow.
+    pub fn has_scrollable_overflow(self) -> bool {
+        render_state_has_paintable_row(self.host(), self.slot) && self.has_scrollable_overflow_ignoring_committed_box()
+    }
+
+    /// The scrolling area of the box, which has scrollable overflow, and whether it overflows rightward and downward.
+    pub fn scrolling_area(self) -> (CssPixelRect, bool, bool) {
+        let mut overflow = crate::painting::ffi::FfiOptionalOverflowData::default();
+        crate::painting::ffi::render_state_paintable_scrollable_overflow(self.host(), self.slot, &mut overflow);
+        assert!(
+            overflow.has_value,
+            "a box with a scrolling area has scrollable overflow"
+        );
+        let directions = crate::painting::ffi::physical_overflow_directions(self.host(), self.slot);
+        (
+            overflow.value.rect.into(),
+            directions.horizontal_axis_is_positive,
+            directions.vertical_axis_is_positive,
+        )
+    }
+
+    /// `offset` clamped to the scroll range of the box, if it has scrollable overflow.
+    pub fn clamp_scroll_offset(self, offset: CssPixelPoint) -> CssPixelPoint {
+        if !self.has_scrollable_overflow_ignoring_committed_box() {
+            return offset;
+        }
+        let (minimum, maximum) = self.scroll_range();
+        CssPixelPoint::new(
+            offset.x.clamp(minimum.x, maximum.x),
+            offset.y.clamp(minimum.y, maximum.y),
+        )
+    }
+
+    /// https://drafts.csswg.org/css-scroll-snap-1/#choosing
+    /// The snap position of the box for a scroll to `destination`.
+    pub fn select_snap_destination(
+        self,
+        destination: CssPixelPoint,
+        strategy: &SnapSelectionStrategy,
+    ) -> SnapDestination {
+        let host = self.host();
+        render_state_has_paintable_row(host, self.slot)
+            .then(|| crate::painting::ffi::select_snap_destination(host, self.slot, destination, strategy))
+            .flatten()
+            .unwrap_or(SnapDestination {
+                position: destination,
+                snapped_x: false,
+                snapped_y: false,
+                evaluated_x: false,
+                evaluated_y: false,
+                snapped_areas: SnappedAreas::default(),
+            })
+    }
+
+    /// Selects the snap position the box, the box of the scroll node `id`, re-snaps to from `current_offset`, and
+    /// records the snap areas it is snapped to then. Answers the position, and whether those are the areas it was
+    /// snapped to before.
+    pub fn select_resnap_destination(
+        self,
+        id: &FfiAsyncScrollNodeStableId,
+        current_offset: CssPixelPoint,
+        focused_node: Option<&NodeCell>,
+        targeted_element: Option<&NodeCell>,
+    ) -> (CssPixelPoint, bool) {
+        let (mut main_thread, document, host) = self.main_thread_document_and_host();
+        // SAFETY: The nodes are live, as the caller holds them.
+        let [focused_node, targeted_element] = [focused_node, targeted_element]
+            .map(|node| node.map(|node| unsafe { NodeRef::from_cell(node, &main_thread) }));
+        let selection = crate::css::scroll_state::snapped_areas_of_scroll_container(document, id);
+        let destination = render_state_has_paintable_row(host, self.slot)
+            .then(|| {
+                crate::painting::ffi::select_resnap_destination(
+                    &mut main_thread,
+                    host,
+                    self.slot,
+                    current_offset,
+                    &selection,
+                    focused_node,
+                    targeted_element,
+                )
+            })
+            .flatten();
+        let (position, areas) = destination.map_or((current_offset, SnappedAreas::default()), |destination| {
+            (destination.position, destination.snapped_areas)
+        });
+        let re_snapped_to_same_areas = crate::css::scroll_state::record_snapped_areas(
+            &mut main_thread,
+            document,
+            id,
+            &areas.x,
+            &areas.y,
+            true,
+            true,
+        );
+        (position, re_snapped_to_same_areas)
+    }
+
+    /// The box of the layout node of `node`, a node of `document` or `document` itself, whose box is the viewport.
+    pub fn of_node(cx: OnMainThreadByContract, document: &'a NodeCell, node: &NodeCell) -> Option<Self> {
+        let (main_thread, document_ref) = crate::dom::bindings::main_thread_and_node(cx, document);
+        let host = document_and_host(&main_thread, document_ref)?;
+        // SAFETY: The node is live, as the caller holds it.
+        let node = unsafe { NodeRef::from_cell(node, &main_thread) };
+        let slot = if node == document_ref {
+            host.row_identities(forced_read()).bound_viewport_row()?
+        } else {
+            layout_node(&main_thread, host, node)?
+        };
+        Some(Self { cx, document, slot })
+    }
+
+    fn with_slot(self, slot: NodeSlotId) -> Option<Self> {
+        (slot != NodeSlotId::INVALID).then_some(Self { slot, ..self })
+    }
+
+    pub fn containing_block(self) -> Option<Self> {
+        self.with_slot(crate::layout::shell_reads::layout_row_containing_block_if_live(
+            self.host(),
+            self.slot,
+        ))
+    }
+
+    /// The nearest box in the containing block chain, this one included, that keeps a scroll step by the delta to
+    /// itself instead of passing it on to a scroller around it.
+    pub fn box_ending_scroll_chain(self, delta_x: f64, delta_y: f64) -> Option<Self> {
+        let host = self.host();
+        self.with_slot(crate::painting::ffi::render_state_box_ending_scroll_chain(
+            host, self.slot, delta_x, delta_y,
+        ))
+    }
+
+    pub fn is_viewport(self) -> bool {
+        self.host()
+            .read_rows(forced_read(), false, |rows| rows.node_kind_if_live(self.slot))
+            == Some(NodeKind::Viewport)
+    }
+
+    pub fn has_committed_box(self) -> bool {
+        render_state_has_paintable_row(self.host(), self.slot)
+    }
+
+    pub fn first_wheel_scrollable_box_in_containing_block_chain(self) -> Option<Self> {
+        let host = self.host();
+        self.with_slot(
+            crate::painting::ffi::render_state_first_wheel_scrollable_box_in_containing_block_chain(host, self.slot),
+        )
+    }
+
+    /// The nearest box in the containing block chain, this one included, that the wheel can scroll along the axis, if
+    /// no box before it keeps the scrolls along that axis to itself, and where there is none, whether the chain passes
+    /// those scrolls on past its end.
+    pub fn first_wheel_scrollable_box_along_axis_in_containing_block_chain(
+        self,
+        vertical: bool,
+    ) -> (Option<Self>, bool) {
+        let (slot, chain_passes_scrolls_on) =
+            crate::painting::ffi::first_wheel_scrollable_box_along_axis_in_containing_block_chain(
+                self.host(),
+                self.slot,
+                vertical,
+            );
+        (self.with_slot(slot), chain_passes_scrolls_on)
+    }
+
+    /// The element the box is the box of, if any.
+    pub fn element(self) -> Option<NonNull<NodeCell>> {
+        let (mut main_thread, document, host) = self.main_thread_document_and_host();
+        let rows = host.fresh_rows(forced_read());
+        let node = crate::dom::box_description::dom_node_of_row(&mut main_thread, document, &rows, self.slot)?;
+        node.is_element().then(|| NonNull::from(node.cell()))
+    }
+
+    /// What an auto scroll of a selection drag over the scrollport of the box does with the pointer at `mouse`, in the
+    /// coordinates of the viewport, which is `viewport_size` large.
+    pub fn auto_scroll_step(self, viewport_size: FfiCssPixelSize, mouse: CssPixelPoint) -> Option<AutoScrollStep> {
+        let (mut main_thread, document, host) = self.main_thread_document_and_host();
+        let facts = hooks::prepare_geometry_read(&mut main_thread, document, GeometryRead::DocumentState);
+        let viewport_mapping = if facts.is_rendered {
+            let read = host.begun_read_of_script_call(forced_read());
+            resolved_viewport_mapping(&main_thread, host, read, facts.device_pixels_per_css_pixel as f32)
+        } else {
+            ResolvedViewportMapping::unmapped()
+        };
+        crate::layout::script_entries::auto_scroll_step(host, self.slot, &viewport_mapping, &viewport_size, mouse)
+    }
+
+    pub fn absolute_padding_box_rect(self) -> CssPixelRect {
+        let mut rect = FfiCssPixelRect::default();
+        crate::layout::script_entries::layout_script_paintable_absolute_padding_box_rect(
+            self.host(),
+            self.slot,
+            &mut rect,
+        );
+        rect.into()
+    }
+}
+
+// https://drafts.csswg.org/css-scroll-snap-1/#re-snap
+// If the scroll container was snapped before the content change and those same snap areas still exist (e.g. their
+// associated elements were not deleted), the scroll container must be re-snapped to those same snap areas after the
+// content change.
+/// Records the snap areas the scroll container `id` of `document` is snapped to as `destination` selected them.
+pub fn record_snapped_areas(
+    cx: impl OnMainThread,
+    document: &NodeCell,
+    id: &FfiAsyncScrollNodeStableId,
+    destination: &SnapDestination,
+) {
+    let (mut main_thread, document) = crate::dom::bindings::main_thread_and_node(cx, document);
+    let areas = &destination.snapped_areas;
+    crate::css::scroll_state::record_snapped_areas(
+        &mut main_thread,
+        document,
+        id,
+        &areas.x,
+        &areas.y,
+        destination.evaluated_x,
+        destination.evaluated_y,
+    );
+}
+
+// https://drafts.csswg.org/css-conditional-5/#scrolled
+// A relative scroll, made by the user or by a relative scrolling API, sets the direction scroll-state(scrolled) reads.
+// An absolute one leaves it as it is.
+pub fn record_relative_scroll(
+    cx: OnMainThreadByContract,
+    document: &NodeCell,
+    id: FfiAsyncScrollNodeStableId,
+    delta: CssPixelPoint,
+) {
+    if delta.is_zero() {
+        return;
+    }
+    let Some(scroll_box) = ScrollBox::of(cx, document, id, ScrollBoxLookup::Committed) else {
+        return;
+    };
+    let (mut main_thread, document, host) = scroll_box.main_thread_document_and_host();
+    crate::css::scroll_state::did_scroll_relatively(
+        &mut main_thread,
+        document,
+        host,
+        forced_read(),
+        scroll_box.slot,
+        delta,
+    );
+}
+
+/// Whether a scroll with `behavior`, a Bindings::ScrollBehavior, of the box of `element`, if any, is smooth.
+/// https://drafts.csswg.org/cssom-view/#scrolling-box
+pub fn scrolls_smoothly(cx: impl OnMainThread, behavior: u8, element: Option<&NodeCell>) -> bool {
+    const SMOOTH: u8 = 2;
+    if behavior == SCROLL_BEHAVIOR_AUTO
+        && let Some(element) = element
+    {
+        let (main_thread, element) = crate::dom::bindings::main_thread_and_node(cx, element);
+        if let Some(style) = element
+            .read(&main_thread)
+            .as_element()
+            .and_then(|element| element.installed_style())
+        {
+            return style.computed_values().misc_interaction().scroll_behavior
+                == crate::css::css_enums::scroll_behavior::SMOOTH;
+        }
+    }
+    behavior == SMOOTH
+}
+
+pub use crate::layout::script_entries::FfiAutoScrollStep as AutoScrollStep;
+
+/// The node document of `node`.
+pub fn node_document(cx: impl OnMainThread, node: &NodeCell) -> NonNull<NodeCell> {
+    let (_, node) = crate::dom::bindings::main_thread_and_node(cx, node);
+    NonNull::from(node.document().cell())
+}
+
+/// The container of the node navigable of `document`, if it has one.
+pub fn navigable_container_of(cx: impl OnMainThread, document: &NodeCell) -> Option<NonNull<NodeCell>> {
+    let (mut main_thread, document) = crate::dom::bindings::main_thread_and_node(cx, document);
+    hooks::navigable_container(&mut main_thread, document).map(|container| NonNull::from(container.cell()))
+}
+
+/// How a scroll of a box of a document brings its layout up to date.
+#[derive(Clone, Copy)]
+pub enum ScrollLayoutUpdate {
+    ElementScroll,
+    ViewportScroll,
+    KeyScroll,
+    AutoScroll,
+    MiddleButtonPress,
+    ScrollIntoView,
+    WindowScroll,
+}
+
+/// Brings the layout of `document` up to date for a scroll of one of its boxes.
+pub fn update_layout_for_scroll(cx: impl OnMainThread, document: &NodeCell, update: ScrollLayoutUpdate) {
+    let (mut main_thread, document) = crate::dom::bindings::main_thread_and_node(cx, document);
+    let read = match update {
+        ScrollLayoutUpdate::ElementScroll => GeometryRead::ElementScroll,
+        ScrollLayoutUpdate::ViewportScroll => GeometryRead::NavigableViewportScroll,
+        ScrollLayoutUpdate::KeyScroll => GeometryRead::KeyScroll,
+        ScrollLayoutUpdate::AutoScroll => GeometryRead::AutoScroll,
+        ScrollLayoutUpdate::MiddleButtonPress => GeometryRead::MouseSelection,
+        ScrollLayoutUpdate::ScrollIntoView => GeometryRead::ElementScrollIntoView,
+        ScrollLayoutUpdate::WindowScroll => GeometryRead::WindowScroll,
+    };
+    hooks::prepare_geometry_read(&mut main_thread, document, read);
+}
+
+/// Whether `node` has a layout box, as DOM::Node::has_layout_box() reads it.
+pub fn has_layout_box(cx: impl OnMainThread, node: &NodeCell) -> bool {
+    let (main_thread, node) = crate::dom::bindings::main_thread_and_node(cx, node);
+    node.read(&main_thread).core().has_layout_box()
+}
+
+/// Whether the layout of `document` is up to date and not being updated, so that a snap position can be selected.
+pub fn layout_is_usable(cx: impl OnMainThread, document: &NodeCell) -> bool {
+    let (mut main_thread, document) = crate::dom::bindings::main_thread_and_node(cx, document);
+    hooks::prepare_geometry_read(&mut main_thread, document, GeometryRead::LayoutIsUsable).layout_is_usable
 }

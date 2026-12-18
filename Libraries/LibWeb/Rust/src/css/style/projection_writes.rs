@@ -67,11 +67,7 @@ impl ProjectionWrites<'_> {
 
     /// Make the element identities of `nodes`, which the host minted, live, with no links yet.
     pub(in crate::css::style) fn mint(&mut self, nodes: impl IntoIterator<Item = StyleNodeID>) {
-        for node in nodes {
-            if node.element_index().is_some() {
-                self.projection.mint(node);
-            }
-        }
+        self.projection.mint_elements(nodes);
     }
 
     // -- Tree ----------------------------------------------------------------------------------
@@ -140,6 +136,7 @@ impl ProjectionWrites<'_> {
     }
 
     // A neighbor stays connected. Only its link to the element on one side can change.
+    #[inline]
     fn connected_neighbor(&self, node: StyleNodeID) -> Option<TreeRelations> {
         let Some(old) = self.projection.written_relations(node) else {
             debug_assert!(
@@ -180,6 +177,11 @@ impl ProjectionWrites<'_> {
     /// Record that `host` hosts `shadow_root`, answering whether the host takes a root it did not have.
     pub(in crate::css::style) fn set_shadow_root(&mut self, host: StyleNodeID, shadow_root: StyleNodeID) -> bool {
         let attached = self.projection.shadow_root_of(host) != Some(shadow_root);
+        // Each child of the shadow root can report the same pairing on arrival.
+        // Leave both rows shared when neither end of the link needs updating.
+        if !attached && self.projection.host_of(shadow_root) == Some(host) {
+            return false;
+        }
         self.projection.set_shadow_root(host, shadow_root);
         attached
     }

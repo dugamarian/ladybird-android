@@ -293,6 +293,14 @@ impl RetainedState {
         self.html_element_namespace = namespace;
     }
 
+    /// The class list of the captured element of the view transition name `name`, or none where no element of that
+    /// name is captured.
+    pub(super) fn view_transition_classes(&self, name: StyleAtomID) -> &[StyleAtomID] {
+        self.view_transition_classes
+            .get(&name)
+            .map_or(&[], |classes| classes.as_slice())
+    }
+
     #[must_use]
     pub fn tree(&self) -> &HostTree {
         &self.tree
@@ -563,8 +571,11 @@ impl RetainedState {
 
     /// The element asks for another principal box, as its published host facts say.
     pub(crate) fn note_box_kind_change(&mut self, node: StyleNodeID) {
-        if let Some(style_record) = self.held_style_record(node) {
-            self.set_element_container_query_inputs(node, style_record);
+        if let Some(record) = self.held_style_records.get(node)
+            && bridge::host_record_identity(record) != 0
+        {
+            let available = self.record_supports_size_queries(node, record);
+            self.size_container_queries.set_availability(node, available);
         }
     }
 
@@ -1119,13 +1130,8 @@ impl RetainedState {
 
     /// Splice nodes into the DOM child sequence, given as `(node, parent, previous sibling)`
     /// triples of raw identities in tree order, so that each previous sibling is linked first.
-    pub fn link_style_nodes_in_dom_order(&mut self, links: &[u32]) {
-        for &[node, parent, previous] in links.as_chunks::<3>().0 {
-            if let Some(node) = StyleNodeID::from_raw(node) {
-                self.tree
-                    .link_in_dom_order(node, StyleNodeID::from_raw(parent), StyleNodeID::from_raw(previous));
-            }
-        }
+    pub fn link_style_nodes_in_dom_order(&mut self, links: &[[u32; 3]]) {
+        self.tree.link_nodes_in_dom_order(links);
     }
 
     pub fn unlink_style_node_from_dom_order(&mut self, node: StyleNodeID, parent: Option<StyleNodeID>) {
@@ -1386,12 +1392,18 @@ impl RetainedState {
         record: Option<std::sync::Arc<super::pipeline::Record>>,
     ) {
         let style_record = record.as_deref().map_or(0, bridge::host_record_identity);
+        let available = style_record != 0
+            && record
+                .as_deref()
+                .is_some_and(|record| self.record_supports_size_queries(node, record));
         let previous = self.held_style_records.set(node, record);
-        if let (Some(previous), Some(current)) = (previous, self.held_style_records.get(node)) {
+        if let Some(previous) = previous
+            && let Some(current) = self.held_style_records.get(node)
+        {
             self.size_container_queries
                 .note_held_record_change(node, previous, current);
         }
-        self.set_element_container_query_inputs(node, style_record);
+        self.size_container_queries.set_availability(node, available);
         // A `rem` the host resolves reads the font of the record it holds for the document element,
         // which it can install in the middle of a style update.
         if self.projection.adjustment_facts(node) & bridge::element_adjustment_fact::IS_DOCUMENT_ELEMENT != 0 {
@@ -1438,13 +1450,17 @@ impl RetainedState {
         self.container_query_input_row(node, self.container_style_record(node)?, false)
     }
 
-    /// Follow whether an element answers size queries as a record it is published with says. A
-    /// record without its box group makes it answer none, and so does one naming no container type.
-    pub(super) fn set_element_container_query_inputs(&mut self, node: StyleNodeID, style_record: u64) {
-        let is_available = self
-            .container_query_input_row(node, style_record, false)
-            .is_some_and(|row| row.supports_size_queries());
-        self.size_container_queries.set_availability(node, is_available);
+    /// The caller already has this record in hand. Check its groups directly instead of
+    /// looking it up again by the identity it was installed under.
+    #[inline]
+    pub(super) fn record_supports_size_queries(&self, node: StyleNodeID, record: &super::pipeline::Record) -> bool {
+        // A name or scroll-state alone can make a query container, but never a size container.
+        let values = crate::css::computed_value_views::ComputedValuesView::of(&record.payloads);
+        let box_values = values.box_values();
+        (box_values.is_size_container || box_values.is_inline_size_container)
+            && self
+                .container_query_input_row_of_payloads(node, &record.payloads, 0, false)
+                .is_some_and(|row| row.supports_size_queries())
     }
 
     /// What a record says of its element as a query container: none for a record without its box
@@ -1740,6 +1756,7 @@ impl StyleEngine {
                 demand_records: Default::default(),
 
                 html_element_namespace: StyleAtomID::NONE,
+                view_transition_classes: HashMap::default(),
                 sibling_positions: crate::fork::ForkReset::default(),
                 containers_counted_by_style_queries: Default::default(),
                 containers_whose_attributes_style_queries_read: Default::default(),
@@ -2093,6 +2110,31 @@ impl StyleEngine {
         for node in moved {
             self.record_derived_element_style_input(
                 node,
+                input_types::STYLE_REACTION_PSEUDO_INPUTS_MAY_HAVE_CHANGED,
+                0,
+            );
+        }
+    }
+
+    /// Make each of `classes` a class of the captured element of the view transition name beside it in `names`. The
+    /// named view transition pseudo-elements of `document_element` restyle.
+    pub fn set_view_transition_classes(
+        &mut self,
+        document_element: Option<StyleNodeID>,
+        names: &[StyleAtomID],
+        classes: &[StyleAtomID],
+    ) {
+        let mut class_lists: HashMap<StyleAtomID, SmallVec<[StyleAtomID; 2]>> = HashMap::default();
+        for (&name, &class) in names.iter().zip(classes) {
+            class_lists.entry(name).or_default().push(class);
+        }
+        if class_lists == self.retained.view_transition_classes {
+            return;
+        }
+        self.retained.view_transition_classes = class_lists;
+        if let Some(document_element) = document_element {
+            self.record_derived_element_style_input(
+                document_element,
                 input_types::STYLE_REACTION_PSEUDO_INPUTS_MAY_HAVE_CHANGED,
                 0,
             );
@@ -2669,6 +2711,7 @@ impl RetainedState {
             scope_by_root: _,
             atoms: _,
             html_element_namespace: _,
+            view_transition_classes: _,
             fold_id_and_class_name_case: _,
         } = self;
         hover.retire(node);

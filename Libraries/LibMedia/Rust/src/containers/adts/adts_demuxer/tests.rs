@@ -12,13 +12,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const FRAME_BYTE_SIZE: usize = 256;
 
-// 44100 Hz stereo AAC-LC frames carrying no CRC and one block each.
-fn append_frames(bytes: &mut Vec<u8>, count: usize) {
+// 44100 Hz AAC-LC frames carrying no CRC and one block each.
+fn append_frames_with_channel_configuration(bytes: &mut Vec<u8>, count: usize, channel_configuration: u8) {
     for _ in 0..count {
         bytes.push(0xFF);
         bytes.push(0xF1);
-        bytes.push(0x50);
-        bytes.push((0x80 | ((FRAME_BYTE_SIZE >> 11) & 3)) as u8);
+        bytes.push(0x50 | (channel_configuration >> 2));
+        bytes.push(((channel_configuration & 3) << 6) | ((FRAME_BYTE_SIZE >> 11) & 3) as u8);
         bytes.push(((FRAME_BYTE_SIZE >> 3) & 0xFF) as u8);
         bytes.push((((FRAME_BYTE_SIZE & 7) << 5) | 0x1F) as u8);
         bytes.push(0xFC);
@@ -28,14 +28,13 @@ fn append_frames(bytes: &mut Vec<u8>, count: usize) {
     }
 }
 
+fn append_frames(bytes: &mut Vec<u8>, count: usize) {
+    append_frames_with_channel_configuration(bytes, count, 2);
+}
+
 fn create_demuxer(path: &str) -> Arc<dyn Demuxer> {
     let stream: Arc<dyn MediaStream> = load_test_file(path);
     ADTSDemuxer::from_stream(&stream).unwrap()
-}
-
-fn expect_durations_within(left: Duration, right: Duration, tolerance: Duration) {
-    assert!(left - right < tolerance);
-    assert!(right - left < tolerance);
 }
 
 fn audio_track(demuxer: &dyn Demuxer) -> (Track, Box<dyn DemuxerTrackReader>) {
@@ -272,12 +271,67 @@ fn demuxer_describes_the_only_track_of_the_stream() {
 }
 
 #[test]
+fn demuxer_places_the_channels_of_every_channel_configuration() {
+    let expected_channel_maps = [
+        (1u8, ChannelMap::mono()),
+        (2, ChannelMap::stereo()),
+        (
+            3,
+            ChannelMap::new([Channel::FrontLeft, Channel::FrontRight, Channel::FrontCenter]),
+        ),
+        (
+            4,
+            ChannelMap::new([
+                Channel::FrontLeft,
+                Channel::FrontRight,
+                Channel::FrontCenter,
+                Channel::BackCenter,
+            ]),
+        ),
+        (
+            5,
+            ChannelMap::new([
+                Channel::FrontLeft,
+                Channel::FrontRight,
+                Channel::FrontCenter,
+                Channel::BackLeft,
+                Channel::BackRight,
+            ]),
+        ),
+        (6, ChannelMap::surround_5_1()),
+        (
+            7,
+            ChannelMap::new([
+                Channel::FrontLeft,
+                Channel::FrontRight,
+                Channel::FrontCenter,
+                Channel::LowFrequency,
+                Channel::BackLeft,
+                Channel::BackRight,
+                Channel::FrontLeftOfCenter,
+                Channel::FrontRightOfCenter,
+            ]),
+        ),
+    ];
+    for (channel_configuration, expected_channel_map) in expected_channel_maps {
+        let mut bytes = Vec::new();
+        append_frames_with_channel_configuration(&mut bytes, 4, channel_configuration);
+        let demuxer = create_demuxer_for(&bytes);
+        let track = demuxer.get_preferred_track_for_type(TrackType::Audio).unwrap().unwrap();
+        assert_eq!(
+            *track.audio_data().sample_specification.channel_map(),
+            expected_channel_map,
+            "channel configuration {channel_configuration}"
+        );
+    }
+}
+
+#[test]
 fn demuxer_reads_every_frame_of_the_stream() {
     let demuxer = create_demuxer("bbb.adts");
     let (_, mut reader) = audio_track(&*demuxer);
 
     let mut frame_count: usize = 0;
-    let mut expected_timestamp = Duration::zero();
     loop {
         let frame = match reader.get_next_sample_for_track() {
             Ok(frame) => frame,
@@ -286,21 +340,15 @@ fn demuxer_reads_every_frame_of_the_stream() {
                 break;
             }
         };
-        assert_eq!(frame.presentation_timestamp(), expected_timestamp);
+        assert_eq!(
+            frame.presentation_timestamp(),
+            Duration::from_time_units(frame_count as i64 * 1024, 1, 44100)
+        );
         assert!(frame.is_keyframe());
-        expected_timestamp += frame.duration();
         frame_count += 1;
     }
 
     assert_eq!(frame_count, 219);
-
-    // Each frame is rounded to the clock a timestamp is kept on, so the timestamps of a stream add
-    // up to its length rather than landing on it exactly.
-    expect_durations_within(
-        expected_timestamp,
-        Duration::from_time_units(219 * 1024, 1, 44100),
-        Duration::from_microseconds(1),
-    );
 }
 
 #[test]

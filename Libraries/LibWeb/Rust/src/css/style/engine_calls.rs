@@ -61,7 +61,7 @@ pub(crate) enum EngineWrite {
     TextArrivals(Box<[TextArrival]>),
     /// Elements and text nodes take their places in their parents' child sequences, as (node, parent, previous
     /// sibling) triples in tree order, each previous sibling taking its place first.
-    DomOrderLinks(Box<[u32]>),
+    DomOrderLinks(Box<[[u32; 3]]>),
     /// The host ended the style update it took last: the engine lets go of the records it pinned for the host's
     /// layout, and releases the identities no reader can name any more, which the job that applies it pays the host
     /// to mint again.
@@ -221,11 +221,7 @@ impl EngineWrite {
                 sampled_over,
             } => engine.set_pseudo_element_custom_property_data(node, pseudo, data, identity, sampled_over),
             Self::MintStyleNodes(nodes) => engine.mint_style_nodes(&nodes),
-            Self::ElementUniqueNodeIds(ids) => {
-                for &(node, unique_node_id) in &ids {
-                    engine.set_element_unique_node_id(node, unique_node_id);
-                }
-            }
+            Self::ElementUniqueNodeIds(ids) => engine.retained.tree.set_unique_node_ids(&ids),
             Self::DomOrderLinks(links) => engine.link_style_nodes_in_dom_order(&links),
             Self::TextArrivals(texts) => {
                 for text in texts {
@@ -436,14 +432,15 @@ pub extern "C" fn style_engine_mint_style_nodes(host: &DocumentHost, text: bool,
     mint_style_nodes(host, text, nodes.into_slice());
 }
 
-pub(crate) fn mint_style_nodes(host: &DocumentHost, text: bool, nodes: &mut [u32]) {
-    host.engine_memo().identities.borrow_mut().mint(text, nodes);
+pub(crate) fn mint_style_nodes(host: &DocumentHost, text: bool, nodes: &mut [u32]) -> usize {
+    let reused = host.engine_memo().identities.borrow_mut().mint(text, nodes);
     host.engine_memo()
         .projection
         .borrow_mut()
         .writes()
         .mint(nodes.iter().copied().filter_map(StyleNodeID::from_raw));
     host.queue_change(ArenaChange::Engine(EngineWrite::MintStyleNodes((&*nodes).into())));
+    reused
 }
 
 /// Whether the host's projection row of `node` holds the attribute `name`.
@@ -487,11 +484,13 @@ pub extern "C" fn style_engine_stage_element_declaration_delta(
     unpublished.declarations.push(*delta);
 }
 
-/// Whether the host noted arrivals or wrote anything of its elements it has not published yet.
+/// Whether the host has arrivals, changes to placeholder visibility or unpublished writes.
 #[unsafe(no_mangle)]
 pub extern "C" fn style_engine_has_recorded_input(host: &DocumentHost) -> bool {
     let memo = host.engine_memo();
-    memo.arrivals.has_pending() || memo.has_unpublished_element_writes()
+    memo.arrivals.has_pending()
+        || memo.has_unpublished_element_writes()
+        || memo.initial_features.pending_placeholder_styles.get()
 }
 
 /// Publishes what the host wrote of its elements since its last barrier, which the engine takes in order with the
@@ -664,8 +663,9 @@ pub extern "C" fn style_engine_answer_record_demand(
     ask_record_demand(host, read, node, RecordDemand::Element(demand))
 }
 
-/// Answer a read of one of an element's pseudo-elements the host makes before the next style update. `highlight_name`
-/// is the atom of the custom highlight name of a `::highlight()`, and zero for any other pseudo-element.
+/// Answer a read of one of an element's pseudo-elements the host makes before the next style update. `name_argument`
+/// is the atom of the custom highlight name of a `::highlight()` or of the view transition name of a named view
+/// transition pseudo-element, and zero for any other pseudo-element.
 ///
 /// NB: The demand and the pseudo-element arrive as `u32`s, as the one of an element does.
 #[unsafe(no_mangle)]
@@ -675,7 +675,7 @@ pub extern "C" fn style_engine_answer_pseudo_element_record_demand(
     node: u32,
     demand: u32,
     pseudo_element: u32,
-    highlight_name: u32,
+    name_argument: u32,
 ) -> FfiRecordDemandAnswer {
     let demand = FfiPseudoElementRecordDemand::from_raw(demand).expect("the host demands a record it names");
     let pseudo_element =
@@ -684,7 +684,7 @@ pub extern "C" fn style_engine_answer_pseudo_element_record_demand(
         host,
         read,
         node,
-        RecordDemand::PseudoElement(demand, pseudo_element, StyleAtomID(highlight_name)),
+        RecordDemand::PseudoElement(demand, pseudo_element, StyleAtomID(name_argument)),
     )
 }
 

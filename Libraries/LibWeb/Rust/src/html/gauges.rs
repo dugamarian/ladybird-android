@@ -17,19 +17,25 @@ use crate::css::style::bridge::FfiStateFact;
 use crate::css::style::dom_inputs::record_element_state_changed;
 use crate::dom::attributes::set_an_attribute_value;
 use crate::dom::element::{Element, as_element};
+use crate::dom::element_factory;
+use crate::dom::element_factory::CreatedElementName;
 use crate::dom::element_objects::PayloadClass;
 use crate::dom::element_objects::RustPayload;
 use crate::dom::element_objects::payload_class;
 use crate::dom::hooks;
+use crate::dom::hooks::ShadowHostPseudoElement;
 use crate::dom::node::NodeCell;
 use crate::dom::node_class::NodeClassId;
 use crate::dom::node_core::NodeMember;
 use crate::dom::node_ref::NodeRef;
 use crate::dom::qualified_name::QualifiedNameImpl;
 use crate::dom::strings::BorrowedString;
+use crate::dom::strings::units_equal_ascii;
+use crate::html::html_element::set_attribute_value;
 use crate::html::microsyntaxes::code_units;
 use crate::html::microsyntaxes::parse_floating_point_number;
 use crate::html::presentational_hints::attribute;
+use crate::html::select_rendering::append;
 use crate::stage::MainThread;
 
 crate::stage::main_thread_ffi_entries!(without_host);
@@ -56,11 +62,41 @@ fn create_shadow_tree_if_needed(main_thread: &mut MainThread<'_>, host: NodeRef)
     if host.shadow_root().is_some() || !host.is_connected() {
         return None;
     }
-    let bar = hooks::create_slider_shadow_tree(main_thread, host);
-    let fill = bar
-        .first_child()
-        .expect("the bar of a slider shadow tree holds its fill");
+    let shadow_root = hooks::create_user_agent_shadow_root(main_thread, host, false);
+
+    let bar = element_factory::create_html_element(main_thread, host.document(), CreatedElementName::Div);
+    append(main_thread, shadow_root, bar);
+    hooks::set_associated_shadow_host_pseudo_element(main_thread, bar, ShadowHostPseudoElement::SliderTrack);
+
+    let fill = element_factory::create_html_element(main_thread, host.document(), CreatedElementName::Div);
+    append(main_thread, bar, fill);
+    hooks::set_associated_shadow_host_pseudo_element(main_thread, fill, ShadowHostPseudoElement::SliderFill);
     Some((bar, fill))
+}
+
+/// Sets the inline size of `fill`, the fill of the shadow tree of a progress or meter element, to `percentage` percent,
+/// or removes it where that is None.
+fn set_fill_width(main_thread: &mut MainThread<'_>, fill: NodeRef, percentage: Option<f64>) {
+    // NB: The fill grows along the inline axis, so it follows the writing mode of its gauge. Its style attribute holds
+    //     only that declaration, as the CSSOM would serialize it.
+    let current = attribute(as_element(main_thread, fill), "style");
+    let style = match percentage {
+        // NB: A value that is not a number does not parse as a percentage, so the CSSOM would keep the declaration.
+        Some(percentage) if !percentage.is_finite() => return,
+        Some(percentage) => format!("inline-size: {}%;", ak::float_format::format_f64(percentage)),
+        // NB: Removing a declaration that is not there leaves the style attribute as it is.
+        None if current.is_none_or(|current| current.units().is_empty()) => return,
+        None => String::new(),
+    };
+    if current.is_some_and(|current| units_equal_ascii(current.units(), &style)) {
+        return;
+    }
+    set_attribute_value(
+        main_thread,
+        fill,
+        "style",
+        ak::Utf16String::from_ascii(style.as_bytes()),
+    );
 }
 
 /// The region of the gauge of a meter element that its actual value is in, which the :optimal-value,
@@ -369,13 +405,11 @@ fn update_meter_value_element(main_thread: &mut MainThread<'_>, meter: NodeRef) 
         return;
     };
     let position = (value - minimum) / (maximum - minimum) * 100.0;
-    hooks::set_slider_fill_width(main_thread, fill, Some(position));
+    set_fill_width(main_thread, fill, Some(position));
 }
 
-/// The values of a meter element that C++ reads, to match the pseudo-classes of its gauge and to describe it to
-/// assistive technology.
-#[repr(C)]
-pub struct MeterValues {
+/// The values of a meter element, which match the pseudo-classes of its gauge and describe it to assistive technology.
+pub(crate) struct MeterValues {
     /// https://html.spec.whatwg.org/multipage/form-elements.html#concept-meter-actual
     pub actual: f64,
     /// https://html.spec.whatwg.org/multipage/form-elements.html#concept-meter-minimum
@@ -388,18 +422,6 @@ pub struct MeterValues {
     pub high: f64,
     /// The region of the gauge the actual value was in when the element last worked it out.
     pub value_state: MeterValueState,
-}
-
-/// The values of `meter`, a meter element.
-///
-/// # Safety
-///
-/// The element must be live, and the call must be made on the main thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_html_meter_values(meter: &NodeCell) -> MeterValues {
-    // SAFETY: Guaranteed by the caller.
-    let (main_thread, meter) = unsafe { main_thread_and_node(meter) };
-    meter_values(&main_thread, meter)
 }
 
 /// The values of `meter`, a meter element.
@@ -577,13 +599,11 @@ fn update_progress_value_element(main_thread: &mut MainThread<'_>, progress: Nod
     let element = as_element(main_thread, progress);
     // NB: An indeterminate progress bar takes the width of its animated fill from the UA style sheet.
     let width = is_determinate(element).then(|| position(element) * 100.0);
-    hooks::set_slider_fill_width(main_thread, fill, width);
+    set_fill_width(main_thread, fill, width);
 }
 
-/// The current value and the maximum value of `progress`, a progress element, which C++ describes it to assistive
-/// technology with.
-#[repr(C)]
-pub struct ProgressValues {
+/// The current value and the maximum value of a progress element, which describe it to assistive technology.
+pub(crate) struct ProgressValues {
     /// https://html.spec.whatwg.org/multipage/form-elements.html#dom-progress-value
     pub value: f64,
     /// https://html.spec.whatwg.org/multipage/form-elements.html#concept-progress-maximum
@@ -591,15 +611,8 @@ pub struct ProgressValues {
 }
 
 /// The values of `progress`, a progress element.
-///
-/// # Safety
-///
-/// The element must be live, and the call must be made on the main thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_html_progress_values(progress: &NodeCell) -> ProgressValues {
-    // SAFETY: Guaranteed by the caller.
-    let (main_thread, progress) = unsafe { main_thread_and_node(progress) };
-    let element = as_element(&main_thread, progress);
+pub(crate) fn progress_values(main_thread: &MainThread<'_>, progress: NodeRef) -> ProgressValues {
+    let element = as_element(main_thread, progress);
     ProgressValues {
         value: progress_value(element),
         maximum: progress_maximum_value(element),

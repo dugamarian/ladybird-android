@@ -321,6 +321,9 @@ impl FactLists {
 
     /// The facts to edit, whose lists stay borrowed until an edit changes them.
     pub(super) fn edit(&self) -> FactListsEdit<'_> {
+        if self.0.is_none() {
+            return FactListsEdit::default();
+        }
         FactListsEdit {
             classes: EditedList::Held(self.classes()),
             attributes: EditedList::Held(self.attributes()),
@@ -372,6 +375,10 @@ impl FactLists {
 
     /// Whether these are the facts `edit` holds.
     fn holds(&self, edit: &FactListsEdit) -> bool {
+        self.bloom() == edit.bloom && self.has_inputs(edit)
+    }
+
+    fn has_inputs(&self, edit: &FactListsEdit) -> bool {
         self.classes() == &*edit.classes
             && self.attributes() == &*edit.attributes
             && self.parts() == &*edit.parts
@@ -382,7 +389,6 @@ impl FactLists {
             && self.id() == edit.id
             && self.language() == edit.language
             && self.directionality() == edit.directionality
-            && self.bloom() == edit.bloom
             && self.tag() == edit.tag
             && self.assigned_slot() == edit.assigned_slot
     }
@@ -449,6 +455,12 @@ pub(super) enum EditedList<'a, T: Copy, const INLINE: usize> {
     Changed(SmallVec<[T; INLINE]>),
 }
 
+impl<T: Copy, const INLINE: usize> Default for EditedList<'_, T, INLINE> {
+    fn default() -> Self {
+        Self::Held(&[])
+    }
+}
+
 impl<T: Copy, const INLINE: usize> EditedList<'_, T, INLINE> {
     pub(super) fn to_mut(&mut self) -> &mut SmallVec<[T; INLINE]> {
         if let Self::Held(list) = *self {
@@ -473,6 +485,7 @@ impl<T: Copy, const INLINE: usize> std::ops::Deref for EditedList<'_, T, INLINE>
 }
 
 /// The rare facts of an element, to edit.
+#[derive(Default)]
 pub(super) struct FactListsEdit<'a> {
     pub(super) classes: EditedList<'a, StyleAtomID, 4>,
     pub(super) attributes: EditedList<'a, AttributeFact, 4>,
@@ -504,6 +517,24 @@ impl FactListsEdit<'_> {
             && self.directionality.is_none()
             && self.tag.is_none()
             && self.assigned_slot.is_none()
+    }
+
+    /// Pick one candidate for sharing. A tag and the leading entries of
+    /// the lists usually distinguish nearby elements. The candidate must
+    /// still match every field before we can use it.
+    fn recent_slot(&self) -> usize {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = crate::fast_hash::fast_hasher();
+        (
+            self.tag,
+            self.id,
+            self.classes.first(),
+            self.attributes
+                .first()
+                .map(|attribute| (attribute.name, attribute.value)),
+        )
+            .hash(&mut hasher);
+        (hasher.finish() % RECENT_FACT_LISTS as u64) as usize
     }
 
     fn content_hash(&self) -> u64 {
@@ -577,38 +608,60 @@ impl FactListsTable {
     }
 }
 
-/// How many fact lists a writer keeps to share without asking the process's table, each in the slot its content
-/// hashes to.
+/// How many fact lists a writer keeps to share without asking the process's table.
 const RECENT_FACT_LISTS: usize = 64;
 
 /// The fact lists a writer made last, by the hash of what they hold, which an element made the same facts again shares
 /// without taking the process's table's lock, as siblings and cousins published alike do.
 #[derive(Clone)]
-pub(super) struct RecentFactLists(Box<[FactLists; RECENT_FACT_LISTS]>);
+pub(super) struct RecentFactLists {
+    slots: Box<[FactLists; RECENT_FACT_LISTS]>,
+    /// Entries whose dispatch summary was computed with the current attribute catalogs.
+    current: u64,
+}
+
+const _: () = assert!(RECENT_FACT_LISTS <= u64::BITS as usize);
 
 impl Default for RecentFactLists {
     fn default() -> Self {
-        Self(Box::new(std::array::from_fn(|_| FactLists::default())))
+        Self {
+            slots: Box::new(std::array::from_fn(|_| FactLists::default())),
+            current: 0,
+        }
     }
 }
 
 impl RecentFactLists {
+    /// The catalog supplies extra selector keys for an attribute name and the text
+    /// behind its value. A change can affect the summary even if the atoms match.
+    pub(super) fn attribute_catalog_changed(&mut self) {
+        self.current = 0;
+    }
+
     /// Fact lists holding what `edit` holds: one made recently where one holds it, or the ones the
     /// process's table interned.
-    pub(super) fn make(&mut self, edit: &FactListsEdit, table: &std::sync::Mutex<FactListsTable>) -> FactLists {
+    pub(super) fn make(
+        &mut self,
+        edit: &mut FactListsEdit,
+        catalogs: &super::Catalogs,
+        table: &std::sync::Mutex<FactListsTable>,
+    ) -> FactLists {
         if edit.is_empty() {
             return FactLists(None);
         }
-        let hash = edit.content_hash();
-        let slot = &mut self.0[(hash % RECENT_FACT_LISTS as u64) as usize];
-        if slot.0.is_some() && slot.holds(edit) {
+        let index = edit.recent_slot();
+        let slot = &mut self.slots[index];
+        if self.current & (1 << index) != 0 && slot.has_inputs(edit) {
             return slot.clone();
         }
+        edit.bloom = super::list_bloom_of(edit, catalogs);
+        let hash = edit.content_hash();
         let lists = table
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .intern(edit, hash);
         *slot = lists.clone();
+        self.current |= 1 << index;
         lists
     }
 }

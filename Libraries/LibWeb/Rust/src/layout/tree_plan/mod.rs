@@ -74,7 +74,7 @@ pub(crate) mod box_fact {
     /// The row is derived as the commit attaches it, and its parent is not: the commit derives its subtree from it.
     pub(crate) const SUBTREE_DERIVED_ON_COMMIT: u32 = 1 << 22;
     /// The children of the row are derived as the commit attaches them whatever its parent: it is a `display: contents`
-    /// text's style wrapper, or a replaced element's box the builder's own steps stamp.
+    /// text's style wrapper, or a replaced element's box.
     pub(crate) const OWN_CHILDREN_DERIVED_ON_COMMIT: u32 = 1 << 23;
     /// An anonymous box among the items of a flex container, which is a flex item once it holds a box that is not text.
     pub(crate) const FLEX_ITEM_UNLESS_ONLY_TEXT: u32 = 1 << 24;
@@ -428,8 +428,8 @@ impl ChunkClaims {
             .push(chunk);
     }
 
-    /// Up to a claim's worth of free slots, each named for its next row.
-    fn claim_free_slots(&self, at_most: usize) -> Vec<NodeSlotId> {
+    /// Append up to a claim's worth of free slots, each named for its next row.
+    fn claim_free_slots(&self, at_most: usize, slots: &mut Vec<NodeSlotId>) {
         let mut free_slots = self
             .0
             .free_slots
@@ -438,13 +438,11 @@ impl ChunkClaims {
         let (free_slots, unclaimed) = &mut *free_slots;
         let count = free_slots.len().min(at_most);
         *unclaimed = (*unclaimed).min(free_slots.len() - count);
-        (0..count)
-            .map(|_| {
-                crate::layout::layout_node_arena::free_slot_for_next_row(
-                    free_slots.pop().expect("the free slots counted are there"),
-                )
-            })
-            .collect()
+        slots.extend((0..count).map(|_| {
+            crate::layout::layout_node_arena::free_slot_for_next_row(
+                free_slots.pop().expect("the free slots counted are there"),
+            )
+        }));
     }
 
     fn give_back_free_slots(&self, slots: &[NodeSlotId]) {
@@ -678,24 +676,6 @@ impl BuiltChunk {
         }
     }
 
-    fn set_columns(&mut self, offset: usize, row_columns: RowColumns) {
-        match &mut self.storage {
-            RowStorage::Own { columns, .. } => {
-                columns[offset] = RowColumns {
-                    pre_order_position: columns[offset].pre_order_position,
-                    box_facts: columns[offset].box_facts,
-                    ..row_columns
-                }
-            }
-            RowStorage::Chunk(chunk) => {
-                chunk.columns.style_records[offset] = row_columns.style_record;
-                chunk.columns.style_nodes[offset] = row_columns.style_node;
-                chunk.columns.unique_node_ids[offset] = row_columns.unique_node_id;
-            }
-            RowStorage::HandedOn => unreachable!("a plan writes no row of a chunk it handed on"),
-        }
-    }
-
     fn style_node(&self, offset: usize) -> Option<crate::css::style::tree::StyleNodeID> {
         match &self.storage {
             RowStorage::Own { columns, .. } => columns[offset].style_node,
@@ -724,20 +704,20 @@ impl BuiltChunk {
 
     /// Writes a row, with its facts, in the slot after the last one the build filled.
     #[inline]
-    fn push_row(&mut self, row: NodeData, facts: u32) {
+    fn push_row(&mut self, row: NodeData, row_columns: RowColumns) {
         let offset = self.start + self.len;
         match &mut self.storage {
             RowStorage::Own { rows, columns } => {
                 debug_assert_eq!(rows.len(), offset);
                 rows.push(row);
-                columns.push(RowColumns {
-                    box_facts: facts,
-                    ..RowColumns::default()
-                });
+                columns.push(row_columns);
             }
             RowStorage::Chunk(chunk) => {
                 *chunk.rows.unpublished_slot_mut(offset) = row;
-                chunk.columns.box_facts[offset] = facts;
+                chunk.columns.box_facts[offset] = row_columns.box_facts;
+                chunk.columns.style_records[offset] = row_columns.style_record;
+                chunk.columns.style_nodes[offset] = row_columns.style_node;
+                chunk.columns.unique_node_ids[offset] = row_columns.unique_node_id;
             }
             RowStorage::HandedOn => unreachable!("a plan writes no row of a chunk it handed on"),
         }
@@ -981,13 +961,6 @@ impl PlanTree {
         self.chunks[position].facts_mut(offset)
     }
 
-    /// Writes what the arena keeps beside the row of `slot`, which is not a stand-in.
-    pub(crate) fn set_columns(&mut self, slot: NodeSlotId, columns: RowColumns) {
-        let (position, offset) = self.locate(slot);
-        debug_assert_ne!(position, 0, "a stand-in row is the arena's");
-        self.chunks[position].set_columns(offset, columns);
-    }
-
     /// The node the row of `slot`, which is not a stand-in, is bound to, if any.
     pub(crate) fn style_node(&self, slot: NodeSlotId) -> Option<crate::css::style::tree::StyleNodeID> {
         let (position, offset) = self.locate(slot);
@@ -1026,12 +999,21 @@ impl PlanTree {
         self.previous_stand_in = std::mem::replace(&mut self.latest_stand_in, (slot, offset as u32));
         chunk.push_row(
             Self::new_row(&node, slot.generation()),
-            node.facts & !(box_fact::OPEN_PARENT | box_fact::HAS_TABLE_PART_CHILD),
+            RowColumns {
+                box_facts: node.facts & !(box_fact::OPEN_PARENT | box_fact::HAS_TABLE_PART_CHILD),
+                ..Default::default()
+            },
         );
     }
 
     #[inline]
     pub(crate) fn push(&mut self, node: PlanNode) -> NodeSlotId {
+        self.push_with(node, |_| RowColumns::default())
+    }
+
+    /// Stamp the row and its columns together while the chunk and offset are at hand.
+    #[inline]
+    fn push_with(&mut self, node: PlanNode, stamp: impl FnOnce(&mut NodeData) -> RowColumns) -> NodeSlotId {
         if self.chunks[self.current_chunk].is_full() {
             self.claim_chunk();
         }
@@ -1049,7 +1031,10 @@ impl PlanTree {
                 FRESH_ROW_GENERATION,
             ),
         };
-        chunk.push_row(Self::new_row(&node, slot.generation()), node.facts);
+        let mut row = Self::new_row(&node, slot.generation());
+        let mut columns = stamp(&mut row);
+        columns.box_facts = node.facts;
+        chunk.push_row(row, columns);
         self.latest_row = (slot, position as u32, offset as u32);
         self.row_count += 1;
         slot
@@ -1071,12 +1056,13 @@ impl PlanTree {
     }
 
     fn claim_chunk(&mut self) {
-        let free_slots = self.claims.claim_free_slots(self.free_slots_to_claim);
+        let reused = &mut self.chunks[REUSED_ROWS];
+        let slots = reused.free_slots.as_mut().expect("the reused rows go in free slots");
+        let start = slots.len();
+        self.claims.claim_free_slots(self.free_slots_to_claim, slots);
         self.free_slots_to_claim = (self.free_slots_to_claim * 2).min(FREE_SLOTS_PER_CLAIM);
-        if !free_slots.is_empty() {
-            let reused = &mut self.chunks[REUSED_ROWS];
-            let reused_slots = reused.free_slots.as_mut().expect("the reused rows go in free slots");
-            for &slot in &free_slots {
+        if slots.len() != start {
+            for (position, &slot) in slots.iter().enumerate().skip(start) {
                 let index = slot.slot_index() as usize;
                 let (chunk, offset) = (index / SLOTS_PER_CHUNK, index % SLOTS_PER_CHUNK);
                 if self.reused_row_tables.len() <= chunk {
@@ -1086,8 +1072,7 @@ impl PlanTree {
                     self.reused_row_tables[chunk] = self.reused_row_offsets.len() as u32;
                     self.reused_row_offsets.push([u32::MAX; SLOTS_PER_CHUNK]);
                 }
-                self.reused_row_offsets[self.reused_row_tables[chunk] as usize][offset] = reused_slots.len() as u32;
-                reused_slots.push(slot);
+                self.reused_row_offsets[self.reused_row_tables[chunk] as usize][offset] = position as u32;
             }
             self.current_chunk = REUSED_ROWS;
             return;
@@ -1222,8 +1207,12 @@ impl PlanTree {
     }
 
     pub(crate) fn set_flag(&mut self, slot: NodeSlotId, flag: NodeFlag, value: bool) {
+        self.set_flag_at(slot, self.locate(slot), flag, value);
+    }
+
+    fn set_flag_at(&mut self, slot: NodeSlotId, (chunk, offset): (usize, usize), flag: NodeFlag, value: bool) {
         self.forget_edge_derivation_of(slot);
-        let flags = self.row_mut(slot).flags.get_mut();
+        let flags = self.chunks[chunk].row_mut(offset).flags.get_mut();
         if value {
             *flags |= flag as u32;
         } else {
@@ -1509,7 +1498,8 @@ impl PlanTree {
     pub(crate) fn refresh_facts_of_rows_committed_one_by_one(&mut self) {
         for index in 0..self.rows_committed_one_by_one.len() {
             let slot = self.rows_committed_one_by_one[index].slot;
-            self.rows_committed_one_by_one[index].facts = self.node(slot).facts();
+            let (position, offset) = self.locate(slot);
+            self.rows_committed_one_by_one[index].facts = self.chunks[position].facts(offset);
         }
     }
 
@@ -1637,6 +1627,18 @@ impl PlanTree {
     /// gives it what it takes from `parent` (see [`Self::derive_attached_row`]) and its pre-order position, unless it has
     /// one: a row moved keeps its place in pre-order.
     pub(crate) fn attach(&mut self, parent: NodeSlotId, child: NodeSlotId, before: NodeSlotId) {
+        self.attach_for_layout(parent, child, before, None);
+    }
+
+    /// When inserting an inline or block child, also update the parent's inline layout flag while
+    /// both rows are at hand. Linking wrappers or moving existing children leaves it to the caller.
+    fn attach_for_layout(
+        &mut self,
+        parent: NodeSlotId,
+        child: NodeSlotId,
+        before: NodeSlotId,
+        inline_outside: Option<bool>,
+    ) {
         let top = self.open_parents.last().copied().filter(|&(open, ..)| open == parent);
         let child_at = self.locate(child);
         let parent_at = match top {
@@ -1685,12 +1687,20 @@ impl PlanTree {
         let is_inline = child_box.has_fact(box_fact::INLINE_OUTSIDE);
         let is_out_of_flow = child_box.is_out_of_flow();
         let is_text = crate::layout::node_facts::kind_is_text(child_box.kind());
+        let children_are_inline = inline_outside.and_then(|inline| {
+            let parent = self.box_at(parent_at);
+            parent
+                .children_inline_after_insertion(&child_box, inline)
+                .filter(|&value| parent.has_flag(NodeFlag::ChildrenAreInline) != value)
+        });
         if child_box.has_fact(box_fact::TABLE_PART) {
             self.note_table_part_child(parent_at);
         }
         let parent_chunk = &mut self.chunks[parent_at.0];
         let parent_facts = parent_chunk.facts_mut(parent_at.1);
-        if is_inline || !is_out_of_flow {
+        // NB: An absolutely positioned child can belong to a line even after blockification.
+        // A following block needs to know where that child gets its static position.
+        if is_inline || !is_out_of_flow || inline_outside == Some(true) {
             *parent_facts |= box_fact::HAS_INLINE_OR_IN_FLOW_CHILDREN;
         }
         if !is_inline && !is_out_of_flow {
@@ -1711,6 +1721,9 @@ impl PlanTree {
                 NodeFlag::IsGridItem
             };
             *parent_chunk.row_mut(parent_at.1).flags.get_mut() |= item_flag as u32;
+        }
+        if let Some(inline) = children_are_inline {
+            self.set_flag_at(parent, parent_at, NodeFlag::ChildrenAreInline, inline);
         }
     }
 

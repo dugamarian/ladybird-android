@@ -23,7 +23,7 @@ use libjs_runtime_macros::jit_function_address;
 use super::allocation::{AllocationInfos, FUNCTION_ENVIRONMENT_FREE_LIST_COUNT};
 use super::entry_table::{JIT_ENTRY_SLOT_MASK, JIT_ENTRY_TABLE_OWNERS_OFFSET};
 use super::offset;
-use crate::build_configuration::{HEAP_REGION_OFFSET_MASK, PRIMITIVE_STORAGE_CAGE_OFFSET_MASK};
+use crate::build_configuration::HEAP_REGION_OFFSET_MASK;
 use crate::bytecode::executable::{
     MAX_MEGAMORPHIC_VM_CACHE_LESSONS, MAX_NUMBER_OF_SHAPES_TO_REMEMBER, MEGAMORPHIC_DATA_TAG,
     MEGAMORPHIC_HASH_MULTIPLIER, MEGAMORPHIC_INDEX_BITS, MEGAMORPHIC_PRIMARY_ENTRIES_OFFSET,
@@ -68,7 +68,6 @@ use crate::runtime::bound_function::BoundFunction;
 use crate::runtime::function_environment::{
     FUNCTION_ENVIRONMENT_FUNCTION_OBJECT_OFFSET, FUNCTION_ENVIRONMENT_THIS_VALUE_OFFSET,
 };
-use crate::runtime::generator_object::GeneratorObject;
 use crate::runtime::object::{ObjectMethods, PropertyKind};
 use crate::runtime::proxy_object::ProxyObject;
 use crate::runtime::string_object::StringObject;
@@ -160,11 +159,7 @@ fn runtime_offsets() -> RuntimeOffsets {
         execution_context_variable_environment: offset(offset_of!(ExecutionContext, variable_environment_in_frame)),
         execution_context_frame_id: offset(offset_of!(ExecutionContext, frame_id)),
         execution_context_yield_continuation: offset(offset_of!(ExecutionContext, yield_continuation)),
-        execution_context_yield_is_await: offset(offset_of!(ExecutionContext, yield_is_await)),
-        execution_context_yield_value_is_iterator_result: offset(offset_of!(
-            ExecutionContext,
-            yield_value_is_iterator_result
-        )),
+        execution_context_suspend_kind: offset(offset_of!(ExecutionContext, suspend_kind)),
         execution_context_caller_is_construct: offset(offset_of!(ExecutionContext, caller_is_construct)),
         execution_context_this_value: offset(offset_of!(ExecutionContext, this_value)),
         execution_context_caller_frame: offset(offset_of!(ExecutionContext, caller_frame)),
@@ -238,7 +233,7 @@ fn runtime_layout() -> RuntimeLayout {
         typed_array_kind_int32: typed_array_kind::INT32,
         typed_array_kind_float32: typed_array_kind::FLOAT32,
         typed_array_kind_float64: typed_array_kind::FLOAT64,
-        primitive_storage_cage_offset_mask: PRIMITIVE_STORAGE_CAGE_OFFSET_MASK,
+        primitive_storage_cage_offset_mask: crate::gc::primitive_storage::cage_offset_mask() as u64,
         primitive_string_length: offset(offset_of!(PrimitiveString, length_in_utf16_code_units)),
         primitive_string_storage: offset(offset_of!(PrimitiveString, utf16_string)),
         primitive_string_is_interned: offset(offset_of!(PrimitiveString, deferred_kind_and_flags)),
@@ -296,13 +291,7 @@ fn runtime_layout() -> RuntimeLayout {
         array_iterator_index: offset(offset_of!(ArrayIterator, index)),
         array_iterator_kind: offset(offset_of!(ArrayIterator, iteration_kind)),
         array_iterator_kind_value: PropertyKind::Value as u8,
-        generator_object_class: core::ptr::from_ref(GeneratorObject::CLASS) as u64,
         proxy_object_class: core::ptr::from_ref(ProxyObject::CLASS) as u64,
-        generator_object_pending_completion_value: offset(offset_of!(GeneratorObject, pending_completion.value)),
-        generator_object_pending_completion_type: offset(offset_of!(
-            GeneratorObject,
-            pending_completion.completion_type
-        )),
         declarative_environment_binding_values: offset(offset_of!(DeclarativeEnvironment, binding_values)),
         declarative_environment_serial: offset(offset_of!(GlobalDeclarativeEnvironment, serial_number)),
         realm_global_object: offset(offset_of!(Realm, global_object)),

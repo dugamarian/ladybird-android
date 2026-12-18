@@ -565,13 +565,7 @@ impl SourceTextModule {
         }
     }
 
-    pub fn get_imported_binding_value(
-        &self,
-        vm: &Vm,
-        import_index: u32,
-        local_name: &Utf16FlyString,
-    ) -> ThrowCompletionOr<Value> {
-        assert!(self.import_entries[import_index as usize].local_name == *local_name);
+    pub fn get_imported_binding_value(&self, vm: &Vm, import_index: u32) -> ThrowCompletionOr<Value> {
         let Some(target) = self.import_target(vm, import_index) else {
             return vm.throw_completion(ErrorKind::ReferenceError, ErrorType::ModuleNoEnvironment, &[]);
         };
@@ -837,13 +831,8 @@ impl SourceTextModule {
 
             // b. Perform AsyncBlockStart(capability, module.[[ECMAScriptCode]], moduleContext).
 
-            // AD-HOC: We implement asynchronous execution via synthetic generator functions,
-            //         so we fake "AsyncBlockStart" here by creating an async function to wrap
-            //         the top-level module code.
-            // FIXME: Improve this situation, so we can match the spec better.
-
-            // NOTE: Like AsyncBlockStart, we need to push/pop the moduleContext around the function construction to ensure that
-            //       the async execution context captures the module execution context.
+            // NB: The compiler wraps a module with top-level await in an async function. Create it in the module's
+            //     context so the function captures the module environment.
             vm.push_execution_context(module_context);
 
             let module_wrapper_function = EcmascriptFunctionObject::create_from_function_data(
@@ -859,7 +848,6 @@ impl SourceTextModule {
 
             let result = call(vm, Value::from_object(module_wrapper_function), Value::UNDEFINED, &[]);
 
-            // AD-HOC: This is basically analogous to what AsyncBlockStart would do.
             match result {
                 Err(error) => {
                     call_function_object(vm, capability.reject(), Value::UNDEFINED, &[error.value()]).must();

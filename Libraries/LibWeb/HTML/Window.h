@@ -16,7 +16,6 @@
 #include <AK/Variant.h>
 #include <LibGC/Heap.h>
 #include <LibWeb/Bindings/Forward.h>
-#include <LibWeb/Bindings/IdleRequest.h>
 #include <LibWeb/DOM/EventTarget.h>
 #include <LibWeb/Export.h>
 #include <LibWeb/Forward.h>
@@ -51,18 +50,6 @@ WEB_API WebIDL::ExceptionOr<void> initialize_window_web_interfaces(HTML::Window&
 }
 
 namespace Web::HTML {
-
-class IdleCallback;
-using AnimationFrameCallbackHandler = GC::Ref<GC::Function<void(double)>>;
-using IdleCallbackHandler = GC::Ref<GC::Function<void(GC::Ref<RequestIdleCallback::IdleDeadline>)>>;
-
-// The kind of a named item of a Window or a Document that C++ hands the Rust bindings, see
-// Bindings/Rust/src/html/named_items.rs.
-enum class NamedItemKind : u8 {
-    None,
-    WindowProxy,
-    Wrappable,
-};
 
 class WEB_API AK_COMPACT_EMPTY_BASES Window final
     : public DOM::EventTarget
@@ -123,9 +110,6 @@ public:
     WebIDL::ExceptionOr<GC::Ref<Storage>> local_storage();
     WebIDL::ExceptionOr<GC::Ref<Storage>> session_storage();
 
-    void start_an_idle_period();
-    bool has_idle_callbacks() const { return !m_idle_request_callbacks.is_empty() || !m_runnable_idle_callbacks.is_empty(); }
-
     // https://html.spec.whatwg.org/multipage/interaction.html#sticky-activation
     bool has_sticky_activation() const;
 
@@ -175,12 +159,9 @@ public:
     // https://html.spec.whatwg.org/multipage/interaction.html#close-watcher-manager
     DOM::RustFFI::CloseWatcherManagerField& close_watcher_manager() { return m_close_watcher_manager; }
     [[nodiscard]] GC::Ref<CookieStore::CookieStore> cookie_store();
-    [[nodiscard]] GC::Ref<Speech::SpeechSynthesis> speech_synthesis();
+    [[nodiscard]] GC::Ref<Bindings::RustInterfaceCell> speech_synthesis();
 
-    void alert(Utf16String const& message = {});
     void print();
-    bool confirm(Optional<Utf16String> const& message);
-    Optional<Utf16String> prompt(Optional<Utf16String> const& message, Optional<Utf16String> const& default_);
 
     void queue_posted_message(SerializedTransferRecord, Variant<Utf16String, URL::Origin> const& target_origin, URL::Origin const& source_origin, GC::Ptr<WindowProxy> source);
 
@@ -196,18 +177,8 @@ public:
     i32 inner_width() const;
     i32 inner_height() const;
 
-    void move_to(long, long) const;
-    void move_by(long, long) const;
-    void resize_to(long, long) const;
-    void resize_by(long, long) const;
-
     double scroll_x() const;
     double scroll_y() const;
-    using ScrollToOptions = HTML::ScrollToOptions;
-    void scroll(ScrollToOptions const&, GC::Ptr<WebIDL::Promise>, Optional<CSSPixelPoint> relative_displacement = {});
-    void scroll(double x, double y, GC::Ptr<WebIDL::Promise>, Optional<CSSPixelPoint> relative_displacement = {});
-    void scroll_by(ScrollToOptions, GC::Ptr<WebIDL::Promise>);
-    void scroll_by(double x, double y, GC::Ptr<WebIDL::Promise>);
 
     i32 screen_x() const;
     i32 screen_y() const;
@@ -215,14 +186,8 @@ public:
     i32 outer_height() const;
     double device_pixel_ratio() const;
 
-    AnimationFrameCallbackDriver& animation_frame_callback_driver();
-    bool has_animation_frame_callbacks();
-
-    WebIDL::UnsignedLong request_animation_frame(AnimationFrameCallbackHandler);
-    void cancel_animation_frame(WebIDL::UnsignedLong handle);
-
-    u32 request_idle_callback(IdleCallbackHandler, Optional<u32> timeout);
-    void cancel_idle_callback(u32 handle);
+    // Adds the steps to run with the timestamp when this next runs its animation frame callbacks.
+    void add_animation_frame_steps(GC::Ref<GC::Function<void(double)>>);
 
     GC::Ptr<Selection::Selection> get_selection() const;
 
@@ -257,7 +222,6 @@ public:
 
     [[nodiscard]] GC::OrderedRootHashMap<Utf16FlyString, GC::Ref<Navigable>> document_tree_child_navigable_target_name_property_set();
 
-    [[nodiscard]] Variant<Empty, GC::Ref<WindowProxy>, GC::Ref<DOM::Element>, GC::Ref<DOM::HTMLCollection>> named_item(Utf16FlyString const&) const;
     [[nodiscard]] Vector<Utf16FlyString> supported_property_names() const override;
     [[nodiscard]] virtual bool is_supported_property_name(Utf16FlyString const&) const override;
 
@@ -275,17 +239,6 @@ private:
     virtual void visit_edges(Cell::Visitor&) override;
     virtual void finalize() override;
 
-    void invoke_idle_callbacks();
-    void invoke_idle_callback_timeout(u32 handle);
-
-    bool cannot_show_simple_dialogs() const;
-
-    struct [[nodiscard]] NamedObjects {
-        GC::RootVector<GC::Ref<Navigable>> navigables;
-        GC::RootVector<GC::Ref<DOM::Element>> elements;
-    };
-    NamedObjects named_objects(Utf16View name);
-
     // https://html.spec.whatwg.org/multipage/window-object.html#concept-document-window
     GC::Ptr<DOM::Document> m_associated_document;
     GC::Ptr<WindowEnvironmentSettingsObject> m_environment_settings_object;
@@ -300,21 +253,10 @@ private:
     GC::Ptr<Location> m_location;
     DOM::RustFFI::CloseWatcherManagerField m_close_watcher_manager {};
     GC::Ptr<CookieStore::CookieStore> m_cookie_store;
-    GC::Ptr<Speech::SpeechSynthesis> m_speech_synthesis;
+    GC::Ptr<Bindings::RustInterfaceCell> m_speech_synthesis;
 
     // https://html.spec.whatwg.org/multipage/nav-history-apis.html#window-navigation-api
     GC::Ptr<Navigation> m_navigation;
-
-    GC::Ptr<AnimationFrameCallbackDriver> m_animation_frame_callback_driver;
-
-    // NB: Both lists are keyed by handle — so a timeout or cancelIdleCallback() finds its callback without walking past
-    //     every other pending one — and ordered, so an idle period still runs them first-in first-out.
-    // https://w3c.github.io/requestidlecallback/#dfn-list-of-idle-request-callbacks
-    OrderedHashMap<u32, GC::Ref<IdleCallback>> m_idle_request_callbacks;
-    // https://w3c.github.io/requestidlecallback/#dfn-list-of-runnable-idle-callbacks
-    OrderedHashMap<u32, GC::Ref<IdleCallback>> m_runnable_idle_callbacks;
-    // https://w3c.github.io/requestidlecallback/#dfn-idle-callback-identifier
-    u32 m_idle_callback_identifier = 0;
 
     // https://html.spec.whatwg.org/multipage/interaction.html#user-activation-data-model
     HighResolutionTime::DOMHighResTimeStamp m_last_activation_timestamp { AK::Infinity<double> };
@@ -345,7 +287,5 @@ private:
     // Each Window has has dispatched scroll event, a boolean which is initially set to false.
     bool m_has_dispatched_scroll_event { false };
 };
-
-void run_animation_frame_callbacks(DOM::Document&, double now);
 
 }

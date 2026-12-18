@@ -74,8 +74,6 @@ pub struct ExecutableSnapshot {
     /// Whether frames of the executable (of the compiled one, for index 0) get their private environment from their
     /// function rather than from the frame field, which holds an old value in them.
     pub frames_read_private_environment_from_function: bool,
-    /// The same, for the variable environment, which is the function's `[[Environment]]`.
-    pub frames_read_variable_environment_from_function: bool,
     /// Whether the code makes no array for its rest parameter, which only its one `CallWithRestArguments` reads, to
     /// pass the arguments of its frame on (see `ExecutableData::rest_parameter_is_only_forwarded` in the runtime).
     pub rest_parameter_is_only_forwarded: bool,
@@ -150,7 +148,7 @@ pub struct ExecutableSnapshot {
     /// The shapes object literals reached before (`NewObject` with a cache
     /// index creates its object with that shape if there is one), indexed
     /// like `Executable::object_shape_caches`.
-    pub object_shape_caches: List<Option<ObjectShapeCacheSnapshot>>,
+    pub object_shape_caches: List<Option<ShapeSnapshot>>,
     /// For the compiled function only: the closures its `NewFunction`
     /// instructions create, indexed by `shared_function_data_index`, if JIT
     /// code can create them by copying (see `FunctionAllocationInfo`).
@@ -331,16 +329,6 @@ pub struct ClosureTemplateSnapshot {
     /// The index in `Snapshot::executables` of the closures' executable, if
     /// calls of them can be inlined.
     pub inline_executable: Option<u32>,
-}
-
-/// An `ObjectShapeCache` that has a shape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ObjectShapeCacheSnapshot {
-    pub shape: ShapeSnapshot,
-    /// Where `InitObjectLiteralProperty` with each `property_slot` stores
-    /// its value in objects of `shape`, as far as the cache knows. A slot
-    /// without an offset here has none known.
-    pub property_offsets: List<u32>,
 }
 
 /// A shape objects can be created with. Code that does so embeds it and must
@@ -1816,10 +1804,8 @@ pub struct RuntimeOffsets {
     pub execution_context_frame_id: u32,
     /// `ExecutionContext::yield_continuation` (u32).
     pub execution_context_yield_continuation: u32,
-    /// `ExecutionContext::yield_is_await` (bool).
-    pub execution_context_yield_is_await: u32,
-    /// `ExecutionContext::yield_value_is_iterator_result` (bool).
-    pub execution_context_yield_value_is_iterator_result: u32,
+    /// `ExecutionContext::suspend_kind` (SuspendKind, u8).
+    pub execution_context_suspend_kind: u32,
     /// `ExecutionContext::caller_is_construct` (bool).
     pub execution_context_caller_is_construct: u32,
     /// `ExecutionContext::this_value` (a value, empty if absent).
@@ -2021,7 +2007,7 @@ rows! {
     captured_bindings: (EnvironmentCoordinate, GlobalValueSnapshot),
     imports: ImportSnapshot,
     namespace_exports: NamespaceExportSnapshot,
-    object_shape_caches: Option<ObjectShapeCacheSnapshot>,
+    object_shape_caches: Option<ShapeSnapshot>,
     closure_templates: Option<ClosureTemplateSnapshot>,
     lexical_environment_templates: Option<LexicalEnvironmentTemplateSnapshot>,
     environment_templates: EnvironmentTemplateSnapshot,
@@ -2303,10 +2289,11 @@ pub struct RuntimeLayout {
     pub typed_array_kind_int32: u8,
     pub typed_array_kind_float32: u8,
     pub typed_array_kind_float64: u8,
-    /// `GC::PrimitiveStorage::cage_offset_mask`. Compiled code finds typed
-    /// array elements at `primitive_storage_cage_base + (cached_data_offset &
-    /// cage_offset_mask) + byte_index`, for 32-bit indices, which
-    /// `GC::PrimitiveStorage::cage_guard_size` keeps within reach.
+    /// The size of the primitive storage cage less one, which LibGC reports
+    /// once it has reserved the cage. Compiled code finds typed array elements
+    /// at `primitive_storage_cage_base + (cached_data_offset &
+    /// primitive_storage_cage_offset_mask) + byte_index`, for 32-bit indices,
+    /// which `GC::PrimitiveStorage::cage_guard_size` keeps within reach.
     pub primitive_storage_cage_offset_mask: u64,
     /// `PrimitiveString::length_in_utf16_code_units` (u32).
     pub primitive_string_length: u32,
@@ -2422,14 +2409,6 @@ pub struct RuntimeLayout {
     pub array_iterator_kind: u32,
     /// The `[[ArrayLikeIterationKind]]` of iterators over values.
     pub array_iterator_kind_value: u8,
-    /// The class (pointer) of `GeneratorObject`s, which starts their cells.
-    pub generator_object_class: u64,
-    /// `GeneratorObject::pending_completion_value` (value): the value of
-    /// the completion a generator resumes with.
-    pub generator_object_pending_completion_value: u32,
-    /// `GeneratorObject::pending_completion_type` (u32): the type of that
-    /// completion, as `GetCompletionFields` writes it.
-    pub generator_object_pending_completion_type: u32,
     /// The class (pointer) of `ProxyObject`s, which has no subclasses.
     pub proxy_object_class: u64,
     /// `DeclarativeEnvironment::binding_values`, the pointer to the first `Value`.

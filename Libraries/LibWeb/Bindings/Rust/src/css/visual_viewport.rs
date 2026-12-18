@@ -93,7 +93,7 @@ impl VisualViewport {
         unsafe { web_css_visual_viewport_document_is_fully_active(self.document.as_ptr()) }
     }
 
-    fn viewport_rect(&self) -> CssPixelRect {
+    pub(crate) fn viewport_rect(&self) -> CssPixelRect {
         // SAFETY: The document is live.
         let rect = unsafe { web_css_visual_viewport_document_viewport_rect(self.document.as_ptr()) };
         CssPixelRect::new(rect.x, rect.y, rect.width, rect.height)
@@ -300,12 +300,12 @@ impl VisualViewport {
     pub(crate) fn map_to_layout_viewport(&self, position: CssPixelPoint) -> CssPixelPoint {
         let inverse = self.transform().inverse().unwrap_or_default();
         let mapped = inverse.map_point(FloatPoint {
-            x: position.x.to_int() as f32,
-            y: position.y.to_int() as f32,
+            x: position.x.to_float(),
+            y: position.y.to_float(),
         });
         CssPixelPoint::new(
-            CssPixels::from_integer(mapped.x.round_ties_even() as i64),
-            CssPixels::from_integer(mapped.y.round_ties_even() as i64),
+            CssPixels::nearest_value_for_f32(mapped.x),
+            CssPixels::nearest_value_for_f32(mapped.y),
         )
     }
 

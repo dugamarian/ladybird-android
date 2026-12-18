@@ -40,6 +40,7 @@ using Layout::RustFFI::DocumentHost;
 extern "C" {
 void style_engine_set_highlight_observing_elements(DocumentHost const*, u8 kind, ReadonlySpan<StyleNodeID> nodes);
 void style_engine_set_custom_highlight_observing_elements(DocumentHost const*, ReadonlySpan<StyleNodeID> nodes, ReadonlySpan<StyleAtomID> names);
+void style_engine_set_view_transition_classes(DocumentHost const*, StyleNodeID document_element, ReadonlySpan<StyleAtomID> names, ReadonlySpan<StyleAtomID> classes);
 void style_engine_set_fold_id_and_class_name_case(DocumentHost const*, bool fold);
 void style_engine_mark_relation_only_style_node(DocumentHost const*, StyleNodeID node);
 void style_engine_set_node_dom_paint_facts(DocumentHost const*, StyleNodeID node, u8 facts);
@@ -52,9 +53,9 @@ void style_engine_record_container_query_input(DocumentHost const*, StyleNodeID 
 void style_engine_record_derived_element_style_input(DocumentHost const*, StyleNodeID node, u8 reaction, u8 inherited_style_groups);
 void style_engine_record_font_input_changes(DocumentHost const*, ReadonlySpan<u32> family_name_lengths, ReadonlySpan<u16> family_name_units, ReadonlySpan<u64> font_lists);
 void style_engine_fill_loaded_font_faces(DocumentHost const*, ReadonlySpan<u64> fills);
-void style_engine_consume_element_style_input(DocumentHost const*, StyleNodeID node);
 void style_engine_set_element_replaced_content_input(DocumentHost const*, StyleNodeID node, u8 kind, u8 present, u32 const* values);
 void style_engine_record_transition_baseline(DocumentHost const*, StyleNodeID node, u8 pseudo_kind, void const* style_record);
+void style_engine_record_empty_transition_baselines(DocumentHost const*, ReadonlySpan<u64> targets);
 void style_engine_release_transition_baselines(DocumentHost const*);
 void style_engine_release_starting_style(DocumentHost const*, StyleNodeID node);
 void style_engine_begin_style_record_view_epoch(DocumentHost const*);
@@ -73,10 +74,6 @@ bool style_engine_pending_transaction_may_affect_layout_geometry(DocumentHost co
 void style_engine_defer_pending_transaction_for_geometry_read(DocumentHost const*, BegunRead const*);
 bool style_engine_begin_deferred_geometry_transaction_flush(DocumentHost const*, BegunRead const*);
 bool style_engine_has_deferred_geometry_transaction(DocumentHost const*, BegunRead const*);
-bool style_engine_begin_style_trace(DocumentHost const*, BegunRead const*);
-bool style_engine_end_style_trace(DocumentHost const*, BegunRead const*);
-u32 style_engine_style_trace_size(DocumentHost const*, BegunRead const*, StyleNodeID root);
-u64 style_engine_style_trace_entry(DocumentHost const*, BegunRead const*, StyleNodeID root, u32 index);
 }
 
 }
@@ -258,6 +255,9 @@ public:
     void set_highlight_observing_elements(PseudoElement, ReadonlySpan<StyleNodeID>);
     // The elements the host shows custom highlights in, with the name of each at the same index in `names`.
     void set_custom_highlight_observing_elements(ReadonlySpan<StyleNodeID> style_nodes, ReadonlySpan<StyleAtomID> names);
+    // The classes of the elements a view transition captured, each with the view transition name of its element at the
+    // same index in `names`. The named view transition pseudo-elements of the document element are restyled.
+    void set_view_transition_classes(StyleNodeID document_element, ReadonlySpan<StyleAtomID> names, ReadonlySpan<StyleAtomID> classes);
     // What a container query or container-relative length read of the element's containers moved.
     void record_container_query_input_change(StyleNodeID style_node);
     // Records every element whose style a size query or container-relative unit decided against the container.

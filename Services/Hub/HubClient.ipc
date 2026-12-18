@@ -77,6 +77,7 @@ struct WebView::WindowRequest {
     Optional<i32> width;
     Optional<i32> height;
     bool draw_attention;
+    bool is_private;
 }
 
 [ExistingCpp]
@@ -208,6 +209,8 @@ struct Hub::ExtensionAction {
     // Whether the extension has an options page, which the menu of the button opens.
     bool has_options_page;
     bool is_sidebar;
+    // Whether the extension runs in private windows, where the button does nothing otherwise.
+    bool runs_in_private_windows;
 }
 
 // A group of what an extension may do, with its heading. See LibWebView/ExtensionRegistry.h.
@@ -414,6 +417,7 @@ endpoint HubClient
     extension_sidebar_close(u64 view_id) =|
     extension_popup_open(u64 view_id, u64 owner_view_id, String extension_id, Gfx::IntSize size) =|
     extension_popup_resize(u64 view_id, Gfx::IntSize size) =|
+    extension_popup_show(u64 view_id) =|
     extension_popup_close(u64 view_id) =|
     extension_install_prompt(Hub::ExtensionInstallPrompt prompt) =|
     extension_permission_prompt(Hub::ExtensionPermissionPrompt prompt) =|

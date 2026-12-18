@@ -1,11 +1,9 @@
 set(SOURCES
-    AffineTransform.cpp
     AndroidHardwareBufferHandle.cpp
     Bitmap.cpp
     BitmapSequence.cpp
     CMYKBitmap.cpp
     Color.cpp
-    ColorConversion.cpp
     ColorSpace.cpp
     Cursor.cpp
     Font/FaceDescription.cpp

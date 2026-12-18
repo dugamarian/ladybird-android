@@ -1215,6 +1215,65 @@ mod tests {
     }
 
     #[test]
+    fn discarded_comma_operands_reuse_their_registers() {
+        let compile_body = |body: &str| {
+            let program = compile(&format!("function f(x) {{ {body} }}"));
+            compile_with_enough_stack(&first_payload(&program), false)
+        };
+        let statements = compile_body(&format!("{}return x;", "x = 1; g(); ".repeat(150)));
+        let operands = "x = 1, g(), ".repeat(150);
+        for body in [format!("return {operands}x;"), format!("return ({operands}x);")] {
+            let sequence = compile_body(&body);
+            assert_eq!(
+                sequence.executable.number_of_registers,
+                statements.executable.number_of_registers
+            );
+            assert_eq!(sequence.executable.bytecode.len(), statements.executable.bytecode.len());
+        }
+    }
+
+    #[test]
+    fn registers_of_an_expression_are_free_again_once_it_got_consumed() {
+        let registers = |function: &str, body: &str| {
+            let program = compile(&format!("{function}(x, y, k) {{ {body}; }}"));
+            compile_with_enough_stack(&first_payload(&program), false)
+                .executable
+                .number_of_registers
+        };
+        for expression in [
+            "x ??= 1",
+            "x.a ||= y",
+            "x[k] &&= y",
+            "x?.a",
+            "x?.a.b?.(y, y++)",
+            "delete x?.[k]",
+            "x + x++",
+            "x[k] = k + (k = y)",
+            "g(x, x = y, x.a ??= y)",
+            "x ? y || (x = y) : x.a",
+            "[x.a = 1, y] = [y, y++]",
+            "({ a: x.a = y++, [k]: y } = x)",
+        ] {
+            let statement = registers("function f", expression);
+            for count in [2, 150] {
+                let sequence = vec![expression; count].join(", ");
+                assert_eq!(registers("function f", &sequence), statement, "{expression}");
+            }
+        }
+        for (function, expression) in [
+            ("function* f", "x + (yield y) + (x = y)"),
+            ("async function f", "x + (await y) + (x = y)"),
+        ] {
+            let sequence = vec![expression; 150].join(", ");
+            assert_eq!(
+                registers(function, &sequence),
+                registers(function, expression),
+                "{expression}"
+            );
+        }
+    }
+
+    #[test]
     fn discarded_instructions_reserve_no_inline_caches_or_feedback() {
         let live = compile("var hoisted; liveGlobal + 1;");
         let with_dead_code = compile("if (false) { var hoisted; deadGlobal + 1; } liveGlobal + 1;");

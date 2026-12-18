@@ -186,7 +186,9 @@ public:
         No,
         Yes,
     };
-    static void for_each_extension_document(Extension const&, IsPrivate, Function<void(WebContentPage&, Web::HTML::CrossProcessId)> const&, IncludeDocumentsToCommit = IncludeDocumentsToCommit::No);
+    // Calls the callback for each document of the extension, which are those of private sessions too only if it runs in
+    // them, as one background serves them all.
+    static void for_each_extension_document(Extension const&, Function<void(WebContentPage&, Web::HTML::CrossProcessId)> const&, IncludeDocumentsToCommit = IncludeDocumentsToCommit::No);
     // Fires alarms.onAlarm in the documents of the extension, with the JSON of the event's arguments.
     static void fire_alarm(Extension const&, String const& arguments_json);
     // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabs/sendMessage
@@ -349,8 +351,7 @@ private:
     virtual void did_get_internal_page_info(WebView::PageInfoType type, Optional<IPC::BufferCopiedOnReceipt> info) override;
     virtual void did_describe_owners_of_visual_context_nodes(u64 structural_epoch, Vector<u32> spatial_node_indices, Vector<u32> effect_node_indices, Vector<String> owners) override;
     virtual void did_get_selected_text(u64 request_id, ByteString selection) override;
-    virtual void did_get_selected_text_for_lookup(u64 request_id, Optional<DictionaryLookup> lookup) override;
-    virtual void did_select_word_for_dictionary_lookup(u64 request_id, bool selected) override;
+    virtual void did_get_dictionary_lookup(u64 request_id, Optional<DictionaryLookup> lookup) override;
     virtual void did_execute_js_console_input(DebuggerValue result) override;
     virtual void did_output_js_console_message(ConsoleOutput console_output) override;
     virtual void did_block_resource(URL::URL url, String kind) override;
@@ -398,7 +399,7 @@ private:
     virtual void did_reply_to_extension_event(Web::HTML::CrossProcessId document_id, Optional<String> content_script_extension_uuid, u64 token, bool has_listeners, bool has_response, Optional<String> response_json, Optional<String> error) override;
     virtual void did_inject_extension_content(Web::HTML::CrossProcessId document_id, u64 token, Web::WebExtensions::ContentInjectionOutcome outcome, Optional<String> result) override;
     void send_extension_message(Extension const&, Web::HTML::CrossProcessId sender_document_id, Optional<String> const& sender_content_script_extension_uuid, JsonObject const& sender, u64 request_id, String const& message_json);
-    static void fire_storage_changed(Extension const&, IsPrivate, String const& changes_json);
+    static void fire_storage_changed(Extension const&, String const& changes_json);
     virtual void did_request_file_for_webdriver(u64 command_id, ByteString path, i32 request_id) override;
     virtual void did_request_color_picker(Color current_color) override;
     virtual void did_request_date_picker(Utf16String input_type, Utf16String value, Utf16String minimum, Utf16String maximum) override;
@@ -494,6 +495,7 @@ private:
     virtual void did_finish_loading(Web::HTML::CrossProcessId navigable_id, Web::HTML::CrossProcessId document_id) override;
     virtual void did_change_title(Utf16String title) override;
     virtual void did_change_preferred_size(Gfx::IntSize size) override;
+    virtual void did_first_paint(Web::HTML::CrossProcessId document_id, bool is_contentful) override;
     virtual void did_request_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Gfx::IntPoint content_position, Web::ContextMenuForInputEventsTarget for_input_events_target, Optional<Utf16String> misspelled_word, Optional<u64> text_fragment_generation_id) override;
     virtual void did_request_link_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Gfx::IntPoint content_position, Web::HTML::PreparedNavigationDescriptor navigation, ByteString, unsigned, Optional<u64> text_fragment_generation_id) override;
     virtual void did_generate_text_fragment_url(u64 request_id, Optional<URL::URL> url) override;

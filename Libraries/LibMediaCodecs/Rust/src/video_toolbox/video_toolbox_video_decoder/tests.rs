@@ -5,12 +5,12 @@
  */
 
 use super::*;
-use crate::ffmpeg::ffmpeg_video_decoder::tests::{DemuxedTrack, demux_preferred_track};
+use crate::ffmpeg::ffmpeg_video_decoder::tests::{DemuxedTrack, annex_b_frames_of, demux_preferred_track};
 use crate::tests::{
     HEVC_DOLBY_VISION_RPUS_SCENE_PEAKS, HEVC_HDR10_PLUS_IN_SEI_SCENE_PEAKS, ScenePeakChecker, assert_approximate,
-    assert_approximate_with_error,
+    assert_approximate_with_error, skip_unless_decoders_are_required,
 };
-use libmedia_rust::codec_parameters::parse_codec_parameters_string;
+use libmedia_rust::codec_parameters::{parse_codec_parameters_string, parsed_codec_for_coded_frame};
 use libmedia_rust::codecs::vp9::ColorParameters;
 use libmedia_rust::demuxer::{DemuxerSeekOptions, DemuxerSeekResult};
 use libmedia_rust::track_type::TrackType;
@@ -208,7 +208,7 @@ fn only_the_profiles_the_hardware_covers_are_claimed() {
 
     // Without a hardware decoder at all there is nothing to distinguish, so this says nothing either way.
     if VideoToolboxVideoDecoder::capabilities(&ParsedCodec::new(CodecID::VP9)).is_none() {
-        eprintln!("No hardware VP9 decoder available, skipping");
+        skip_unless_decoders_are_required("No hardware VP9 decoder available");
         return;
     }
 
@@ -241,7 +241,7 @@ fn a_codec_string_without_a_profile_is_answered_for_main() {
 #[test]
 fn what_the_hardware_decodes_is_claimed_power_efficient() {
     let Some(capabilities) = VideoToolboxVideoDecoder::capabilities(&ParsedCodec::new(CodecID::VP9)) else {
-        eprintln!("No hardware VP9 decoder available, skipping");
+        skip_unless_decoders_are_required("No hardware VP9 decoder available");
         return;
     };
 
@@ -284,7 +284,7 @@ fn only_the_av1_profiles_the_hardware_covers_are_claimed() {
     };
 
     if VideoToolboxVideoDecoder::capabilities(&av1_codec(0, 8, Subsampling::yuv420())).is_none() {
-        eprintln!("No hardware AV1 decoder available, skipping");
+        skip_unless_decoders_are_required("No hardware AV1 decoder available");
         return;
     }
 
@@ -331,6 +331,62 @@ fn decodes_h265_onto_surfaces_in_display_order() {
     assert_eq!(frame_count, 30);
 }
 
+// Returns how many frames came out, or None if this Mac has no decoder for the stream.
+fn check_annex_b_decoding(path: &str, codec_id: CodecID, expected_size: Size<u32>) -> Option<usize> {
+    let mut decoding = open_decoding(path, codec_id);
+    let frames = annex_b_frames_of(&mut decoding.demuxed);
+    let codec = parsed_codec_for_coded_frame(&frames[0], &ParsedCodec::new(codec_id));
+    assert!(codec.has_parameters());
+    if VideoToolboxVideoDecoder::capabilities(&codec).is_none() {
+        skip_unless_decoders_are_required(format_args!("No hardware {codec_id} decoder available"));
+        return None;
+    }
+
+    let mut decoder = VideoToolboxVideoDecoder::try_create(codec_id, &[]).unwrap();
+    let mut frames = frames.into_iter();
+    let mut frame_count = 0;
+    let mut last_timestamp = Duration::min();
+    loop {
+        let error = match decoder.take_next_output(&decoding.color_metadata(), None) {
+            Ok(frame) => {
+                assert!(frame.surface().is_some());
+                assert_eq!(frame.size(), expected_size);
+                assert!(last_timestamp <= frame.timestamp());
+                last_timestamp = frame.timestamp();
+                frame_count += 1;
+                continue;
+            }
+            Err(error) => error,
+        };
+        if error.category() == DecoderErrorCategory::EndOfStream {
+            break;
+        }
+        assert_eq!(error.category(), DecoderErrorCategory::NeedsMoreInput);
+        let Some(frame) = frames.next() else {
+            decoder.signal_end_of_stream();
+            continue;
+        };
+        decoder.receive_coded_data(&frame, DecodeIntent::Output).unwrap();
+    }
+    Some(frame_count)
+}
+
+#[test]
+fn decodes_h264_without_a_configuration_record() {
+    let Some(frame_count) = check_annex_b_decoding("./avc.mp4", CodecID::H264, Size::new(854, 480)) else {
+        return;
+    };
+    assert_eq!(frame_count, 50);
+}
+
+#[test]
+fn decodes_h265_without_a_configuration_record() {
+    let Some(frame_count) = check_annex_b_decoding("./hevc_10bit.mp4", CodecID::H265, Size::new(560, 320)) else {
+        return;
+    };
+    assert_eq!(frame_count, 30);
+}
+
 // This clip's second keyframe is a CRA picture whose three RASL pictures follow it in decoding order and
 // precede it in display order.
 #[test]
@@ -356,7 +412,7 @@ fn decoding_restarted_at_an_open_gop_drops_its_leading_pictures() {
 
     let first_frame = decoding.next_frame();
     if first_frame.as_ref().is_err_and(decoding_is_unavailable) {
-        eprintln!("No H.265 decoder available, skipping");
+        skip_unless_decoders_are_required("No H.265 decoder available");
         return;
     }
     first_frame.unwrap();
@@ -448,7 +504,7 @@ fn h264_parameter_sets_can_arrive_separately_and_outlive_their_frames() {
             let frame = coded_frame_with_data(&sample, data, None);
             let result = decoding.decoder.receive_coded_data(&frame, DecodeIntent::Output);
             if result.as_ref().is_err_and(decoding_is_unavailable) {
-                eprintln!("No H.264 decoder available, skipping");
+                skip_unless_decoders_are_required("No H.264 decoder available");
                 return;
             }
             assert!(result.is_ok());

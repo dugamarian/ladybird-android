@@ -24,6 +24,7 @@
 #include <LibWeb/HTML/BrowsingContext.h>
 #include <LibWeb/HTML/CustomElements/CustomElementRegistry.h>
 #include <LibWeb/HTML/DedicatedWorkerGlobalScope.h>
+#include <LibWeb/HTML/EventLoop/EventLoop.h>
 #include <LibWeb/HTML/External.h>
 #include <LibWeb/HTML/History.h>
 #include <LibWeb/HTML/LocalNavigable.h>
@@ -38,19 +39,18 @@
 #include <LibWeb/HTML/WorkerGlobalScope.h>
 #include <LibWeb/HighResolutionTime/Performance.h>
 #include <LibWeb/IndexedDB/IDBFactory.h>
-#include <LibWeb/RequestIdleCallback/IdleDeadline.h>
+#include <LibWeb/Page/Page.h>
+#include <LibWeb/Page/RenderingStats.h>
 #include <LibWeb/Selection/Selection.h>
 #include <LibWeb/ServiceWorker/CacheStorage.h>
 #include <LibWeb/ServiceWorker/Clients.h>
 #include <LibWeb/ServiceWorker/ServiceWorker.h>
 #include <LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h>
 #include <LibWeb/ServiceWorker/ServiceWorkerRegistration.h>
-#include <LibWeb/Speech/SpeechSynthesis.h>
-#include <LibWeb/TrustedTypes/TrustedScript.h>
 #include <LibWeb/TrustedTypes/TrustedTypePolicyFactory.h>
 #include <LibWeb/WebIDL/AbstractOperations.h>
-#include <LibWeb/WebIDL/CallbackType.h>
 #include <LibWeb/WebIDL/Promise.h>
+#include <LibWebCommon/HTML/SandboxingFlagSet.h>
 
 // NB: The engine functions that the Rust bindings of the members of Window and of the worker global scopes call. The
 //     Rust bindings check the this value and pass the start of its cell, the DOM::EventTarget of the global scope, and
@@ -68,13 +68,6 @@ enum class WindowMetric : u8 {
     OuterWidth,
     OuterHeight,
     DevicePixelRatio,
-};
-
-enum class WindowMoveOrResize : u8 {
-    MoveTo,
-    MoveBy,
-    ResizeTo,
-    ResizeBy,
 };
 
 enum class GlobalScopeObject : u8 {
@@ -131,25 +124,7 @@ enum class WindowCrossOriginSteps : u8 {
 enum class GlobalScopeString : u8 {
     WindowName,
     WindowStatus,
-    Origin,
     WorkerName,
-};
-
-enum class GlobalScopeBoolean : u8 {
-    OriginAgentCluster,
-    IsSecureContext,
-    CrossOriginIsolated,
-};
-
-enum class WindowScroll : u8 {
-    Scroll,
-    ScrollBy,
-};
-
-enum class TimerHandlerKind : u8 {
-    String,
-    Function,
-    TrustedScript,
 };
 
 static Window& as_window(DOM::EventTarget* target)
@@ -195,32 +170,22 @@ static ObjectToWrap object_to_wrap(GC::Ptr<T> object)
     return object_to_wrap(GC::Ref { *object });
 }
 
-// NB: The Rust bindings invoke the callbacks of requestIdleCallback() and requestAnimationFrame() of a Window, in
-//     Libraries/LibWeb/Bindings/Rust/src/html/window.rs and window_or_worker_global_scope.rs.
-extern "C" {
-// Invokes the idle request callback with the wrapper of the deadline in the realm of the callback function, and reports
-// what it throws to the console of the relevant realm of the window.
-void web_html_invoke_idle_request_callback(WebIDL::CallbackType&, RequestIdleCallback::IdleDeadline&, Window&);
-// Invokes the frame request callback with the timestamp, and reports what it throws to the console of the realm of the
-// callback function.
-void web_html_invoke_frame_request_callback(WebIDL::CallbackType&, double now);
-}
-
 extern "C" {
 double web_html_window_metric(DOM::EventTarget*, WindowMetric);
-void web_html_window_move_or_resize(DOM::EventTarget*, WindowMoveOrResize, i32, i32);
 bool web_html_global_scope_object(DOM::RustFFI::HookException*, DOM::EventTarget*, bool is_window, Bindings::WrapperWorld*, GlobalScopeObject, ObjectToWrap* result);
 WebIDL::Promise* web_html_service_worker_global_scope_skip_waiting(DOM::EventTarget*);
 CSS::FontFaceSet* web_html_worker_global_scope_fonts(DOM::EventTarget*);
 CustomElementRegistry* web_html_window_custom_elements(DOM::EventTarget*);
-FlatPtr web_html_global_scope_string(DOM::EventTarget*, bool is_window, GlobalScopeString);
+FlatPtr web_html_global_scope_string(DOM::EventTarget*, GlobalScopeString);
 void web_html_global_scope_set_string(DOM::EventTarget*, GlobalScopeString, FlatPtr);
-bool web_html_global_scope_boolean(DOM::EventTarget*, bool is_window, GlobalScopeBoolean);
+bool web_html_window_origin_agent_cluster(DOM::EventTarget*);
 void web_html_window_stop(DOM::EventTarget*);
 void web_html_window_print(DOM::EventTarget*);
-void web_html_window_alert(DOM::EventTarget*, FlatPtr message);
-bool web_html_window_confirm(DOM::EventTarget*, FlatPtr message);
-bool web_html_window_prompt(DOM::EventTarget*, FlatPtr message, FlatPtr default_, FlatPtr* result);
+bool web_html_window_associated_document_is_sandboxed_from_modals(DOM::EventTarget*);
+size_t web_html_event_loop_termination_nesting_level();
+void web_html_window_page_did_request_alert(DOM::EventTarget*, FlatPtr message);
+bool web_html_window_page_did_request_confirm(DOM::EventTarget*, FlatPtr message);
+bool web_html_window_page_did_request_prompt(DOM::EventTarget*, FlatPtr message, FlatPtr default_, FlatPtr* result);
 bool web_html_window_find(DOM::EventTarget*, FlatPtr string);
 bool web_html_window_open(DOM::RustFFI::HookException*, DOM::EventTarget*, FlatPtr url, FlatPtr target, FlatPtr features, WindowProxy** result);
 WindowProxy* web_html_window_cross_origin_window_proxy(DOM::EventTarget*, RemoteWindow*, WindowCrossOriginValue);
@@ -232,17 +197,9 @@ void web_html_window_set_opener_browsing_context_to_null(DOM::EventTarget*);
 void* web_html_window_get_computed_style(DOM::EventTarget*, DOM::Element*, bool has_pseudo_element, FlatPtr pseudo_element);
 CSS::MediaQueryList* web_html_window_match_media(DOM::EventTarget*, FlatPtr query);
 Selection::Selection* web_html_window_get_selection(DOM::EventTarget*);
-void web_html_window_scroll(DOM::EventTarget*, WindowScroll, u8 behavior, bool has_left, double left, bool has_top, double top, WebIDL::Promise*);
-void web_html_window_scroll_to_coordinates(DOM::EventTarget*, WindowScroll, double x, double y, WebIDL::Promise*);
-u32 web_html_window_request_idle_callback(DOM::EventTarget*, WebIDL::CallbackType*, bool has_timeout, u32 timeout);
-void web_html_window_cancel_idle_callback(DOM::EventTarget*, u32);
-bool web_html_global_scope_request_animation_frame(DOM::RustFFI::HookException*, DOM::EventTarget*, bool is_window, WebIDL::CallbackType*, u32* handle);
-bool web_html_global_scope_cancel_animation_frame(DOM::RustFFI::HookException*, DOM::EventTarget*, bool is_window, u32);
-EnvironmentSettingsObject* web_html_global_scope_relevant_settings_object(DOM::EventTarget*, bool is_window);
-bool web_html_global_scope_btoa(DOM::RustFFI::HookException*, DOM::EventTarget*, bool is_window, FlatPtr data, FlatPtr* result);
-bool web_html_global_scope_atob(DOM::RustFFI::HookException*, DOM::EventTarget*, bool is_window, FlatPtr data, FlatPtr* result);
-bool web_html_global_scope_set_timer(DOM::RustFFI::HookException*, DOM::EventTarget*, bool is_window, TimerHandlerKind, FlatPtr string, void* handler, i32 timeout, GC::Cell* arguments, bool repeat, GC::Cell* world_realm, i32* id);
-void web_html_global_scope_clear_timer(DOM::EventTarget*, bool is_window, i32 id, bool repeat);
+void web_html_window_did_request_animation_frame(DOM::EventTarget*, size_t callback_count);
+void web_html_window_did_cancel_animation_frame(DOM::EventTarget*, size_t callback_count);
+void web_html_run_animation_frame_steps(GC::Function<void(double)>&, double now);
 bool web_html_worker_global_scope_import_scripts(DOM::RustFFI::HookException*, DOM::EventTarget*, FlatPtr const* urls, size_t count, bool (*run_classic_script)(void*, ClassicScript&), void* context);
 MessagePort* web_html_dedicated_worker_global_scope_internal_port(DOM::EventTarget*);
 void web_html_worker_global_scope_close(DOM::EventTarget*, bool is_dedicated);
@@ -272,22 +229,6 @@ double web_html_window_metric(DOM::EventTarget* target, WindowMetric metric)
         return window.outer_height();
     case WindowMetric::DevicePixelRatio:
         return window.device_pixel_ratio();
-    }
-    VERIFY_NOT_REACHED();
-}
-
-void web_html_window_move_or_resize(DOM::EventTarget* target, WindowMoveOrResize kind, i32 x, i32 y)
-{
-    auto& window = as_window(target);
-    switch (kind) {
-    case WindowMoveOrResize::MoveTo:
-        return window.move_to(x, y);
-    case WindowMoveOrResize::MoveBy:
-        return window.move_by(x, y);
-    case WindowMoveOrResize::ResizeTo:
-        return window.resize_to(x, y);
-    case WindowMoveOrResize::ResizeBy:
-        return window.resize_by(x, y);
     }
     VERIFY_NOT_REACHED();
 }
@@ -331,7 +272,7 @@ bool web_html_global_scope_object(DOM::RustFFI::HookException* exception, DOM::E
         case GlobalScopeObject::External:
             return object_to_wrap(as_window(target).external());
         case GlobalScopeObject::SpeechSynthesis:
-            return object_to_wrap(as_window(target).speech_synthesis());
+            return ObjectToWrap { as_window(target).speech_synthesis().ptr(), true, to_underlying(Bindings::InterfaceName::SpeechSynthesis) };
         case GlobalScopeObject::LocalStorage:
             return object_to_wrap(TRY(as_window(target).local_storage()));
         case GlobalScopeObject::SessionStorage:
@@ -380,15 +321,13 @@ WebIDL::Promise* web_html_service_worker_global_scope_skip_waiting(DOM::EventTar
     return static_cast<ServiceWorker::ServiceWorkerGlobalScope&>(*target).skip_waiting().ptr();
 }
 
-FlatPtr web_html_global_scope_string(DOM::EventTarget* target, bool is_window, GlobalScopeString which)
+FlatPtr web_html_global_scope_string(DOM::EventTarget* target, GlobalScopeString which)
 {
     switch (which) {
     case GlobalScopeString::WindowName:
         return as_window(target).name().to_raw_leaked();
     case GlobalScopeString::WindowStatus:
         return as_window(target).status().to_raw_leaked();
-    case GlobalScopeString::Origin:
-        return as_window_or_worker_global_scope(target, is_window).origin().to_raw_leaked();
     case GlobalScopeString::WorkerName:
         return as_worker_global_scope(target).name().to_raw_leaked();
     }
@@ -408,17 +347,9 @@ void web_html_global_scope_set_string(DOM::EventTarget* target, GlobalScopeStrin
     }
 }
 
-bool web_html_global_scope_boolean(DOM::EventTarget* target, bool is_window, GlobalScopeBoolean which)
+bool web_html_window_origin_agent_cluster(DOM::EventTarget* target)
 {
-    switch (which) {
-    case GlobalScopeBoolean::OriginAgentCluster:
-        return as_window(target).origin_agent_cluster();
-    case GlobalScopeBoolean::IsSecureContext:
-        return as_window_or_worker_global_scope(target, is_window).is_secure_context();
-    case GlobalScopeBoolean::CrossOriginIsolated:
-        return as_window_or_worker_global_scope(target, is_window).cross_origin_isolated();
-    }
-    VERIFY_NOT_REACHED();
+    return as_window(target).origin_agent_cluster();
 }
 
 void web_html_window_stop(DOM::EventTarget* target)
@@ -431,20 +362,30 @@ void web_html_window_print(DOM::EventTarget* target)
     as_window(target).print();
 }
 
-void web_html_window_alert(DOM::EventTarget* target, FlatPtr message)
+bool web_html_window_associated_document_is_sandboxed_from_modals(DOM::EventTarget* target)
 {
-    as_window(target).alert(Utf16String::from_raw(message));
+    return has_flag(as_window(target).associated_document().active_sandboxing_flag_set(), SandboxingFlagSet::SandboxedModals);
 }
 
-bool web_html_window_confirm(DOM::EventTarget* target, FlatPtr message)
+size_t web_html_event_loop_termination_nesting_level()
 {
-    return as_window(target).confirm(Utf16String::from_raw(message));
+    return main_thread_event_loop().termination_nesting_level();
 }
 
-bool web_html_window_prompt(DOM::EventTarget* target, FlatPtr message, FlatPtr default_, FlatPtr* result)
+void web_html_window_page_did_request_alert(DOM::EventTarget* target, FlatPtr message)
+{
+    as_window(target).page().did_request_alert(Utf16String::from_raw(message));
+}
+
+bool web_html_window_page_did_request_confirm(DOM::EventTarget* target, FlatPtr message)
+{
+    return as_window(target).page().did_request_confirm(Utf16String::from_raw(message));
+}
+
+bool web_html_window_page_did_request_prompt(DOM::EventTarget* target, FlatPtr message, FlatPtr default_, FlatPtr* result)
 {
     *result = 0;
-    auto answer = as_window(target).prompt(Utf16String::from_raw(message), Utf16String::from_raw(default_));
+    auto answer = as_window(target).page().did_request_prompt(Utf16String::from_raw(message), Utf16String::from_raw(default_));
     if (!answer.has_value())
         return false;
     *result = answer.release_value().to_raw_leaked();
@@ -579,134 +520,21 @@ Selection::Selection* web_html_window_get_selection(DOM::EventTarget* target)
     return as_window(target).get_selection().ptr();
 }
 
-void web_html_window_scroll(DOM::EventTarget* target, WindowScroll kind, u8 behavior, bool has_left, double left, bool has_top, double top, WebIDL::Promise* promise)
+void web_html_window_did_request_animation_frame(DOM::EventTarget* target, size_t callback_count)
 {
-    HTML::ScrollToOptions options;
-    options.behavior = static_cast<Bindings::ScrollBehavior>(behavior);
-    if (has_left)
-        options.left = left;
-    if (has_top)
-        options.top = top;
-    if (kind == WindowScroll::Scroll)
-        return as_window(target).scroll(options, promise);
-    as_window(target).scroll_by(options, promise);
-}
-
-void web_html_window_scroll_to_coordinates(DOM::EventTarget* target, WindowScroll kind, double x, double y, WebIDL::Promise* promise)
-{
-    if (kind == WindowScroll::Scroll)
-        return as_window(target).scroll(x, y, promise);
-    as_window(target).scroll_by(x, y, promise);
-}
-
-u32 web_html_window_request_idle_callback(DOM::EventTarget* target, WebIDL::CallbackType* callback, bool has_timeout, u32 timeout)
-{
-    // NB: A plain GC reference rather than a GC::Root, for the same reason as in
-    //     web_html_global_scope_request_animation_frame() below: the window's idle callback lists trace the handler, so
-    //     the callback lives exactly as long as the window's document.
-    // NB: An exception that the callback throws is reported to the console of the window's relevant realm.
     auto& window = as_window(target);
-    auto handler = GC::create_function(GC::Heap::the(), GC::captures(GC::Ref { *callback }, GC::Ref { window }), [](GC::Ref<WebIDL::CallbackType>& callback, GC::Ref<Window>& window, GC::Ref<RequestIdleCallback::IdleDeadline> deadline) {
-        web_html_invoke_idle_request_callback(*callback, *deadline, *window);
-    });
-    Optional<u32> options_timeout;
-    if (has_timeout)
-        options_timeout = timeout;
-    return window.request_idle_callback(handler, options_timeout);
+    set_rendering_pending(window.associated_document(), RenderingPendingReason::ScheduledAnimationFrameCallbacks, callback_count);
+    window.page().client().request_frame();
 }
 
-void web_html_window_cancel_idle_callback(DOM::EventTarget* target, u32 handle)
+void web_html_window_did_cancel_animation_frame(DOM::EventTarget* target, size_t callback_count)
 {
-    as_window(target).cancel_idle_callback(handle);
+    set_rendering_pending(as_window(target).associated_document(), RenderingPendingReason::ScheduledAnimationFrameCallbacks, callback_count);
 }
 
-bool web_html_global_scope_request_animation_frame(DOM::RustFFI::HookException* exception, DOM::EventTarget* target, bool is_window, WebIDL::CallbackType* callback, u32* handle)
+void web_html_run_animation_frame_steps(GC::Function<void(double)>& steps, double now)
 {
-    *handle = 0;
-    if (!is_window) {
-        auto result = static_cast<DedicatedWorkerGlobalScope&>(*target).request_animation_frame(*callback);
-        if (!DOM::completed_normally(*exception, result))
-            return false;
-        *handle = result.release_value();
-        return true;
-    }
-
-    // NB: The handler captures the callback as a plain GC reference, not a GC::Root: the driver that stores the
-    //     handler belongs to the window, so the callback lives exactly as long as the window's document. A root here
-    //     would keep a callback that never runs (a hidden document gets no animation frames) alive for the life of
-    //     the process, and with it the window, its document, and everything the document holds.
-    auto handler = GC::create_function(GC::Heap::the(), GC::captures(GC::Ref { *callback }), [](GC::Ref<WebIDL::CallbackType>& callback, double now) {
-        web_html_invoke_frame_request_callback(*callback, now);
-    });
-    *handle = as_window(target).request_animation_frame(handler);
-    return true;
-}
-
-bool web_html_global_scope_cancel_animation_frame(DOM::RustFFI::HookException* exception, DOM::EventTarget* target, bool is_window, u32 handle)
-{
-    if (!is_window) {
-        auto result = static_cast<DedicatedWorkerGlobalScope&>(*target).cancel_animation_frame(handle);
-        return DOM::completed_normally(*exception, result);
-    }
-    as_window(target).cancel_animation_frame(handle);
-    return true;
-}
-
-EnvironmentSettingsObject* web_html_global_scope_relevant_settings_object(DOM::EventTarget* target, bool is_window)
-{
-    return &relevant_settings_object(as_window_or_worker_global_scope(target, is_window));
-}
-
-static bool string_completed(DOM::RustFFI::HookException& exception, WebIDL::ExceptionOr<Utf16String> result, FlatPtr* out)
-{
-    *out = 0;
-    if (!DOM::completed_normally(exception, result))
-        return false;
-    *out = result.release_value().to_raw_leaked();
-    return true;
-}
-
-bool web_html_global_scope_btoa(DOM::RustFFI::HookException* exception, DOM::EventTarget* target, bool is_window, FlatPtr data, FlatPtr* result)
-{
-    auto string = Utf16String::from_raw(data);
-    return string_completed(*exception, as_window_or_worker_global_scope(target, is_window).btoa(string), result);
-}
-
-bool web_html_global_scope_atob(DOM::RustFFI::HookException* exception, DOM::EventTarget* target, bool is_window, FlatPtr data, FlatPtr* result)
-{
-    auto string = Utf16String::from_raw(data);
-    return string_completed(*exception, as_window_or_worker_global_scope(target, is_window).atob(string), result);
-}
-
-bool web_html_global_scope_set_timer(DOM::RustFFI::HookException* exception, DOM::EventTarget* target, bool is_window, TimerHandlerKind kind, FlatPtr string, void* handler, i32 timeout, GC::Cell* arguments, bool repeat, GC::Cell* world_realm, i32* id)
-{
-    *id = 0;
-    TimerHandler timer_handler = [&]() -> TimerHandler {
-        switch (kind) {
-        case TimerHandlerKind::String:
-            return Utf16String::from_raw(string);
-        case TimerHandlerKind::Function:
-            return GC::Ref { *static_cast<WebIDL::CallbackType*>(handler) };
-        case TimerHandlerKind::TrustedScript:
-            return GC::Ref { *static_cast<TrustedTypes::TrustedScript*>(handler) };
-        }
-        VERIFY_NOT_REACHED();
-    }();
-    auto& global_scope = as_window_or_worker_global_scope(target, is_window);
-    auto result = repeat ? global_scope.set_interval(move(timer_handler), timeout, arguments, world_realm)
-                         : global_scope.set_timeout(move(timer_handler), timeout, arguments, world_realm);
-    if (!DOM::completed_normally(*exception, result))
-        return false;
-    *id = result.release_value();
-    return true;
-}
-
-void web_html_global_scope_clear_timer(DOM::EventTarget* target, bool is_window, i32 id, bool repeat)
-{
-    auto& global_scope = as_window_or_worker_global_scope(target, is_window);
-    if (repeat)
-        return global_scope.clear_interval(id);
-    global_scope.clear_timeout(id);
+    steps.function()(now);
 }
 
 bool web_html_worker_global_scope_import_scripts(DOM::RustFFI::HookException* exception, DOM::EventTarget* target, FlatPtr const* urls, size_t count, bool (*run_classic_script)(void*, ClassicScript&), void* context)

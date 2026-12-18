@@ -76,7 +76,7 @@ pub mod tag {
     pub const MARK_CONDITIONAL_TEST: u8 = 159; pub const MARK_CONDITIONAL_ELSE: u8 = 160;
     pub const MARK_LOGICAL: u8 = 161; pub const MARK_IF_TEST: u8 = 162; pub const MARK_ELSE: u8 = 163;
     pub const MARK_LOOP_HEAD: u8 = 164; pub const MARK_WHILE_TEST: u8 = 165; pub const MARK_DO_HEAD: u8 = 166;
-    pub const MARK_DO_TEST: u8 = 167; pub const MARK_BLOCK: u8 = 171;
+    pub const MARK_DO_TEST: u8 = 167; pub const MARK_DISCARD: u8 = 168; pub const MARK_BLOCK: u8 = 171;
     // The start of a construct whose rows get walked by what they are rather than in order. a = its root row, or 0 if
     // it turned out to be nothing of the kind, b = what depends on the construct.
     pub const MARK_SUBTREE: u8 = 175;
@@ -441,6 +441,16 @@ impl FunctionIndexView<'_> {
             .map_or(self.summaries.len(), |&end| end as usize);
         (start, end)
     }
+}
+
+/// What happens to the value of an expression, kept in `b` of the rows that decide where it goes.
+pub mod result_use {
+    pub const VALUE: u32 = 0;
+    pub const NONE: u32 = 1;
+    pub const STATEMENT: u32 = 2;
+    pub const TEST: u32 = 3;
+    pub const IF_TEST: u32 = 4;
+    pub const SHIFT: u32 = 8;
 }
 
 pub mod function_flag {

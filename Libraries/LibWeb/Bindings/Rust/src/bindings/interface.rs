@@ -45,7 +45,8 @@ use crate::bindings::intrinsics::{
 use crate::bindings::platform_object::preserve_identity_of_wrapper;
 use crate::bindings::realm_data::{world_data, wrapper_world_of};
 use crate::bindings::services::{
-    web_bindings_settings_object_exposes_experimental_member, web_bindings_with_temporary_execution_context,
+    web_bindings_relevant_settings_object_of_node_document, web_bindings_settings_object_exposes_experimental_member,
+    web_bindings_with_temporary_execution_context,
 };
 use crate::bindings::world::BrandedCallContext;
 use crate::bindings::world_realms::{realm_of_world_for_window, window_of_realm};
@@ -112,7 +113,7 @@ pub(crate) trait Wrappable {
         None
     }
 
-    /// The C++ EventTarget or Event that the object owns, which its wrappers hold as their wrappable
+    /// The C++ EventTarget that the object owns, which its wrappers hold as their wrappable
     /// (bindings::event_target).
     fn cpp_parent(&self) -> Option<NonNull<c_void>> {
         None
@@ -123,8 +124,7 @@ pub(crate) trait Wrappable {
 ///
 /// The cell keeps that wrapper alive, and the wrapper keeps the cell alive through its host data, so the two live and
 /// die together: the object has the same wrapper in the main world for as long as it lives. A C++ implementation
-/// object holds its wrapper weakly until script makes the wrapper observable, which the wrapper of an interface
-/// implemented in Rust has no hooks to tell.
+/// object holds its wrapper weakly until script makes the wrapper observable.
 #[derive(Trace)]
 #[repr(C)]
 pub(crate) struct Wrapped<T: Trace> {
@@ -137,7 +137,13 @@ impl<T: Trace> Wrapped<T> {
     /// the state of an object from its cell.
     pub(crate) const IMPLEMENTATION_OFFSET_IN_CELL: usize =
         libjs_rust::api::EmbedderCell::<Self>::VALUE_OFFSET + core::mem::offset_of!(Self, implementation);
+
+    const MAIN_WORLD_WRAPPER_OFFSET_IN_CELL: usize =
+        libjs_rust::api::EmbedderCell::<Self>::VALUE_OFFSET + core::mem::offset_of!(Self, main_world_wrapper);
 }
+
+const _: () =
+    assert!(Wrapped::<()>::MAIN_WORLD_WRAPPER_OFFSET_IN_CELL == direct_getters::RUST_MAIN_WORLD_WRAPPER_OFFSET);
 
 impl<T: Trace> Deref for Wrapped<T> {
     type Target = T;
@@ -154,7 +160,20 @@ pub(crate) type Ref<T> = Gc<EmbedderCell<Wrapped<T>>>;
 /// interface: where an object of the interface keeps what it is as an object of the inherited interface. The
 /// attributes and operations of the inherited interface run on that.
 pub(crate) trait Inherits<Parent> {
+    /// Whether the parent is at the start of the implementation, where a [DirectGetter] of the parent finds its field.
+    const PARENT_IS_AT_START: bool = false;
+
     fn parent(&self) -> &Parent;
+}
+
+/// The cell is still of its own class, so wrapping the result would make a wrapper of the wrong interface.
+pub(crate) fn upcast<T: Interface + Inherits<P>, P: Interface>(object: Ref<T>) -> Ref<P> {
+    const {
+        assert!(T::PARENT_IS_AT_START);
+        assert!(Wrapped::<T>::IMPLEMENTATION_OFFSET_IN_CELL == Wrapped::<P>::IMPLEMENTATION_OFFSET_IN_CELL);
+    };
+    // SAFETY: The cell is live, and its implementation starts with that of `P`, at the same offset.
+    unsafe { Gc::from_non_null(object.as_non_null().cast()) }
 }
 
 /// An implementation of an interface, as the generated bindings of the interface describe it.
@@ -418,6 +437,26 @@ pub(in crate::bindings) fn this_implementation<'vm, T: Interface>(
 ) -> ThrowCompletionOr<(Gc<Object>, Ref<T>, CallContext<'vm>)> {
     let (wrapper, realm) = this_object(vm, T::wrapper_class(), T::NAME, identifier, check_type)?;
     Ok((wrapper, implementation_of(wrapper), CallContext::new(vm, realm)))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct InterfaceWrapper(fn(&BrandedCallContext<'_>, *mut c_void) -> Gc<Object>);
+
+impl InterfaceWrapper {
+    pub(crate) fn of<T: Interface>() -> Self {
+        Self(|cx, cell| {
+            // SAFETY: Guaranteed by the caller of wrap().
+            let object = unsafe { cell_if_abi::<T>(cell) };
+            wrap(cx, object.expect("the object is of the interface"))
+        })
+    }
+
+    /// # Safety
+    ///
+    /// `cell` must be the live cell of an object of an interface implemented in Rust.
+    pub(crate) unsafe fn wrap(self, cx: &BrandedCallContext<'_>, cell: *mut c_void) -> Gc<Object> {
+        (self.0)(cx, cell)
+    }
 }
 
 /// The wrapper of the object in the wrapper world of the realm of the call context, which the first call for that
@@ -767,6 +806,28 @@ pub(crate) fn with_temporary_execution_context<F: FnOnce() -> R, R>(realm: Gc<Re
     run_with_temporary_execution_context(realm, false, steps)
 }
 
+/// The relevant realm of the node document of `node`, a live node.
+pub(crate) fn realm_of_node_document(node: *mut c_void) -> Gc<Realm> {
+    // SAFETY: The node is live, and so is the relevant settings object of its document.
+    unsafe { CppEnvironmentSettingsObject::from_raw(web_bindings_relevant_settings_object_of_node_document(node)) }
+        .realm()
+}
+
+/// Runs `run` with `context` with a temporary execution context of the relevant realm of the node document of `node`.
+///
+/// # Safety
+///
+/// The node must be live, `run` must be callable with `context`, and the call must be made on the main thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_bindings_with_temporary_execution_context_of_node_document(
+    node: NonNull<c_void>,
+    run: unsafe extern "C" fn(*mut c_void),
+    context: *mut c_void,
+) {
+    // SAFETY: Guaranteed by the caller.
+    with_temporary_execution_context(realm_of_node_document(node.as_ptr()), || unsafe { run(context) });
+}
+
 /// Runs the steps as with_temporary_execution_context() does, with the realm prepared to run callbacks as well, as an
 /// HTML::TemporaryExecutionContext with CallbacksEnabled::Yes does for C++.
 pub(crate) fn with_temporary_execution_context_and_callbacks<F: FnOnce() -> R, R>(realm: Gc<Realm>, steps: F) -> R {
@@ -949,13 +1010,13 @@ const WRAPPERS: WrapperOffsets = WrapperOffsets {
     weak_impl_value: libgc_api::layout::WEAK_IMPL_POINTER_OFFSET as u32,
 };
 
-/// LiveNodeList and HTMLCollection have the same cache. Only StaticNodeList has the flag
-/// for a fixed array. Subclasses can override indexed lookup, so only register the exact classes.
+/// NodeList and HTMLCollection hold the same Collection. Subclasses can override indexed lookup, so only register the
+/// exact classes.
 #[cfg(web_idl_bindings)]
 pub(crate) fn install_direct_indexed_getter(vm: &Vm) {
     use super::generated::wrapper_classes::{HTML_COLLECTION_WRAPPER_HOST_CLASS, NODE_LIST_WRAPPER_HOST_CLASS};
     use libjs_rust::api::{DirectIndexedGetter, FixedIndexedStorage};
-    use libweb_rust::dom::collection::{self, CollectionCore};
+    use libweb_rust::dom::collection::{COLLECTION_IS_STATIC, CollectionCore};
     use std::sync::LazyLock;
 
     static CLASSES: LazyLock<[u64; 2]> = LazyLock::new(|| {
@@ -966,21 +1027,18 @@ pub(crate) fn install_direct_indexed_getter(vm: &Vm) {
     });
     static GETTER: LazyLock<DirectIndexedGetter> = LazyLock::new(|| DirectIndexedGetter {
         classes: &*CLASSES,
-        wrapper_implementation: JS_HOST_OBJECT_WRAPPABLE_OFFSET as u32,
-        wrappers: WRAPPERS,
+        wrapper_implementation: JS_HOST_OBJECT_HOST_DATA_OFFSET as u32,
+        main_world_wrapper: direct_getters::RUST_MAIN_WORLD_WRAPPER_OFFSET as u32,
+        item_wrappers: WRAPPERS,
         generation: CollectionCore::STAMP_OFFSET as u32,
         current_generation: libweb_rust::dom::tree_version::last_stamp_address() as u64,
-        extra_state: CollectionCore::CPP_STATE_OFFSET as u32,
-        length: direct_getters::Fields::NODE_LIST_LENGTH.offset,
+        length: CollectionCore::LENGTH_OFFSET as u32,
         items: CollectionCore::ITEMS_OFFSET as u32,
         cached_item: CollectionCore::CURSOR_OFFSET as u32,
         cached_index: CollectionCore::CURSOR_INDEX_OFFSET as u32,
         fixed: Some(FixedIndexedStorage {
-            flags: direct_getters::WRAPPABLE_FLAGS_OFFSET as u32,
-            mask: collection::WRAPPABLE_IS_STATIC_NODE_LIST,
-            // StaticNodeList::length returns the low 32 bits of the vector size.
-            length: collection::STATIC_NODE_LIST_LENGTH_OFFSET as u32 + if cfg!(target_endian = "big") { 4 } else { 0 },
-            items: collection::STATIC_NODE_LIST_ITEMS_OFFSET as u32,
+            flags: CollectionCore::FLAGS_OFFSET as u32,
+            mask: COLLECTION_IS_STATIC,
         }),
     });
     vm.host_classes().borrow_mut().set_direct_indexed_getter(&GETTER);
@@ -1012,19 +1070,19 @@ pub(crate) fn wrappable_direct_getter(class: &'static JSHostClass, field: Field)
     }
 }
 
-/// A derived Rust interface can put its parent anywhere, so host data needs an exact class match.
-pub(crate) fn rust_direct_getter<T: Interface>(mut field: Field) -> DirectGetter {
-    assert!(!field.kind.is_wrapper());
+/// `subclasses` requires that every interface that inherits from this one keeps it at its start.
+pub(crate) fn rust_direct_getter<T: Interface>(mut field: Field, subclasses: bool) -> DirectGetter {
     let offset = Wrapped::<T>::IMPLEMENTATION_OFFSET_IN_CELL + field.offset as usize;
     field.offset = u32::try_from(offset).expect("a field offset fits in u32");
     DirectGetter {
         wrapper_implementation: JS_HOST_OBJECT_HOST_DATA_OFFSET as u32,
         class: DirectGetterClass {
             host: core::ptr::from_ref(T::wrapper_class()) as u64,
+            subclasses,
             ..Default::default()
         },
         field,
-        wrappers: WrapperOffsets::default(),
+        wrappers: WRAPPERS,
     }
 }
 

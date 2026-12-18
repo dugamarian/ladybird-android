@@ -115,6 +115,32 @@ impl WrittenRows {
         true
     }
 
+    /// The writer already listed each node of a publication once. If this is the first
+    /// publication, take its list intact and set bits a word at a time for nearby elements.
+    fn extend_from_publication(&mut self, nodes: Vec<StyleNodeID>) {
+        if nodes.is_empty() {
+            return;
+        }
+        if !self.nodes.is_empty() {
+            for node in nodes {
+                self.insert(node, node.element_slot());
+            }
+            return;
+        }
+        let word_of = |node: &StyleNodeID| node.element_slot() / 64;
+        for run in nodes.chunk_by(|a, b| word_of(a) == word_of(b)) {
+            let word = word_of(&run[0]);
+            if word >= self.bits.len() {
+                self.bits.resize_with_default(word + 1);
+            }
+            let mask = run
+                .iter()
+                .fold(0, |bits, node| bits | (1_u64 << (node.element_slot() % 64)));
+            self.bits[word] |= mask;
+        }
+        self.nodes = nodes;
+    }
+
     fn contains(&self, slot: usize) -> bool {
         self.bits
             .get(slot / 64)
@@ -1477,16 +1503,27 @@ impl Projection {
         self.catalogs = catalogs;
         self.host_fact_sets = host_fact_sets;
         self.text_assigned_slots = text_assigned_slots;
-        for node in written {
-            self.note_written(node, node.element_slot());
-            self.pending_change_scan.writes.push(node);
+        self.pending_change_scan.writes.extend_from_slice(&written);
+        if self.tracking_writes_since_seal {
+            for &node in &written {
+                self.written_since_seal.insert(node, node.element_slot());
+            }
         }
-        for node in links_written {
-            self.note_links_written(node);
+        self.written.extend_from_publication(written);
+        if self.links_written.nodes.is_empty() && !links_written.is_empty() {
+            // Every incoming link is new. Publish the entire contribution to the host's
+            // tree depth bound before indexing the rows.
+            self.link_rows_written.store(
+                u32::try_from(links_written.len()).unwrap_or(u32::MAX),
+                Ordering::Relaxed,
+            );
+            self.links_written.extend_from_publication(links_written);
+        } else {
+            for node in links_written {
+                self.note_links_written(node);
+            }
         }
-        for node in relations_written {
-            self.relations_written.insert(node, node.element_slot());
-        }
+        self.relations_written.extend_from_publication(relations_written);
         counts
     }
 
@@ -1966,6 +2003,16 @@ impl Projection {
         }
     }
 
+    pub(in crate::css::style) fn shadow_root_and_assigned_nodes(
+        &self,
+        node: StyleNodeID,
+    ) -> (Option<StyleNodeID>, &[StyleNodeID]) {
+        let Some(shadow) = self.shadow(node) else {
+            return (None, &[]);
+        };
+        (shadow.shadow_root, shadow.assigned_nodes.as_slice())
+    }
+
     #[must_use]
     pub(in crate::css::style) fn assigned_nodes_of(&self, slot: StyleNodeID) -> &[StyleNodeID] {
         self.shadow(slot).map_or(&[], |shadow| shadow.assigned_nodes.as_slice())
@@ -2002,10 +2049,15 @@ impl Projection {
     /// root it is a child of, or its parent.
     #[must_use]
     pub(in crate::css::style) fn inheritance_parent(&self, node: StyleNodeID) -> Option<StyleNodeID> {
-        if let Some(slot) = self.assigned_slot_of(node) {
+        // Only elements have a row of links here. Their slot and parent share that row.
+        if node.text_index().is_some() {
+            return self.text_assigned_slots.get(&node).copied();
+        }
+        let row = self.committed.get(node.element_slot())?;
+        if let Some(slot) = row.facts.lists.assigned_slot() {
             return Some(slot);
         }
-        let parent = self.parent(node)?;
+        let parent = row.links.parent?;
         Some(self.host_of(parent).unwrap_or(parent))
     }
 
@@ -2069,16 +2121,30 @@ impl Projection {
     /// The elements whose [`Self::inheritance_parent`] is `node`: a shadow host's shadow root
     /// children, a slot's assigned elements, and the children assigned to no slot.
     pub(in crate::css::style) fn style_children(&self, node: StyleNodeID) -> impl Iterator<Item = StyleNodeID> + '_ {
-        let shadow_root_children = self
-            .shadow_root_of(node)
+        let shadow = self.shadow(node);
+        let shadow_root_children = shadow
+            .and_then(|links| links.shadow_root)
             .into_iter()
             .flat_map(|shadow_root| self.children(shadow_root));
-        let assigned_elements = self.assigned_nodes_of(node).iter().copied().filter(move |&assigned| {
+        let assigned = shadow.map_or(&[][..], |links| links.assigned_nodes.as_slice());
+        let assigned_elements = assigned.iter().copied().filter(move |&assigned| {
             assigned.element_index().is_some() && self.assigned_slot_of(assigned) == Some(node)
         });
-        let own_children = self
-            .children(node)
-            .filter(move |&child| self.inheritance_parent(child) == Some(node));
+        // A child's slot and its next sibling share a row. Its parent is
+        // already known here, as is the host if that parent is a shadow root.
+        let parent = shadow.and_then(|links| links.host).unwrap_or(node);
+        let mut next = self.first_element_child(node);
+        let own_children = std::iter::from_fn(move || {
+            while let Some(child) = next {
+                let row = self.committed.get(child.element_slot())?;
+                debug_assert_eq!(row.links.parent, Some(node));
+                next = row.links.next_element_sibling;
+                if row.facts.lists.assigned_slot().unwrap_or(parent) == node {
+                    return Some(child);
+                }
+            }
+            None
+        });
         shadow_root_children.chain(assigned_elements).chain(own_children)
     }
 
@@ -2176,8 +2242,9 @@ writes_for_test! {
     retire_texts(nodes: [StyleNodeID; 1]);
 }
 
+#[inline]
 fn relations_of(row: &Row) -> Option<TreeRelations> {
-    row.has_relations().then_some(TreeRelations {
+    row.has_relations().then(|| TreeRelations {
         parent: row.links.parent,
         previous_element_sibling: row.links.previous_element_sibling,
         next_element_sibling: row.links.next_element_sibling,
@@ -3145,6 +3212,50 @@ mod tests {
     }
 
     #[test]
+    fn the_writer_lists_first_writes_of_rows_links_and_relations_independently() {
+        for child in [element(2), element(8192)] {
+            let parent = element(1);
+            let mut writer = ProjectionWriter::default();
+            writer.mint(child);
+            writer.mint(parent);
+            for _ in 0..2 {
+                writer.set_has_text_content(child, true);
+                writer.set_first_element_child(parent, Some(child));
+                assert!(!writer.relations_were_written(parent));
+                writer.set_parent(child, Some(parent));
+                writer.set_connected(child, true);
+                writer.set_connected(parent, true);
+                assert!(writer.relations_were_written(parent));
+                let publication = writer.publish();
+                assert_eq!(publication.written, [child, parent]);
+                assert_eq!(publication.links_written, [parent, child]);
+                assert_eq!(publication.relations_written, [child, parent]);
+                assert!(!writer.relations_were_written(child));
+            }
+        }
+    }
+
+    #[test]
+    fn merging_publications_keeps_the_first_write_of_each_element() {
+        let mut rows = WrittenRows::default();
+        rows.extend_from_publication(vec![element(1), element(2), element(8192), element(63)]);
+        let fork = rows.clone();
+        rows.extend_from_publication(vec![element(63), element(3), element(1)]);
+        for index in [1, 2, 8192, 63, 3] {
+            assert!(rows.contains(index));
+            assert_eq!(fork.contains(index), index != 3);
+        }
+        assert_eq!(
+            rows.take(),
+            [element(1), element(2), element(8192), element(63), element(3)]
+        );
+        rows.extend_from_publication(vec![element(2), element(3)]);
+        assert!(!rows.contains(1));
+        assert!(!rows.contains(8192));
+        assert_eq!(rows.take(), [element(2), element(3)]);
+    }
+
+    #[test]
     fn taking_dense_and_sparse_writes_leaves_a_fork_intact() {
         let mut rows = WrittenRows::default();
         for index in 1..=192 {
@@ -3283,6 +3394,30 @@ mod tests {
             projection.changes(),
             [removed, HREF, added].map(|name| (node, ElementChange::Feature(LocalFeatureKey::Attribute(name))))
         );
+    }
+
+    #[test]
+    fn the_same_attribute_can_gain_a_dispatch_key() {
+        let mut projection = document();
+        let before = projection.facts(element(3)).unwrap().dispatch_bloom(false);
+        let local = (22..200)
+            .map(StyleAtomID)
+            .find(|&name| before & dispatch_bloom_bit(DispatchKey::AttributeName(name)) == 0)
+            .unwrap();
+
+        // The first .item now has exactly the same inputs as its sibling,
+        // but the catalog has since supplied the local name of the attribute.
+        projection.note_attribute_name_forms(
+            HREF,
+            AttributeNameForms {
+                local,
+                ..Default::default()
+            },
+        );
+        projection.set_attribute(element(2), HREF, HREF_VALUE, true);
+        projection.commit();
+        let after = projection.facts(element(2)).unwrap().dispatch_bloom(false);
+        assert_ne!(after & dispatch_bloom_bit(DispatchKey::AttributeName(local)), 0);
     }
 
     #[test]

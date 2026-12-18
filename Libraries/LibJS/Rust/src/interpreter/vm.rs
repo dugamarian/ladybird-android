@@ -833,6 +833,8 @@ impl Vm {
         // NB: Initializes the region cell pointers are relative to.
         let heap_region_base = capi::gc_heap_region_base();
         let primitive_storage_cage_base = crate::runtime::array_buffer::primitive_storage_cage_base();
+        // NB: Hands the interpreter the mask of the cage before it runs any code.
+        crate::gc::primitive_storage::cage_offset_mask();
         let interpreter_stack_memory = InterpreterStackMemory::allocate();
         let native_function_table = NativeFunctionTableMemory::allocate();
         #[cfg_attr(
@@ -2103,15 +2105,6 @@ impl Vm {
 
     pub fn keyed_property_store_cache(&self) -> &KeyedPropertyLookupCache {
         &self.keyed_property_store_cache
-    }
-
-    /// Stores the value the running frame returns and clears its exception, for the slow paths that leave the
-    /// interpreter on a suspension.
-    pub fn do_return(&self, value: Value) {
-        let value = if value.is_empty() { Value::UNDEFINED } else { value };
-        let context = self.running_execution_context_ref();
-        context.register(libjs_abi::register::RETURN_VALUE).set(value);
-        context.register(libjs_abi::register::EXCEPTION).set(Value::EMPTY);
     }
 
     /// The executable of the running execution context.

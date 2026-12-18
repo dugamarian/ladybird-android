@@ -19,7 +19,7 @@
 #include <LibPlatformFeatures/ProcessFeatures.h>
 #include <MediaServer/Sandbox.h>
 
-#if defined(AK_OS_LINUX)
+#if defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)
 #    include <LibMediaCodecs/FFmpeg/SystemFFmpeg.h>
 #endif
 

@@ -65,9 +65,12 @@ public:
 
     [[nodiscard]] bool describe_display_list_fonts(Web::CompositorContextId, ReadonlySpan<Compositing::DisplayListFontDescription>, Compositing::RegisteredTypefaces const&);
     // The fonts and image frames that the display list of the next rasterization under the token draws, and the bitmap
-    // it is rasterized into. Answers false for a token in use, for more rasterizations than a client can have
-    // in flight, or for resources that a rasterization does not stage.
-    bool stage_rasterization(ConnectionFromWebContent&, u64 token, ReadonlySpan<Compositing::DisplayListFontDescription>, ReadonlySpan<Compositing::ImageFrameResourceId>, Compositing::RegisteredTypefaces const&, Gfx::ShareableBitmap target_bitmap);
+    // it is rasterized into, if it is not a snapshot. Answers false for a token in use, for more rasterizations than a
+    // client can have in flight, or for resources that a rasterization does not stage.
+    bool stage_rasterization(ConnectionFromWebContent&, u64 token, ReadonlySpan<Compositing::DisplayListFontDescription>, ReadonlySpan<Compositing::ImageFrameResourceId>, Compositing::RegisteredTypefaces const&, Optional<Gfx::ShareableBitmap> target_bitmap);
+    // The rect of the drag image that the client shows over the outermost context that the context is nested in, and the
+    // color of the pixel of its snapshot, if the snapshot has the pixel.
+    Optional<Gfx::FloatRect> drag_image_for_testing(ConnectionFromWebContent&, Web::CompositorContextId, Gfx::IntPoint pixel, Optional<Gfx::Color>& pixel_color);
     void add_video_sink(ConnectionFromWebContent&, Media::VideoSinkHandle);
     // For a presentation channel that arrives after the sinks did, or that replaces the one their edges were on.
     void create_video_edges(ConnectionFromWebContent&);
@@ -141,8 +144,8 @@ private:
         ConnectionFromWebContent& web_content_client;
         ContextRasterTargets raster_targets;
         // What a painting of the page of the context draws with, and what a painting of the overlays over it does.
-        PainterResources page_painter_resources;
-        PainterResources overlay_painter_resources;
+        DisplayListPainterResources page_painter_resources;
+        DisplayListPainterResources overlay_painter_resources;
     };
 
     PresentedContext* presented_context_if_present(Web::CompositorContextId);
@@ -165,11 +168,11 @@ private:
     struct StagedRasterization;
     StagedRasterization* staged_rasterization(WebContentClientId, u64 token);
     bool staged_rasterization_has_resources(WebContentClientId, u64 token, ReadonlySpan<u64> font_ids, ReadonlySpan<u64> image_frame_ids);
-    bool begin_staged_rasterization(WebContentClientId, u64 token, Compositing::RustFFI::FfiRasterPainter&);
+    bool begin_staged_rasterization(WebContentClientId, u64 token, Gfx::PaintingSurface* snapshot, Compositing::RustFFI::FfiRasterPainter&);
     void finish_staged_rasterization(WebContentClientId, u64 token);
     CanvasHost& canvas_host_of(WebContentClientId);
     void begin_canvas_2d_painting(WebContentClientId, Compositing::CanvasId, RustFFI::FfiCanvas2DPainter&);
-    bool end_canvas_2d_painting_reporting_whether_video_frames_were_sampled_on_gpu();
+    bool end_canvas_2d_painting_reporting_whether_it_read_gpu_pixels_that_change_outside_skia();
     void report_live_content(Web::CompositorContextId, ReadonlySpan<u64> canvas_ids, ReadonlySpan<u64> video_sink_handles, void* receiver, void (*receive)(void*, RustFFI::FfiLiveContent const*));
     bool window_server_gpu_device(RustFFI::FfiWindowServerGpuDevice&);
     Gfx::PaintingSurface const* wrap_d3d12_resource_as_surface(void* resource, Gfx::IntSize);
@@ -216,9 +219,9 @@ private:
         Optional<OwnedCanvasSurfaces> canvas_surfaces;
         Gfx::ShareableBitmap target_bitmap;
         RefPtr<Gfx::PaintingSurface> target_surface;
-        // The painter is there while the target is painted into. It rasters on the CPU, so the pixels match a raster
-        // of the same list in any other process.
-        Optional<PainterResources> painter_resources;
+        // The painter is there while the target is painted into. It rasters a bitmap on the CPU, so the pixels match a
+        // raster of the same list in any other process.
+        Optional<DisplayListPainterResources> painter_resources;
         OwnPtr<SkiaPainter> painter;
     };
     HashMap<WebContentClientId, HashMap<u64, NonnullOwnPtr<StagedRasterization>>> m_staged_rasterizations;

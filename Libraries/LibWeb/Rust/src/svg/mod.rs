@@ -16,11 +16,14 @@ pub(crate) mod paint_servers;
 mod parser;
 mod path_data;
 mod path_parser;
+pub(crate) mod referrers;
 pub(crate) mod reflected_objects;
 pub(crate) mod resources;
 pub(crate) mod stroke_style;
 pub(crate) mod style_references;
+pub(crate) mod svg_svg_element;
 pub(crate) mod text;
+pub(crate) mod use_element;
 pub(crate) mod view_box;
 
 pub use attribute_parser::{

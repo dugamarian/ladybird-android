@@ -22,7 +22,6 @@
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/Element.h>
 #include <LibWeb/EventTiming/EventTiming.h>
-#include <LibWeb/HTML/AnimationFrameCallbackDriver.h>
 #include <LibWeb/HTML/BrowsingContext.h>
 #include <LibWeb/HTML/EventLoop/ClockPlan.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
@@ -63,6 +62,17 @@ void web_html_restore_the_javascript_execution_context_stack();
 bool web_html_javascript_execution_context_stack_is_empty();
 // Defined in Bindings/Rust/src/paint_timing/paint_timing.rs.
 void web_rust_paint_timing_mark_paint_timing(DOM::Document&);
+// Defined in Bindings/Rust/src/request_idle_callback/idle_callbacks.rs.
+bool web_html_window_has_idle_callbacks(Window&);
+void web_html_window_start_an_idle_period(Window&);
+// Defined in Bindings/Rust/src/html/animation_frame_callbacks.rs.
+bool web_html_global_scope_has_animation_frame_callbacks(DOM::EventTarget&);
+size_t web_html_global_scope_run_the_animation_frame_callbacks(DOM::EventTarget&, double now);
+
+// Called by Bindings/Rust/src/request_idle_callback/idle_callbacks.rs.
+void web_html_event_loop_did_request_idle_callback();
+void web_html_event_loop_did_run_idle_callback();
+double web_html_event_loop_compute_deadline();
 }
 
 GC_DEFINE_ALLOCATOR(EventLoop);
@@ -322,9 +332,10 @@ bool EventLoop::run_one_turn_of_the_processing_model()
 
         // 5. Set the event loop's currently running task to oldestTask.
         m_currently_running_task = oldest_task.ptr();
-        m_microtasks_run_when_task_started = m_microtask_checkpoint_state.microtasks_run;
+        m_microtask_checkpoint_state.has_currently_running_task = true;
+        m_microtask_checkpoint_state.microtasks_run_when_task_started = m_microtask_checkpoint_state.microtasks_run;
         // NB: A task that spins the event loop runs other tasks in the middle of its own, so each restores what it found.
-        TemporaryChange timer_nesting_level_for_microtasks { m_timer_nesting_level_for_microtasks, oldest_task->timer_nesting_level() };
+        TemporaryChange timer_nesting_level { m_microtask_checkpoint_state.timer_nesting_level, oldest_task->timer_nesting_level() };
         // NB: A microtask that spins the event loop is not the currently running task while the tasks it runs do.
         TemporaryChange running_a_microtask { m_microtask_checkpoint_state.running_a_microtask, false };
 
@@ -333,6 +344,7 @@ bool EventLoop::run_one_turn_of_the_processing_model()
 
         // 7. Set the event loop's currently running task back to null.
         m_currently_running_task = nullptr;
+        m_microtask_checkpoint_state.has_currently_running_task = false;
 
         // 8. Perform a microtask checkpoint.
         perform_a_microtask_checkpoint();
@@ -393,7 +405,7 @@ bool EventLoop::run_one_turn_of_the_processing_model()
         bool has_idle_callbacks = false;
         bool has_callbacks_of_hidden_document = false;
         for (auto& window : windows) {
-            if (!window->has_idle_callbacks())
+            if (!web_html_window_has_idle_callbacks(*window))
                 continue;
             if (window->associated_document().hidden()) {
                 has_callbacks_of_hidden_document = true;
@@ -404,7 +416,7 @@ bool EventLoop::run_one_turn_of_the_processing_model()
         }
         // NB: same_loop_windows() leaves out a document that is not fully active, whose callbacks wait for it to come back.
         bool has_callbacks_of_inactive_document = any_of(m_documents, [](auto const& document) {
-            return document && !document->is_fully_active() && document->window() && document->window()->has_idle_callbacks();
+            return document && !document->is_fully_active() && document->window() && web_html_window_has_idle_callbacks(*document->window());
         });
         // OPTIMIZATION: Nothing is looked at here again until an idle callback is asked for.
         m_may_have_idle_callbacks = has_idle_callbacks || has_callbacks_of_hidden_document || has_callbacks_of_inactive_document;
@@ -429,7 +441,7 @@ bool EventLoop::run_one_turn_of_the_processing_model()
 
             // 3. For each win of the same-loop windows for this event loop, perform the start an idle period algorithm for win with the following step: return the result of calling computeDeadline, coarsened given win's relevant settings object's cross-origin isolated capability. [REQUESTIDLECALLBACK]
             for (auto& window : windows)
-                window->start_an_idle_period();
+                web_html_window_start_an_idle_period(*window);
             has_runnable_tasks = m_task_queue->has_runnable_tasks();
         }
     }
@@ -1073,7 +1085,7 @@ void EventLoop::update_the_rendering()
         auto container = document->navigable()->container();
         if (!container || container->has_layout_box())
             return false;
-        return !document->window()->animation_frame_callback_driver().has_callbacks()
+        return !web_html_global_scope_has_animation_frame_callbacks(*document->window())
             && !document->has_associated_animations()
             && !document->has_intersection_observers()
             && !document->has_resize_observers()
@@ -1104,11 +1116,8 @@ void EventLoop::update_the_rendering()
 
     // 9. For each doc of docs, run the scroll steps for doc. [CSSOMVIEW]
     for (auto& document : docs) {
-        if (auto navigable = document->navigable()) {
-            navigable->process_main_thread_smooth_scrolls();
-            navigable->adopt_pending_async_scroll_offsets();
-            navigable->end_scroll_sequences_that_completed_since_the_last_frame();
-        }
+        if (auto navigable = document->navigable())
+            navigable->run_scrolls_for_rendering_update();
         // AD-HOC: A text control that script edited reveals its cursor now, once for all of the edits. See the note
         //         at FormAssociatedTextControlElement::reveal_cursor_if_pending().
         if (auto* text_control = as_if<FormAssociatedTextControlElement>(document->focused_area().ptr()))
@@ -1158,9 +1167,10 @@ void EventLoop::update_the_rendering()
 
     // 14. For each doc of docs, run the animation frame callbacks for doc, passing in the relative high resolution time given frameTimestamp and doc's relevant global object as the timestamp.
     for (auto& document : docs) {
-        auto now = relative_frame_timestamp_for(*document);
-        run_animation_frame_callbacks(*document, now);
-        document->window()->animation_frame_callback_driver().run_after_callbacks(now);
+        // FIXME: Bring this closer to the spec.
+        set_rendering_pending(*document, RenderingPendingReason::ScheduledAnimationFrameCallbacks, 0);
+        auto callback_count = web_html_global_scope_run_the_animation_frame_callbacks(*document->window(), relative_frame_timestamp_for(*document));
+        set_rendering_pending(*document, RenderingPendingReason::ScheduledAnimationFrameCallbacks, callback_count);
     }
 
     // AD-HOC: Captures in this update's video frame and animation frame callbacks draw the frame that the video frame
@@ -1276,7 +1286,8 @@ static void update_style_and_layout_for_rendering(DOM::Document& document, u64 u
 
             // AD-HOC: A user scroll gesture that ended while layout was out of date could not select the snap
             //         position it ends at, so it does now.
-            navigable->snap_user_scroll_gestures_that_awaited_layout();
+            if (navigable->has_scrolling_work(ScrollingWork::SnapsGesturesAfterLayout))
+                web_navigable_scrolling_snap_user_scroll_gestures_that_awaited_layout(navigable->scrolling());
         }
 
         // https://github.com/whatwg/html/pull/11613
@@ -1422,7 +1433,9 @@ void EventLoop::update_the_rendering_after_style_and_layout(Vector<GC::Root<DOM:
     //         update, which makes them ready (https://drafts.csswg.org/web-animations-1/#ready): their pending play
     //         tasks run at its time, and the layout of step 19 samples them from there. Left pending until the next
     //         update, they would not run in the tasks before it, beside which the render clock ticks a document's
-    //         running animations. What the compositor may run keeps the start it is handed until then.
+    //         running animations, and they would start later than the ones that do by however late that update comes.
+    //         A transition the compositor may run stays pending, as it keeps the time of its style change event to
+    //         start at.
     for (auto& document : docs) {
         // NB: A play task resolves the animation's ready promise.
         TemporaryExecutionContext execution_context { document->relevant_settings_object() };
@@ -1919,12 +1932,15 @@ DOM::Document* web_html_decoded_svg_responsible_document(EnvironmentSettingsObje
 void web_html_run_in_decoded_svg_document(DOM::Document&, void* context, void (*steps)(void*));
 }
 
-static_assert(sizeof(MicrotaskCheckpointState) == 32);
+static_assert(sizeof(MicrotaskCheckpointState) == 48);
 static_assert(offsetof(MicrotaskCheckpointState, execution_pause_depth) == 4);
 static_assert(offsetof(MicrotaskCheckpointState, microtask_checkpoint_deferrals) == 8);
 static_assert(offsetof(MicrotaskCheckpointState, script_forbidden_depth) == 12);
 static_assert(offsetof(MicrotaskCheckpointState, microtasks_run) == 16);
 static_assert(offsetof(MicrotaskCheckpointState, microtask_queue_size) == 24);
+static_assert(offsetof(MicrotaskCheckpointState, microtasks_run_when_task_started) == 32);
+static_assert(offsetof(MicrotaskCheckpointState, timer_nesting_level) == 40);
+static_assert(offsetof(MicrotaskCheckpointState, has_currently_running_task) == 44);
 
 void queue_a_microtask(GC::Ptr<DOM::Document const> document, GC::Ref<GC::Function<void()>> steps)
 {
@@ -1988,22 +2004,9 @@ Optional<TaskID> EventLoop::currently_running_task_id()
         }
         return m_microtask_id;
     }
-    if (m_currently_running_task && m_microtasks_run_when_task_started == m_microtask_checkpoint_state.microtasks_run)
+    if (m_currently_running_task && m_microtask_checkpoint_state.microtasks_run_when_task_started == m_microtask_checkpoint_state.microtasks_run)
         return m_currently_running_task->id();
     return {};
-}
-
-u32 EventLoop::timer_nesting_level_of_currently_running_task() const
-{
-    // AD-HOC: The spec gives a microtask no timer nesting level, so a timer it schedules starts over at 0 — even in the
-    //         checkpoint that ends a deeply-nested timer callback. A page that re-arms a 0ms timer from a promise
-    //         reaction then never reaches the 4ms clamp, and spins. Instead, a microtask carries the nesting level of
-    //         the task whose checkpoint runs it, just as the timer callback itself would have.
-    if (m_microtask_checkpoint_state.running_a_microtask)
-        return m_timer_nesting_level_for_microtasks;
-    if (m_currently_running_task && m_microtasks_run_when_task_started == m_microtask_checkpoint_state.microtasks_run)
-        return m_currently_running_task->timer_nesting_level();
-    return 0;
 }
 
 Vector<GC::Root<DOM::Document>> EventLoop::documents_in_this_event_loop_matching(Function<bool(DOM::Document&)> callback) const
@@ -2169,6 +2172,21 @@ void EventLoop::did_request_idle_callback()
         m_idle_callback_requested_outside_idle_period = true;
 }
 
+void web_html_event_loop_did_request_idle_callback()
+{
+    main_thread_event_loop().did_request_idle_callback();
+}
+
+void web_html_event_loop_did_run_idle_callback()
+{
+    main_thread_event_loop().did_run_idle_callback();
+}
+
+double web_html_event_loop_compute_deadline()
+{
+    return main_thread_event_loop().compute_deadline();
+}
+
 // https://html.spec.whatwg.org/multipage/webappapis.html#event-loop-processing-model:last-idle-period-start-time
 double EventLoop::compute_deadline() const
 {
@@ -2181,7 +2199,7 @@ double EventLoop::compute_deadline() const
         // 1. If windowInSameLoop's map of animation frame callbacks is not empty,
         //    or if the user agent believes that the windowInSameLoop might have pending rendering updates,
         //    set hasPendingRenders to true.
-        if (window->has_animation_frame_callbacks())
+        if (web_html_global_scope_has_animation_frame_callbacks(*window))
             has_pending_renders = true;
         // FIXME: 2. Let timerCallbackEstimates be the result of getting the values of windowInSameLoop's map of active timers.
         // FIXME: 3. For each timeoutDeadline of timerCallbackEstimates, if timeoutDeadline is less than deadline, set deadline to timeoutDeadline.

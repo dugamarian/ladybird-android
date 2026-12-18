@@ -20,7 +20,7 @@ use crate::bytecode::executable::{
 };
 use crate::bytecode::feedback::keyed_feedback_bits;
 use crate::bytecode::op;
-use crate::bytecode::operand::{NO_CACHE_INDEX, UNCACHED_SITE};
+use crate::bytecode::operand::NO_CACHE_INDEX;
 use crate::bytecode::property_access::{
     self, CachedPut, GetByIdMode, Strict, base_object_for_get, call_cached_getter, get_by_value_with_keyed_cache,
     get_with_property_lookup_cache, property_addition_is_cacheable, put_by_property_key, put_through_cache,
@@ -844,7 +844,7 @@ pub fn new_object(vm: &Vm, pc: u32, instruction: &op::NewObject, values: &mut op
     if instruction.cache != NO_CACHE_INDEX {
         let executable = vm.current_executable();
         let cache = executable.object_shape_cache(instruction.cache.into());
-        if let Some(cached_shape) = cache.shape.get() {
+        if let Some(cached_shape) = cache.get() {
             values.dst = Value::from_object(Object::create_with_premade_shape(vm, cached_shape));
             return SlowPathControl::continue_at(pc + op::NewObject::LENGTH);
         }
@@ -874,15 +874,13 @@ pub fn init_object_literal_property(
     let value = values.src;
     let executable = vm.current_executable();
     let cache = executable.object_shape_cache(instruction.shape_cache_index.into());
-    let property_slot = instruction.property_slot as usize;
+    let offset = u32::from(instruction.property_offset);
 
-    let cached_shape = cache.shape.get();
-    let property_offsets = &cache.property_offsets;
+    let cached_shape = cache.get();
     if let Some(cached_shape) = cached_shape
         && object.shape() == cached_shape
-        && property_slot < property_offsets.size()
     {
-        object.initialize_direct(property_offsets.get(property_slot), value);
+        object.initialize_direct(offset, value);
         return SlowPathControl::continue_at(pc + op::InitObjectLiteralProperty::LENGTH);
     }
 
@@ -894,18 +892,13 @@ pub fn init_object_literal_property(
         PropertyAttributes::new(Attribute::ENUMERABLE | Attribute::WRITABLE | Attribute::CONFIGURABLE),
     );
 
-    if !object.shape().is_dictionary()
-        && let Some(metadata) = object.shape().lookup(property_key)
-    {
-        while property_offsets.size() <= property_slot {
-            property_offsets.append(0);
-        }
-        property_offsets.set(property_slot, metadata.offset);
-
-        // NB: The last property has slot 0. Sites without a cache of their own share an entry that stays empty.
-        if property_slot == 0 && cached_shape.is_none() && instruction.shape_cache_index != UNCACHED_SITE {
-            cache.shape.set(Some(object.shape()));
-        }
+    debug_assert!(!object.shape().is_dictionary());
+    debug_assert_eq!(
+        object.shape().lookup(property_key).map(|metadata| metadata.offset),
+        Some(offset)
+    );
+    if instruction.is_last && cached_shape.is_none() {
+        cache.set(Some(object.shape()));
     }
 
     SlowPathControl::continue_at(pc + op::InitObjectLiteralProperty::LENGTH)

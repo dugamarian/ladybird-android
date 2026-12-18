@@ -18,12 +18,9 @@ use core::ptr::NonNull;
 use libgc_api::capi::GCVisitor;
 use libgc_api::{Trace, Visitor};
 
-use super::collection::CollectionCore;
-use super::event::EventCore;
 use super::node::heap_region_base;
 use super::node_class::NodeClassId;
 use super::prefix::EventTargetPrefix;
-use super::range::RangeCore;
 
 /// The start of the cell a GC::Member names, or none for null.
 #[inline(always)]
@@ -138,50 +135,6 @@ pub unsafe extern "C" fn rust_dom_trace_event_target(cell: *const c_void, visito
 unsafe fn trace_as<T: Trace + 'static>(cell: *const c_void, visitor: &mut Visitor<'_>) {
     // SAFETY: Guaranteed by the caller.
     unsafe { &*cell.cast::<T>() }.trace(visitor);
-}
-
-/// Traces the core `core` of a cell that is no event target, which C++ embeds in the cell.
-///
-/// # Safety
-///
-/// `core` must be the core of a live cell, and `visitor` a visitor LibGC passed the cell's visit_edges().
-#[inline(always)]
-unsafe fn trace_core<T: Trace + 'static>(core: &T, visitor: *mut GCVisitor) {
-    // SAFETY: Guaranteed by the caller.
-    core.trace(&mut unsafe { Visitor::from_raw(visitor) });
-}
-
-/// Traces the fields of an EventCore, see the module.
-///
-/// # Safety
-///
-/// See trace_core().
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_dom_trace_event_core(core: &EventCore, visitor: *mut GCVisitor) {
-    // SAFETY: Guaranteed by the caller.
-    unsafe { trace_core(core, visitor) };
-}
-
-/// Traces the fields of a RangeCore, see the module.
-///
-/// # Safety
-///
-/// See trace_core().
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_dom_trace_range_core(core: &RangeCore, visitor: *mut GCVisitor) {
-    // SAFETY: Guaranteed by the caller.
-    unsafe { trace_core(core, visitor) };
-}
-
-/// Traces the fields of a CollectionCore, see the module.
-///
-/// # Safety
-///
-/// See trace_core().
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_dom_trace_collection_core(core: &CollectionCore, visitor: *mut GCVisitor) {
-    // SAFETY: Guaranteed by the caller.
-    unsafe { trace_core(core, visitor) };
 }
 
 #[cfg(test)]

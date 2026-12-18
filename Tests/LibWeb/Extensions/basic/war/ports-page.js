@@ -48,6 +48,54 @@
         `API: connect ${typeof browser.runtime.connect}, onConnect ${typeof browser.runtime.onConnect}, connectNative ${typeof browser.runtime.connectNative}, sendNativeMessage ${typeof chrome.runtime.sendNativeMessage}`
     );
 
+    for (const api of [browser, chrome]) {
+        const missing = api.runtime.connect("missing@example.org");
+        await new Promise(resolve =>
+            missing.onDisconnect.addListener(port => {
+                report(`missing receiver: ${port.error?.message}, lastError: ${api.runtime.lastError?.message}`);
+                resolve();
+            })
+        );
+        report(`after disconnect: ${api.runtime.lastError}`);
+    }
+
+    const checkConnect = (label, open) => {
+        const result = api => {
+            let port;
+            try {
+                port = open(api);
+            } catch (error) {
+                return String(error);
+            }
+            port.disconnect();
+            return `port ${JSON.stringify(port.name)}`;
+        };
+        const throughBrowser = result(browser);
+        const throughChrome = result(chrome);
+        report(`${label}: ${throughBrowser}`);
+        if (throughChrome !== throughBrowser) report(`chrome.${label}: ${throughChrome}`);
+    };
+    const tabId = (await browser.tabs.getCurrent()).id;
+    for (const info of [42, "port", null, [], { name: 42 }, { unknown: true }, { name: null }]) {
+        checkConnect(`runtime.connect with ${JSON.stringify(info)}`, api => api.runtime.connect(api.runtime.id, info));
+        checkConnect(`tabs.connect with ${JSON.stringify(info)}`, api => api.tabs.connect(tabId, info));
+    }
+    checkConnect("runtime.connect(42)", api => api.runtime.connect(42));
+    checkConnect("runtime.connect with no ID", api =>
+        api.runtime.connect(null, { name: "test", includeTlsChannelId: true })
+    );
+    checkConnect("runtime.connect with bad TLS option", api => api.runtime.connect({ includeTlsChannelId: 1 }));
+    checkConnect("tabs.connect with negative frame", api => api.tabs.connect(tabId, { frameId: -1 }));
+    checkConnect("tabs.connect with bad document", api => api.tabs.connect(tabId, { documentId: 42 }));
+    const hiddenName = Object.defineProperty({}, "name", { value: "hidden", enumerable: false });
+    checkConnect("runtime.connect with an inherited name", api =>
+        api.runtime.connect(api.runtime.id, Object.create({ name: "inherited" }))
+    );
+    checkConnect("runtime.connect with a non-enumerable name", api => api.runtime.connect(api.runtime.id, hiddenName));
+    checkConnect("tabs.connect with an inherited name and frame", api =>
+        api.tabs.connect(tabId, Object.create({ name: "inherited", frameId: -1 }))
+    );
+
     const disconnects = new Map();
     const openPort = name => {
         const port = browser.runtime.connect({ name });
@@ -61,6 +109,15 @@
             if (disconnects.get(port) > 0) resolve();
             else port.onDisconnect.addListener(() => resolve());
         });
+
+    const local = browser.runtime.connect("", { name: `echo:${id}` });
+    const localAnswer = new Promise(resolve => {
+        local.onMessage.addListener(message => resolve(message.echo));
+        local.onDisconnect.addListener(() => resolve(local.error?.message));
+    });
+    local.postMessage("local");
+    report(`empty ID: ${await localAnswer}`);
+    local.disconnect();
 
     // A port to the background page, which echoes what comes over it, and closes it when it gets "bye". The first
     // message goes before the port has its ID.
@@ -92,6 +149,21 @@
     const closed = openPort(`echo:${id}`);
     closed.disconnect();
     closed.disconnect();
+
+    const first = frame(`first:${id}`);
+    const second = frame(`second:${id}`);
+    await Promise.all([messageFromFrame("first"), messageFromFrame("second")]);
+    const both = openPort(`both:${id}`);
+    both.postMessage(1);
+    both.postMessage(2);
+    both.disconnect();
+    for (const kind of ["first", "second"]) {
+        const answer = () => messagesFromFrames.find(message => message.startsWith(`${kind}: `));
+        while (!answer()) await new Promise(resolve => waiters.push(resolve));
+        report(answer());
+    }
+    first.remove();
+    second.remove();
 
     // The receiver's document goes away.
     const receiverFrame = frame(`receive:${id}`);

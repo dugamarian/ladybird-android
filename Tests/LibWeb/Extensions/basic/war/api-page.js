@@ -44,7 +44,41 @@
     const info = await browser.runtime.getPlatformInfo();
     report(`runtime.getPlatformInfo(): ${typeof info.os} ${typeof info.arch}`);
     report(`runtime.getPlatformInfo(1): ${await failure(browser.runtime.getPlatformInfo(1))}`);
-    report(`runtime.getPlatformInfo(function): ${await failure(browser.runtime.getPlatformInfo(() => {}))}`);
+    await new Promise(resolve => {
+        const result = browser.runtime.getPlatformInfo(value => {
+            report(`callback: ${value.arch === info.arch}, lastError: ${browser.runtime.lastError}`);
+            resolve();
+        });
+        report(`callback return: ${typeof result}`);
+    });
+    await new Promise(resolve => {
+        browser.tabs.get(999999999, (...args) => {
+            report(`failed callback: ${args.length}, lastError: ${browser.runtime.lastError.message}`);
+            resolve();
+        });
+    });
+    report(`after callback: ${browser.runtime.lastError}`);
+    for (const args of [[], [{ unknown: true }], [{ z: 1, a: 2 }], [{ openerTabId: 5 }], [() => {}]]) {
+        try {
+            browser.tabs.query(...args);
+            report("accepted query");
+        } catch (error) {
+            report(`invalid query: ${error.name}: ${error.message}`);
+        }
+    }
+    const visible = await browser.tabs.query({ hidden: false, groupId: -1, screen: false });
+    report(`visible tabs: ${visible.length > 0}, hidden tabs: ${(await browser.tabs.query({ hidden: true })).length}`);
+    for (const invoke of [
+        () => browser.runtime.getManifest(() => {}),
+        () => browser.contentScripts.register({}, () => {}),
+    ]) {
+        try {
+            invoke();
+            report("accepted callback");
+        } catch (error) {
+            report(`unexpected callback: ${error.name}`);
+        }
+    }
     report(`runtime.nothing: ${typeof browser.runtime.nothing}`);
     const browserInfo = await browser.runtime.getBrowserInfo();
     report(

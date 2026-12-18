@@ -16,6 +16,8 @@ pub(crate) mod predefined_color_space;
 
 // What follows runs on the JS runtime, which the tests of the crate do not link.
 #[cfg(not(test))]
+pub(crate) mod animation_frame_callbacks;
+#[cfg(not(test))]
 pub(crate) mod async_wait_hooks;
 #[cfg(not(test))]
 pub(crate) mod audio_track;
@@ -29,6 +31,8 @@ pub(crate) mod bar_prop;
 pub(crate) mod before_unload_event;
 #[cfg(not(test))]
 pub(crate) mod broadcast_channel;
+#[cfg(not(test))]
+pub(crate) mod callback_map;
 #[cfg(not(test))]
 pub(crate) mod canvas_compositing;
 #[cfg(not(test))]
@@ -182,6 +186,8 @@ pub(crate) mod html_embed_element;
 #[cfg(not(test))]
 pub(crate) mod html_field_set_element;
 #[cfg(not(test))]
+pub(crate) mod html_form_controls_collection;
+#[cfg(not(test))]
 pub(crate) mod html_form_element;
 #[cfg(not(test))]
 pub(crate) mod html_frame_element;
@@ -292,6 +298,8 @@ pub(crate) mod navigable;
 #[cfg(not(test))]
 pub(crate) mod navigable_container;
 #[cfg(not(test))]
+pub(crate) mod navigable_scrolling;
+#[cfg(not(test))]
 pub(crate) mod navigate_event;
 #[cfg(not(test))]
 pub(crate) mod navigation;
@@ -399,6 +407,8 @@ pub(crate) mod text_track_cue_list;
 pub(crate) mod text_track_list;
 #[cfg(not(test))]
 pub(crate) mod time_ranges;
+#[cfg(not(test))]
+pub(crate) mod timers;
 #[cfg(not(test))]
 pub(crate) mod toggle_event;
 #[cfg(not(test))]

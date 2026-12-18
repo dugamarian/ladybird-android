@@ -54,6 +54,12 @@ unsafe extern "C" {
     );
 }
 
+/// The filename of the HTML::Script, which is live.
+pub(crate) fn script_filename(script: NonNull<c_void>) -> Utf16String {
+    // SAFETY: The script is live, and LibWeb hands over the filename.
+    unsafe { Utf16String::from_raw_owned(web_html_script_filename(script.as_ptr())) }
+}
+
 /// The attributes of an ErrorEvent that extracting error information gives,
 /// https://html.spec.whatwg.org/multipage/webappapis.html#extract-error
 pub(crate) struct ErrorInformation {
@@ -333,8 +339,7 @@ pub(crate) fn report_an_exception(
         // NB: A parse error is created before its script runs, so take its location from the script.
         let state = javascript_state_of(script);
         if !state.parse_error().is_null() && state.parse_error().to_raw() == exception.to_raw() {
-            // SAFETY: The script is live, and LibWeb hands over the filename.
-            error_info.filename = unsafe { Utf16String::from_raw_owned(web_html_script_filename(script.as_ptr())) };
+            error_info.filename = script_filename(script);
             if let Some((line, column)) = state.parse_error_position() {
                 error_info.lineno = line;
                 error_info.colno = column;
@@ -377,7 +382,7 @@ pub(crate) fn report_an_exception(
         //     script threw, nor where.
         event.set_for_world_of(realm);
         // SAFETY: LibWeb returns the live EventTarget of the global object.
-        not_handled = unsafe { CppEventTarget::from_raw(event_target) }.dispatch_event(event.event());
+        not_handled = unsafe { CppEventTarget::from_raw(event_target) }.dispatch_event(event);
 
         // 3. Set global's in error reporting mode to false.
         // SAFETY: As above.
@@ -496,7 +501,7 @@ pub unsafe extern "C" fn web_html_fire_worker_error_event(
     //    cancelable attribute initialized to true, and additional attributes initialized according to errorInfo.
     let event = error_info.create_error_event(vm, realm, "error", true);
     // SAFETY: The caller passes the live EventTarget of the Worker object.
-    let not_handled = unsafe { CppEventTarget::from_raw(worker) }.dispatch_event(event.event());
+    let not_handled = unsafe { CppEventTarget::from_raw(worker) }.dispatch_event(event);
 
     // 3. If notHandled is true, then report exception for workerObject's relevant global object with omitError set
     //    to true.

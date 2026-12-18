@@ -35,6 +35,7 @@
 #include <LibWebView/CrashReportOutbox.h>
 #include <LibWebView/CrashReportReview.h>
 #include <LibWebView/ExtensionActions.h>
+#include <LibWebView/ExtensionIdentity.h>
 #include <LibWebView/ExtensionMenus.h>
 #include <LibWebView/ExtensionTabs.h>
 #include <LibWebView/ExtensionWebNavigation.h>
@@ -159,6 +160,7 @@ ViewImplementation::ViewImplementation(IsPrivate is_private)
 
 ViewImplementation::~ViewImplementation()
 {
+    ExtensionIdentity::view_will_close(*this);
     ExtensionTabs::view_will_close(*this);
     ExtensionActions::view_will_close(*this);
     ExtensionMenus::view_will_close(*this);
@@ -683,6 +685,7 @@ void ViewImplementation::set_system_visibility_state(Web::HTML::VisibilityState 
     if (visibility_state == Web::HTML::VisibilityState::Visible) {
         m_hidden_since.clear();
         m_discard_requested = false;
+        ExtensionIdentity::view_did_become_visible(*this);
     } else {
         cancel_paste_confirmation();
         start_being_hidden();
@@ -1061,15 +1064,16 @@ void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation
     dump_session_history("load"sv);
 }
 
-Optional<ViewImplementation&> ViewImplementation::open_blank_new_tab_for_extension(Web::HTML::ActivateTab activate_tab)
+Optional<ViewImplementation&> ViewImplementation::open_blank_new_tab_for_extension(Web::HTML::ActivateTab activate_tab, IsPrivate is_private)
 {
-    // NB: A background page is in no window, so the tabs it opens go to the active one, unless that is private, as an
-    //     extension never opens a private tab.
-    // FIXME: Let extensions run in private sessions once the user can allow them to.
-    auto const* related_view = is_extension_background_page() ? nullptr : this;
-    if (auto view = Application::the().open_blank_new_tab(activate_tab, related_view, Application::MayBePrivate::No); view.has_value())
-        return view;
-    if (auto* view = create_view_for_new_tab_or_window(IsPrivate::No))
+    // NB: A background page is in no window, so the tabs it opens go to the active one, unless that is private. A tab
+    //     opens next to this view only if it is as private, and a private tab opens only next to a private view.
+    auto const* related_view = is_extension_background_page() || is_private != m_is_private ? nullptr : this;
+    if (related_view || is_private == IsPrivate::No) {
+        if (auto view = Application::the().open_blank_new_tab(activate_tab, related_view, related_view ? Application::MayBePrivate::Yes : Application::MayBePrivate::No); view.has_value())
+            return view;
+    }
+    if (auto* view = create_view_for_new_tab_or_window(is_private))
         return *view;
     return {};
 }
@@ -2431,14 +2435,14 @@ NonnullRefPtr<Core::Promise<Optional<String>>> ViewImplementation::selected_text
     });
 }
 
-NonnullRefPtr<Core::Promise<Optional<DictionaryLookup>>> ViewImplementation::selected_text_for_dictionary_lookup()
+NonnullRefPtr<Core::Promise<Optional<DictionaryLookup>>> ViewImplementation::request_dictionary_lookup(Optional<Web::DevicePixelPoint> position)
 {
     auto promise = Core::Promise<Optional<DictionaryLookup>>::construct();
     auto request_id = m_next_selection_request_id++;
-    m_pending_selected_text_for_lookup_requests.set(request_id, promise);
+    m_pending_dictionary_lookup_requests.set(request_id, promise);
     auto& host = focused_navigable_host();
     m_selection_request_pages.set(request_id, host.id());
-    host.async_get_selected_text_for_lookup(request_id);
+    host.async_get_dictionary_lookup(request_id, position);
 
     return promise->map<Optional<DictionaryLookup>>([](auto& lookup) -> Optional<DictionaryLookup> {
         if (!lookup.has_value())
@@ -2454,36 +2458,15 @@ NonnullRefPtr<Core::Promise<Optional<DictionaryLookup>>> ViewImplementation::sel
     });
 }
 
-void ViewImplementation::did_receive_selected_text_for_lookup(Badge<WebContentPage>, WebContentPage const& answering_page, u64 request_id, Optional<DictionaryLookup> lookup)
+void ViewImplementation::did_receive_dictionary_lookup(Badge<WebContentPage>, WebContentPage const& answering_page, u64 request_id, Optional<DictionaryLookup> lookup)
 {
     if (m_selection_request_pages.get(request_id) != answering_page.id())
         return;
     m_selection_request_pages.remove(request_id);
-    auto promise = m_pending_selected_text_for_lookup_requests.take(request_id);
+    auto promise = m_pending_dictionary_lookup_requests.take(request_id);
     if (!promise.has_value())
         return;
     promise.value()->resolve(move(lookup));
-}
-
-NonnullRefPtr<Core::Promise<bool>> ViewImplementation::select_word_for_dictionary_lookup(Gfx::IntPoint widget_position)
-{
-    auto promise = Core::Promise<bool>::construct();
-    auto request_id = m_next_selection_request_id++;
-    m_pending_select_word_for_dictionary_lookup_requests.set(request_id, promise);
-
-    // The word is selected in the page the lookup then asks for the selection, in the viewport of its local root.
-    auto& host = focused_navigable_host();
-    auto position = to_content_position(widget_position).to_type<Web::DevicePixels>() - traversable().focused_navigable_host_offset();
-    host.async_select_word_for_dictionary_lookup(request_id, position);
-    return promise;
-}
-
-void ViewImplementation::did_select_word_for_dictionary_lookup(Badge<WebContentPage>, u64 request_id, bool selected)
-{
-    auto promise = m_pending_select_word_for_dictionary_lookup_requests.take(request_id);
-    if (!promise.has_value())
-        return;
-    promise.value()->resolve(selected);
 }
 
 bool ViewImplementation::look_up_selected_text_at(Gfx::IntPoint widget_position)
@@ -2491,29 +2474,12 @@ bool ViewImplementation::look_up_selected_text_at(Gfx::IntPoint widget_position)
     if (!on_request_dictionary_lookup)
         return false;
 
-    auto weak_this = make_weak_ptr();
-    selected_text_for_dictionary_lookup()->when_resolved([weak_this, widget_position](auto& lookup) {
-        if (!weak_this)
+    auto position = to_content_position(widget_position).to_type<Web::DevicePixels>() - traversable().focused_navigable_host_offset();
+    request_dictionary_lookup(position)->when_resolved([weak_this = make_weak_ptr(), widget_position](auto& lookup) {
+        if (!weak_this || !lookup.has_value())
             return;
-
-        if (lookup.has_value()) {
-            auto lookup_position = lookup->baseline_origin.has_value() ? weak_this->to_widget_position(*lookup->baseline_origin) : widget_position;
-            weak_this->on_request_dictionary_lookup(*lookup, lookup_position);
-            return;
-        }
-
-        weak_this->select_word_for_dictionary_lookup(widget_position)->when_resolved([weak_this, widget_position](bool& selected) {
-            if (!weak_this || !selected)
-                return;
-
-            weak_this->selected_text_for_dictionary_lookup()->when_resolved([weak_this, widget_position](auto& lookup) {
-                if (!weak_this || !lookup.has_value())
-                    return;
-
-                auto lookup_position = lookup->baseline_origin.has_value() ? weak_this->to_widget_position(*lookup->baseline_origin) : widget_position;
-                weak_this->on_request_dictionary_lookup(*lookup, lookup_position);
-            });
-        });
+        auto lookup_position = lookup->baseline_origin.has_value() ? weak_this->to_widget_position(*lookup->baseline_origin) : widget_position;
+        weak_this->on_request_dictionary_lookup(*lookup, lookup_position);
     });
     return true;
 }
@@ -4016,6 +3982,7 @@ void ViewImplementation::update_microphone_capture()
         return IterationDecision::Continue;
     });
     m_tab_indicators.set_active(TabIndicator::UsingMicrophone, capturing, MonotonicTime::now());
+    ExtensionTabs::view_did_change(*this);
 }
 
 void ViewImplementation::update_camera_capture()
@@ -4042,6 +4009,7 @@ void ViewImplementation::update_camera_capture()
         return IterationDecision::Continue;
     });
     m_tab_indicators.set_active(TabIndicator::UsingCamera, capturing, MonotonicTime::now());
+    ExtensionTabs::view_did_change(*this);
 }
 
 void ViewImplementation::did_release_page(Badge<CanonicalTraversable>)
@@ -4166,6 +4134,7 @@ void ViewImplementation::update_zoom()
 void ViewImplementation::apply_zoom_for_current_host()
 {
     auto zoom_level = Application::settings().zoom_for_host(current_host_for_settings(), m_is_private);
+    m_zoom_level_of_host = zoom_level;
     if (zoom_level == m_zoom_level)
         return;
 
@@ -4999,6 +4968,7 @@ void ViewImplementation::did_close_browsing_context(Badge<WebContentPage>)
 
 void ViewImplementation::finish_closing_browsing_context()
 {
+    ExtensionIdentity::view_will_close(*this);
     discard_webdriver_input_commands();
     reject_pending_selection_requests();
 
@@ -5723,7 +5693,8 @@ void ViewImplementation::languages_changed()
 
 void ViewImplementation::content_settings_changed()
 {
-    apply_zoom_for_current_host();
+    if (Application::settings().zoom_for_host(current_host_for_settings(), m_is_private) != m_zoom_level_of_host)
+        apply_zoom_for_current_host();
     did_change_state();
 
     // The page displaying the tab, and any page chosen to host its next document, host the tab's traversable.
@@ -6334,7 +6305,7 @@ void ViewImplementation::request_context_menu_dictionary_lookup(Function<void(Op
         return;
     }
 
-    selected_text_for_dictionary_lookup()->when_resolved([on_complete = move(on_complete)](auto& lookup) mutable {
+    request_dictionary_lookup({})->when_resolved([on_complete = move(on_complete)](auto& lookup) mutable {
         on_complete(lookup);
     });
 }
@@ -6350,9 +6321,8 @@ void ViewImplementation::reject_pending_selection_requests()
     };
 
     reject_requests(m_pending_selected_text_requests);
-    reject_requests(m_pending_selected_text_for_lookup_requests);
+    reject_requests(m_pending_dictionary_lookup_requests);
     m_selection_request_pages.clear();
-    reject_requests(m_pending_select_word_for_dictionary_lookup_requests);
 }
 
 SpellChecker::DocumentTag ViewImplementation::spell_document_tag()

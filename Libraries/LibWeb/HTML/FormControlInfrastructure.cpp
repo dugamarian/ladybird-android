@@ -9,10 +9,9 @@
 #include <LibWeb/FileAPI/File.h>
 #include <LibWeb/HTML/FormControlInfrastructure.h>
 #include <LibWeb/HTML/FormDataEvent.h>
-#include <LibWeb/HTML/HTMLFormControlsCollection.h>
 #include <LibWeb/HTML/HTMLFormElement.h>
+#include <LibWeb/HTML/HTMLOptionElement.h>
 #include <LibWeb/HTML/LocalNavigable.h>
-#include <LibWeb/HTML/RadioNodeList.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
 #include <LibWeb/XHR/FormData.h>
@@ -122,36 +121,10 @@ GC::RootVector<GC::Ref<DOM::Element>> form_submittable_elements(HTMLFormElement 
     return submittable_elements;
 }
 
-// https://html.spec.whatwg.org/multipage/forms.html#dom-form-nameditem
-// NB: libweb_rust finds the candidates and keeps the past names map, see Rust/src/html/form.rs, and this builds the live
-//     RadioNodeList of step 4 where there is more than one.
-Variant<Empty, GC::Ref<DOM::Node>, GC::Ref<RadioNodeList>> form_named_item_or_radio_node_list(HTMLFormElement const& form, Utf16FlyString const& name)
+// https://html.spec.whatwg.org/multipage/form-elements.html#dom-option-selected
+void option_set_selected(HTMLOptionElement& option, bool selected)
 {
-    u8 many = 0;
-    if (auto const* node = DOM::RustFFI::rust_html_form_named_item(&form, name.raw_identity(), &many))
-        return GC::Ref { const_cast<DOM::Node&>(*node) };
-    if (!many)
-        return Empty {};
-    bool images = many == 2;
-    auto& root = as<DOM::ParentNode>(const_cast<HTMLFormElement&>(form).root());
-    auto filter = GC::create_function(GC::Heap::the(), GC::captures(form, name, images), [](HTMLFormElement const& form, Utf16FlyString const& name, bool images, DOM::Node const& node) {
-        return DOM::RustFFI::rust_html_form_is_named_item_candidate(&form, &node, name.raw_identity(), images);
-    });
-    if (images)
-        return RadioNodeList::create(root, DOM::LiveNodeList::Scope::Descendants, filter);
-    return RadioNodeList::create(root, DOM::LiveNodeList::Scope::Descendants, filter, DOM::LiveNodeList::Kind::FormControls);
-}
-
-GC::Ref<HTMLFormControlsCollection> create_form_controls_collection(HTMLFormElement& form)
-{
-    // The elements IDL attribute must return an HTMLFormControlsCollection rooted at the form element's root, whose
-    // filter matches listed elements whose form owner is the form element, with the exception of input elements whose
-    // type attribute is in the Image Button state, which must, for historical reasons, be excluded from this particular
-    // collection.
-    auto& root = as<DOM::ParentNode>(form.root());
-    return HTMLFormControlsCollection::create(root, DOM::HTMLCollection::Scope::Descendants, form, GC::create_function(GC::Heap::the(), GC::captures(form), [](HTMLFormElement const& form, DOM::Element const& element) {
-        return DOM::RustFFI::rust_html_form_is_form_control(&form, &element);
-    }));
+    DOM::RustFFI::rust_html_option_set_selected(&option, selected);
 }
 
 void web_html_form_element_submittable_elements(HTMLFormElement& form, void* elements, void (*on_element)(void*, DOM::Element*))

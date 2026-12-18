@@ -8,7 +8,6 @@ use crate::layout::svg_formatting_context::FfiSvgNumberPercentage;
 use crate::layout::used_values;
 use crate::painting::display_list::commands::{OptionalAffineTransform, OptionalColor};
 use crate::stage::MainThread;
-use libcompositing_rust::scrolling::scroll_snap_selection::SnapSelectionStrategyType;
 use libgfx_rust::{Color, IntRect, InterpolationColorSpace};
 use std::ffi::c_void;
 
@@ -61,8 +60,6 @@ pub struct FfiRecordingInputs {
     pub flex_overlays: *const FfiFlexOverlayInput,
     pub flex_overlay_count: usize,
     pub caret_debug_rect: used_values::OptionalCssPixelRect,
-    pub drag_image_frame: *const c_void,
-    pub drag_image_rect: used_values::FfiCssPixelRect,
     // Per-document facts the host resolves once per recording.
     pub caret: FfiCaretPaint,
     pub inspector_highlight_label: FfiInspectorHighlightLabel,
@@ -129,8 +126,7 @@ impl FfiRecordingInputs {
     ) -> crate::painting::record::inputs::UnframedRecordingInputs {
         use crate::painting::force_dark::ForceDarkSettings;
         use crate::painting::record::inputs::{
-            CaretPaint, CaretTarget, DragImageOverlay, GridOverlays, InspectorHighlight, RecordingInputs,
-            UnframedRecordingInputs,
+            CaretPaint, CaretTarget, GridOverlays, InspectorHighlight, RecordingInputs, UnframedRecordingInputs,
         };
 
         // SAFETY: The caller lends these arrays and buffers for this call.
@@ -233,11 +229,6 @@ impl FfiRecordingInputs {
                 .caret_debug_rect
                 .has_value
                 .then(|| self.caret_debug_rect.value.into()),
-            drag_image: (!self.drag_image_frame.is_null()).then(|| DragImageOverlay {
-                // SAFETY: The caller passes a live frame.
-                frame: unsafe { libgfx_rust::image_frame::ImageFrameHandle::retain(self.drag_image_frame) },
-                rect: self.drag_image_rect.into(),
-            }),
             caret: caret_target.map(|target| CaretPaint {
                 target,
                 rect: caret.rect.into(),
@@ -550,27 +541,6 @@ pub struct FfiSnapAreaGeometry {
 pub struct FfiSnapAreaIdentity {
     pub node_id: i64,
     pub pseudo_element_type: u8,
-}
-
-#[repr(C)]
-pub struct FfiSnapSelectionStrategy {
-    pub r#type: SnapSelectionStrategyType,
-    pub has_start_offset: bool,
-    pub start_offset: used_values::FfiCssPixelPoint,
-    pub displacement: used_values::FfiCssPixelPoint,
-    pub has_starting_positions_boundary: bool,
-    pub starting_positions_boundary: used_values::FfiCssPixelPoint,
-}
-
-#[repr(C)]
-pub struct FfiSnapDestination<'a> {
-    pub position: used_values::FfiCssPixelPoint,
-    pub snapped_x: bool,
-    pub snapped_y: bool,
-    pub evaluated_x: bool,
-    pub evaluated_y: bool,
-    pub snapped_areas_x: ak::Span<'a, FfiSnapAreaIdentity>,
-    pub snapped_areas_y: ak::Span<'a, FfiSnapAreaIdentity>,
 }
 
 /// How a recording that is published has the host render its SVG images. The fields are private: the callback is

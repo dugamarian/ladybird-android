@@ -9,7 +9,7 @@
 use crate::intrinsic::{MemoryOperation, MemoryWidth};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum ParameterMode {
+pub enum ParameterMode {
     In,
     Out,
     InOut,
@@ -212,7 +212,6 @@ define_named_types! {
         PrivateEnvironment => "PrivateEnvironment", Some(8), true;
         DeclarativeEnvironment => "DeclarativeEnvironment", Some(8), true;
         GlobalVariableCache => "GlobalVariableCache", Some(8), true;
-        ObjectShapeCache => "ObjectShapeCache", Some(8), true;
         CallCache => "CallCache", Some(8), true;
         PropertyLookupCache => "PropertyLookupCache", Some(8), true;
         KeyedPropertyLookupCacheEntry => "KeyedPropertyLookupCacheEntry", Some(8), true;

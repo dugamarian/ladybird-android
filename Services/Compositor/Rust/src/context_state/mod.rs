@@ -26,7 +26,7 @@ use crate::input_event::is_keyboard_scroll_key;
 use crate::keyboard_scroll_controller::{
     KeyRelease, KeyStep, KeyboardScrollController, page_step_for_scrollport_height,
 };
-use crate::overlays::{ContextOverlays, UIOverlays};
+use crate::overlays::{ContextOverlays, DragImage, UIOverlays};
 use crate::scroll_fling_controller::ScrollFlingController;
 use crate::scroll_snap_controller::{ScrollSnapController, SnapScrollStart, StepDecision};
 use crate::scrollbar_controller::{Drag, ScrollbarController};
@@ -43,7 +43,7 @@ use libcompositing_rust::ipc_types::{
     Web_InputTraceRecord as InputTraceRecord, Web_InputTraceStage as InputTraceStage, compositor_web_content_client,
     render_clock_client,
 };
-use libcompositing_rust::scrolling::smooth_scroll_animation::SmoothScrollAnimation;
+use libcompositing_rust::scrolling::smooth_scroll_animation::{Sample, SmoothScrollAnimation};
 use libcompositing_rust::scrolling::wheel_gesture_identity::TouchpadGestureEnd;
 use libcompositing_rust::scrolling::*;
 use libcompositing_rust::visual_context::{ClipNodeData, EffectNodeData};
@@ -290,8 +290,21 @@ struct ActiveSmoothScrollAnimation {
     operation_id: AsyncScrollOperationID,
     animation: SmoothScrollAnimation,
     started_at: MonotonicTime,
+    last_sampled_at: MonotonicTime,
     is_user_scroll: bool,
     heads_to_end_of_scroll_range: bool,
+}
+
+impl ActiveSmoothScrollAnimation {
+    fn sample(&mut self, frame_time: MonotonicTime) -> Sample {
+        self.last_sampled_at = frame_time;
+        self.animation.sample(frame_time - self.started_at)
+    }
+
+    fn retarget_from_last_sample(&mut self, destination_offset: FloatPoint) {
+        self.animation
+            .retarget(destination_offset, self.last_sampled_at - self.started_at);
+    }
 }
 
 struct KeyScroll {
@@ -377,6 +390,15 @@ impl InputTraceRecorder {
     }
 }
 
+/// The latest drag of the pointer with the primary button held, as the mouse events from the UI tell of it.
+#[derive(Default)]
+struct PointerDrag {
+    /// The input event that pressed the button.
+    press: u64,
+    /// The latest input event that moved the pointer, and where to.
+    latest_move: Option<(u64, FloatPoint)>,
+}
+
 pub struct ContextState {
     host: Rc<Host>,
     web_content_client_id: WebContentClientId,
@@ -427,6 +449,7 @@ pub struct ContextState {
     scrollbar_paging_timer_is_armed: bool,
     pointer_in_nested_contexts: PointerInNestedContexts,
     pointer_position: Option<FloatPoint>,
+    pointer_drag: PointerDrag,
     animated_content_was_under_pointer: bool,
     reported_raster_scale_of_embedding: Option<f64>,
     scroll_fling_controller: ScrollFlingController,
@@ -535,6 +558,7 @@ impl ContextState {
             scrollbar_paging_timer_is_armed: Default::default(),
             pointer_in_nested_contexts: Default::default(),
             pointer_position: Default::default(),
+            pointer_drag: Default::default(),
             animated_content_was_under_pointer: Default::default(),
             reported_raster_scale_of_embedding: None,
             scroll_fling_controller: Default::default(),

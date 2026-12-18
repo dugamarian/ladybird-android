@@ -47,6 +47,9 @@ pub struct InstalledElementEffects {
     /// the cleared descendants of the installation.
     pub(crate) cleared_descendants_begin: u32,
     pub(crate) cleared_descendants_end: u32,
+    /// The layout parent if both it and this element take their first style in this installation.
+    /// The render side uses this before handing the effects to the host.
+    pub(crate) first_style_parent: u32,
 }
 
 // SAFETY: The pointer only borrows the immutable record the installation pins until the host ended the transaction.
@@ -102,6 +105,8 @@ pub(super) struct PseudoElementComposition {
 
 /// The facts of an installation the main-side effects read beside the two records.
 pub(super) struct InstallationFacts {
+    pub(super) host_facts: element_host_facts::HostFactSet,
+    pub(super) new_record_effects: MainEffects,
     /// The host composes the element's animations over the record.
     pub(super) composed_by_the_host: bool,
     /// The element owes the plan of its animations, which the host applies before it composes them.
@@ -120,6 +125,46 @@ pub(super) struct InstallationFacts {
     /// The record the element moves from, where the main thread holds it.
     pub(super) old_record: Option<computed::FinalStyleRecordID>,
     pub(super) pseudo_elements: PseudoElementFacts,
+}
+
+fn animation(record: StyleRecordView<'_>) -> &AnimationValues {
+    // SAFETY: A live record's animation group payload is a live AnimationValues.
+    unsafe {
+        &*record.payloads[group_index::ANIMATION]
+            .as_ptr()
+            .cast::<AnimationValues>()
+    }
+}
+
+/// Effects determined entirely by the values of one record. When both records
+/// declare timelines the move also compares the declarations.
+pub(super) fn record_effects(record: StyleRecordView<'_>) -> MainEffects {
+    let values = record.computed_values();
+    // A scroll container registers for snapping or forgets what it snapped to.
+    let makes_scroll_container = |overflow: u8| overflow != overflow::VISIBLE && overflow != overflow::CLIP;
+    MainEffects::NONE
+        .with(
+            MainEffects::SCROLL_SNAP,
+            makes_scroll_container(values.overflow_x())
+                || makes_scroll_container(values.overflow_y())
+                || values.misc_interaction().scroll_snap_strictness != scroll_snap_strictness::NONE,
+        )
+        .with(
+            MainEffects::IMAGES,
+            record.dependency_flags & computed::HOLDS_IMAGE_VALUES != 0,
+        )
+        .with(
+            MainEffects::ANCHOR_NAMES,
+            !values.anchor().anchor_names.as_slice().is_empty(),
+        )
+        .with(
+            MainEffects::SVG_REFERENCES,
+            crate::painting::style_queries::references_svg_resource(values.mask()),
+        )
+        .with(
+            MainEffects::TIMELINES,
+            crate::css::style_compute::rust_animation_values_declare_timelines(animation(record)),
+        )
 }
 
 impl RetainedState {
@@ -256,69 +301,42 @@ impl RetainedState {
         new: StyleRecordView<'_>,
         facts: InstallationFacts,
     ) -> InstalledElementEffects {
-        let adjustment_facts = self.projection.adjustment_facts(node);
-        let construction_facts = self.element_construction_facts(node);
+        let adjustment_facts = facts.host_facts.adjustment_facts;
+        let construction_facts = facts.host_facts.construction_facts;
         let new_values = new.computed_values();
         let old_values = old.map(|record| record.computed_values());
         let is_none = |values: ComputedValuesView<'_>| values.display().is_none();
-        let names_anchors = |values: ComputedValuesView<'_>| !values.anchor().anchor_names.as_slice().is_empty();
-        let animation = |record: StyleRecordView<'_>| {
-            // SAFETY: A live record's animation group payload is a live AnimationValues.
-            unsafe {
-                &*record.payloads[group_index::ANIMATION]
-                    .as_ptr()
-                    .cast::<AnimationValues>()
+        let incoming = facts.new_record_effects;
+        let mut record_change = incoming;
+        if let Some(old) = old {
+            let outgoing = record_effects(old);
+            record_change |= outgoing;
+            if incoming.intersects(MainEffects::TIMELINES)
+                && outgoing.intersects(MainEffects::TIMELINES)
+                && crate::css::style_compute::rust_animation_values_timeline_declarations_equal(
+                    animation(old),
+                    animation(new),
+                )
+            {
+                record_change = record_change.without(MainEffects::TIMELINES);
             }
-        };
-        let declares_timelines = |record: StyleRecordView<'_>| {
-            crate::css::style_compute::rust_animation_values_declare_timelines(animation(record))
-        };
-        let timelines_differ = match old {
-            None => declares_timelines(new),
-            Some(old) => {
-                let (old_declares, new_declares) = (declares_timelines(old), declares_timelines(new));
-                (old_declares || new_declares)
-                    && (old_declares != new_declares
-                        || !crate::css::style_compute::rust_animation_values_timeline_declarations_equal(
-                            animation(old),
-                            animation(new),
-                        ))
-            }
-        };
+        }
         let was_none = old_values.is_none_or(is_none);
         let native_appearance =
             |values: ComputedValuesView<'_>| (values.appearance(), values.native_appearance_disabled());
-        let (damage_effects, rebuild_root) = super::super::style_invalidation::main_effects_of_damage(
+        let (damage_effects, rebuild_root, damage) = super::super::style_invalidation::main_effects_of_damage(
             facts.element_damage,
             facts.pseudo_elements.damages.iter().copied(),
         );
-        let damage = super::super::style_invalidation::merged_damage(
-            facts.element_damage,
-            facts.pseudo_elements.damages.iter().copied(),
-        );
-        let holds_images = |record: StyleRecordView<'_>| record.dependency_flags & computed::HOLDS_IMAGE_VALUES != 0;
         let custom_properties = facts.old_environment != Some(facts.new_environment);
         let container_effects = facts.composed_by_the_host || self.container_effects_for_host.get(&node).is_some();
-        // A box that is a scroll container registers as a scroll snap container, or forgets what it
-        // snapped to, and one whose style snaps marks the document as having snap areas.
-        let scroll_snaps = |values: ComputedValuesView<'_>| {
-            let makes_scroll_container = |overflow: u8| overflow != overflow::VISIBLE && overflow != overflow::CLIP;
-            makes_scroll_container(values.overflow_x())
-                || makes_scroll_container(values.overflow_y())
-                || values.misc_interaction().scroll_snap_strictness != scroll_snap_strictness::NONE
-        };
-        let effects = damage_effects
+        let effects = (damage_effects | record_change)
             .with(
                 MainEffects::SCROLL_SNAP,
-                adjustment_facts & element_adjustment_fact::IS_DOCUMENT_ELEMENT != 0
-                    || scroll_snaps(new_values)
-                    || old_values.is_some_and(scroll_snaps),
+                adjustment_facts & element_adjustment_fact::IS_DOCUMENT_ELEMENT != 0,
             )
             .with(MainEffects::CONTAINER_EFFECTS, container_effects)
-            .with(
-                MainEffects::IMAGES,
-                holds_images(new) || old.is_some_and(holds_images) || facts.pseudo_elements.holds_images,
-            )
+            .with(MainEffects::IMAGES, facts.pseudo_elements.holds_images)
             .with(
                 MainEffects::HIGHLIGHTS,
                 self.computed_group_sets.has_highlight_style(node),
@@ -361,10 +379,6 @@ impl RetainedState {
                         || self.pseudo_element_custom_property_data.contains_key(&node)),
             )
             .with(
-                MainEffects::ANCHOR_NAMES,
-                old_values.is_some_and(names_anchors) || names_anchors(new_values),
-            )
-            .with(
                 MainEffects::ROOT_FONT_METRICS,
                 adjustment_facts & element_adjustment_fact::IS_DOCUMENT_ELEMENT != 0,
             )
@@ -374,11 +388,8 @@ impl RetainedState {
             )
             .with(
                 MainEffects::SVG_REFERENCES,
-                adjustment_facts & element_adjustment_fact::IS_SVG_ELEMENT != 0
-                    || old_values.is_some_and(|old| crate::painting::style_queries::clip_path_is_url(old.mask()))
-                    || crate::painting::style_queries::clip_path_is_url(new_values.mask()),
+                adjustment_facts & element_adjustment_fact::IS_SVG_ELEMENT != 0,
             )
-            .with(MainEffects::TIMELINES, timelines_differ)
             .with(
                 MainEffects::FORM_CONTROL,
                 construction_facts
@@ -407,6 +418,7 @@ impl RetainedState {
             swaps_end: 0,
             cleared_descendants_begin: 0,
             cleared_descendants_end: 0,
+            first_style_parent: 0,
         }
     }
 }

@@ -27,6 +27,7 @@ pub use info::OpInfo;
 
 pub use dump::dump;
 pub use dump::node_text;
+pub use libjs_abi::SuspendKind;
 
 use ak::Zone;
 use ak::ZoneMap;
@@ -89,7 +90,6 @@ impl FrameStateId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameField {
     LexicalEnvironment,
-    VariableEnvironment,
     PrivateEnvironment,
     Realm,
     Executable,
@@ -97,9 +97,8 @@ pub enum FrameField {
 }
 
 impl FrameField {
-    pub const ALL: [FrameField; 6] = [
+    pub const ALL: [FrameField; 5] = [
         FrameField::LexicalEnvironment,
-        FrameField::VariableEnvironment,
         FrameField::PrivateEnvironment,
         FrameField::Realm,
         FrameField::Executable,
@@ -109,10 +108,7 @@ impl FrameField {
     /// Whether instructions of the frame's function can change the field:
     /// the environments change, the realm and the executable do not.
     pub fn is_environment(self) -> bool {
-        matches!(
-            self,
-            FrameField::LexicalEnvironment | FrameField::VariableEnvironment | FrameField::PrivateEnvironment
-        )
+        matches!(self, FrameField::LexicalEnvironment | FrameField::PrivateEnvironment)
     }
 }
 
@@ -154,10 +150,6 @@ pub enum BranchCondition {
     /// The input is the `Repr::Pointer` of an object: is it an array
     /// iterator over values, like `%Array.prototype.values%` makes?
     ArrayIterator,
-    /// The input is the `Repr::Pointer` of an object: is it the generator
-    /// object of a generator or of an async function (and no async
-    /// generator)?
-    GeneratorObject,
     /// The input is the `Repr::Pointer` of an object: is it a Proxy exotic
     /// object?
     ProxyObject,
@@ -225,20 +217,6 @@ pub enum TypeofKind {
     Boolean,
     Bigint,
     Function,
-}
-
-/// Which bytecode a `Suspend` suspends the frame for, which tells the code
-/// resuming it what the returned value is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SuspendKind {
-    /// A generator's `Yield`.
-    Yield,
-    /// A generator's `YieldIteratorResult`, whose value is an iterator
-    /// result already.
-    YieldIteratorResult,
-    /// An `Await` of an async function or async generator, whose value is
-    /// the awaited one.
-    Await,
 }
 
 /// Which function of an accessor property an access calls.
@@ -1308,13 +1286,6 @@ define_ops! {
         /// Sets the `[[IteratedArrayLike]]` of the array iterator at the
         /// `Repr::Pointer` input 0 to `undefined`, which makes it done.
         FinishArrayIterator,
-        /// The type of the completion the generator object at the
-        /// `Repr::Pointer` input 0 resumed with, as the `Repr::Int32` that
-        /// `GetCompletionFields` writes.
-        LoadGeneratorCompletionType,
-        /// The value of the completion the generator object at the
-        /// `Repr::Pointer` input 0 resumed with, as a tagged value.
-        LoadGeneratorCompletionValue,
 
         // For-in loops.
         /// The unsigned number of keys of the property iterator cache at input 0, as a `Repr::Int32`.

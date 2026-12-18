@@ -24,7 +24,6 @@ set(SOURCES
     I420Picture.cpp
     PlatformFeaturesFFI.cpp
     RustProcessState.cpp
-    VideoFrame.cpp
     VideoFrameMetadata.cpp
     VideoFramePool.cpp
     VideoSurface.cpp
@@ -53,7 +52,7 @@ if (WIN32)
         Direct3D12/D3D12VideoDevice.cpp
         FFmpeg/FFmpegD3D12VAVideoDecoder.cpp
         FFmpeg/FFmpegHardwareDecoderSession.cpp
-        FFmpeg/FFmpegHardwareVideoDecoder.cpp
+        FFmpeg/FFmpegHardwareHelpers.cpp
         WindowsMediaFoundation/WindowsChannelMaskFFI.cpp
     )
 endif()
@@ -61,7 +60,7 @@ endif()
 if (USE_VULKAN_DMABUF_IMAGES)
     list(APPEND SOURCES
         FFmpeg/FFmpegHardwareDecoderSession.cpp
-        FFmpeg/FFmpegHardwareVideoDecoder.cpp
+        FFmpeg/FFmpegHardwareHelpers.cpp
         FFmpeg/FFmpegVulkanVideoDecoder.cpp
         FFmpeg/FFmpegVulkanVideoDecoderImplementation.cpp
         Vulkan/VulkanExportableImagePool.cpp
@@ -88,7 +87,7 @@ foreach(major IN LISTS SYSTEM_FFMPEG_HEADER_MAJORS)
     add_library(${objects} OBJECT
         FFmpeg/FFmpegFunctions.cpp
         FFmpeg/FFmpegHardwareDecoderSession.cpp
-        FFmpeg/FFmpegHardwareVideoDecoder.cpp
+        FFmpeg/FFmpegHardwareHelpers.cpp
         FFmpeg/FFmpegHelpers.cpp
         FFmpeg/FFmpegVulkanVideoDecoderImplementation.cpp
     )

@@ -32,6 +32,7 @@
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -53,7 +54,8 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
 
-    Array argument_strings { arguments.strings[0], "--test-mode"sv };
+    auto extension_path = ak_string_from_qstring(QFileInfo(__FILE__).dir().absoluteFilePath("Extensions/slow-popup"));
+    Array argument_strings { arguments.strings[0], "--test-mode"sv, "--load-extension"sv, extension_path.bytes_as_string_view() };
     Main::Arguments browser_arguments { 1, arguments.argv, argument_strings };
 #if defined(LADYBIRD_BINARY_PATH)
     auto application = TRY(Application::create(browser_arguments, LADYBIRD_BINARY_PATH));
@@ -82,7 +84,15 @@ TEST_CASE(new_tab_from_tab_menu_focuses_the_address_bar)
 
 TEST_CASE(web_content_does_not_override_tab_selection_shortcuts)
 {
-    BrowserWindow window({ URL::about_blank() });
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    VERIFY(QTest::qWaitFor([&] { return QApplication::activeWindow() == &window; }));
+    window.view().setFocus();
+    VERIFY(window.view().hasFocus());
+
+    QKeyEvent escape(QEvent::ShortcutOverride, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(&window.view(), &escape);
+    EXPECT(escape.isAccepted());
+
     auto check_shortcuts = [&](Qt::KeyboardModifier modifier) {
         for (int key = Qt::Key_1; key <= Qt::Key_9; ++key) {
             QKeyEvent shortcut(QEvent::ShortcutOverride, key, modifier);
@@ -95,6 +105,62 @@ TEST_CASE(web_content_does_not_override_tab_selection_shortcuts)
 #if !defined(AK_OS_MACOS) && !defined(AK_OS_WINDOWS)
     check_shortcuts(Qt::AltModifier);
 #endif
+}
+
+static void press_key_in_focused_widget(Qt::Key key)
+{
+    QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
+    auto* focus = QApplication::focusWidget();
+    VERIFY(focus);
+    QApplication::sendEvent(focus, &press);
+}
+
+TEST_CASE(escape_dismisses_javascript_dialogs_and_returns_to_the_page)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto& view = window.view();
+    view.load_html(R"~~~(
+        <script>
+            const confirmed = confirm("Continue?");
+            const answer = prompt("Name?", "default");
+            document.title = confirmed + ":" + answer;
+            addEventListener("keydown", event => document.title = event.key);
+        </script>
+    )~~~"sv);
+
+    auto* buttons = view.findChild<QDialogButtonBox*>("LadybirdJavaScriptDialogButtons");
+    auto* prompt = view.findChild<QLineEdit*>("LadybirdJavaScriptDialogPrompt");
+    VERIFY(buttons && prompt);
+    VERIFY(QTest::qWaitFor([&] { return buttons->isVisible(); }));
+    EXPECT_EQ(QApplication::focusWidget(), buttons->button(QDialogButtonBox::Ok));
+    press_key_in_focused_widget(Qt::Key_Escape);
+    if (!QTest::qWaitFor([&] { return prompt->hasFocus(); })) {
+        FAIL("Expected the prompt after pressing Escape in the confirmation dialog");
+        return;
+    }
+
+    press_key_in_focused_widget(Qt::Key_Escape);
+    EXPECT(QTest::qWaitFor([&] { return view.title() == "false:null"_utf16 && !view.is_loading(); }));
+
+    view.setFocus();
+    EXPECT(view.hasFocus());
+    press_key_in_focused_widget(Qt::Key_Escape);
+    EXPECT(QTest::qWaitFor([&] { return view.title() == "Escape"_utf16; }));
+}
+
+TEST_CASE(return_clicks_reload_on_the_crash_screen)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    VERIFY(QTest::qWaitFor([&] { return QApplication::activeWindow() == &window; }));
+    window.view().on_crash_overlay_state_change(true);
+    auto* reload = qobject_cast<QPushButton*>(QApplication::focusWidget());
+    VERIFY(reload && window.view().isAncestorOf(reload));
+    EXPECT(reload->text() == "Reload");
+    bool clicked = false;
+    auto connection = QObject::connect(reload, &QPushButton::clicked, [&] { clicked = true; });
+    press_key_in_focused_widget(Qt::Key_Return);
+    QObject::disconnect(connection);
+    EXPECT(clicked);
 }
 
 TEST_CASE(middle_click_opens_a_bookmark_in_the_clicked_window)
@@ -285,6 +351,180 @@ TEST_CASE(unsigned_extension_install_requires_opt_in_and_confirmation)
     prompt->reject();
     VERIFY(QTest::qWaitFor([&] { return !prompt; }));
     settings.set_config_variable(allow_unsigned, false);
+}
+
+static constexpr auto slow_popup_extension_id = "slow-popup@extensions.tests.ladybird.org"sv;
+
+// Puts the button of the extension in the toolbar of the window, and returns it once it is there.
+static QToolButton* button_of_slow_popup(BrowserWindow& window)
+{
+    auto find_button = [&]() -> QToolButton* {
+        for (auto* button : window.findChildren<QToolButton*>()) {
+            if (button->property("extensionId").toString() == qstring_from_ak_string(slow_popup_extension_id))
+                return button;
+        }
+        return nullptr;
+    };
+    // The Hub tells of the buttons of extensions once the UI has started, which the main function of the browser tells it.
+    HubConnection::the().async_ui_did_start();
+    if (!QTest::qWaitFor([] { return !extension_actions().is_empty(); }))
+        return nullptr;
+    HubConnection::the().async_set_extension_pinned(MUST(String::from_utf8(slow_popup_extension_id)), true);
+    if (!QTest::qWaitFor([&] { return find_button() != nullptr; }))
+        return nullptr;
+    return find_button();
+}
+
+static ExtensionPopover* extension_popover(BrowserWindow& window)
+{
+    for (auto* widget : window.findChildren<QWidget*>()) {
+        if (auto* popover = as_if<ExtensionPopover>(widget))
+            return popover;
+    }
+    return nullptr;
+}
+
+TEST_CASE(extension_popup_is_shown_once_its_page_has_content_at_its_final_size)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto* button = button_of_slow_popup(window);
+    VERIFY(button);
+
+    button->click();
+    VERIFY(QTest::qWaitFor([&] { return extension_popover(window) != nullptr; }));
+    QPointer popover = extension_popover(window);
+    EXPECT(popover->is_open());
+    EXPECT(!popover->isVisible());
+    EXPECT(button->isChecked());
+
+    Vector<QSize> sizes;
+    popover->on_size_change = [&] {
+        if (popover->isVisible())
+            sizes.append(popover->card().size());
+    };
+    VERIFY(QTest::qWaitFor([&] { return popover->isVisible(); }));
+    EXPECT(button->isChecked());
+    auto* view = popover->findChild<WebContentView*>();
+    VERIFY(view);
+    EXPECT_EQ(view->size(), QSize(240, 100));
+#ifndef LADYBIRD_QT_USE_IOSURFACE_LAYER
+    // The page was painted before the popover was shown, so its first frame has the content. Qt does not paint the page
+    // of a view that shows it in a layer of its own.
+    EXPECT_EQ(view->grab().toImage().pixelColor(200, 80), QColor(Qt::green));
+#endif
+    QTest::qWait(100);
+    EXPECT(sizes.is_empty());
+
+    popover->dismiss();
+    EXPECT(QTest::qWaitFor([&] { return !popover; }));
+    EXPECT(!button->isChecked());
+}
+
+// QApplication::sendEvent() marks an event as one that did not come from the system, which input from the user does.
+// QEvent lets this class, which QtTest uses for the same, mark an event as such.
+class QSpontaneKeyEvent {
+public:
+    static void set_spontaneous(QEvent& event) { event.setSpontaneous(); }
+};
+
+static void send_input_from_user(QWidget& widget, QEvent& event)
+{
+    QSpontaneKeyEvent::set_spontaneous(event);
+    QApplication::instance()->notify(&widget, &event);
+}
+
+static void send_mouse_event(QWidget& widget, QEvent::Type type, Qt::MouseButtons buttons)
+{
+    auto position = widget.rect().center();
+    QMouseEvent event(type, position, widget.mapToGlobal(position), Qt::LeftButton, buttons, Qt::NoModifier);
+    send_input_from_user(widget, event);
+}
+
+static void send_key_event(QWidget& widget, QEvent::Type type, Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier, QString const& text = {})
+{
+    QKeyEvent event(type, key, modifiers, text);
+    send_input_from_user(widget, event);
+}
+
+TEST_CASE(extension_popup_that_is_not_shown_yet_closes_once_the_user_goes_on)
+{
+    auto& window = Application::the().new_window({ URL::about_blank(), URL::about_blank() });
+    auto* button = button_of_slow_popup(window);
+    VERIFY(button);
+
+    auto open_popup = [&] {
+        button->click();
+        VERIFY(QTest::qWaitFor([&] { return extension_popover(window) != nullptr; }));
+        QPointer popover = extension_popover(window);
+        EXPECT(!popover->isVisible());
+        EXPECT(button->isChecked());
+        return popover;
+    };
+
+    auto popover = open_popup();
+    button->click();
+    EXPECT(!button->isChecked());
+    // The Hub may tell that the popup is ready just as the user dismisses it.
+    VERIFY(popover);
+    popover->on_ready_to_show();
+    EXPECT(!popover->isVisible());
+    EXPECT(!button->isChecked());
+    EXPECT(QTest::qWaitFor([&] { return !popover; }));
+
+    // A press on the button does not close the popup before the click does, which would open it again.
+    popover = open_popup();
+    send_mouse_event(*button, QEvent::MouseButtonPress, Qt::LeftButton);
+    VERIFY(popover);
+    EXPECT(popover->is_open());
+    send_mouse_event(*button, QEvent::MouseButtonRelease, Qt::NoButton);
+    EXPECT(!button->isChecked());
+    EXPECT(QTest::qWaitFor([&] { return !popover; }));
+    EXPECT(!extension_popover(window));
+
+    popover = open_popup();
+    window.activate_tab(window.current_tab() == window.tab_at(0) ? 1 : 0);
+    EXPECT(!button->isChecked());
+    EXPECT(QTest::qWaitFor([&] { return !popover; }));
+
+    // The popup would take the keyboard from the page that the user clicks or types in.
+    auto& page = window.current_tab()->view();
+    popover = open_popup();
+    send_mouse_event(page, QEvent::MouseButtonPress, Qt::LeftButton);
+    send_mouse_event(page, QEvent::MouseButtonRelease, Qt::NoButton);
+    EXPECT(!button->isChecked());
+    EXPECT(QTest::qWaitFor([&] { return !popover; }));
+
+    popover = open_popup();
+    send_key_event(page, QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, "a");
+    EXPECT(!button->isChecked());
+    EXPECT(QTest::qWaitFor([&] { return !popover; }));
+
+    // So does a shortcut that moves the focus, but not a modifier on its own.
+    popover = open_popup();
+    send_key_event(page, QEvent::ShortcutOverride, Qt::Key_F6);
+    EXPECT(!button->isChecked());
+    EXPECT(QTest::qWaitFor([&] { return !popover; }));
+
+    popover = open_popup();
+    send_key_event(page, QEvent::KeyPress, Qt::Key_Shift, Qt::ShiftModifier);
+    VERIFY(popover);
+    EXPECT(popover->is_open());
+    // Nor does a key that the browser passes on again, as it does those that the page does not handle.
+    QKeyEvent passed_on(QEvent::KeyPress, Qt::Key_B, Qt::NoModifier, "b");
+    QApplication::sendEvent(page.parentWidget(), &passed_on);
+    EXPECT(popover->is_open());
+    button->click();
+    EXPECT(QTest::qWaitFor([&] { return !popover; }));
+
+    // The user may go on in another window, and come back to this one before the popup is ready.
+    auto& other_window = Application::the().new_window({ URL::about_blank() });
+    window.bring_to_front();
+    VERIFY(QTest::qWaitFor([&] { return QApplication::activeWindow() == &window; }));
+    popover = open_popup();
+    send_mouse_event(other_window.current_tab()->view(), QEvent::MouseButtonPress, Qt::LeftButton);
+    send_mouse_event(other_window.current_tab()->view(), QEvent::MouseButtonRelease, Qt::NoButton);
+    EXPECT(!button->isChecked());
+    EXPECT(QTest::qWaitFor([&] { return !popover; }));
 }
 
 static QPointer<ExtensionWindow> open_extension_window()
@@ -502,7 +742,7 @@ TEST_CASE(extension_window_shows_the_dialogs_of_its_page)
     // The title changes only once the page goes on, after the user closed its dialog.
     window->view().load_html("<script>alert('Hello'); document.title = 'Done';</script>"sv);
     EXPECT(QTest::qWaitFor([&] { return dialog.type() == JavaScriptDialog::Type::Alert; }));
-    dialog.accept();
+    press_key_in_focused_widget(Qt::Key_Escape);
     EXPECT(QTest::qWaitFor([&] { return window->windowTitle() == "Done - Extension"; }));
 
     window->close();
@@ -547,7 +787,7 @@ TEST_CASE(extension_window_waits_for_the_user_to_let_its_page_go)
     EXPECT(window->isVisible());
     VERIFY(is_asking());
 
-    dialog.dismiss();
+    press_key_in_focused_widget(Qt::Key_Escape);
     EXPECT(!is_asking());
     EXPECT(window->isVisible());
 

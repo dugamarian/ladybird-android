@@ -1787,19 +1787,19 @@ pub enum StyleValueData {
     Number { value: f64 },
     /// A CSS `<integer>`.
     Integer { value: i32 },
-    /// A CSS `<angle>`. The unit is the C++ `enum class AngleUnit : u8`, opaque to Rust.
+    /// A CSS `<angle>`. The unit is its index in the corresponding list in Units.json.
     Angle { unit: u8, value: f64 },
-    /// A CSS `<flex>`. The unit is the C++ `enum class FlexUnit : u8`, opaque to Rust.
+    /// A CSS `<flex>`. The unit is its index in the corresponding list in Units.json.
     Flex { unit: u8, value: f64 },
-    /// A CSS `<frequency>`. The unit is the C++ `enum class FrequencyUnit : u8`, opaque to Rust.
+    /// A CSS `<frequency>`. The unit is its index in the corresponding list in Units.json.
     Frequency { unit: u8, value: f64 },
-    /// A CSS `<length>`. The unit is the C++ `enum class LengthUnit : u8`, opaque to Rust.
+    /// A CSS `<length>`. The unit is its index in the corresponding list in Units.json.
     Length { unit: u8, value: f64 },
     /// A CSS `<percentage>`.
     Percentage { value: f64 },
-    /// A CSS `<resolution>`. The unit is the C++ `enum class ResolutionUnit : u8`, opaque to Rust.
+    /// A CSS `<resolution>`. The unit is its index in the corresponding list in Units.json.
     Resolution { unit: u8, value: f64 },
-    /// A CSS `<time>`. The unit is the C++ `enum class TimeUnit : u8`, opaque to Rust.
+    /// A CSS `<time>`. The unit is its index in the corresponding list in Units.json.
     Time { unit: u8, value: f64 },
     /// A basic shape. Kinds: inset (0), xywh (1) and rect (2) use five retained value slots;
     /// circle (3) and ellipse (4) use two; polygon (5) uses the fill rule and points; path (6)
@@ -2356,12 +2356,12 @@ pub struct ColorSchemePayload {
 }
 
 /// What an unresolved value's text holds, found once when the value is made from the components it
-/// tokenizes to: which substitution functions it uses (bits 0-5, in the order of
-/// `SubstitutionFunctionsPresence`'s fields), whether it is a lone CSS-wide keyword (bit 6), whether
-/// it calls a tree-counting function (bit 7), whether it references a custom property by name (bit
-/// 8), whether a reference names its property by anything but a plain identifier (bit 9), whether
-/// the engine serialized the text from tokens, so that its comments only keep tokens apart (bit 10),
-/// and whether an `attr()` may substitute what its attribute's value holds (bit 11).
+/// tokenizes to: which substitution functions it uses (bits 0-7, in the order of
+/// `SubstitutionFunctionsPresence`'s fields), whether it is a lone CSS-wide keyword (bit 8), whether
+/// it calls a tree-counting function (bit 9), whether it references a custom property by name (bit
+/// 10), whether a reference names its property by anything but a plain identifier (bit 11), whether
+/// the engine serialized the text from tokens, so that its comments only keep tokens apart (bit 12),
+/// and whether an `attr()` may substitute what its attribute's value holds (bit 13).
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct UnresolvedFacts(u16);
@@ -2369,12 +2369,12 @@ pub struct UnresolvedFacts(u16);
 const _: () = assert!(size_of::<UnresolvedFacts>() == 2);
 
 impl UnresolvedFacts {
-    const LONE_CSS_WIDE_KEYWORD: u16 = 1 << 6;
-    const CALLS_TREE_COUNTING_FUNCTION: u16 = 1 << 7;
-    const NAMES_CUSTOM_PROPERTIES: u16 = 1 << 8;
-    const HIDES_A_REFERENCE: u16 = 1 << 9;
-    const SERIALIZED_BY_THE_ENGINE: u16 = 1 << 10;
-    const SUBSTITUTES_AN_ATTRIBUTE_VALUE: u16 = 1 << 11;
+    const LONE_CSS_WIDE_KEYWORD: u16 = 1 << 8;
+    const CALLS_TREE_COUNTING_FUNCTION: u16 = 1 << 9;
+    const NAMES_CUSTOM_PROPERTIES: u16 = 1 << 10;
+    const HIDES_A_REFERENCE: u16 = 1 << 11;
+    const SERIALIZED_BY_THE_ENGINE: u16 = 1 << 12;
+    const SUBSTITUTES_AN_ATTRIBUTE_VALUE: u16 = 1 << 13;
 
     /// The facts of a value whose text tokenizes to `values` and uses the substitution functions
     /// `presence` says, beside those of the custom properties it references.
@@ -2383,8 +2383,10 @@ impl UnresolvedFacts {
             presence.attr,
             presence.dashed_function,
             presence.env,
+            presence.ident,
             presence.if_,
             presence.inherit,
+            presence.random_item,
             presence.var,
         ]
         .iter()
@@ -2421,9 +2423,11 @@ impl UnresolvedFacts {
             attr: bit(0),
             dashed_function: bit(1),
             env: bit(2),
-            if_: bit(3),
-            inherit: bit(4),
-            var: bit(5),
+            ident: bit(3),
+            if_: bit(4),
+            inherit: bit(5),
+            random_item: bit(6),
+            var: bit(7),
         }
     }
 
@@ -3807,19 +3811,16 @@ impl StyleValueData {
                     ..
                 } = unresolved_payload;
                 let source_text = unresolved_payload.source_text();
-                let presence_attr = &unresolved_payload.presence().attr;
-                let presence_dashed_function = &unresolved_payload.presence().dashed_function;
-                let presence_env = &unresolved_payload.presence().env;
-                let presence_if = &unresolved_payload.presence().if_;
-                let presence_inherit = &unresolved_payload.presence().inherit;
-                let presence_var = &unresolved_payload.presence().var;
+                let presence = unresolved_payload.presence();
                 source_text.hash(hasher);
-                write_bool(hasher, *presence_attr);
-                write_bool(hasher, *presence_dashed_function);
-                write_bool(hasher, *presence_env);
-                write_bool(hasher, *presence_if);
-                write_bool(hasher, *presence_inherit);
-                write_bool(hasher, *presence_var);
+                write_bool(hasher, presence.attr);
+                write_bool(hasher, presence.dashed_function);
+                write_bool(hasher, presence.env);
+                write_bool(hasher, presence.ident);
+                write_bool(hasher, presence.if_);
+                write_bool(hasher, presence.inherit);
+                write_bool(hasher, presence.random_item);
+                write_bool(hasher, presence.var);
                 write_bool(hasher, *contains_attr_tainted_values);
             }
             StyleValueData::Url(url_payload) => {

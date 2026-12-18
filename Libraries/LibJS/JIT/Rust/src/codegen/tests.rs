@@ -59,9 +59,8 @@ fn offsets() -> RuntimeOffsets {
         execution_context_variable_environment: 96,
         execution_context_frame_id: 104,
         execution_context_yield_continuation: 112,
-        execution_context_yield_is_await: 116,
-        execution_context_yield_value_is_iterator_result: 117,
-        execution_context_caller_is_construct: 118,
+        execution_context_suspend_kind: 118,
+        execution_context_caller_is_construct: 116,
         execution_context_this_value: 120,
         execution_context_caller_frame: (8 * FRAME_CALLER_WORD) as u32,
         execution_context_passed_argument_count: 136,
@@ -1095,7 +1094,7 @@ fn back_edge_pc(program: &Program) -> u32 {
     crate::bytecode::decode_all(&program.bytes, crate::test_zone())
         .unwrap()
         .iter()
-        .find(|decoded| crate::builder::is_loop_back_edge(decoded.instruction.opcode()))
+        .find(|decoded| decoded.instruction.opcode().is_loop_back_edge())
         .expect("the program has a loop")
         .pc
 }
@@ -1927,7 +1926,6 @@ mod execution {
                     }
                 }
                 Instruction::Mov { dst, src } => slots[dst.raw() as usize] = read(&slots, src),
-                Instruction::MovSrcUndefined { dst } => slots[dst.raw() as usize] = value::UNDEFINED,
                 Instruction::Add { dst, lhs, rhs, .. } => {
                     slots[dst.raw() as usize] = reference_add(read(&slots, lhs), read(&slots, rhs));
                 }
@@ -3359,27 +3357,21 @@ mod inlining {
         assert_eq!(machine.slot(r(6)), machine.slot(c(1)));
     }
 
-    /// `function plus(v) { return v + other; }`, with `other` from `src`.
-    fn plus(src: Instruction<'static>) -> Program {
-        assemble(|_| {
+    #[test]
+    fn slow_paths_of_arithmetic_in_inlined_callees_run_in_published_frames() {
+        let callee = assemble(|_| {
             vec![
                 Instruction::Enter,
-                src.clone(),
                 Instruction::Add {
                     arith_feedback: 0,
                     dst: r(5),
                     lhs: a(0),
-                    rhs: r(6),
+                    rhs: c(0),
                 },
                 Instruction::Return { value: r(5) },
             ]
-        })
-    }
-
-    #[test]
-    fn slow_paths_of_arithmetic_in_inlined_callees_run_in_published_frames() {
+        });
         // 10 + 5 in the callee, then 10 more in the caller, without pushing a frame.
-        let callee = plus(Instruction::Mov { dst: r(6), src: c(0) });
         let (result, machine, compiled) = run_inlined(
             &caller(),
             &callee,
@@ -3398,8 +3390,11 @@ mod inlining {
         // which compiled code publishes, and continues after popping it: 10
         // + undefined (as an int32, 0) in the callee, then 10 more in the
         // caller.
-        let callee = plus(Instruction::MovSrcUndefined { dst: r(6) });
-        let (result, machine, compiled) = run_inlined(&caller(), &callee, |function| function, |_| {}, |_| {});
+        let set_undefined = |snapshot: &mut Snapshot| {
+            let constants = snapshot.executables[1].constants;
+            snapshot[constants][0] = value::UNDEFINED;
+        };
+        let (result, machine, compiled) = run_inlined(&caller(), &callee, |function| function, set_undefined, |_| {});
         assert_eq!(result, returned(value::int32(int(value::UNDEFINED).wrapping_add(20))));
         assert!(machine.state.borrow().exits_taken.is_empty());
         assert_eq!(machine.vm[0], machine.frame.as_ptr() as u64);
@@ -3409,12 +3404,12 @@ mod inlining {
 
         // A slow path that does not continue leaves the interpreter in the
         // callee's frame.
-        let add_pc = callee.offsets[2];
+        let add_pc = callee.offsets[1];
         let (result, machine, _) = run_inlined(
             &caller(),
             &callee,
             |function| function,
-            |_| {},
+            set_undefined,
             |machine| machine.state.borrow_mut().fail = Some((add_pc, (CONTINUATION_BIT | 0x40) as i64)),
         );
         assert_eq!(result.status, RESUME);
@@ -3911,7 +3906,7 @@ mod direct_calls {
             assert_eq!(word(8), FUNCTION_WORDS[0], "lexical environment");
             assert_eq!(word(104), 0, "no frame id yet");
             assert_eq!(half(0), 0, "program counter");
-            assert_eq!((byte(118), byte(24)), (0, 0), "not a construct call, not initialized");
+            assert_eq!((byte(116), byte(24)), (0, 0), "not a construct call, not initialized");
             assert_eq!(word(120), value::EMPTY, "no this value");
             assert_eq!(word(32), callee.executable.as_ptr() as u64);
             assert_eq!(word(8 * FRAME_CALLER_WORD), machine.frame.as_ptr() as u64);

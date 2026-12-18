@@ -83,6 +83,7 @@ use crate::html::select;
 use crate::html::select_rendering;
 use crate::html::selected_content;
 use crate::html::source;
+use crate::html::style_element;
 use crate::html::summary;
 use crate::html::template;
 use crate::html::text_area;
@@ -729,6 +730,18 @@ const LISTED_CLASSES: &[(NodeClassId, ElementSteps)] = &[
             .with_adopting_steps(source::adopting_steps),
     ),
     (
+        NodeClassId::HTMLStyleElement,
+        ElementSteps::NONE
+            .with_box_kind(BoxKindStep::Of(box_kinds::html_element))
+            .with_payload(&style_element::PAYLOAD)
+            .with_attribute_change_steps(style_element::attribute_change_steps)
+            .with_insertion_steps(style_element::insertion_steps)
+            .with_removing_steps(style_element::removing_steps)
+            .with_moving_steps(style_element::moving_steps)
+            .with_children_changed_steps(style_element::children_changed_steps)
+            .with_adopting_steps(style_element::adopting_steps),
+    ),
+    (
         NodeClassId::HTMLSummaryElement,
         ElementSteps::NONE.with_activation_behavior(summary::activation_behavior),
     ),
@@ -817,9 +830,11 @@ const LISTED_CLASSES: &[(NodeClassId, ElementSteps)] = &[
     (
         NodeClassId::SVGSVGElement,
         ElementSteps::box_kind(ElementBoxKind::SvgSvg)
+            .with_attribute_change_steps_before_cxx(svg::svg_svg_element::attribute_change_steps)
             .with_insertion_steps(svg::animation::svg_insertion_steps)
             .with_moving_steps(svg::animation::svg_moving_steps)
-            .with_adopting_steps(svg::animation::svg_adopting_steps),
+            .with_adopting_steps(svg::animation::svg_adopting_steps)
+            .with_children_changed_steps(svg::svg_svg_element::children_changed_steps),
     ),
     (
         NodeClassId::SVGSwitchElement,
@@ -843,7 +858,17 @@ const LISTED_CLASSES: &[(NodeClassId, ElementSteps)] = &[
     ),
     (
         NodeClassId::SVGUseElement,
-        ElementSteps::box_kind(ElementBoxKind::SvgGraphics),
+        ElementSteps::box_kind(ElementBoxKind::SvgGraphics)
+            .with_attribute_change_steps(svg::use_element::attribute_change_steps)
+            .with_insertion_steps(svg::use_element::insertion_steps)
+            .with_removing_steps(svg::use_element::removing_steps)
+            .with_moving_steps(svg::use_element::moving_steps)
+            .with_adopting_steps(svg::use_element::adopting_steps),
+    ),
+    (
+        NodeClassId::SVGViewElement,
+        ElementSteps::box_kind(ElementBoxKind::NoBox)
+            .with_attribute_change_steps(svg::referrers::view_attribute_change_steps),
     ),
     (
         NodeClassId::SVGMPathElement,
@@ -854,6 +879,14 @@ const LISTED_CLASSES: &[(NodeClassId, ElementSteps)] = &[
             .with_attribute_change_steps(svg::animation::mpath_attribute_change_steps),
     ),
     (
+        NodeClassId::SVGPatternElement,
+        ElementSteps::box_kind(ElementBoxKind::NoBox)
+            .with_attribute_change_steps(svg::referrers::pattern_attribute_change_steps)
+            .with_insertion_steps(svg::referrers::pattern_insertion_steps)
+            .with_removing_steps(svg::referrers::pattern_removing_steps)
+            .with_moving_steps(svg::referrers::pattern_moving_steps),
+    ),
+    (
         NodeClassId::SVGScriptElement,
         ElementSteps::box_kind(ElementBoxKind::NoBox)
             .with_attribute_change_steps(script::svg_attribute_change_steps)
@@ -861,6 +894,16 @@ const LISTED_CLASSES: &[(NodeClassId, ElementSteps)] = &[
             .with_children_changed_steps(script::children_changed_steps)
             .with_adopting_steps(script::adopting_steps)
             .with_cloning_steps(script::cloning_steps),
+    ),
+    (
+        NodeClassId::SVGStyleElement,
+        ElementSteps::box_kind(ElementBoxKind::NoBox)
+            .with_attribute_change_steps(style_element::attribute_change_steps)
+            .with_insertion_steps(style_element::insertion_steps)
+            .with_removing_steps(style_element::removing_steps)
+            .with_moving_steps(style_element::moving_steps)
+            .with_children_changed_steps(style_element::children_changed_steps)
+            .with_adopting_steps(style_element::adopting_steps),
     ),
     (
         NodeClassId::SVGTitleElement,

@@ -48,7 +48,6 @@ public:
     void set_user_agent_internal(bool user_agent_internal) { m_user_agent_internal = user_agent_internal; }
 
     [[nodiscard]] bool uses_document_style_sheets() const { return has_shadow_root_flag(RustFFI::SHADOW_ROOT_USES_DOCUMENT_STYLE_SHEETS); }
-    void set_uses_document_style_sheets(bool value) { set_shadow_root_flag(RustFFI::SHADOW_ROOT_USES_DOCUMENT_STYLE_SHEETS, value); }
 
     GC::Ptr<Element> active_element();
 
@@ -76,9 +75,6 @@ public:
     //     held them were, so that the finalizer of another dead cell can still read them.
     GC_ALLOW_CELL_DESTRUCTOR virtual ~ShadowRoot() override;
     virtual void finalize() override;
-
-    GC::Ptr<Element> retargeted_fullscreen_element() const;
-    GC::Ptr<Element> retargeted_picture_in_picture_element() const;
 
     // A shadow root is not an element and has no style of its own, but it is a parent in the style
     // tree: it is what a shadow-tree element's relations name, and it is what bounds the region a

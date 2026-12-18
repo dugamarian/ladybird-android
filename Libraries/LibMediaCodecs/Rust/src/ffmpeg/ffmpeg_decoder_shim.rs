@@ -216,6 +216,9 @@ pub enum FFmpegSampleFormat {
     S64,
 }
 
+// FFmpeg's AV_NOPTS_VALUE.
+pub const FFMPEG_NO_TIMESTAMP: i64 = i64::MIN;
+
 #[repr(C)]
 pub struct FFmpegAudioFrame {
     pub planes: *const *const u8,
@@ -296,10 +299,14 @@ unsafe extern "C" {
         sample_rate: *mut i64,
         channel_map: *mut ChannelMap,
     ) -> FFmpegResult;
+    fn ladybird_media_ffmpeg_decoder_audio_frame_plane_count_up_to(
+        session: *const CppFFmpegDecoderSession,
+        maximum_plane_count: u32,
+    ) -> u32;
     fn ladybird_media_ffmpeg_decoder_flush(session: *mut CppFFmpegDecoderSession);
     fn ladybird_media_ffmpeg_decoder_release_frame(session: *mut CppFFmpegDecoderSession);
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(any(test, feature = "test-support"), target_os = "linux"))]
     fn ladybird_media_ffmpeg_load_system_library();
     #[cfg(all(test, target_os = "linux"))]
     fn ladybird_media_ffmpeg_library_load_from_path(
@@ -446,6 +453,13 @@ impl FFmpegDecoderSession {
         (sample_rate, channel_map, result)
     }
 
+    pub fn audio_frame_plane_count_up_to(&self, maximum_plane_count: u32) -> u32 {
+        // SAFETY: `self` owns the session until Drop.
+        unsafe {
+            ladybird_media_ffmpeg_decoder_audio_frame_plane_count_up_to(self.session.as_ptr(), maximum_plane_count)
+        }
+    }
+
     pub fn flush(&mut self) {
         // SAFETY: `self` owns the session, which only Drop destroys.
         unsafe { ladybird_media_ffmpeg_decoder_flush(self.session.as_ptr()) };
@@ -458,7 +472,7 @@ impl FFmpegDecoderSession {
 }
 
 // Loads the libavcodec that the process would use from the system, if it has not been loaded already.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(any(test, feature = "test-support"), target_os = "linux"))]
 pub fn load_system_library() {
     // SAFETY: The function takes nothing, and only loads the library once.
     unsafe { ladybird_media_ffmpeg_load_system_library() };

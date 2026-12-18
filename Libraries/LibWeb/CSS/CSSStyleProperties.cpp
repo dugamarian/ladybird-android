@@ -84,7 +84,7 @@ GC::Ref<CSSStyleProperties> CSSStyleProperties::create_element_inline_style(DOM:
 CSSStyleProperties::CSSStyleProperties(Computed computed, RustDeclarationBlock declarations, Optional<DOM::AbstractElement> owner_node)
     : CSSStyleDeclaration(computed)
     , m_declarations(move(declarations))
-    , m_owner_highlight_name(owner_node.has_value() ? owner_node->highlight_name() : Utf16FlyString {})
+    , m_owner_name_argument(owner_node.has_value() ? owner_node->name_argument() : Utf16FlyString {})
 {
     set_owner_node(move(owner_node));
 }
@@ -711,10 +711,9 @@ static Optional<Layout::NodeWithStyle*> prepare_computed_style_and_layout_for_pr
 
 Optional<RefPtr<StyleValue const>> CSSStyleProperties::resolved_value_read_from_computed_style(DOM::AbstractElement abstract_element, PropertyID property_id)
 {
-    // Only properties whose resolved value is the plain computed value qualify: no used-value substitution (see
-    // property_needs_layout_for_getcomputedstyle() and property_needs_layout_node_for_resolved_value()): No color or
-    // shadow resolution, no logical alias mapping, and no shorthand reconstruction. get_direct_property() and
-    // style_value_for_computed_property() enumerate the properties that need such treatment.
+    // Only properties whose resolved value is the plain computed value qualify. Exclude properties that require
+    // used-value substitution, color or shadow resolution, logical alias mapping or shorthand reconstruction.
+    // See get_direct_property() and style_value_for_computed_property().
     switch (property_id) {
     case PropertyID::Display:
     case PropertyID::FontFamily:
@@ -774,9 +773,9 @@ Optional<StyleProperty> CSSStyleProperties::get_direct_property(PropertyNameAndI
                 // it would have for this read alone; a read it answers with none has no value.
                 auto& style_computer = abstract_element.document().style_computer();
                 if (auto pseudo_element = abstract_element.pseudo_element(); pseudo_element.has_value()) {
-                    auto highlight_name = abstract_element.is_custom_highlight() ? style_computer.style_engine().intern_atom(abstract_element.highlight_name()) : StyleAtomID {};
+                    auto name_argument = abstract_element.name_argument().is_empty() ? StyleAtomID {} : style_computer.style_engine().intern_atom(abstract_element.name_argument());
                     if (auto demanded_pseudo_element = StyleEngine::demanded_pseudo_element(*pseudo_element); demanded_pseudo_element.has_value())
-                        transient_style = style_computer.engine_transient_pseudo_element_style(read, abstract_element.element(), *demanded_pseudo_element, highlight_name);
+                        transient_style = style_computer.engine_transient_pseudo_element_style(read, abstract_element.element(), *demanded_pseudo_element, name_argument);
                     auto originating_record = abstract_element.element().installed_style().record().value();
                     if (originating_record != 0) {
                         m_cached_transient_pseudo_style = transient_style;

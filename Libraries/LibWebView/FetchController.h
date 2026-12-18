@@ -25,6 +25,7 @@
 #include <LibWebCommon/Fetch/Engine/Ids.h>
 #include <LibWebCommon/Fetch/Engine/NetworkActivity.h>
 #include <LibWebCommon/Loader/LoaderConfigSnapshot.h>
+#include <LibWebView/BrowsingSession.h>
 #include <LibWebView/Export.h>
 #include <LibWebView/Extension.h>
 #include <LibWebView/Forward.h>
@@ -53,7 +54,7 @@ enum class StartedInBrowserUI : u8 {
 // web-accessible.
 struct ExtensionNavigationAccess {
     enum class Scope : u8 {
-        // A navigation in a private session, and any fetch other than a navigation's, loads no extension's files.
+        // Any fetch other than a navigation's loads no extension's files.
         None,
         WebAccessibleResources,
         // A navigation that an extension's page starts, or a traversal to an entry that held one.
@@ -69,6 +70,8 @@ struct ExtensionNavigationAccess {
     // The tab and the frame of the navigable, as extensions see them in the webRequest events of the navigation.
     Optional<u64> tab_id;
     NavigationFrame frame;
+    // Whether the navigation is in a private session, where it loads files only of the extensions that run there.
+    IsPrivate is_private { IsPrivate::No };
 };
 
 // Loads each request through a RequestServer client bound to its network partition key's sites.
@@ -87,6 +90,8 @@ public:
     static ClientProvider client_provider_for(BrowsingSession&, Optional<u64> performance_owner, Optional<NavigationFrame> = {}, RefPtr<PartitionedRequestServerClient> previous_client = {});
 
     void set_disk_cache_enabled_for_testing() { m_disk_cache_enabled_for_testing = true; }
+
+    void set_is_silent_web_auth_flow() { m_silent_auth_cookie_status = HTTP::Cookie::SameSiteStatus::SameSite; }
 
     void set_uses_proxy_autoconfig() { m_uses_proxy_autoconfig = true; }
 
@@ -129,6 +134,7 @@ private:
     bool m_canceled_a_load { false };
     RefPtr<PartitionedRequestServerClient> m_client;
     bool m_disk_cache_enabled_for_testing { false };
+    Optional<HTTP::Cookie::SameSiteStatus> m_silent_auth_cookie_status;
     bool m_uses_proxy_autoconfig { false };
     RefPtr<Web::SharedSiteCompatibilityData const> m_site_compatibility_data_for_testing;
     HashTable<String> m_sites_without_content_blocking;

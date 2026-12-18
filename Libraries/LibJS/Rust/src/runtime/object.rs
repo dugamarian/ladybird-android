@@ -27,6 +27,7 @@ use crate::layout::execution_context::ExecutionContext;
 use crate::layout::function_object::{EcmascriptFunctionObject, FunctionObject, SharedFunctionInstanceData};
 use crate::layout::member::Member;
 pub use crate::layout::object::{INDEXED_ELEMENTS_HEADER_SIZE, IndexedStorageKind, Object, object_flag};
+use crate::layout::shape::MAX_TRANSITIONS_BEFORE_CONVERTING_TO_DICTIONARY;
 use crate::layout::value::Value;
 use crate::layout_forward::RawNativeFunctionPointer;
 use crate::runtime::abstract_operations::{
@@ -555,11 +556,6 @@ const SPARSE_ARRAY_DENSITY_RATIO: usize = 8;
 fn are_dense_enough(filled: usize, length: usize) -> bool {
     filled >= length - length / 4
 }
-
-/// How many named properties an object gets one by one before its shape becomes a dictionary shape, which no other
-/// object has. Property lookup caches and compiled code know objects by their shapes, so the objects that a large
-/// constructor makes should stay below this.
-pub(crate) const MAX_TRANSITIONS_BEFORE_CONVERTING_TO_DICTIONARY: u32 = 128;
 
 /// Moves the object that `build` returns into the heap, as Heap::allocate() does, and finishes what its constructor
 /// could not do before it had an address: its named properties start out in its inline storage.
@@ -4209,14 +4205,16 @@ impl Object {
         self.shape.set(self.shape().clone_for_prototype(vm));
     }
 
-    // Named-property slot offsets come from shape lookups and from inline caches. A corrupted cache
-    // can hand us an offset past the allocation, so we bound every direct slot access by the storage
-    // capacity. This turns an out-of-bounds slot into a controlled crash instead of a memory
-    // read/write primitive.
-    pub fn get_direct(&self, index: u32) -> Value {
+    // Check offsets from both shape lookups and inline caches before
+    // handing out a pointer into the object's named property storage.
+    fn named_property_slot(&self, index: u32) -> *mut Value {
         assert!(index < self.named_storage_capacity());
+        self.named_properties.get().wrapping_add(index as usize)
+    }
+
+    pub fn get_direct(&self, index: u32) -> Value {
         // SAFETY: The index is within the named storage.
-        unsafe { self.named_properties.get().add(index as usize).read() }
+        unsafe { self.named_property_slot(index).read() }
     }
 
     /// Whether one of the first `count` named properties has an accessor in its slot.
@@ -4231,17 +4229,22 @@ impl Object {
     //     the write needs no more than it does, so that what depends on a slot keeping its value is told of each write
     //     that changes it.
     fn write_direct(&self, index: u32, value: Value) {
-        assert!(index < self.named_storage_capacity());
         // SAFETY: The index is within the named storage.
-        unsafe { self.named_properties.get().add(index as usize).write(value) };
+        unsafe { self.named_property_slot(index).write(value) };
+    }
+
+    /// The caller must initialize the slot before anything can observe the object or move its storage.
+    pub(crate) fn named_slot_to_initialize(&self, index: u32) -> *mut Value {
+        debug_assert!(!self.shape().is_slot_watched(index));
+        self.named_property_slot(index)
     }
 
     /// Gives a slot its first value, which nothing can have read yet: a slot of an object that is being created, a
     /// slot of a property that was just added, or the slot of an intrinsic accessor that computes its value the first
     /// time it is read.
     pub fn initialize_direct(&self, index: u32, value: Value) {
-        debug_assert!(!self.shape().is_slot_watched(index));
-        self.write_direct(index, value);
+        // SAFETY: The index is within the named storage.
+        unsafe { self.named_slot_to_initialize(index).write(value) };
     }
 
     /// Initializes a newly created object's named properties in slot order.

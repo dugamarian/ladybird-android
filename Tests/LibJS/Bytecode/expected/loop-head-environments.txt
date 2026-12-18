@@ -10,7 +10,7 @@ block0:
   [   1] Mov dst:reg5, src:Undefined
   [   4] NewObject dst:reg6
   [   8] NewPrimitiveArray dst:reg7, elements:[1]
-  [  16] InitObjectLiteralProperty object:reg6, `items`, src:reg7, shape_cache_index:0, property_slot:0
+  [  16] InitObjectLiteralProperty object:reg6, `items`, src:reg7, shape_cache_index:0, property_offset:0, is_last:true
   [  1f] DynamicInitializeLexicalBinding `source`, src:reg6
   [  25] GetGlobal value_feedback:0, dst:reg6, `loops`
   [  2d] GetById dst:reg7, base:reg6, `call`
@@ -20,7 +20,7 @@ block0:
   [  4e] End value:reg5
 
 
-loops$1a073431 loop-head-environments.js:2:21
+loops$aae46f86 loop-head-environments.js:2:21
   Registers: 12
   Blocks:    8
   Locals:    readers~0, n~1
@@ -75,11 +75,11 @@ block5:
 block6:
   [  b3] Catch value_feedback:3, dst:reg9
   [  b7] SetLexicalEnvironment environment:reg4
-  [  b9] IteratorClose iterator_object:reg6, iterator_next:reg7, completion_value:reg9
-  [  c0] Throw src:reg9
+  [  b9] IteratorClose iterator_object:reg6, iterator_next:reg7, exception:reg9
+  [  bf] Throw src:reg9
 
 block7:
-  [  c2] Return value:readers~0
+  [  c1] Return value:readers~0
 
 Exception handlers:
   [  8c ..   b3] => handler block6

@@ -19,9 +19,9 @@ use libjs_jit::snapshot::{
     ForwardedCallSnapshot, Forwarding, FunctionFrameFields, GlobalCacheSnapshot, GlobalValueSnapshot, GlobalsSnapshot,
     ImportSnapshot, InlinedFunctionSnapshot, InliningLimits, Intrinsic, KeyedFeedbackSnapshot,
     LexicalEnvironmentTemplateSnapshot, List, ModuleBindingSnapshot, NamespaceExportSnapshot, NativeCallTarget,
-    ObjectShapeCacheSnapshot, OrdinaryHasInstanceSnapshot, PrimitiveMethodSnapshot, PrimitiveReceiver,
-    PropertyCacheEntrySnapshot, PropertyCacheEntryType, PropertyCacheKind, PropertyCacheSnapshot, Row, ShapeSnapshot,
-    Snapshot, SnapshotWriter, StressOptions, SuperBaseSnapshot, SuperConstructTarget, TypedArraySnapshot,
+    OrdinaryHasInstanceSnapshot, PrimitiveMethodSnapshot, PrimitiveReceiver, PropertyCacheEntrySnapshot,
+    PropertyCacheEntryType, PropertyCacheKind, PropertyCacheSnapshot, Row, ShapeSnapshot, Snapshot, SnapshotWriter,
+    StressOptions, SuperBaseSnapshot, SuperConstructTarget, TypedArraySnapshot,
 };
 
 use super::allocation::{
@@ -1403,16 +1403,7 @@ impl SnapshotBuilder<'_> {
         let [string_prototype, number_prototype, boolean_prototype] = primitive_prototypes;
         let object_shape_caches = self.snapshot.begin();
         for cache in executable.object_shape_caches() {
-            let row = cache.shape.get().map(|shape| {
-                let offsets = self.snapshot.begin();
-                for index in 0..cache.property_offsets.size() {
-                    self.snapshot.push(cache.property_offsets.get(index));
-                }
-                ObjectShapeCacheSnapshot {
-                    shape: self.shape(shape),
-                    property_offsets: self.snapshot.end(offsets),
-                }
-            });
+            let row = cache.get().map(|shape| self.shape(shape));
             self.snapshot.push(row);
         }
         let object_shape_caches = self.snapshot.end(object_shape_caches);
@@ -1420,25 +1411,17 @@ impl SnapshotBuilder<'_> {
         self.environment_templates.clear();
 
         let intrinsics = realm.intrinsics();
-        // NB: The same rules as ExecutionContext::keeps_private_environment() and keeps_variable_environment().
+        // NB: The same rule as ExecutionContext::keeps_private_environment().
         let frame_function = match entry.function {
             Some(InlinedFunction::Ecmascript(function)) => Some(function),
             Some(InlinedFunction::Builtin(_)) => None,
             None => self.target.function(),
         };
-        let keeps_own_environments = executable.keeps_own_environments();
-        let (frames_read_private_environment_from_function, frames_read_variable_environment_from_function) =
-            match frame_function {
-                Some(function) => (
-                    !keeps_own_environments,
-                    !keeps_own_environments && !function.function_environment_needed(),
-                ),
-                None => (false, false),
-            };
+        let frames_read_private_environment_from_function =
+            frame_function.is_some() && !executable.keeps_own_environments();
         let (imports, namespace_exports) = self.imports(entry);
         ExecutableSnapshot {
             frames_read_private_environment_from_function,
-            frames_read_variable_environment_from_function,
             rest_parameter_is_only_forwarded: executable.rest_parameter_is_only_forwarded(),
             bytecode: self.snapshot.add(bytecode),
             bytecode_address: bytecode.as_ptr() as u64,

@@ -138,30 +138,31 @@ impl RecordHeader {
     }
 }
 
-/// The pseudo-element of a kind, or the `::highlight()` of a custom highlight name.
+/// The pseudo-element of a kind, with the name its argument gives: the custom highlight name of a `::highlight()`, or
+/// the view transition name of a named view transition pseudo-element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in super::super) struct PseudoElementTarget {
     pub(in super::super) kind: u8,
-    pub(in super::super) highlight_name: StyleAtomID,
+    pub(in super::super) name: StyleAtomID,
 }
 
 impl PseudoElementTarget {
     pub(in super::super) const fn of_kind(kind: u8) -> Self {
         Self {
             kind,
-            highlight_name: StyleAtomID::NONE,
+            name: StyleAtomID::NONE,
         }
     }
 
     pub(in super::super) const fn custom_highlight(name: StyleAtomID) -> Self {
         Self {
             kind: super::super::publication::pseudo_kind::HIGHLIGHT,
-            highlight_name: name,
+            name,
         }
     }
 
     pub(in super::super) fn is_custom_highlight(self) -> bool {
-        !self.highlight_name.is_none()
+        self.kind == super::super::publication::pseudo_kind::HIGHLIGHT && !self.name.is_none()
     }
 }
 
@@ -2083,13 +2084,15 @@ impl<'a> Records<'a> {
 
     fn composition_with_transitions(&self, node: StyleNodeID) -> Option<computed::StyleRecordView<'a>> {
         let sets = &self.state.computed_group_sets;
-        let record = self.get_shared(node)?;
-        if let Some(view) = sets.composition_over_record(node, record) {
-            return Some(view);
-        }
-        let equal = self.composes_over_equal_records?;
-        let held = sets.held_record(node).filter(|held| equal(held, record))?;
-        sets.composition_over_record(node, held)
+        sets.composition_if(node, || {
+            let Some(record) = self.get_shared(node) else {
+                return false;
+            };
+            sets.holds_record(node, record)
+                || self
+                    .composes_over_equal_records
+                    .is_some_and(|equal| sets.held_record(node).is_some_and(|held| equal(held, record)))
+        })
     }
 
     /// The custom properties `node` hands down and the ones it holds, here or as it is installed,
@@ -2583,7 +2586,17 @@ impl<'a> Records<'a> {
             shared.matches.clone(),
             shared.boxless_pseudo_reads.clone(),
         );
-        self.insert_pseudo_element_records(node, self.pseudo_element_records(identity).into());
+        let pseudos = self.pseudo_element_records(identity);
+        // Once the element holds a record, a missing pseudo-element cell reads as an empty list.
+        // Keep writing the empty list when there were records before, so child_impact can detect
+        // a highlight that went away.
+        if !pseudos.is_empty()
+            || self
+                .previous
+                .is_some_and(|previous| !previous.pseudo_element_records(node).is_empty())
+        {
+            self.insert_pseudo_element_records(node, pseudos.into());
+        }
         shared.matches.as_ref()
     }
 

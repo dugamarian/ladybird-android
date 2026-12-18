@@ -86,6 +86,7 @@ unsafe extern "C" {
         slot: *mut FfiVideoFramePoolSlot,
     ) -> bool;
     fn ladybird_media_video_frame_pool_shed_storage(pool: *mut CppVideoFramePool);
+    fn ladybird_media_video_frame_pool_held_slot_count(pool: *const CppVideoFramePool) -> u32;
 
 }
 
@@ -232,12 +233,20 @@ fn storage_freed_callback_to_ffi(callback: Option<StorageFreedCallback>) -> FfiS
 // A slot of a VideoFramePool. Another process may still have the slot's memory mapped from an earlier frame, so the
 // bytes are only reached through a pointer and by copying.
 pub struct AcquiredSlot {
-    pub storage: Arc<VideoFrameStorage>,
+    storage: Arc<VideoFrameStorage>,
     bytes: *mut u8,
     size: usize,
 }
 
 impl AcquiredSlot {
+    pub fn storage(&self) -> &Arc<VideoFrameStorage> {
+        &self.storage
+    }
+
+    pub fn into_storage(self) -> Arc<VideoFrameStorage> {
+        self.storage
+    }
+
     pub fn as_mut_ptr(&mut self) -> *mut u8 {
         self.bytes
     }
@@ -284,7 +293,7 @@ impl VideoFramePool {
     // The callback runs on whichever thread frees a slot, without the pool's lock held, and may run concurrently
     // with itself when separate slots are freed at once.
     pub fn set_slot_freed_callback(&self, callback: Option<StorageFreedCallback>) {
-        // SAFETY: The pool is alive, and C++ takes ownership of the context.
+        // SAFETY: `self` holds a reference to the pool until Drop, and C++ takes ownership of the context.
         unsafe {
             ladybird_media_video_frame_pool_set_slot_freed_callback(
                 self.pool.as_ptr(),
@@ -296,7 +305,7 @@ impl VideoFramePool {
     // Gets a free slot with the requested capacity if it is available, reallocating the buffer if needed.
     pub fn try_acquire(&self, byte_count: usize) -> Option<AcquiredSlot> {
         let mut slot = MaybeUninit::<FfiVideoFramePoolSlot>::uninit();
-        // SAFETY: The pool is alive, and writes the slot if it returns true.
+        // SAFETY: `self` holds a reference to the pool until Drop, and the pool writes the slot if it returns true.
         let slot = unsafe {
             if !ladybird_media_video_frame_pool_try_acquire(self.pool.as_ptr(), byte_count, slot.as_mut_ptr()) {
                 return None;
@@ -314,8 +323,13 @@ impl VideoFramePool {
     // Marks each slot's storage for freeing when its hold count drops to zero. This marker is cleared upon the
     // next acquire.
     pub fn shed_storage(&self) {
-        // SAFETY: The pool is alive.
+        // SAFETY: `self` holds a reference to the pool, which only Drop gives back.
         unsafe { ladybird_media_video_frame_pool_shed_storage(self.pool.as_ptr()) };
+    }
+
+    pub fn held_slot_count(&self) -> u32 {
+        // SAFETY: `self` holds a reference to the pool, which only Drop gives back.
+        unsafe { ladybird_media_video_frame_pool_held_slot_count(self.pool.as_ptr()) }
     }
 }
 

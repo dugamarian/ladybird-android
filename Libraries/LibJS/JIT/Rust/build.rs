@@ -20,7 +20,6 @@ use flapc::metadata::field_type_info;
 use flapc::rust_bytecode::InstructionSet;
 use flapc::rust_bytecode::count_field_name;
 use flapc::rust_bytecode::generate_encode_method;
-use flapc::rust_bytecode::generate_encoded_size_method;
 use flapc::rust_bytecode::generate_field_reads;
 use flapc::rust_bytecode::generate_instruction_enum;
 use flapc::rust_bytecode::generate_instruction_length_from_bytes;
@@ -102,6 +101,19 @@ fn generate_opcode_impl(mut w: impl Write, ops: &[InstructionDefinition]) -> Gen
     writeln!(w, "        !matches!(self, {})", enders.join(" | "))?;
     writeln!(w, "    }}")?;
     writeln!(w)?;
+    writeln!(
+        w,
+        "    /// This instruction counts a loop iteration in the interpreter."
+    )?;
+    writeln!(w, "    pub fn is_loop_back_edge(self) -> bool {{")?;
+    let back_edges = ops
+        .iter()
+        .filter(|op| op.loop_variant_of.is_some())
+        .map(|op| format!("OpCode::{}", op.name))
+        .collect::<Vec<_>>();
+    writeln!(w, "        matches!(self, {})", back_edges.join(" | "))?;
+    writeln!(w, "    }}")?;
+    writeln!(w)?;
     writeln!(w, "    pub fn name(self) -> &'static str {{")?;
     writeln!(w, "        match self {{")?;
     for op in ops {
@@ -136,7 +148,7 @@ fn generate_decode_function(mut w: impl Write, ops: &[InstructionDefinition]) ->
         for field in fields.iter().filter(|field| field.is_array) {
             let name = rust_field_name(&field.name);
             let count_name = rust_field_name(count_field_name(op, field));
-            let offset = op.layout.field_offsets[&field.name];
+            let offset = field.offset;
             let element_size = field_type_info(&field.ty).size;
             writeln!(w, "            let {name}_len = {count_name} as usize;")?;
             writeln!(
@@ -492,7 +504,7 @@ fn generate_feedback_slots_from_bytes_function(mut w: impl Write, ops: &[Instruc
                         2,
                         "feedback slot indices take two bytes"
                     );
-                    let offset = op.layout.field_offsets[&field.name];
+                    let offset = field.offset;
                     format!("{kind}: Some({READER}read_u16(bytes, at + {offset}))")
                 })
             })
@@ -543,7 +555,6 @@ fn generate_rust_code(mut w: impl Write, ops: &[InstructionDefinition], record_f
     writeln!(w, "#[allow(dead_code)]")?;
     writeln!(w, "impl Instruction<'_> {{")?;
     generate_encode_method(&mut w, ops, "encode_with", "TestEncoder<'_>")?;
-    generate_encoded_size_method(&mut w, ops)?;
     writeln!(
         w,
         "    pub fn encode(&self, bytes: &mut Vec<u8>) {{ self.encode_with(&mut TestEncoder {{ bytes }}); }}"

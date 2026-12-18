@@ -631,30 +631,52 @@ impl SelectorArena {
         }
     }
 
+    #[inline]
+    fn qualified_name(&self, bits: ComponentBits, data: u32) -> QualifiedName {
+        let namespace = bits.namespace();
+        match namespace {
+            NamespaceType::Named => {
+                let rare = self.qualified[data as usize];
+                QualifiedName {
+                    namespace_type: namespace,
+                    namespace: rare.prefix,
+                    name: rare.local,
+                    name_is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
+                }
+            }
+            _ => QualifiedName {
+                namespace_type: namespace,
+                namespace: StyleAtomID::NONE,
+                name: StyleAtomID(data),
+                name_is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
+            },
+        }
+    }
+
+    #[inline]
+    fn attribute_selector(&self, bits: ComponentBits, data: u32) -> AttributeSelector<'_> {
+        let rare = &self.attributes[data as usize];
+        let namespace_type = bits.namespace();
+        AttributeSelector {
+            match_type: attribute_operator(bits.pseudo() & 0b111),
+            qualified_name: QualifiedName {
+                namespace_type,
+                namespace: rare.name.prefix,
+                name: rare.name.local,
+                name_is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
+            },
+            value: self.text(rare.text),
+            value_identity: rare.value,
+            case_type: attribute_case(bits.pseudo() >> 3),
+            names_a_legacy_case_insensitive_attribute: bits.has(LEGACY_CASE_INSENSITIVE),
+        }
+    }
+
     fn decode(&self, at: usize) -> SimpleSelector<'_> {
         let Component { bits, data } = self.components[at];
-        let qualified = |namespace: NamespaceType| -> QualifiedName {
-            match namespace {
-                NamespaceType::Named => {
-                    let rare = self.qualified[data as usize];
-                    QualifiedName {
-                        namespace_type: namespace,
-                        namespace: rare.prefix,
-                        name: rare.local,
-                        name_is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
-                    }
-                }
-                _ => QualifiedName {
-                    namespace_type: namespace,
-                    namespace: StyleAtomID::NONE,
-                    name: StyleAtomID(data),
-                    name_is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
-                },
-            }
-        };
         match bits.kind() {
-            ComponentKind::Universal => SimpleSelector::Universal(qualified(bits.namespace())),
-            ComponentKind::Tag => SimpleSelector::TagName(qualified(bits.namespace())),
+            ComponentKind::Universal => SimpleSelector::Universal(self.qualified_name(bits, data)),
+            ComponentKind::Tag => SimpleSelector::TagName(self.qualified_name(bits, data)),
             ComponentKind::Id => SimpleSelector::Id(NameSelector {
                 name: StyleAtomID(data),
                 is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
@@ -663,23 +685,7 @@ impl SelectorArena {
                 name: StyleAtomID(data),
                 is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
             }),
-            ComponentKind::Attribute => {
-                let rare = &self.attributes[data as usize];
-                let namespace_type = bits.namespace();
-                SimpleSelector::Attribute(AttributeSelector {
-                    match_type: attribute_operator(bits.pseudo() & 0b111),
-                    qualified_name: QualifiedName {
-                        namespace_type,
-                        namespace: rare.name.prefix,
-                        name: rare.name.local,
-                        name_is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
-                    },
-                    value: self.text(rare.text),
-                    value_identity: rare.value,
-                    case_type: attribute_case(bits.pseudo() >> 3),
-                    names_a_legacy_case_insensitive_attribute: bits.has(LEGACY_CASE_INSENSITIVE),
-                })
-            }
+            ComponentKind::Attribute => SimpleSelector::Attribute(self.attribute_selector(bits, data)),
             ComponentKind::PseudoClass => self.decode_pseudo_class(bits, data),
             ComponentKind::PseudoElement => self.decode_pseudo_element(bits, data),
             ComponentKind::Nesting => SimpleSelector::Nesting(match bits.pseudo() {
@@ -960,12 +966,8 @@ impl<'a> SimpleSelectors<'a> {
             match bits.kind() {
                 ComponentKind::Id => SimpleView::Id(name()),
                 ComponentKind::Class => SimpleView::Class(name()),
-                ComponentKind::Tag if bits.namespace() != NamespaceType::Named => SimpleView::TagName(QualifiedName {
-                    namespace_type: bits.namespace(),
-                    namespace: StyleAtomID::NONE,
-                    name: StyleAtomID(data),
-                    name_is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
-                }),
+                ComponentKind::Tag => SimpleView::TagName(arena.qualified_name(bits, data)),
+                ComponentKind::Universal => SimpleView::Universal(arena.qualified_name(bits, data)),
                 ComponentKind::PseudoClass => SimpleView::PseudoClass {
                     kind: pseudo_class_from_ffi(bits.pseudo()),
                     is_search_text_filter: bits.has(SEARCH_TEXT_FILTER),
@@ -982,8 +984,9 @@ impl<'a> SimpleSelectors<'a> {
 pub(crate) enum SimpleView<'a> {
     Id(NameSelector),
     Class(NameSelector),
-    /// A type selector naming no namespace prefix.
+    /// A type selector with its namespace and local name.
     TagName(QualifiedName),
+    Universal(QualifiedName),
     /// A pseudo-class, by its kind as the component says it, which needs no decode to tell a state or a structural
     /// test taking no argument, with the component to decode for the rest.
     PseudoClass {
@@ -1011,6 +1014,13 @@ pub(crate) struct ComponentRef<'a> {
 }
 
 impl<'a> ComponentRef<'a> {
+    /// An attribute test, read directly from the attribute pool.
+    #[inline]
+    pub(crate) fn attribute(self) -> Option<AttributeSelector<'a>> {
+        let Component { bits, data } = self.arena.components[self.index];
+        (bits.kind() == ComponentKind::Attribute).then(|| self.arena.attribute_selector(bits, data))
+    }
+
     #[must_use]
     pub(crate) fn decode(self) -> SimpleSelector<'a> {
         self.arena.decode(self.index)
@@ -1042,6 +1052,7 @@ impl<'a> SimpleView<'a> {
             Self::Id(name) => SimpleSelector::Id(name),
             Self::Class(name) => SimpleSelector::Class(name),
             Self::TagName(name) => SimpleSelector::TagName(name),
+            Self::Universal(name) => SimpleSelector::Universal(name),
             Self::Other(other) | Self::PseudoClass { component: other, .. } => other.decode(),
         }
     }
@@ -1367,12 +1378,55 @@ impl<'a> Selector<'a> {
         }
     }
 
+    /// The name the argument of the pseudo-element this selector ends in gives: the custom highlight name of a
+    /// `::highlight()`, or the view transition name of a named view transition pseudo-element.
     #[must_use]
-    pub fn target_highlight_name_text(self) -> Option<&'a [u16]> {
-        match self.target_highlight()?.value {
-            PseudoElementValue::Identifiers(names) => names.iter().next(),
-            _ => None,
+    pub fn target_name_argument_text(self) -> Option<&'a [u16]> {
+        if let Some(selector) = self.target_highlight() {
+            return match selector.value {
+                PseudoElementValue::Identifiers(names) => names.iter().next(),
+                _ => None,
+            };
         }
+        match self.target_view_transition_argument()?.0.name? {
+            TransitionNameSelector::Name(name) => Some(name),
+            TransitionNameSelector::Universal => None,
+        }
+    }
+
+    /// The argument of the named view transition pseudo-element this selector ends in, with the process style atoms of
+    /// the name and then of each class it gives.
+    fn target_view_transition_argument(self) -> Option<(TransitionNameAndClassSelector<'a>, &'a [StyleAtomID])> {
+        self.target_pseudo_element()?;
+        let SimpleSelector::PseudoElement(selector) = self.first_compound().simple_selectors.first()? else {
+            return None;
+        };
+        let PseudoElementValue::TransitionName(argument) = selector.value else {
+            return None;
+        };
+        Some((argument, selector.identifier_identities))
+    }
+
+    /// Whether the named view transition pseudo-element this selector ends in is one whose view transition name is
+    /// `name`, and whose captured element has the class list `classes`.
+    #[must_use]
+    pub fn targets_view_transition(self, name: StyleAtomID, classes: &[StyleAtomID]) -> bool {
+        let Some((argument, identities)) = self.target_view_transition_argument() else {
+            return true;
+        };
+        // https://drafts.csswg.org/css-view-transitions-1/#typedef-pt-name-selector
+        let (name_matches, selector_classes) = match argument.name {
+            Some(TransitionNameSelector::Name(_)) => match identities.split_first() {
+                Some((&identity, selector_classes)) => (identity == name, selector_classes),
+                None => (false, identities),
+            },
+            Some(TransitionNameSelector::Universal) | None => (true, identities),
+        };
+        // https://drafts.csswg.org/css-view-transitions-2/#pseudo-element-class-additions
+        // A named view transition pseudo-element selector which has one or more <custom-ident> values in its
+        // <pt-class-selector> would only match an element if the class list value in named elements for the
+        // pseudo-element's view-transition-name contains all of those values.
+        name_matches && selector_classes.iter().all(|class| classes.contains(class))
     }
 
     #[must_use]
@@ -1642,7 +1696,8 @@ pub struct PseudoElementSelector<'a> {
     pub pseudo_element: PseudoElementType,
     pub serialized_name: Option<&'a [u16]>,
     pub value: PseudoElementValue<'a>,
-    /// The process style atom of each name in `value`, when it holds identifiers.
+    /// The process style atom of each name in `value`, when it holds identifiers, or of the name and then of each class
+    /// of a named view transition pseudo-element.
     pub identifier_identities: &'a [StyleAtomID],
 }
 
@@ -2639,12 +2694,22 @@ impl SelectorArena {
                             .unwrap_or(0)
                 }
                 ComponentKind::PseudoClass => {
-                    match crate::css::style::component_matching::state_tested_by(pseudo_class_from_ffi(
-                        component.bits.pseudo(),
-                    )) {
-                        Some(fact) => bloom | dispatch_bloom_bit(DispatchKey::State(fact)),
-                        None => bloom,
+                    let kind = pseudo_class_from_ffi(component.bits.pseudo());
+                    if let Some(fact) = crate::css::style::component_matching::state_tested_by(kind) {
+                        return bloom | dispatch_bloom_bit(DispatchKey::State(fact));
                     }
+                    // A single alternative must match this same element. Its compound was
+                    // frozen before the pseudo-class, just like the parent of a nested rule.
+                    if matches!(
+                        kind,
+                        PseudoClassType::Host | PseudoClassType::Is | PseudoClassType::Where
+                    ) && let Some(argument) = self.list_at(component.data).single()
+                        && argument.describes_its_subject()
+                        && let Some(bits) = argument.compound_index().and_then(|i| earlier.get(i))
+                    {
+                        return bloom | *bits;
+                    }
+                    bloom
                 }
                 _ => bloom,
             })
