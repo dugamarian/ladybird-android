@@ -9,8 +9,21 @@ explains how releases are made.
 
 This is a test prerelease.
 
+### Added
+- New tab and New incognito tab, when you long-press the app's icon.
+- A notification while incognito tabs are open. Tapping it closes them all.
+- Delete all, in the downloads.
+- The app in Dutch, Greek, German, French, Spanish, Italian, Portuguese, Polish, Russian, Hindi, Chinese (simplified)
+  and Arabic, besides English. It follows the language of the phone, or the one you choose for Ladybird in Android's
+  settings.
+
 ### Changed
 - The Ladybird engine as of 17 December 2026, which decodes video and audio with new code.
+
+### Fixed
+- Translate page translates the page. On Android 14 and later it couldn't open Android's download of the languages it
+  needs, and it could fail to start translating once they were there.
+- The bottom corners of the page previews in the tab switcher follow the card's rounded outline (#13).
 
 ## 0.3.5 (2026-12-17)
 
