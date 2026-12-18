@@ -295,8 +295,9 @@ pub struct FfiRasterHost {
     /// Submits the GPU work drawn into the surface, or into the surfaces the window server shows where it is null,
     /// answering a token that `compositor_core_gpu_work_finished` hands back once it is done, on a later turn.
     pub submit_frame: unsafe extern "C" fn(*mut c_void, u64, *const PaintingSurface) -> u64,
-    /// Calls `compositor_core_frame_ready_for_hand_off` with the token on a later turn, once the work is scheduled.
-    pub hand_off_once_gpu_work_is_scheduled: unsafe extern "C" fn(*mut c_void, u64),
+    /// Returns true if the frame can be handed off now. Otherwise the host reports readiness or GPU
+    /// completion on a later turn.
+    pub hand_off_once_gpu_work_is_scheduled: unsafe extern "C" fn(*mut c_void, u64) -> bool,
     /// Answers the file descriptor of a fence that signals once the GPU has painted the frame of the token, which the
     /// caller then owns, or -1 where there is none. Where there is one, it also writes the frame timeline of the frame,
     /// or -1 if it has none.
@@ -848,9 +849,9 @@ impl RasterHost {
         unsafe { (self.0.submit_frame)(self.host(), context_id.0, surface) }
     }
 
-    pub fn hand_off_once_gpu_work_is_scheduled(&self, token: u64) {
+    pub fn hand_off_once_gpu_work_is_scheduled(&self, token: u64) -> bool {
         // SAFETY: The host outlives this.
-        unsafe { (self.0.hand_off_once_gpu_work_is_scheduled)(self.host(), token) };
+        unsafe { (self.0.hand_off_once_gpu_work_is_scheduled)(self.host(), token) }
     }
 
     /// A fence for the presentation to wait on before it shows the frame of the token, where there is one, and the frame
