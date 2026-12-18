@@ -101,6 +101,7 @@ impl ContextState {
                 snap_scroll.animation_kind,
             ),
             started_at: now,
+            last_sampled_at: now,
             is_user_scroll: true,
             heads_to_end_of_scroll_range: false,
         });
@@ -689,9 +690,7 @@ impl ContextState {
                         .async_scroll_tree
                         .clamped_scroll_offset_for_node(scroll_node_index, destination_offset);
                     if clamped_destination_offset != destination_offset {
-                        animation
-                            .animation
-                            .retarget(clamped_destination_offset, now - animation.started_at);
+                        animation.retarget_from_last_sample(clamped_destination_offset);
                     }
                 }
             }
@@ -717,7 +716,7 @@ impl ContextState {
                     .async_scroll_tree
                     .clamped_scroll_offset_for_node(scroll_node_index, destination_offset);
                 if retargets_running_animation {
-                    self.retarget_user_scroll(running_animation.unwrap(), destination_offset, now);
+                    self.retarget_user_scroll(running_animation.unwrap(), destination_offset);
                 } else {
                     let start_offset = self
                         .async_scroll_tree
@@ -742,6 +741,7 @@ impl ContextState {
                             operation_id: smooth_scroll.operation_id,
                             animation,
                             started_at: now,
+                            last_sampled_at: now,
                             is_user_scroll,
                             heads_to_end_of_scroll_range: false,
                         });
@@ -866,7 +866,7 @@ impl ContextState {
                 continue;
             }
             if active_animation.animation.kind() == ScrollAnimationKind::Wheel {
-                self.retarget_user_scroll(index, scroll_target.destination_offset, now);
+                self.retarget_user_scroll(index, scroll_target.destination_offset);
                 let operation_id = self.smooth_scroll_animations[index].operation_id;
                 let kind = self.smooth_scroll_animations[index].animation.kind();
                 self.report_started_user_scroll(
@@ -894,6 +894,7 @@ impl ContextState {
                 ScrollAnimationKind::Wheel,
             ),
             started_at: now,
+            last_sampled_at: now,
             is_user_scroll: true,
             heads_to_end_of_scroll_range: false,
         });
@@ -924,14 +925,12 @@ impl ContextState {
         animation
     }
 
-    pub(super) fn retarget_user_scroll(&mut self, index: usize, destination_offset: FloatPoint, now: MonotonicTime) {
+    pub(super) fn retarget_user_scroll(&mut self, index: usize, destination_offset: FloatPoint) {
         let running_animation = &mut self.smooth_scroll_animations[index];
         self.scroll_snap_controller
             .did_retarget_scroll(running_animation.stable_node_id, running_animation.operation_id);
         running_animation.animation.set_jumps(self.user_scrolls_jump);
-        running_animation
-            .animation
-            .retarget(destination_offset, now - running_animation.started_at);
+        running_animation.retarget_from_last_sample(destination_offset);
     }
 
     pub fn cancel_smooth_scroll(&mut self, stable_node_id: AsyncScrollNodeStableID) {
@@ -972,7 +971,7 @@ impl ContextState {
         let mut completed_operation = false;
         let mut index = 0;
         while index < self.smooth_scroll_animations.len() {
-            let active_animation = &self.smooth_scroll_animations[index];
+            let active_animation = &mut self.smooth_scroll_animations[index];
             let scroll_node_index = self
                 .async_scroll_tree
                 .scroll_node_index_for_stable_id(active_animation.stable_node_id);
@@ -994,7 +993,7 @@ impl ContextState {
                 self.smooth_scroll_animations.remove(index);
                 continue;
             }
-            let sample = active_animation.animation.sample(now - active_animation.started_at);
+            let sample = active_animation.sample(now);
             let stable_node_id = active_animation.stable_node_id;
             let operation_id = active_animation.operation_id;
             if self
@@ -1058,11 +1057,19 @@ mod tests {
         let mut decoder = Decoder::new(bytes.as_slice(), []);
         let header = decode_message_header(&mut decoder).unwrap();
         type Updates = compositor_web_content_client::messages::AsyncScrollUpdates;
-        if header == (Updates::ENDPOINT_MAGIC, Updates::MESSAGE_ID) {
+        type Opportunity = compositor_web_content_client::messages::RenderingOpportunity;
+        // SAFETY: The fixture retains the receiver until after its context and host are dropped.
+        let recorded = unsafe { &*host.cast::<RefCell<RecordedAsyncScrollUpdates>>() };
+        if header == (Opportunity::ENDPOINT_MAGIC, Opportunity::MESSAGE_ID) {
+            let mut recorded = recorded.borrow_mut();
+            let offset = recorded
+                .scroll_offsets
+                .last()
+                .map(|update| update.compositor_scroll_offset);
+            recorded.offsets_at_rendering_opportunities.push(offset);
+        } else if header == (Updates::ENDPOINT_MAGIC, Updates::MESSAGE_ID) {
             decoder.decode::<CompositorContextId>().unwrap();
             let updates = decoder.decode::<PendingAsyncScrollUpdates>().unwrap();
-            // SAFETY: The fixture retains the receiver until after its context and host are dropped.
-            let recorded = unsafe { &*host.cast::<RefCell<RecordedAsyncScrollUpdates>>() };
             let mut recorded = recorded.borrow_mut();
             recorded.completed_operation_ids.extend(updates.completed_operation_ids);
             recorded.scroll_offsets.extend(updates.scroll_offsets);
@@ -1089,6 +1096,7 @@ mod tests {
     struct RecordedAsyncScrollUpdates {
         completed_operation_ids: Vec<AsyncScrollOperationID>,
         scroll_offsets: Vec<AsyncScrollOffset>,
+        offsets_at_rendering_opportunities: Vec<Option<FloatPoint>>,
     }
 
     struct WheelTest {
@@ -1421,6 +1429,37 @@ mod tests {
     }
 
     #[test]
+    fn rendering_opportunities_follow_the_scroll_offsets_they_sample() {
+        for kind in [AsyncScrollNodeKind::Viewport, AsyncScrollNodeKind::Element] {
+            let mut test = WheelTest::new(kind);
+            let mut expected = Vec::new();
+            for (step, frame_time_kind) in [
+                (1, RenderingOpportunityFrameTime::DisplayTick),
+                (2, RenderingOpportunityFrameTime::BetweenDisplayTicks),
+            ] {
+                let now = MonotonicTime::default() + Duration::from_milliseconds(16 * step);
+                test.context.scroll_node_by_wheel_delta(
+                    test.node_index,
+                    FloatPoint { x: 0.0, y: 40.0 },
+                    WheelDeltaPrecision::Precise,
+                    ScrollGesturePhase::Ongoing,
+                    AsyncScrollOperationTracking::No,
+                    ScrollChaining::None,
+                    now,
+                );
+                assert!(test.context.has_pending_async_scroll_updates());
+                expected.push(Some(test.offset()));
+                test.context
+                    .post_rendering_opportunity(now, 1000.0 / 60.0, 60.0, frame_time_kind);
+                assert!(!test.context.has_pending_async_scroll_updates());
+                let recorded = test.recorded_updates.borrow();
+                assert_eq!(recorded.offsets_at_rendering_opportunities, expected);
+                assert_eq!(recorded.scroll_offsets.len(), expected.len());
+            }
+        }
+    }
+
+    #[test]
     fn discrete_wheel_step_animates_until_200ms() {
         for kind in [AsyncScrollNodeKind::Viewport, AsyncScrollNodeKind::Element] {
             let mut test = WheelTest::new(kind);
@@ -1474,6 +1513,31 @@ mod tests {
                 .advance_smooth_scroll_animations(second_step_time + Duration::from_milliseconds(200));
             assert_eq!(test.offset(), FloatPoint { x: 0.0, y: 240.0 });
             test.assert_only_operation_completed_is(operation);
+        }
+    }
+
+    #[test]
+    fn a_wheel_step_between_frames_continues_from_the_frame_before_it() {
+        for kind in [AsyncScrollNodeKind::Viewport, AsyncScrollNodeKind::Element] {
+            let start = MonotonicTime::from_nanoseconds(1_000_000_000);
+            let frame_time = start + Duration::from_milliseconds(96);
+            let next_frame_time = start + Duration::from_milliseconds(112);
+            let offsets_with_second_step_after = |milliseconds: i64| {
+                let mut test = WheelTest::new(kind);
+                test.step(start);
+                test.context.advance_smooth_scroll_animations(frame_time);
+                let shown_offset = test.offset().y;
+                test.step(frame_time + Duration::from_milliseconds(milliseconds));
+                assert_eq!(test.offset().y, shown_offset);
+                test.context.advance_smooth_scroll_animations(next_frame_time);
+                (shown_offset, test.offset().y)
+            };
+
+            let with_step_at_frame = offsets_with_second_step_after(0);
+            assert!(with_step_at_frame.1 > with_step_at_frame.0);
+            for milliseconds in [5, 15, 20] {
+                assert_eq!(offsets_with_second_step_after(milliseconds), with_step_at_frame);
+            }
         }
     }
 

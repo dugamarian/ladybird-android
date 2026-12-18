@@ -60,6 +60,7 @@ struct Refresh {
         i64 id { 0 };
         // When Android takes the frames that it shows at the refresh that the timeline is for.
         MonotonicTime deadline;
+        Optional<MonotonicTime> expected_presentation_time;
     };
 
     MonotonicTime time;
@@ -73,6 +74,7 @@ struct FrameTimelineFunctions {
     size_t (*preferred_timeline_index)(AChoreographerFrameCallbackData const*) { nullptr };
     AVsyncId (*timeline_id)(AChoreographerFrameCallbackData const*, size_t) { nullptr };
     int64_t (*timeline_deadline)(AChoreographerFrameCallbackData const*, size_t) { nullptr };
+    int64_t (*expected_presentation_time)(AChoreographerFrameCallbackData const*, size_t) { nullptr };
 
     static FrameTimelineFunctions look_up()
     {
@@ -88,6 +90,7 @@ struct FrameTimelineFunctions {
         look_up(functions.preferred_timeline_index, "AChoreographerFrameCallbackData_getPreferredFrameTimelineIndex");
         look_up(functions.timeline_id, "AChoreographerFrameCallbackData_getFrameTimelineVsyncId");
         look_up(functions.timeline_deadline, "AChoreographerFrameCallbackData_getFrameTimelineDeadlineNanos");
+        look_up(functions.expected_presentation_time, "AChoreographerFrameCallbackData_getFrameTimelineExpectedPresentationTimeNanos");
         return functions;
     }
 
@@ -240,7 +243,7 @@ public:
     MonotonicTime end_of_wait_for_input;
     Optional<MonotonicTime> previous_refresh;
     Optional<MonotonicTime> refresh_of_last_frame;
-    Optional<i64> frame_timeline_of_last_frame;
+    Optional<Refresh::FrameTimeline> frame_timeline_of_last_frame;
     Optional<MonotonicTime> time_input_last_arrived;
     bool input_arrived_since_last_frame_started { false };
     double refresh_rate { 0 };
@@ -373,7 +376,7 @@ void ChoreographerState::start_frame_that_has_not_started()
     auto refresh = refresh_whose_frame_has_not_started.release_value();
     performance_hint.did_start_frame(refresh_rate);
     refresh_of_last_frame = refresh.time;
-    frame_timeline_of_last_frame = refresh.frame_timeline.map([](auto const& frame_timeline) { return frame_timeline.id; });
+    frame_timeline_of_last_frame = refresh.frame_timeline;
     input_arrived_since_last_frame_started = false;
     // NB: A system trace names the refresh that the frame is for, which the frame timeline of the app's layer is named by.
     if (ATrace_isEnabled()) {
@@ -399,11 +402,16 @@ static void choreographer_vsync_callback(AChoreographerFrameCallbackData const* 
     auto const& functions = state.frame_timeline_functions;
     state.callback_posted = false;
     auto preferred_timeline = functions.preferred_timeline_index(callback_data);
+    // Use the time of the timeline that SurfaceControlPresenter will submit with this frame.
+    Optional<MonotonicTime> expected_presentation_time;
+    if (functions.expected_presentation_time)
+        expected_presentation_time = time_from_nanoseconds(functions.expected_presentation_time(callback_data, preferred_timeline));
     state.did_hear_of_refresh({
         time_from_nanoseconds(functions.frame_time(callback_data)),
         Refresh::FrameTimeline {
             .id = functions.timeline_id(callback_data, preferred_timeline),
             .deadline = time_from_nanoseconds(functions.timeline_deadline(callback_data, preferred_timeline)),
+            .expected_presentation_time = expected_presentation_time,
         },
     });
 }
@@ -491,6 +499,10 @@ public:
         auto refresh = m_state->most_recent_refresh();
         if (!refresh.has_value() || refresh->time > now)
             return {};
+        // A refresh may still be on its way from Choreographer or waiting for the touch sample of this frame.
+        // Let the scheduled tick deliver the rendering opportunity with the scroll offset for that sample.
+        if (m_state->tick_requested.load() && (m_state->previous_refresh != refresh->time || m_state->wait_for_input_timer->is_active()))
+            return {};
         auto frame_interval = AK::Duration::from_nanoseconds(static_cast<i64>((1'000'000'000.0 / refresh_rate) + 0.5));
         if (now - refresh->time >= frame_interval)
             return {};
@@ -499,7 +511,14 @@ public:
 
     virtual Optional<i64> frame_timeline_of_latest_tick() const override
     {
-        return m_state->frame_timeline_of_last_frame;
+        return m_state->frame_timeline_of_last_frame.map([](auto const& timeline) { return timeline.id; });
+    }
+
+    virtual Optional<MonotonicTime> expected_presentation_time_of_latest_tick() const override
+    {
+        if (!m_state->frame_timeline_of_last_frame.has_value())
+            return {};
+        return m_state->frame_timeline_of_last_frame->expected_presentation_time;
     }
 
 private:

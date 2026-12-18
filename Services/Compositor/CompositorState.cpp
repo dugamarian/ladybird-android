@@ -1635,9 +1635,12 @@ VSyncScheduler& CompositorState::vsync_scheduler_for_display(Optional<u64> displ
     return *m_vsync_schedulers_by_display.ensure(display_id, [this, display_id] {
         return create_vsync_scheduler(display_id, [this, display_id](MonotonicTime frame_time) {
             // NB: The frames between this tick and the next are for the same refresh, whatever asked for them.
-            if (auto scheduler = m_vsync_schedulers_by_display.get(display_id); scheduler.has_value())
+            Optional<MonotonicTime> expected_presentation_time;
+            if (auto scheduler = m_vsync_schedulers_by_display.get(display_id); scheduler.has_value()) {
                 m_frame_timeline_of_latest_tick = (*scheduler)->frame_timeline_of_latest_tick();
-            RustFFI::compositor_core_vsync(m_core, display_id.has_value(), display_id.value_or(0), frame_time.nanoseconds(), now_nanoseconds());
+                expected_presentation_time = (*scheduler)->expected_presentation_time_of_latest_tick();
+            }
+            RustFFI::compositor_core_vsync(m_core, display_id.has_value(), display_id.value_or(0), frame_time.nanoseconds(), expected_presentation_time.has_value() ? expected_presentation_time->nanoseconds() : 0, now_nanoseconds());
         });
     });
 }

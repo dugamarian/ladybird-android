@@ -221,7 +221,7 @@ pub struct TileKeyingOfList<'a> {
     filters_of_effects: OnceCell<FiltersOfEffects>,
     filters_inside_composited_effects: OnceCell<FiltersOfEffects>,
     tree_sorts_planes_by_depth: bool,
-    only_transforms_are_animated: bool,
+    animates_only_transforms_and_composited_opacity: bool,
     frame_state_hash: FrameStateHash,
     innermost_composited_effect_by_effect_index: Vec<EffectNodeIndex>,
     /// Per effect, the nearest effect at or around it that the compositor composites or that is not a plain group,
@@ -249,6 +249,17 @@ impl<'a> TileKeyingOfList<'a> {
         }
         let innermost_composited_effect_by_effect_index =
             nearest_effects_at_or_above_where(tree, |effect, _| is_composited_by_effect_index[effect.0 as usize]);
+        let animates_only_transforms_and_composited_opacity =
+            tree.visual_animations()
+                .iter()
+                .all(|animation| match animation.target_kind {
+                    FfiVisualAnimationTargetKind::Transform => true,
+                    FfiVisualAnimationTargetKind::Opacity => animation
+                        .node_indices
+                        .iter()
+                        .all(|&index| is_composited_by_effect_index.get(index as usize) == Some(&true)),
+                    FfiVisualAnimationTargetKind::BackgroundColor | FfiVisualAnimationTargetKind::Filter => false,
+                });
         Self {
             display_list,
             tree,
@@ -258,10 +269,7 @@ impl<'a> TileKeyingOfList<'a> {
             filters_of_effects: OnceCell::new(),
             filters_inside_composited_effects: OnceCell::new(),
             tree_sorts_planes_by_depth: stack.layering_obstacles.sorts_planes_by_depth,
-            only_transforms_are_animated: tree
-                .visual_animations()
-                .iter()
-                .all(|animation| animation.target_kind == FfiVisualAnimationTargetKind::Transform),
+            animates_only_transforms_and_composited_opacity,
             frame_state_hash: frame_state_hash_of(display_list, tree, stack, &frame_state),
             innermost_composited_effect_by_effect_index,
             nearest_composited_or_not_plain_effect_by_effect_index: OnceCell::new(),
@@ -1890,9 +1898,9 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
         let rect_rasters_of_space_stay_within =
             stack.rect_rasters_of_space_stay_within(layer.placement.raster_space_index);
         let values_of_frame = TileKeyInputs {
-            // A transform outside the raster space moves its tiles as a unit. Samples can still change depth
-            // sorting. Opacity and background color can change pixels even where the geometry stays the same.
-            tree_copy_number: if list.only_transforms_are_animated
+            // A transform outside the raster space moves its tiles as a unit. Composited opacity is applied
+            // to those tiles together and keyed separately by content_hash_of_composited_effect.
+            tree_copy_number: if list.animates_only_transforms_and_composited_opacity
                 && !list.tree_sorts_planes_by_depth
                 && !stack.space_holds_content_that_moves_within_it(layer.placement.raster_space_index)
             {
@@ -2057,7 +2065,7 @@ mod tests {
     use super::*;
     use crate::display_list::builder::DisplayListBuilder;
     use crate::display_list::commands::{
-        DeclareMaskContent, FillRect, FillRoundedRectRing, VISUAL_VIEWPORT_NODE_INDEX,
+        DeclareMaskContent, DrawScaledDecodedImageFrame, FillRect, FillRoundedRectRing, VISUAL_VIEWPORT_NODE_INDEX,
     };
     use crate::display_list::layers::planning::{LayerStackInputs, plan_layer_stack};
     use crate::display_list::layers::{
@@ -2071,7 +2079,7 @@ mod tests {
         element_with_filter, fill, frosted_glass, opacity_animation_of, raster_settings_hash_by_layer, transform,
         transform_animation_of, transform_that_will_change, tree_with_document_scroll, tree_with_root_isolation_effect,
     };
-    use crate::display_list::tiles::TILE_WIDTH_IN_DEVICE_PIXELS;
+    use crate::display_list::tiles::{TILE_HEIGHT_IN_DEVICE_PIXELS, TILE_WIDTH_IN_DEVICE_PIXELS};
     use crate::visual_context::VisualContextTree;
     use crate::visual_context::{EffectsData, SpatialData, TransformData};
     use libgfx_rust::{AffineTransform, CompositingAndBlendingOperator};
@@ -2207,7 +2215,7 @@ mod tests {
     #[test]
     fn a_wide_run_has_one_owner_in_all_three_tiles_across_a_canvas() {
         let (tree, root) = tree_with_root_isolation_effect(1.0);
-        let viewport = IntRect::new(0, 0, 3 * TILE_WIDTH_IN_DEVICE_PIXELS, 512);
+        let viewport = IntRect::new(0, 0, 3 * TILE_WIDTH_IN_DEVICE_PIXELS, TILE_HEIGHT_IN_DEVICE_PIXELS);
         for (top, expected_owner) in [(150, LayerIndex(0)), (50, LayerIndex(2))] {
             let mut list = ListOfOneChunk::default()
                 .with(fill(viewport, GREEN), root)
@@ -2715,22 +2723,61 @@ mod tests {
             .collect()
     }
 
+    fn image_at(rect: IntRect) -> DrawScaledDecodedImageFrame {
+        DrawScaledDecodedImageFrame {
+            dst_rect: rect.to_float(),
+            src_rect: Default::default(),
+            frame_id: ImageFrameResourceId(1),
+            scaling_mode: libgfx_rust::ScalingMode::NearestNeighbor,
+            compositing_and_blending_operator: CompositingAndBlendingOperator::Normal,
+            isolated_backdrop_color: Default::default(),
+            apply_force_dark: false,
+            force_dark_as_fill: false,
+        }
+    }
+
+    #[test]
+    fn fading_a_composited_group_rekeys_neither_the_image_inside_it_nor_the_page_below() {
+        let (mut tree, root) = tree_with_root_isolation_effect(1.0);
+        let faded = tree.append_effect_node_under(root, effects(1.0, CompositingAndBlendingOperator::Normal));
+        let nested = tree.append_effect_node_under(faded, effects(0.8, CompositingAndBlendingOperator::Normal));
+        tree.set_visual_animations(vec![opacity_animation_of(faded.effect, 1.0, 0.2)]);
+        let list = ListOfOneChunk::default()
+            .with(fill(VIEWPORT, GREEN), root)
+            .with(image_at(VIEWPORT), nested)
+            .storage();
+        let start = tree.with_visual_animation_samples(0);
+        let halfway = tree.with_visual_animation_samples(500_000_000);
+        let stack = stack_of(&list, &start);
+        assert!(stack.groups().any(|group| group.effect == faded.effect));
+        let effect_hash = |tree: &VisualContextTree| {
+            let keying = TileKeyingOfList::new(&list, tree, &stack, NO_FRAME_STATE);
+            let geometry = geometry_of_space(tree, &stack, RasterSpaceIndex::VIEWPORT);
+            TileKeyingOfRasterSpace::new(&keying, &geometry).content_hash_of_composited_effect(faded.effect)
+        };
+        assert_ne!(effect_hash(&start), effect_hash(&halfway));
+
+        let image_layer = stack.layer_of_run(1).unwrap();
+        assert_ne!(image_layer, stack.base_layer);
+        for layer in [stack.base_layer, image_layer] {
+            let turns = counts_and_viewport_tile_hashes_of_samples_keyed_in_turn_under_one_geometry(
+                &list,
+                &stack,
+                layer,
+                &[&start, &halfway],
+            );
+            assert!(turns[0].0.tiles_keyed > 0);
+            assert_eq!(turns[1].0.tiles_keyed, 0);
+            let fresh = key_layer_in_frames_in_turn(&[(&list, &halfway, &stack)], RasterSpaceIndex::VIEWPORT, layer);
+            assert_eq!(turns[1].1, fresh[0].2);
+        }
+    }
+
     #[test]
     fn replacing_image_pixels_rekeys_the_tiles_the_image_reaches_including_their_borders() {
-        use crate::display_list::commands::DrawScaledDecodedImageFrame;
-        use crate::display_list::tiles::TILE_HEIGHT_IN_DEVICE_PIXELS;
         let (tree, root) = tree_with_root_isolation_effect(1.0);
         for (top, expected_tiles) in [(550, 1), (TILE_HEIGHT_IN_DEVICE_PIXELS, 2)] {
-            let image = DrawScaledDecodedImageFrame {
-                dst_rect: IntRect::new(0, top, 80, 40).to_float(),
-                src_rect: Default::default(),
-                frame_id: ImageFrameResourceId(1),
-                scaling_mode: libgfx_rust::ScalingMode::NearestNeighbor,
-                compositing_and_blending_operator: CompositingAndBlendingOperator::Normal,
-                isolated_backdrop_color: Default::default(),
-                apply_force_dark: false,
-                force_dark_as_fill: false,
-            };
+            let image = image_at(IntRect::new(0, top, 80, 40));
             let list = ListOfOneChunk::default()
                 .with(fill(VIEWPORT, GREEN), root)
                 .with(image, root);

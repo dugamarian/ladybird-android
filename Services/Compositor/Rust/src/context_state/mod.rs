@@ -38,12 +38,14 @@ use libcompositing_rust::display_list::commands::{CanvasId, EffectNodeIndex};
 use libcompositing_rust::display_list::replay::layer_filter_cache_key;
 use libcompositing_rust::ipc_types::{
     Compositing_AsyncScrollOperationTracking as AsyncScrollOperationTracking,
-    Compositing_ContextVisibility as ContextVisibility, Compositing_RequestedRelativeScroll as RequestedRelativeScroll,
+    Compositing_ContextVisibility as ContextVisibility,
+    Compositing_RenderingOpportunityFrameTime as RenderingOpportunityFrameTime,
+    Compositing_RequestedRelativeScroll as RequestedRelativeScroll,
     Compositing_SmoothScrollInitiator as SmoothScrollInitiator, Web_CompositorScrollOffset as CompositorScrollOffset,
     Web_InputTraceRecord as InputTraceRecord, Web_InputTraceStage as InputTraceStage, compositor_web_content_client,
     render_clock_client,
 };
-use libcompositing_rust::scrolling::smooth_scroll_animation::SmoothScrollAnimation;
+use libcompositing_rust::scrolling::smooth_scroll_animation::{Sample, SmoothScrollAnimation};
 use libcompositing_rust::scrolling::wheel_gesture_identity::TouchpadGestureEnd;
 use libcompositing_rust::scrolling::*;
 use libcompositing_rust::time::{Duration, MonotonicTime};
@@ -294,8 +296,21 @@ struct ActiveSmoothScrollAnimation {
     operation_id: AsyncScrollOperationID,
     animation: SmoothScrollAnimation,
     started_at: MonotonicTime,
+    last_sampled_at: MonotonicTime,
     is_user_scroll: bool,
     heads_to_end_of_scroll_range: bool,
+}
+
+impl ActiveSmoothScrollAnimation {
+    fn sample(&mut self, frame_time: MonotonicTime) -> Sample {
+        self.last_sampled_at = frame_time;
+        self.animation.sample(frame_time - self.started_at)
+    }
+
+    fn retarget_from_last_sample(&mut self, destination_offset: FloatPoint) {
+        self.animation
+            .retarget(destination_offset, self.last_sampled_at - self.started_at);
+    }
 }
 
 struct KeyScroll {
@@ -833,6 +848,28 @@ impl ContextState {
         self.host.post_to_web_content(
             self.web_content_client_id,
             compositor_web_content_client::messages::RequestRenderingUpdate {},
+        );
+    }
+
+    pub fn post_rendering_opportunity(
+        &mut self,
+        frame_time: MonotonicTime,
+        frame_interval: f64,
+        display_refresh_rate: f64,
+        frame_time_kind: RenderingOpportunityFrameTime,
+    ) {
+        // Script and scroll timelines sample the offsets WebContent has received when the opportunity runs.
+        // Send them first, including when a request reuses a recent tick or is hurried between ticks.
+        self.publish_pending_async_scroll_updates();
+        self.host.post_to_web_content(
+            self.web_content_client_id,
+            compositor_web_content_client::messages::RenderingOpportunity {
+                context_id: self.context_id,
+                frame_time_nanoseconds: frame_time.nanoseconds(),
+                frame_interval_milliseconds: frame_interval,
+                display_interval_milliseconds: 1000.0 / display_refresh_rate,
+                frame_time_kind,
+            },
         );
     }
 

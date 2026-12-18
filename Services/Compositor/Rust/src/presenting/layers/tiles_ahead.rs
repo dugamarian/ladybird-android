@@ -218,6 +218,7 @@ impl ContextPresenting {
                 shown: std::slice::from_ref(&tile),
                 kept_tile_rect: kept_rect,
                 clear_color: clear_color_of_layer(&stack, layer_index, frame.surface_clear_color()),
+                raster_independent_tiles_directly: true,
                 rastered_within: stack.rect_rasters_of_space_stay_within(stack.space_of_layer(layer_index)),
                 shown_by_window_server: false,
                 window_server_shows_tiles: painted_frame.layers.window_server_compositing.is_ok(),
