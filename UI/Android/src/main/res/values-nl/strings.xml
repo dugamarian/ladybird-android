@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Ladybird for Android</string>
+    <string name="app_name">Vedalia</string>
     <string name="tagline">Een echt onafhankelijke webbrowser</string>
     <string name="url_edit_default">Zoek of typ een webadres</string>
     <string name="url_edit_short">Zoek of typ een URL</string>
@@ -27,7 +27,7 @@
     <string name="web_search">Zoeken op internet</string>
     <string name="copy_link">Link kopiëren</string>
     <string name="add_to_home_screen">Toevoegen aan startscherm</string>
-    <string name="open_in_browser">Openen in Ladybird</string>
+    <string name="open_in_browser">Openen in Vedalia</string>
     <string name="install_app">App installeren</string>
     <string name="reader_view">Leesweergave</string>
     <string name="translate_page">Pagina vertalen</string>
@@ -45,7 +45,7 @@
     <string name="sad_tab_message">Het webinhoudproces van Ladybird voor dit tabblad is onverwacht gestopt.</string>
     <string name="sad_tab_reload">Opnieuw laden</string>
     <string name="incognito_title">Je bent incognito</string>
-    <string name="incognito_body">Ladybird bewaart de pagina\'s die je in incognitotabbladen bezoekt niet. Cookies en sitegegevens blijven in het geheugen en worden vergeten als je je laatste incognitotabblad sluit.</string>
+    <string name="incognito_body">Vedalia bewaart de pagina\'s die je in incognitotabbladen bezoekt niet. Cookies en sitegegevens blijven in het geheugen en worden vergeten als je je laatste incognitotabblad sluit.</string>
     <string name="incognito_kept_title">Wordt wel bewaard</string>
     <string name="incognito_kept">Downloads en bladwijzers die je toevoegt.</string>
     <string name="incognito_visible_title">Nog steeds zichtbaar voor</string>
@@ -93,7 +93,7 @@
     <string name="download_done">%1$s gedownload</string>
     <string name="download_failed">Kan %1$s niet downloaden</string>
     <string name="action_open">Openen</string>
-    <string name="start_failed">Ladybird kan het browserproces niet starten</string>
+    <string name="start_failed">Vedalia kan het browserproces niet starten</string>
     <string name="search_with">Zoeken met %1$s</string>
     <string name="ctx_open_image_incognito">Afbeelding openen in incognitotabblad</string>
     <string name="ctx_open_incognito">Openen in incognitotabblad</string>
@@ -125,13 +125,13 @@
     <string name="allow">Toestaan</string>
     <string name="block">Blokkeren</string>
     <string name="only_this_time">Alleen deze keer</string>
-    <string name="permission_off_title">%1$s staat uit voor Ladybird</string>
-    <string name="permission_off_message">Android laat Ladybird je %1$s niet gebruiken, dus %2$s kan er niet bij. Je kunt het toestaan in de Android-instellingen voor Ladybird.</string>
+    <string name="permission_off_title">%1$s staat uit voor Vedalia</string>
+    <string name="permission_off_message">Android laat Vedalia je %1$s niet gebruiken, dus %2$s kan er niet bij. Je kunt het toestaan in de Android-instellingen voor Vedalia.</string>
     <string name="permission_ask_use">%1$s je %2$s laten gebruiken?</string>
-    <string name="permission_denied_toast">Ladybird mag je %1$s niet gebruiken</string>
+    <string name="permission_denied_toast">Vedalia mag je %1$s niet gebruiken</string>
     <string name="another_app">een andere app</string>
-    <string name="default_browser_title">Ladybird je standaardbrowser maken?</string>
-    <string name="default_browser_message">Links die je in andere apps opent, worden in Ladybird geopend.</string>
+    <string name="default_browser_title">Vedalia je standaardbrowser maken?</string>
+    <string name="default_browser_message">Links die je in andere apps opent, worden in Vedalia geopend.</string>
     <string name="set_as_default">Instellen als standaard</string>
     <string name="not_now">Niet nu</string>
     <string name="download_blocked">Een download van %1$s geblokkeerd</string>
@@ -222,7 +222,7 @@
     <string name="show_frame_rate">Framesnelheid tonen</string>
     <string name="hide_developer_tools">Ontwikkelaarstools verbergen</string>
     <string name="settings_about">Over</string>
-    <string name="about_ladybird">Over Ladybird</string>
+    <string name="about_ladybird">Over Vedalia</string>
     <string name="about_ladybird_summary">Wie het maakt, en de licenties</string>
     <string name="version">Versie</string>
     <string name="version_alpha">%1$s (alfa)</string>
@@ -306,9 +306,9 @@
     <string name="resume">Hervatten</string>
     <string name="download_failed_hub">Kan %1$s niet downloaden</string>
     <string name="no_passkey">Geen toegangssleutel voor %1$s</string>
-    <string name="no_passkey_message">Ladybird heeft op dit apparaat geen toegangssleutel voor deze site.</string>
+    <string name="no_passkey_message">Vedalia heeft op dit apparaat geen toegangssleutel voor deze site.</string>
     <string name="create_passkey">Een toegangssleutel maken voor %1$s</string>
-    <string name="passkey_not_confirmed">Ladybird kan niet bevestigen dat jij het bent</string>
+    <string name="passkey_not_confirmed">Vedalia kan niet bevestigen dat jij het bent</string>
     <string name="sign_in_passkey">Inloggen bij %1$s met een toegangssleutel</string>
     <string name="type_instead">In plaats daarvan typen</string>
     <string name="translate_download_title">%1$s downloaden?</string>
@@ -332,12 +332,12 @@
     <string name="permission_word_microphone">microfoon</string>
     <string name="permission_word_notifications">meldingen</string>
     <string name="permission_word_location">locatie</string>
-    <string name="sandbox_pending_on">Aan zodra Ladybird is gesloten en opnieuw geopend</string>
-    <string name="sandbox_pending_off">Uit zodra Ladybird is gesloten en opnieuw geopend</string>
+    <string name="sandbox_pending_on">Aan zodra Vedalia is gesloten en opnieuw geopend</string>
+    <string name="sandbox_pending_off">Uit zodra Vedalia is gesloten en opnieuw geopend</string>
     <string name="dns_encrypted">%1$s (versleuteld)</string>
     <string name="dns_preset">%1$s (%2$s, versleuteld)</string>
-    <string name="about_text">Met een nieuwe engine op basis van webstandaarden, zonder code van andere browsers.\n\nDit is een onofficiële Android-versie, gemaakt buiten het Ladybird-project, dat deze niet ondersteunt.\n\nLadybird for Android is een hobbyproject, in vrije tijd gemaakt door kleops9 samen met Claude Code, de AI-programmeerassistent van Anthropic. Er is geen garantie op ondersteuning, maar meldingen en suggesties zijn welkom.\n\nladybird.org · github.com/kleops9/ladybird-android</string>
-    <string name="sandbox_off_message">Pagina\'s zouden dan als Ladybird zelf draaien. Een pagina die de engine kraakt, kan dan je cookies, opgeslagen wachtwoorden en geschiedenis lezen, en de rechten gebruiken die je Ladybird hebt gegeven, zoals de camera.\n\nZet hem alleen uit om te zien of hij een pagina tegenhoudt, en zet hem daarna weer aan. Dit werkt zodra Ladybird is gesloten en opnieuw geopend.</string>
+    <string name="about_text">Met een nieuwe engine op basis van webstandaarden, zonder code van andere browsers.\n\nDit is een onofficiële Android-versie, gemaakt buiten het Ladybird-project, dat deze niet ondersteunt.\n\nVedalia is een hobbyproject, in vrije tijd gemaakt door kleops9 samen met Claude Code, de AI-programmeerassistent van Anthropic. Er is geen garantie op ondersteuning, maar meldingen en suggesties zijn welkom.\n\nladybird.org · github.com/kleops9/ladybird-android</string>
+    <string name="sandbox_off_message">Pagina\'s zouden dan als Vedalia zelf draaien. Een pagina die de engine kraakt, kan dan je cookies, opgeslagen wachtwoorden en geschiedenis lezen, en de rechten gebruiken die je Vedalia hebt gegeven, zoals de camera.\n\nZet hem alleen uit om te zien of hij een pagina tegenhoudt, en zet hem daarna weer aan. Dit werkt zodra Vedalia is gesloten en opnieuw geopend.</string>
     <string name="render_cpu_pending">Pagina\'s worden op de CPU weergegeven zodra de app is gesloten en opnieuw geopend</string>
     <string name="render_gpu_pending">Pagina\'s worden op de GPU weergegeven zodra de app is gesloten en opnieuw geopend</string>
     <string name="external_a_link">een link</string>

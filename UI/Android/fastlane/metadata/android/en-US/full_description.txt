@@ -1,4 +1,4 @@
-<p>Ladybird for Android is an unofficial Android port of <a href="https://ladybird.org">Ladybird</a>, the truly independent web browser, with a novel engine based on web standards and no code borrowed from other browsers.</p>
+<p>Vedalia is an unofficial Android port of <a href="https://ladybird.org">Ladybird</a>, the truly independent web browser, with a novel engine based on web standards and no code borrowed from other browsers. It's named after the vedalia, the ladybird brought to California in the 1880s to save the citrus crop from pests.</p>
 
 <p><b>This is alpha software.</b> Expect sites that don't work, and crashes. The port is made outside the Ladybird project, which doesn't support it. It's a hobby project, made in spare time together with Claude Code, Anthropic's AI coding assistant. There's no guarantee of support, though reports and suggestions are welcome.</p>
 

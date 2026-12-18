@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Ladybird for Android</string>
+    <string name="app_name">Vedalia</string>
     <string name="tagline">A truly independent web browser</string>
     <string name="url_edit_default">Search or type a web address</string>
     <!-- The address bar's hint, short enough to fit beside the toolbar's buttons. -->
@@ -28,7 +28,7 @@
     <string name="web_search">Web search</string>
     <string name="copy_link">Copy link</string>
     <string name="add_to_home_screen">Add to home screen</string>
-    <string name="open_in_browser">Open in Ladybird</string>
+    <string name="open_in_browser">Open in Vedalia</string>
     <string name="install_app">Install app</string>
     <string name="reader_view">Reader view</string>
     <string name="translate_page">Translate page</string>
@@ -46,7 +46,7 @@
     <string name="sad_tab_message">Ladybird\'s web content process for this tab stopped unexpectedly.</string>
     <string name="sad_tab_reload">Reload</string>
     <string name="incognito_title">You\'re incognito</string>
-    <string name="incognito_body">Ladybird won\'t keep the pages you visit in incognito tabs. Cookies and site data stay in memory and are forgotten when you close your last incognito tab.</string>
+    <string name="incognito_body">Vedalia won\'t keep the pages you visit in incognito tabs. Cookies and site data stay in memory and are forgotten when you close your last incognito tab.</string>
     <string name="incognito_kept_title">Still kept</string>
     <string name="incognito_kept">Downloads and bookmarks you add.</string>
     <string name="incognito_visible_title">Still visible to</string>
@@ -94,7 +94,7 @@
     <string name="download_done">Downloaded %1$s</string>
     <string name="download_failed">Couldn\'t download %1$s</string>
     <string name="action_open">Open</string>
-    <string name="start_failed">Ladybird couldn\'t start its browser process</string>
+    <string name="start_failed">Vedalia couldn\'t start its browser process</string>
     <string name="search_with">%1$s Search</string>
     <string name="ctx_open_image_incognito">Open image in incognito tab</string>
     <string name="ctx_open_incognito">Open in incognito tab</string>
@@ -126,13 +126,13 @@
     <string name="allow">Allow</string>
     <string name="block">Block</string>
     <string name="only_this_time">Only this time</string>
-    <string name="permission_off_title">%1$s is off for Ladybird</string>
-    <string name="permission_off_message">Android doesn\'t let Ladybird use your %1$s, so %2$s can\'t have it. You can allow it in Android\'s settings for Ladybird.</string>
+    <string name="permission_off_title">%1$s is off for Vedalia</string>
+    <string name="permission_off_message">Android doesn\'t let Vedalia use your %1$s, so %2$s can\'t have it. You can allow it in Android\'s settings for Vedalia.</string>
     <string name="permission_ask_use">Let %1$s use your %2$s?</string>
-    <string name="permission_denied_toast">Ladybird isn\'t allowed to use your %1$s</string>
+    <string name="permission_denied_toast">Vedalia isn\'t allowed to use your %1$s</string>
     <string name="another_app">another app</string>
-    <string name="default_browser_title">Make Ladybird your default browser?</string>
-    <string name="default_browser_message">Links that you open in other apps will open in Ladybird.</string>
+    <string name="default_browser_title">Make Vedalia your default browser?</string>
+    <string name="default_browser_message">Links that you open in other apps will open in Vedalia.</string>
     <string name="set_as_default">Set as default</string>
     <string name="not_now">Not now</string>
     <string name="download_blocked">Blocked a download of %1$s</string>
@@ -223,7 +223,7 @@
     <string name="show_frame_rate">Show frame rate</string>
     <string name="hide_developer_tools">Hide developer tools</string>
     <string name="settings_about">About</string>
-    <string name="about_ladybird">About Ladybird</string>
+    <string name="about_ladybird">About Vedalia</string>
     <string name="about_ladybird_summary">Who makes it, and the licenses</string>
     <string name="version">Version</string>
     <string name="version_alpha">%1$s (alpha)</string>
@@ -307,9 +307,9 @@
     <string name="resume">Resume</string>
     <string name="download_failed_hub">Couldn\'t download %1$s</string>
     <string name="no_passkey">No passkey for %1$s</string>
-    <string name="no_passkey_message">Ladybird has no passkey for this site on this device.</string>
+    <string name="no_passkey_message">Vedalia has no passkey for this site on this device.</string>
     <string name="create_passkey">Create a passkey for %1$s</string>
-    <string name="passkey_not_confirmed">Ladybird couldn\'t confirm it\'s you</string>
+    <string name="passkey_not_confirmed">Vedalia couldn\'t confirm it\'s you</string>
     <string name="sign_in_passkey">Sign in to %1$s with a passkey</string>
     <string name="type_instead">Type instead</string>
     <string name="translate_download_title">Download %1$s?</string>
@@ -333,12 +333,12 @@
     <string name="permission_word_microphone">microphone</string>
     <string name="permission_word_notifications">notifications</string>
     <string name="permission_word_location">location</string>
-    <string name="sandbox_pending_on">On once Ladybird is closed and opened again</string>
-    <string name="sandbox_pending_off">Off once Ladybird is closed and opened again</string>
+    <string name="sandbox_pending_on">On once Vedalia is closed and opened again</string>
+    <string name="sandbox_pending_off">Off once Vedalia is closed and opened again</string>
     <string name="dns_encrypted">%1$s (encrypted)</string>
     <string name="dns_preset">%1$s (%2$s, encrypted)</string>
-    <string name="about_text">Using a novel engine based on web standards, with no code borrowed from other browsers.\n\nThis is an unofficial Android port, made outside the Ladybird project, which doesn\'t support it.\n\nLadybird for Android is a hobby project, made in spare time by kleops9 together with Claude Code, Anthropic\'s AI coding assistant. There\'s no guarantee of support, though reports and suggestions are welcome.\n\nladybird.org · github.com/kleops9/ladybird-android</string>
-    <string name="sandbox_off_message">Pages would run as Ladybird itself. A page that breaks the engine could then read your cookies, saved passwords and history, and use the permissions that you gave Ladybird, such as the camera.\n\nTurn it off only to find out whether it keeps a page from working, and turn it on again afterwards. It takes effect once Ladybird is closed and opened again.</string>
+    <string name="about_text">Using a novel engine based on web standards, with no code borrowed from other browsers.\n\nThis is an unofficial Android port, made outside the Ladybird project, which doesn\'t support it.\n\nVedalia is a hobby project, made in spare time by kleops9 together with Claude Code, Anthropic\'s AI coding assistant. There\'s no guarantee of support, though reports and suggestions are welcome.\n\nladybird.org · github.com/kleops9/ladybird-android</string>
+    <string name="sandbox_off_message">Pages would run as Vedalia itself. A page that breaks the engine could then read your cookies, saved passwords and history, and use the permissions that you gave Vedalia, such as the camera.\n\nTurn it off only to find out whether it keeps a page from working, and turn it on again afterwards. It takes effect once Vedalia is closed and opened again.</string>
     <string name="render_cpu_pending">Pages render on the CPU once the app is closed and opened again</string>
     <string name="render_gpu_pending">Pages render on the GPU once the app is closed and opened again</string>
     <string name="external_a_link">a link</string>

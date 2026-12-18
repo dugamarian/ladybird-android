@@ -1,13 +1,15 @@
-# Ladybird for Android
+# Vedalia (Ladybird for Android)
 
 An unofficial Android port of [Ladybird](https://ladybird.org), the truly independent web browser that uses a novel
 engine based on web standards.
 
+*Vedalia: the ladybird brought to California in the 1880s to save the citrus crop from pests.*
+
 <p align="center">
-  <img src="UI/Android/images/demo.gif" width="190" alt="Ladybird for Android opening ladybird.org from the new tab page, scrolling it, opening a Wikipedia article in a new tab, and showing its tabs">
-  <img src="UI/Android/fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="190" alt="The new tab page of Ladybird for Android, with its indigo band, a search field and the most visited sites">
-  <img src="UI/Android/fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="190" alt="A Wikipedia article in Ladybird for Android, in dark mode">
-  <img src="UI/Android/fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="190" alt="The tab switcher of Ladybird for Android, with six tabs">
+  <img src="UI/Android/images/demo.gif" width="190" alt="Vedalia opening ladybird.org from the new tab page, scrolling it, opening a Wikipedia article in a new tab, and showing its tabs">
+  <img src="UI/Android/fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="190" alt="The new tab page of Vedalia, with its indigo band, a search field and the most visited sites">
+  <img src="UI/Android/fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="190" alt="A Wikipedia article in Vedalia, in dark mode">
+  <img src="UI/Android/fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="190" alt="The tab switcher of Vedalia, with six tabs">
 </p>
 
 > [!IMPORTANT]
@@ -17,7 +19,7 @@ engine based on web standards.
 
 ## About this project
 
-Ladybird for Android is a hobby project, made in spare time by [kleops9](https://github.com/kleops9) together with
+Vedalia is a hobby project, made in spare time by [kleops9](https://github.com/kleops9) together with
 [Claude Code](https://claude.com/claude-code), Anthropic's AI coding assistant. There's no guarantee of support, though reports and suggestions are welcome.
 
 ## Trying it

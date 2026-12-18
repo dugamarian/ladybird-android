@@ -129,7 +129,7 @@ if [ "$PUBLISH" = yes ]; then
         "$NOTES" "$(basename "$APK")" "$SHA256" > Build/release/notes-$VERSION.md
     KIND=--latest
     [ "$PRERELEASE" = yes ] && KIND=--prerelease
-    gh release create "$TAG" --repo "$GITHUB_REPO" --target android --verify-tag "$KIND" --title "Ladybird for Android $VERSION" \
+    gh release create "$TAG" --repo "$GITHUB_REPO" --target android --verify-tag "$KIND" --title "Vedalia (Ladybird for Android) $VERSION" \
         --notes-file "Build/release/notes-$VERSION.md" "$APK"
     if [ "$PRERELEASE" = no ] && [ -f "${LADYBIRD_FDROID_DIR:-$HOME/.config/ladybird-android/fdroid}/config.yml" ]; then
         "$SCRIPT_DIR/fdroid-repo.sh" --publish

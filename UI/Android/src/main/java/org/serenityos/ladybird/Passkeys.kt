@@ -129,7 +129,7 @@ object Passkeys {
         try {
             BiometricPrompt.Builder(activity)
                 .setTitle(action.replaceFirstChar { it.uppercase() })
-                .setDescription("Confirm it's you to let Ladybird ${action}.")
+                .setDescription("Confirm it's you to let Vedalia ${action}.")
                 .setAllowedAuthenticators(AUTHENTICATORS)
                 .setConfirmationRequired(false)
                 .build()
