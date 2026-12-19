@@ -1,0 +1,6 @@
+- The app is called Vedalia, with a new icon. It's still Ladybird for Android, and keeps your tabs and settings.
+- The app in 12 more languages besides English.
+- New tab and New incognito tab when you long-press the icon, and a notification that closes incognito tabs.
+- Delete all, in the downloads.
+- Translate page works on Android 14 and later.
+- The Ladybird engine as of 18 December 2026.

@@ -7,9 +7,33 @@ explains how releases are made.
 
 ## Unreleased
 
+This release brings the changes of the 0.3.5.1, 0.4.0 and 0.4.0.1 prereleases.
+
+### Added
+- New tab and New incognito tab, when you long-press the app's icon.
+- A notification while incognito tabs are open. Tapping it closes them all.
+- Delete all, in the downloads.
+- The app in Dutch, Greek, German, French, Spanish, Italian, Portuguese, Polish, Russian, Hindi, Chinese (simplified)
+  and Arabic, besides English. It follows the language of the phone, or the one you choose for the app in Android's
+  settings.
+- The first time it opens after an update from an earlier version, the app says that it's called Vedalia now.
+
 ### Changed
-- Under its icon, and in Android's settings, the app is called "Vedalia · Ladybird for Android", so that searching for
-  Ladybird finds it.
+- The app is called Vedalia, after the ladybird brought to California in the 1880s to save the citrus crop from pests.
+  It's still the Ladybird browser for Android, and updates over the versions before, keeping your tabs and settings.
+  Under its icon, and in Android's settings, it's "Vedalia · Ladybird for Android", so that searching for Ladybird
+  finds it.
+- A new icon: Ladybird's mark in indigo on flat lilac.
+- The new tab page and About show the new icon, and the new tab page's tiles are lilac. About says what Vedalia is and
+  where its name comes from, and its links open in a new tab.
+- The APK is called Vedalia-<version>-arm64-v8a.apk.
+- The Ladybird engine as of 18 December 2026, which decodes video and audio with new code.
+
+### Fixed
+- Translate page translates the page. On Android 14 and later it couldn't open Android's download of the languages it
+  needs, and it could fail to start translating once they were there.
+- The bottom corners of the page previews in the tab switcher follow the card's rounded outline (#13).
+- Licenses, in About, opened its page behind the settings.
 
 ## 0.4.0.1 (2026-12-19)
 
