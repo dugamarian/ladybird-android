@@ -772,15 +772,21 @@ ErrorOr<void> ensure_audio_server_is_running(RefPtr<AudioServerControlClient>& c
     return {};
 }
 
-ErrorOr<IPC::TransportHandle> connect_new_audio_server_client(AudioServerControlClient& controller, u64 audio_tab_id)
+void connect_new_audio_server_client(AudioServerControlClient& controller, u64 audio_tab_id, HelperConnectionCallback on_connected)
 {
-    if (!controller.is_open())
-        return Error::from_string_literal("The AudioServer is gone");
+    if (!controller.is_open()) {
+        on_connected(Error::from_string_literal("The AudioServer is gone"));
+        return;
+    }
 
-    auto response = send_sync_to_helper<Messages::AudioServerControl::ConnectNewClient>(controller, audio_tab_id);
-    if (!response || !response->handle().has_value())
-        return Error::from_string_literal("Failed to connect to AudioServer");
-    return response->take_handle().release_value();
+    auto on_response = [on_connected = move(on_connected)](OwnPtr<Messages::AudioServerControl::ConnectNewClientResponse> response) {
+        if (!response || !response->handle().has_value()) {
+            on_connected(Error::from_string_literal("Failed to connect to AudioServer"));
+            return;
+        }
+        on_connected(response->take_handle().release_value());
+    };
+    send_to_helper_with_response<Messages::AudioServerControl::ConnectNewClient>(controller, move(on_response), audio_tab_id);
 }
 
 ErrorOr<void> ensure_camera_server_is_running(RefPtr<CameraServerControlClient>& controller, u64 owner_child_id, IsPrivate is_private)
@@ -820,72 +826,139 @@ static void end_unresponsive_video_decoder_server(RefPtr<VideoDecoderServerContr
     controller = nullptr;
 }
 
-static ErrorOr<IPC::TransportHandle> connect_new_video_decoder_server_client(RefPtr<VideoDecoderServerControlClient>& controller, u64 owner_child_id, IsPrivate is_private, Application::CompositorGpuDevice const& gpu_device)
-{
-    if (!controller || !controller->is_open())
-        controller = TRY(launch_video_decoder_server_process(owner_child_id, is_private, gpu_device.identity, gpu_device.render_node));
+enum class IsRetry {
+    No,
+    Yes,
+};
 
-    auto response = send_sync_to_helper<Messages::VideoDecoderServerControl::ConnectNewClient>(*controller);
-    // A server exits once its one client has gone, which this process only notices later, so a server that is exiting
-    // or still holds its old client can get the request. One that does not hand out a client is replaced by a new one.
-    if (!response || !response->handle().has_value()) {
-        controller = TRY(launch_video_decoder_server_process(owner_child_id, is_private, gpu_device.identity, gpu_device.render_node));
-        response = send_sync_to_helper<Messages::VideoDecoderServerControl::ConnectNewClient>(*controller);
+static void connect_new_video_decoder_server_client(NonnullRefPtr<VideoDecoderServerHolder> video_decoder_server, u64 owner_child_id, IsPrivate is_private, Application::CompositorGpuDevice const& gpu_device, MediaClient::Client::VideoDecoderServerConnectionAnswer answer, IsRetry is_retry = IsRetry::No)
+{
+    auto& controller = video_decoder_server->controller;
+    if (!controller || !controller->is_open()) {
+        auto launched = launch_video_decoder_server_process(owner_child_id, is_private, gpu_device.identity, gpu_device.render_node);
+        if (launched.is_error()) {
+            answer(launched.release_error());
+            return;
+        }
+        controller = launched.release_value();
     }
-    if (!response || !response->handle().has_value())
-        return Error::from_string_literal("Failed to connect to VideoDecoderServer");
-    return response->take_handle().release_value();
+
+    auto asked_controller = NonnullRefPtr { *controller };
+    send_to_helper_with_response<Messages::VideoDecoderServerControl::ConnectNewClient>(*asked_controller, [video_decoder_server, owner_child_id, is_private, gpu_device, answer = move(answer), is_retry, asked_controller](auto response) mutable {
+        if (response && response->handle().has_value()) {
+            answer(response->take_handle().release_value());
+            return;
+        }
+        if (is_retry == IsRetry::Yes) {
+            answer(Error::from_string_literal("Failed to connect to VideoDecoderServer"));
+            return;
+        }
+        // A server exits once its one client has gone, which this process only notices later, so a server that is
+        // exiting or still holds its old client can get the request. One that does not hand out a client is replaced
+        // by a new one, unless another request has replaced it meanwhile.
+        if (video_decoder_server->controller.ptr() == asked_controller.ptr())
+            video_decoder_server->controller = nullptr;
+        connect_new_video_decoder_server_client(move(video_decoder_server), owner_child_id, is_private, gpu_device, move(answer), IsRetry::Yes);
+    });
 }
 
 namespace {
 
 struct AudioServerConnectorHolder : public RefCounted<AudioServerConnectorHolder> {
-    explicit AudioServerConnectorHolder(Function<ErrorOr<IPC::TransportHandle>()> connect)
+    explicit AudioServerConnectorHolder(Function<void(HelperConnectionCallback)> connect)
         : connect(move(connect))
     {
     }
 
-    Function<ErrorOr<IPC::TransportHandle>()> connect;
+    Function<void(HelperConnectionCallback)> connect;
+};
+
+struct MediaServerConnectionRequest : public RefCounted<MediaServerConnectionRequest> {
+    MediaServerConnectionRequest(MediaServerControllerSlot controller_slot, u64 owner_child_id, IsPrivate is_private, NonnullRefPtr<AudioServerConnectorHolder> audio_server_connector, Function<void(ErrorOr<MediaServerClientConnection>)> on_connected)
+        : controller_slot(move(controller_slot))
+        , owner_child_id(owner_child_id)
+        , is_private(is_private)
+        , audio_server_connector(move(audio_server_connector))
+        , on_connected(move(on_connected))
+    {
+    }
+
+    MediaServerControllerSlot controller_slot;
+    u64 owner_child_id { 0 };
+    IsPrivate is_private { IsPrivate::No };
+    NonnullRefPtr<AudioServerConnectorHolder> audio_server_connector;
+    Function<void(ErrorOr<MediaServerClientConnection>)> on_connected;
 };
 
 }
 
-ErrorOr<MediaServerClientConnection> connect_new_media_server_client(RefPtr<MediaClient::Client>& controller, u64 owner_child_id, IsPrivate is_private, Function<ErrorOr<IPC::TransportHandle>()> connect_audio_server)
+static ErrorOr<void> launch_media_server_into(RefPtr<MediaClient::Client>& controller, MediaServerConnectionRequest const& request)
+{
+    auto owner_child_id = request.owner_child_id;
+    auto is_private = request.is_private;
+    controller = TRY(launch_media_server_process(owner_child_id, is_private));
+    controller->on_request_audio_server_connection = [audio_server_connector = request.audio_server_connector](auto answer) {
+        audio_server_connector->connect(move(answer));
+    };
+    // Each MediaServer has a VideoDecoderServer of its own, which lives as long as the controller holding it. The
+    // server is launched once the Compositor has named the GPU that hardware decoders must output to, and once this
+    // launch's probe has decided what the server may use there.
+    auto video_decoder_server = make_ref_counted<VideoDecoderServerHolder>();
+    controller->on_video_decoder_server_unresponsive = [video_decoder_server] {
+        end_unresponsive_video_decoder_server(video_decoder_server->controller);
+    };
+    controller->on_request_video_decoder_server_connection = [video_decoder_server, owner_child_id, is_private](auto answer) {
+        Application::the().when_compositor_gpu_device_is_known([video_decoder_server, owner_child_id, is_private, answer = move(answer)](auto const& gpu_device) mutable {
+            Application::the().when_platform_features_are_current([video_decoder_server, owner_child_id, is_private, gpu_device, answer = move(answer)] mutable {
+                connect_new_video_decoder_server_client(video_decoder_server, owner_child_id, is_private, gpu_device, move(answer));
+            });
+        });
+    };
+    return {};
+}
+
+static void ask_media_server_for_new_client(NonnullRefPtr<MediaServerConnectionRequest> request, IsRetry is_retry)
+{
+    auto* controller = request->controller_slot();
+    if (!controller) {
+        request->on_connected(Error::from_string_literal("The MediaServer's renderer is gone"));
+        return;
+    }
+    if (!*controller || !(*controller)->is_open()) {
+        if (auto result = launch_media_server_into(*controller, *request); result.is_error()) {
+            request->on_connected(result.release_error());
+            return;
+        }
+    }
+
+    auto asked_controller = NonnullRefPtr { **controller };
+    send_to_helper_with_response<Messages::MediaServer::ConnectNewClient>(*asked_controller, [request, is_retry, asked_controller](auto response) mutable {
+        if (response) {
+            if (!response->handle().has_value()) {
+                request->on_connected(Error::from_string_literal("Failed to connect to MediaServer"));
+                return;
+            }
+            request->on_connected(MediaServerClientConnection { response->take_handle().release_value(), response->client_id() });
+            return;
+        }
+        if (is_retry == IsRetry::Yes) {
+            request->on_connected(Error::from_string_literal("Failed to connect to MediaServer"));
+            return;
+        }
+        // A server exits once its last renderer has gone, which this process only notices later, so a server that is
+        // already exiting can get the request. One that does not answer is replaced by a new one, which is asked
+        // instead, unless another request has replaced it meanwhile.
+        if (auto* controller = request->controller_slot(); controller && controller->ptr() == asked_controller.ptr())
+            *controller = nullptr;
+        ask_media_server_for_new_client(move(request), IsRetry::Yes);
+    });
+}
+
+void connect_new_media_server_client(MediaServerControllerSlot controller_slot, u64 owner_child_id, IsPrivate is_private, Function<void(HelperConnectionCallback)> connect_audio_server, Function<void(ErrorOr<MediaServerClientConnection>)> on_connected)
 {
     auto audio_server_connector = make_ref_counted<AudioServerConnectorHolder>(move(connect_audio_server));
-    auto launch = [&]() -> ErrorOr<void> {
-        controller = TRY(launch_media_server_process(owner_child_id, is_private));
-        controller->on_request_audio_server_connection = [audio_server_connector] { return audio_server_connector->connect(); };
-        // Each MediaServer has a VideoDecoderServer of its own, which lives as long as the controller holding it. The
-        // server is launched once the Compositor has named the GPU that hardware decoders must output to, and once this
-        // launch's probe has decided what the server may use there.
-        auto video_decoder_server = make_ref_counted<VideoDecoderServerHolder>();
-        controller->on_video_decoder_server_unresponsive = [video_decoder_server] {
-            end_unresponsive_video_decoder_server(video_decoder_server->controller);
-        };
-        controller->on_request_video_decoder_server_connection = [video_decoder_server, owner_child_id, is_private](auto answer) {
-            Application::the().when_compositor_gpu_device_is_known([video_decoder_server, owner_child_id, is_private, answer = move(answer)](auto const& gpu_device) mutable {
-                Application::the().when_platform_features_are_current([video_decoder_server, owner_child_id, is_private, gpu_device, answer = move(answer)] {
-                    answer(connect_new_video_decoder_server_client(video_decoder_server->controller, owner_child_id, is_private, gpu_device));
-                });
-            });
-        };
-        return {};
-    };
-
-    if (!controller || !controller->is_open())
-        TRY(launch());
-
-    auto response = send_sync_to_helper<Messages::MediaServer::ConnectNewClient>(*controller);
-    // A server exits once its last renderer has gone, which this process only notices later, so a server that is
-    // already exiting can get the request. One that does not answer is replaced by a new one, which is asked instead.
-    if (!response) {
-        TRY(launch());
-        response = send_sync_to_helper<Messages::MediaServer::ConnectNewClient>(*controller);
-    }
-    if (!response || !response->handle().has_value())
-        return Error::from_string_literal("Failed to connect to MediaServer");
-    return MediaServerClientConnection { response->take_handle().release_value(), response->client_id() };
+    auto request = make_ref_counted<MediaServerConnectionRequest>(move(controller_slot), owner_child_id, is_private, move(audio_server_connector), move(on_connected));
+    ask_media_server_for_new_client(move(request), IsRetry::No);
 }
 
 }

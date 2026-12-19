@@ -208,7 +208,8 @@ endpoint WebContentClient routed by Web::PageId page_id
     did_lose_request_server_connection(Optional<Utf16String> top_level_site) => (Optional<IPC::TransportHandle> handle)
     // Answered with media_server_connection_ready() once the Browser knows what the system lets a MediaServer use.
     request_media_server_connection() =|
-    request_audio_server_connection() => (Optional<IPC::TransportHandle> handle)
+    // Answered with audio_server_connection_ready(), which the Browser does not wait for an AudioServer to give.
+    request_audio_server_connection() =|
     request_camera_server_connection() => (Optional<IPC::TransportHandle> handle)
     request_webrtc_client_connection() => (Optional<IPC::TransportHandle> handle)
     request_image_decoder_connection() => (Optional<IPC::TransportHandle> handle)

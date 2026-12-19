@@ -95,6 +95,9 @@ explains how releases are made.
   sets aside memory. Ladybird draws each changed part of the page straight into its tile. It used to draw several
   parts together into a scratch image, which needed new memory of another size nearly every time. A new tile reuses
   the memory of a tile that scrolled away, and the address bar sliding away no longer replaces every drawing buffer.
+- Pages with videos or animations stutter less when a video starts to play, and when one plays after half a minute
+  without any. The browser keeps showing frames while the processes that decode video and play sound start. It used
+  to stop for up to a fifth of a second for each of them.
 
 ## 0.3.4.2 (2026-12-15)
 
