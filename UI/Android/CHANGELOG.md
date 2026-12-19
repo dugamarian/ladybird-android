@@ -7,6 +7,8 @@ explains how releases are made.
 
 ## Unreleased
 
+## 0.4.0 (2026-12-19)
+
 ### Changed
 - The app is called Vedalia, after the ladybird brought to California in the 1880s to save the citrus crop from pests.
   It's still the Ladybird browser for Android, and updates over the versions before, keeping your tabs and settings.
