@@ -7,6 +7,8 @@ explains how releases are made.
 
 ## Unreleased
 
+## 0.4.0.1 (2026-12-19)
+
 ### Added
 - The first time it opens after an update from an earlier version, the app says that it's called Vedalia now.
 
