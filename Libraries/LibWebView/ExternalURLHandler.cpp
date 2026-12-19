@@ -74,10 +74,20 @@ Optional<ExternalURLRequestSource> ExternalURLRequestPolicy::take_request_allowa
     return m_request_allowance.release_value().source;
 }
 
-void ExternalURLRequestPolicy::clear_page_request_allowance()
+void ExternalURLRequestPolicy::clear_page_request_allowance(MonotonicTime now)
 {
-    if (m_request_allowance.has_value() && m_request_allowance->source == ExternalURLRequestSource::Page)
-        m_request_allowance.clear();
+    if (!m_request_allowance.has_value() || m_request_allowance->source != ExternalURLRequestSource::Page)
+        return;
+
+    // NB: A link the user taps can lead to a page that hands them on to an app, as wa.me and many "open in the app"
+    //     links do, by a script or a meta refresh. That page gets the tap's allowance once, and as long again to use
+    //     it, as other browsers let such a redirect go on; it still only ever prompts, as it has no activation.
+    if (!m_request_allowance->carried_across_navigation && now - m_request_allowance->granted_at <= request_allowance_lifetime) {
+        m_request_allowance->carried_across_navigation = true;
+        m_request_allowance->granted_at = now;
+        return;
+    }
+    m_request_allowance.clear();
 }
 
 }

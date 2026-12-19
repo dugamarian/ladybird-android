@@ -58,7 +58,7 @@ public:
     void allow_next_request(MonotonicTime now = MonotonicTime::now()) { m_request_allowance = RequestAllowance { ExternalURLRequestSource::Page, {}, now }; }
     void allow_request_from_browser_ui(URL::URL const& url, MonotonicTime now = MonotonicTime::now()) { m_request_allowance = RequestAllowance { ExternalURLRequestSource::BrowserUI, url, now }; }
     Optional<ExternalURLRequestSource> take_request_allowance();
-    void clear_page_request_allowance();
+    void clear_page_request_allowance(MonotonicTime now = MonotonicTime::now());
 
     static bool is_denied_scheme(StringView);
 
@@ -67,6 +67,7 @@ private:
         ExternalURLRequestSource source;
         Optional<URL::URL> expected_url;
         MonotonicTime granted_at;
+        bool carried_across_navigation { false };
     };
 
     Optional<RequestAllowance> m_request_allowance;

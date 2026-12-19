@@ -27,6 +27,10 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- The fingerprint, face or screen lock prompt before a passkey is made or used. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+    <!-- Since Android 11, an app sees only the apps its <queries> name. Links to apps use any scheme, and intent: links
+         any app, so a browser can't name them all: without this, an app that is installed looked missing, and its
+         link opened the web page that it names for when it isn't (ExternalApps.kt). Other browsers ask for it too. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission"/>
 
     <!-- None of these is required to install the app. -->
     <uses-feature android:name="android.hardware.camera" android:required="false"/>

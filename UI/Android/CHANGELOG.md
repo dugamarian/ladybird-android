@@ -44,6 +44,13 @@ explains how releases are made.
   came into view, about ten times a second.
 
 ### Fixed
+- Links to apps open the app when it's installed. Android hid most apps from the browser, so a link that names a web
+  page to fall back on, as those of WhatsApp, YouTube or Maps do, opened that page instead, and the browser couldn't
+  name the app it asked about. A link to an app that isn't installed and names no page opens the app's store page.
+- A link that leads to a page that then opens an app, such as a wa.me link, asks to open the app. The page was
+  stopped from opening it, as nothing had been tapped on it.
+- Cloudflare's "Verifying you are human" check no longer reloads itself without end. The User-Agent names
+  Ladybird again next to Chrome, so the check no longer sees a Chrome that does not behave like Chrome.
 - Scrolling up or down over a row of cards that scrolls sideways, such as the galleries on apple.com/iphone, scrolls
   the page. The finger used to move the cards instead, and the page only scrolled from a part of it without them. A
   finger that starts off close to straight up or down, or straight across, now keeps to that direction until it lifts,
