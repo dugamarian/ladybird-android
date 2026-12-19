@@ -881,21 +881,17 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private var systemBarAppearance: Pair<Boolean, Boolean>? = null
 
     /**
-     * Gives the status bar the system's light or dark color over a page, and its icons the color that reads on what
-     * shows under them, which is that or the new tab page's band, and the navigation bar's buttons the one that reads
-     * on the address bar.
+     * Gives the status bar's icons the color that reads on what shows under them, which is the page or the new tab
+     * page's band, and the navigation bar's buttons the one that reads on the address bar.
      */
     private fun applySystemBarAppearance() {
         val switcherVisible = binding.tabSwitcher.root.isVisible
-        // A page's own colors, such as a light canvas above a dark page, or a white header that pins under the bar,
-        // read as part of the phone rather than the page. So over a page, the strip above the viewport has the color
-        // of the system's light or dark mode. Update its fill even when the new color uses the same icons.
-        val showsPage = activeTab != null && !switcherVisible && !binding.ntp.root.isVisible
-            && !binding.incognitoNtp.root.isVisible && !binding.sadTab.isVisible
-        val topBarColor = if (showsPage) ContextCompat.getColor(this, R.color.page_bg) else activeTab?.topBarColor ?: Color.TRANSPARENT
+        // Leave the viewport and touch coordinates alone as a sticky header pins or releases. Only cover the
+        // strip above the viewport. Update its fill even when the new color uses the same icons.
+        val topBarColor = activeTab?.topBarColor ?: Color.TRANSPARENT
         binding.statusBarBackground.setBackgroundColor(topBarColor)
         val lightStatusBar = when {
-            switcherVisible || isEditingUrl || showsPage -> !isNight
+            switcherVisible || isEditingUrl -> !isNight
             binding.incognitoNtp.root.isVisible -> false
             // Its band is dark, and what's below it has the page's color.
             binding.ntp.root.isVisible -> !isNight && ntpHeroIsAboveStatusBar()
