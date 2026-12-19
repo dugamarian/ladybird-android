@@ -152,6 +152,17 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     /** Whether the page is scrolled to its top, as the engine reports it. A pull down from there refreshes the page. */
     var isScrolledToTop = true
 
+    /**
+     * The engine reports whether the scroll gesture in progress went to a frame or a scrollable box in the page rather
+     * than to the page, such as the article that Google News shows in a frame. A pull down there scrolls that up, as in
+     * Chrome, rather than refreshing the page. The engine hears where each gesture went a little after the finger
+     * started to pull, and tells of it afresh for each gesture, so the pull ends there.
+     */
+    fun onScrollGestureWentElsewhereChange(wentElsewhere: Boolean) {
+        if (wentElsewhere)
+            endPull(false)
+    }
+
     /** Incognito pages ask the keyboard not to learn from what is typed. */
     var isIncognito = false
 

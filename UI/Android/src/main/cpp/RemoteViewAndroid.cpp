@@ -92,7 +92,7 @@ void RemoteViewAndroid::cache_java_methods(JNIEnv* env, jclass clazz)
     s_methods.on_page_background_color_change = get("onPageBackgroundColorChange", "(I)V");
     s_methods.on_top_bar_color_change = get("onTopBarColorChange", "(I)V");
     s_methods.on_address_bar_visibility_change = get("onAddressBarVisibilityChange", "(Z)V");
-    s_methods.on_scrolled_to_top_change = get("onScrolledToTopChange", "(Z)V");
+    s_methods.on_scrolled_to_top_change = get("onScrolledToTopChange", "(ZZ)V");
     s_methods.on_focused_editable_change = get("onFocusedEditableChange", "(ZLjava/lang/String;)V");
     s_methods.on_autofill_form = get("onAutofillForm", "(JJLjava/lang/String;Ljava/lang/String;[J[Ljava/lang/String;[IIZ)V");
     s_methods.on_no_autofill_form = get("onNoAutofillForm", "()V");
@@ -862,9 +862,9 @@ void RemoteViewAndroid::did_change_favicon(Optional<Gfx::ShareableBitmap> const&
     env.get()->DeleteLocalRef(pixels);
 }
 
-void RemoteViewAndroid::did_change_scrolled_to_top(bool scrolled_to_top)
+void RemoteViewAndroid::did_change_scrolled_to_top(bool scrolled_to_top, bool scroll_gesture_went_elsewhere)
 {
-    call_java(s_methods.on_scrolled_to_top_change, static_cast<jboolean>(scrolled_to_top));
+    call_java(s_methods.on_scrolled_to_top_change, static_cast<jboolean>(scrolled_to_top), static_cast<jboolean>(scroll_gesture_went_elsewhere));
 }
 
 void RemoteViewAndroid::did_change_top_bar_color(Gfx::Color color)
