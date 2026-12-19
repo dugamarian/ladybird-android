@@ -285,7 +285,7 @@ private:
     Optional<AutofillFormOfSite> autofill_form_of_site(Web::HTML::AutofillForm) const;
     virtual void did_update_autofill_form(Optional<Web::HTML::AutofillForm> form) override;
     virtual void did_submit_autofill_form(Web::HTML::AutofillForm form) override;
-    virtual void did_change_scrolled_to_top(bool scrolled_to_top, bool scroll_gesture_went_elsewhere) override;
+    virtual void did_change_scrolled_to_top(bool scrolled_to_top) override;
     virtual void did_change_top_bar_color(Gfx::Color color) override;
     virtual void did_change_address_bar_visibility(bool visible) override;
     virtual void did_get_page_content(u64 request_id, Optional<URL::URL> url, Optional<URL::URL> manifest_url, String title, String html) override;

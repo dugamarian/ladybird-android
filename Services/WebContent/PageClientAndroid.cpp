@@ -31,9 +31,9 @@ void PageClient::page_will_submit_form(Web::HTML::HTMLFormElement& form_element)
 #endif
 }
 
-void PageClient::page_did_change_scrolled_to_top(bool scrolled_to_top, bool scroll_gesture_went_elsewhere)
+void PageClient::page_did_change_scrolled_to_top(bool scrolled_to_top)
 {
-    client().async_did_change_scrolled_to_top(m_id, scrolled_to_top, scroll_gesture_went_elsewhere);
+    client().async_did_change_scrolled_to_top(m_id, scrolled_to_top);
 }
 
 void PageClient::page_did_change_top_bar_color(Gfx::Color color)

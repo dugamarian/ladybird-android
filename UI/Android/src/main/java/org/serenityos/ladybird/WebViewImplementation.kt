@@ -228,9 +228,8 @@ class WebViewImplementation(private val view: WebView) {
         view.client?.onAddressBarVisibilityChange(visible)
     }
 
-    fun onScrolledToTopChange(scrolledToTop: Boolean, scrollGestureWentElsewhere: Boolean) {
+    fun onScrolledToTopChange(scrolledToTop: Boolean) {
         view.isScrolledToTop = scrolledToTop
-        view.onScrollGestureWentElsewhereChange(scrollGestureWentElsewhere)
     }
 
     fun onFocusedEditableChange(editable: Boolean, inputType: String) {

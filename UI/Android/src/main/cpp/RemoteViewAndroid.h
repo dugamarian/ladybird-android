@@ -111,7 +111,7 @@ public:
     void did_change_url(URL::URL const&);
     void did_change_favicon(Optional<Gfx::ShareableBitmap> const&);
     void did_change_theme_color(Gfx::Color);
-    void did_change_scrolled_to_top(bool scrolled_to_top, bool scroll_gesture_went_elsewhere);
+    void did_change_scrolled_to_top(bool);
     void did_change_top_bar_color(Gfx::Color);
     void did_change_address_bar_visibility(bool);
     void did_change_input_method_state();

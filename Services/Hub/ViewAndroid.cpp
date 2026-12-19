@@ -39,9 +39,9 @@ void View::forward_android_callbacks_to_ui()
             ui->async_view_autofill_form_submit(view_id(), form);
     };
 
-    on_scrolled_to_top_change = [this](bool scrolled_to_top, bool scroll_gesture_went_elsewhere) {
+    on_scrolled_to_top_change = [this](bool scrolled_to_top) {
         if (auto* ui = ConnectionFromUI::the())
-            ui->async_view_scrolled_to_top_change(view_id(), scrolled_to_top, scroll_gesture_went_elsewhere);
+            ui->async_view_scrolled_to_top_change(view_id(), scrolled_to_top);
     };
 
     on_top_bar_color_change = [this](Gfx::Color color) {

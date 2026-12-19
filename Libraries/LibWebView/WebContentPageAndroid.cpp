@@ -65,10 +65,10 @@ void WebContentPage::did_submit_autofill_form(Web::HTML::AutofillForm form)
         view().on_autofill_form_submit(*form_of_site);
 }
 
-void WebContentPage::did_change_scrolled_to_top(bool scrolled_to_top, bool scroll_gesture_went_elsewhere)
+void WebContentPage::did_change_scrolled_to_top(bool scrolled_to_top)
 {
     if (displays_tab() && view().on_scrolled_to_top_change)
-        view().on_scrolled_to_top_change(scrolled_to_top, scroll_gesture_went_elsewhere);
+        view().on_scrolled_to_top_change(scrolled_to_top);
 }
 
 void WebContentPage::did_change_top_bar_color(Gfx::Color color)

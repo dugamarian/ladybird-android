@@ -402,9 +402,9 @@ void HubConnection::view_theme_color_change(u64 view_id, Gfx::Color color)
     FOR_VIEW(view_id, did_change_theme_color(color));
 }
 
-void HubConnection::view_scrolled_to_top_change(u64 view_id, bool scrolled_to_top, bool scroll_gesture_went_elsewhere)
+void HubConnection::view_scrolled_to_top_change(u64 view_id, bool scrolled_to_top)
 {
-    FOR_VIEW(view_id, did_change_scrolled_to_top(scrolled_to_top, scroll_gesture_went_elsewhere));
+    FOR_VIEW(view_id, did_change_scrolled_to_top(scrolled_to_top));
 }
 
 void HubConnection::view_top_bar_color_change(u64 view_id, Gfx::Color color)

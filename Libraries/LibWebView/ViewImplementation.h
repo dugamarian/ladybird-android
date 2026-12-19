@@ -950,7 +950,7 @@ public:
     Function<void(Optional<AutofillFormOfSite> const&)> on_autofill_form_change;
     Function<void(AutofillFormOfSite const&)> on_autofill_form_submit;
     Function<void(u64 request_id, Optional<URL::URL> const& url, Optional<URL::URL> const& manifest_url, String const& title, String const& html)> on_received_page_content;
-    Function<void(bool scrolled_to_top, bool scroll_gesture_went_elsewhere)> on_scrolled_to_top_change;
+    Function<void(bool)> on_scrolled_to_top_change;
     Function<void(Gfx::Color)> on_top_bar_color_change;
     Function<void(bool)> on_address_bar_visibility_change;
 
