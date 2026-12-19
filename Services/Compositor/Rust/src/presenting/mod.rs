@@ -1304,8 +1304,14 @@ impl ContextPresenting {
             match live_damage {
                 Ok(damage) => damage,
                 Err(reason) => {
+                    let stage = if plan_is_pending { "plan" } else { "keys" };
+                    let _trace = crate::trace::section_named(|| {
+                        format!(
+                            "Compositor: frame waits for the {stage} of the next stack, as the live one fails at {reason}"
+                        )
+                    });
                     if self.pending_stack.live_frame_wait.replace(reason).is_none() {
-                        Self::log_stack_preparation_wait(reason, if plan_is_pending { "plan" } else { "keys" });
+                        Self::log_stack_preparation_wait(reason, stage);
                     }
                     self.pending_present_frame = Some(pending_frame);
                     return None;
