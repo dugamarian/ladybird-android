@@ -9,6 +9,7 @@
 #include <AK/ByteString.h>
 #include <AK/Mutex.h>
 #include <AK/NonnullRefPtr.h>
+#include <Compositor/AndroidFrameTime.h>
 #include <Compositor/VSyncScheduler.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Timer.h>
@@ -276,7 +277,12 @@ void ChoreographerState::did_hear_of_refresh(Refresh refresh)
 {
     // NB: The time is of the refresh itself, on the clock of MonotonicTime, rather than of the callback that tells of it,
     //     which runs somewhat later, and not always by as much. What moves by the time of its frame then moves evenly.
-    refresh.time = min(refresh.time, MonotonicTime::now());
+    auto callback_time = MonotonicTime::now();
+    refresh.time = time_from_nanoseconds(android_frame_time_ns(refresh.time.nanoseconds(), callback_time.nanoseconds()));
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    if (ATrace_isEnabled())
+        ATrace_setCounter("Ladybird.CallbackDelayNs", (callback_time - refresh.time).to_nanoseconds());
+#endif
     {
         MutexLocker locker { m_most_recent_refresh_mutex };
         m_most_recent_refresh = refresh;
@@ -332,6 +338,10 @@ void ChoreographerState::did_reach_refresh()
     if (previous_refresh == refresh.time)
         return;
     auto refresh_before = exchange(previous_refresh, refresh.time);
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    if (refresh_before.has_value() && ATrace_isEnabled())
+        ATrace_setCounter("Ladybird.TickIntervalNs", (refresh.time - *refresh_before).to_nanoseconds());
+#endif
     refresh_whose_frame_has_not_started = refresh;
     end_of_wait_for_input = refresh.time + longest_wait_for_input_of(refresh, refresh_before);
     wait_for_input_timer->stop();
@@ -380,7 +390,13 @@ void ChoreographerState::start_frame_that_has_not_started()
     input_arrived_since_last_frame_started = false;
     // NB: A system trace names the refresh that the frame is for, which the frame timeline of the app's layer is named by.
     if (ATrace_isEnabled()) {
-        auto name = ByteString::formatted("Compositor: frame of refresh {} after {} µs", refresh.frame_timeline.map([](auto const& frame_timeline) { return frame_timeline.id; }).value_or(-1), (MonotonicTime::now() - refresh.time).to_microseconds());
+        auto timeline_id = refresh.frame_timeline.map([](auto const& timeline) { return timeline.id; }).value_or(-1);
+        auto age = MonotonicTime::now() - refresh.time;
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+        ATrace_setCounter("Ladybird.TickAgeNs", age.to_nanoseconds());
+        ATrace_setCounter("Ladybird.FrameTimelineId", timeline_id);
+#endif
+        auto name = ByteString::formatted("Compositor: frame of refresh {} after {} µs", timeline_id, age.to_microseconds());
         ATrace_beginSection(name.characters());
         tick_callback(refresh.time);
         ATrace_endSection();

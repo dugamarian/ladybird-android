@@ -5,10 +5,12 @@
  */
 
 #include "SurfaceControlPresenter.h"
+#include <AK/Atomic.h>
 #include <AK/ByteString.h>
 #include <AK/Format.h>
 #include <AK/OwnPtr.h>
 #include <AK/kmalloc.h>
+#include <LibCore/AndroidTrace.h>
 #include <LibCore/Notifier.h>
 #include <android/data_space.h>
 #include <android/hardware_buffer.h>
@@ -41,6 +43,9 @@ SurfaceControlPresenter::~SurfaceControlPresenter()
     set_window(nullptr);
     for (auto& notifier : m_release_fence_notifiers) {
         notifier->set_enabled(false);
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+        ATrace_endAsyncSection("Ladybird.ReleaseFenceWait", notifier->fd());
+#endif
         ::close(notifier->fd());
     }
 }
@@ -77,11 +82,24 @@ struct TransactionCompletion {
     NonnullRefPtr<SurfaceControlPresenter::SharedState> state;
     // The buffer that the transaction replaced on screen, if any.
     Optional<SurfaceControlPresenter::BufferID> replaced;
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Optional<i32> trace_cookie {};
+#endif
 };
+
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+static Atomic<i64> s_outstanding_transactions { 0 };
+#endif
 
 void SurfaceControlPresenter::did_complete_transaction(void* raw_completion, ASurfaceTransactionStats* stats)
 {
     auto completion = adopt_own(*static_cast<TransactionCompletion*>(raw_completion));
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    if (completion->trace_cookie.has_value()) {
+        ATrace_endAsyncSection("Ladybird.FramePresent", *completion->trace_cookie);
+        ATrace_setCounter("Ladybird.PendingTransactions", --s_outstanding_transactions);
+    }
+#endif
 
     // NB: The system's compositor may still be reading the replaced buffer: it tells when it is done with the fence.
     int release_fence = -1;
@@ -144,6 +162,9 @@ void SurfaceControlPresenter::show(BufferID buffer_id, AHardwareBuffer* buffer, 
     if (is_new_layer && !create_surface_control())
         return;
 
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Core::AndroidTrace trace { "Ladybird.SurfaceTransaction" };
+#endif
     auto* transaction = ASurfaceTransaction_create();
     if (is_new_layer) {
         ASurfaceTransaction_setBufferTransparency(transaction, m_surface_control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
@@ -165,6 +186,17 @@ void SurfaceControlPresenter::show(BufferID buffer_id, AHardwareBuffer* buffer, 
         if (!m_buffers_in_use.contains_slow(buffer_id))
             m_buffers_in_use.append(buffer_id);
         m_shown = buffer_id;
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+        if (ATrace_isEnabled()) {
+            // This measures submission to OnComplete. Only FrameTimeline knows which buffers were displayed.
+            static u32 next_cookie = 0;
+            completion->trace_cookie = static_cast<i32>(++next_cookie);
+            ATrace_setCounter("Ladybird.BuffersInFlight", m_buffers_in_use.size());
+            ATrace_setCounter("Ladybird.FrameTimelineId", frame_timeline.value_or(-1));
+            ATrace_setCounter("Ladybird.PendingTransactions", ++s_outstanding_transactions);
+            ATrace_beginAsyncSection("Ladybird.FramePresent", *completion->trace_cookie);
+        }
+#endif
     }
     // NB: A backing store can be larger than the page, so that it need not be replaced while a window is resized.
     ARect const visible_rect { 0, 0, visible_size.width(), visible_size.height() };
@@ -197,6 +229,9 @@ void SurfaceControlPresenter::remove_surface_control()
 
     auto buffers = move(m_buffers_in_use);
     m_buffers_in_use.clear();
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    ATrace_setCounter("Ladybird.BuffersInFlight", 0);
+#endif
     if (m_on_buffer_released) {
         for (auto buffer : buffers)
             m_on_buffer_released(buffer);
@@ -211,10 +246,16 @@ void SurfaceControlPresenter::release_once_signalled(BufferID buffer, int releas
     }
     // NB: A release fence reads as readable once it signals.
     auto notifier = Core::Notifier::construct(release_fence, Core::Notifier::Type::Read);
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    ATrace_beginAsyncSection("Ladybird.ReleaseFenceWait", release_fence);
+#endif
     notifier->on_activation = [this, buffer, notifier = notifier.ptr()] {
         notifier->set_enabled(false);
         if (auto index = m_release_fence_notifiers.find_first_index_if([&](auto const& candidate) { return candidate.ptr() == notifier; }); index.has_value()) {
             auto finished = m_release_fence_notifiers.take(*index);
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+            ATrace_endAsyncSection("Ladybird.ReleaseFenceWait", finished->fd());
+#endif
             ::close(finished->fd());
             // NB: This runs inside the notifier, which goes once it has returned.
             Core::deferred_invoke([finished = move(finished)] {});
@@ -231,6 +272,13 @@ void SurfaceControlPresenter::release(BufferID buffer)
         return;
     if (!m_buffers_in_use.remove_first_matching([&](auto const& candidate) { return candidate == buffer; }))
         return;
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Core::AndroidTrace trace { "Ladybird.BufferRelease" };
+    if (ATrace_isEnabled()) {
+        ATrace_setCounter("Ladybird.BuffersInFlight", m_buffers_in_use.size());
+        ATrace_setCounter("Ladybird.ReleasedBitmap", buffer.bitmap_id);
+    }
+#endif
     if (m_on_buffer_released)
         m_on_buffer_released(buffer);
 }

@@ -821,6 +821,13 @@ impl CompositorCore {
             // Nobody shows the frame, so it is released on another turn, as a presentation would release it.
             self.raster.release_store_later(context_id, delivery.bitmap_id);
         } else if presents_to_client && let Some(presentation) = presentation {
+            #[cfg(ladybird_android_frame_tracing)]
+            {
+                use libcore_rust::android_trace::counter;
+                counter(c"Ladybird.FrameToken", token as i64);
+                counter(c"Ladybird.Page", context_id.0 as i64);
+                counter(c"Ladybird.Bitmap", i64::from(delivery.bitmap_id));
+            }
             log_presented_frame();
             // NB: Whoever shows the frame hears of the fence to wait on for it first.
             if let Some((fence, frame_timeline)) = self.raster.take_acquire_fence(token) {
@@ -1472,6 +1479,10 @@ impl CompositorCore {
         expected_presentation_time: Option<MonotonicTime>,
         now: MonotonicTime,
     ) {
+        #[cfg(ladybird_android_frame_tracing)]
+        let _trace = libcore_rust::android_trace::section(c"Ladybird.DisplayTick");
+        #[cfg(ladybird_android_frame_tracing)]
+        libcore_rust::android_trace::counter(c"Ladybird.VSyncNs", frame_time.nanoseconds());
         let _entered = self.enter();
 
         self.observed_refreshes

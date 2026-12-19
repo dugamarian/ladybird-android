@@ -22,6 +22,7 @@
 #include <AK/Utf16StringBuilder.h>
 #include <AK/Utf16View.h>
 #include <AK/Utf8View.h>
+#include <LibCore/AndroidTrace.h>
 #include <LibCore/Timer.h>
 #include <LibFetch/Fetch/Engine/NetworkTransportHandle.h>
 #include <LibFetch/Fetch/Infrastructure/FetchTimingInfo.h>
@@ -5157,6 +5158,9 @@ void Document::release_video_frames_held_for_callbacks()
 
 void Document::run_the_scroll_steps(double frame_timestamp)
 {
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Core::AndroidTrace trace { "Ladybird.ScrollEvents" };
+#endif
     // AD-HOC: Process auto-scroll ticks before dispatching scroll events. This is tied to the rendering update to
     //         ensure exactly one auto-scroll tick per frame.
     if (auto navigable = this->navigable())

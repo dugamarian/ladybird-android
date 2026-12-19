@@ -9,6 +9,7 @@
 #include <Hub/Application.h>
 #include <Hub/ConnectionFromUI.h>
 #include <Hub/Proxies.h>
+#include <LibCore/AndroidTrace.h>
 #include <LibCore/Environment.h>
 #include <LibCore/EventLoop.h>
 #include <LibHTTP/HeaderList.h>
@@ -131,6 +132,9 @@ void ConnectionFromUI::view_enqueue_key_event(u64 view_id, u64 input_id, Web::Ke
 
 void ConnectionFromUI::view_enqueue_mouse_event(u64 view_id, u64 input_id, Web::MouseEvent event)
 {
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Core::AndroidTrace trace { "Ladybird.ScrollIPC", event.type == Web::MouseEvent::Type::MouseWheel };
+#endif
     if (auto* view = find_view_accepting_input(view_id))
         enqueue_input_from_ui(*view, input_id, move(event));
 }

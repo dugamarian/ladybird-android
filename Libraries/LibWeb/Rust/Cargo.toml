@@ -22,6 +22,7 @@ ladybird_allocator = { path = "../../RustAllocator", optional = true }
 libcompositing_rust = { path = "../../LibCompositing/Rust" }
 libcompress_rust = { path = "../../LibCompress/Rust" }
 libgc_api = { path = "../../LibGC/RustAPI" }
+libcore_rust = { path = "../../LibCore/Rust" }
 libgfx_rust = { path = "../../LibGfx/Rust", default-features = false }
 libipc_rust = { path = "../../LibIPC/Rust" }
 libtextcodec_rust = { path = "../../LibTextCodec/Rust" }

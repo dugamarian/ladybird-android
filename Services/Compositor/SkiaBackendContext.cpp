@@ -5,11 +5,14 @@
  */
 
 #include <AK/AnyOf.h>
+#include <AK/Atomic.h>
+#include <AK/BitCast.h>
 #include <AK/NeverDestroyed.h>
 #include <AK/NonnullOwnPtr.h>
 #include <AK/RefPtr.h>
 #include <AK/Time.h>
 #include <Compositor/PaintingSurface.h>
+#include <LibCore/AndroidTrace.h>
 #include <LibGfx/Bitmap.h>
 #ifdef USE_DIRECTX
 #    include <LibGfx/Direct3DContext.h>
@@ -153,6 +156,9 @@ static VkSemaphore create_semaphore_exported_as_sync_file(VulkanContext const& v
 // NB: The GPU work that signals the semaphore must have been submitted already.
 static int export_sync_file(VulkanContext const& vulkan_context, VkSemaphore semaphore)
 {
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Core::AndroidTrace trace { "Ladybird.ExportAcquireFence" };
+#endif
     VkSemaphoreGetFdInfoKHR get_fd_info {};
     get_fd_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR;
     get_fd_info.semaphore = semaphore;
@@ -173,6 +179,9 @@ static int export_sync_file(VulkanContext const& vulkan_context, VkSemaphore sem
 
 void SkiaBackendContext::flush_and_submit(PaintingSurface& surface)
 {
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Core::AndroidTrace trace { "Ladybird.SkiaSubmitSync" };
+#endif
     auto& context = *sk_context();
     flush_surface(*this, surface, {});
     if (!context.submit(GrSyncCpu::kYes))
@@ -183,6 +192,9 @@ void SkiaBackendContext::flush_and_submit(PaintingSurface& surface)
 
 void SkiaBackendContext::flush_and_submit_async(PaintingSurface& surface, Function<void()>&& callback, int* acquire_fence)
 {
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Core::AndroidTrace trace { "Ladybird.SkiaSubmitSurface" };
+#endif
     auto& context = *sk_context();
     GrFlushInfo flush_info {};
     flush_info.fFinishedProc = invoke_async_flush_callback;
@@ -217,6 +229,9 @@ void SkiaBackendContext::flush_and_submit_async(PaintingSurface& surface, Functi
 
 void SkiaBackendContext::flush_and_submit_async(Function<void()>&& callback)
 {
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Core::AndroidTrace trace { "Ladybird.SkiaSubmitAsync" };
+#endif
     auto& context = *sk_context();
     GrFlushInfo flush_info {};
     flush_info.fFinishedProc = invoke_async_flush_callback;
@@ -488,6 +503,31 @@ private:
     VulkanContext const m_vulkan_context;
 };
 
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+// Only in profiling builds, route these two core Vulkan calls through the loader's exported
+// entry points. Skia may submit within a flush or resource upload as well as in submit().
+static VKAPI_ATTR VkResult VKAPI_CALL trace_queue_submit(VkQueue queue, uint32_t count, VkSubmitInfo const* submits, VkFence fence)
+{
+    if (!ATrace_isEnabled())
+        return vkQueueSubmit(queue, count, submits, fence);
+    static Atomic<i64> submissions { 0 };
+    ATrace_setCounter("Ladybird.GPUSubmissions", ++submissions);
+    Core::AndroidTrace trace { "Ladybird.GPUSubmit" };
+    return vkQueueSubmit(queue, count, submits, fence);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL trace_wait_for_fences(VkDevice device, uint32_t count, VkFence const* fences, VkBool32 wait_all, uint64_t timeout)
+{
+    if (!timeout || !ATrace_isEnabled())
+        return vkWaitForFences(device, count, fences, wait_all, timeout);
+    Core::AndroidTrace trace { "Ladybird.GPUFenceWait" };
+    auto start = MonotonicTime::now();
+    auto result = vkWaitForFences(device, count, fences, wait_all, timeout);
+    ATrace_setCounter("Ladybird.GPUFenceWaitNs", (MonotonicTime::now() - start).to_nanoseconds());
+    return result;
+}
+#endif
+
 RefPtr<SkiaBackendContext> SkiaBackendContext::create_vulkan_context(VulkanContext const& vulkan_context)
 {
     skgpu::VulkanBackendContext backend_context;
@@ -499,6 +539,12 @@ RefPtr<SkiaBackendContext> SkiaBackendContext::create_vulkan_context(VulkanConte
     backend_context.fPhysicalDevice = vulkan_context.physical_device;
     backend_context.fMaxAPIVersion = vulkan_context.api_version;
     backend_context.fGetProc = [](char const* proc_name, VkInstance instance, VkDevice device) {
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+        if (strcmp(proc_name, "vkQueueSubmit") == 0)
+            return AK::bit_cast<PFN_vkVoidFunction>(&trace_queue_submit);
+        if (strcmp(proc_name, "vkWaitForFences") == 0)
+            return AK::bit_cast<PFN_vkVoidFunction>(&trace_wait_for_fences);
+#endif
         if (device != VK_NULL_HANDLE) {
             return vkGetDeviceProcAddr(device, proc_name);
         }

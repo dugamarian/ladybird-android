@@ -26,7 +26,14 @@ export XDG_CACHE_HOME=${XDG_CACHE_HOME:-$SOURCE_DIR/Build/caches}
 cd "$SOURCE_DIR"
 python3 -c 'import sys, pathlib; sys.path.insert(0, "Meta"); from Utils.build_vcpkg import build_vcpkg; build_vcpkg(pathlib.Path("Build/vcpkg-release").resolve())'
 
-if [ ! -f "$BUILD_DIR/CMakeCache.txt" ]; then
+# The helper output directory is shared. Reconfigure on a change of tracing mode so that
+# switching back to a normal build cannot package profiling helpers left by a previous build.
+FRAME_TRACING=${LADYBIRD_ANDROID_FRAME_TRACING:-OFF}
+case "$FRAME_TRACING" in
+    ON|OFF) ;;
+    *) echo "LADYBIRD_ANDROID_FRAME_TRACING must be ON or OFF" >&2; exit 1 ;;
+esac
+if [ ! -f "$BUILD_DIR/build.ninja" ] || [ ! -f "$BUILD_DIR/CMakeCache.txt" ] || ! grep -q "^LADYBIRD_ANDROID_FRAME_TRACING:BOOL=$FRAME_TRACING$" "$BUILD_DIR/CMakeCache.txt"; then
     cmake -S . -B "$BUILD_DIR" -G Ninja \
         -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-30 -DANDROID_NDK="$NDK" -DCMAKE_ANDROID_NDK="$NDK" \
         -DANDROID_STL=c++_shared -DCMAKE_SYSTEM_NAME=Android -DCMAKE_SYSTEM_VERSION=30 -DCMAKE_ANDROID_ARCH_ABI="$ABI" \
@@ -34,6 +41,7 @@ if [ ! -f "$BUILD_DIR/CMakeCache.txt" ]; then
         -DLADYBIRD_VCPKG_TYPE=release -DVCPKG_TARGET_ANDROID=ON -DLADYBIRD_CACHE_DIR="$SOURCE_DIR/Build/caches" \
         -DBUILD_SHARED_LIBS=ON -DCMAKE_SKIP_INSTALL_RULES=ON \
         -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DCMAKE_MAP_IMPORTED_CONFIG_RELWITHDEBINFO=RelWithDebInfo;Release;None;NOCONFIG;" \
+        "-DLADYBIRD_ANDROID_FRAME_TRACING:BOOL=$FRAME_TRACING" \
         -DCMAKE_CXX_FLAGS=-std=c++23
 fi
 

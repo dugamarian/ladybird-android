@@ -10,6 +10,7 @@
 #include "RemoteViewAndroid.h"
 #include <AK/AllOf.h>
 #include <AK/CharacterTypes.h>
+#include <LibCore/AndroidTrace.h>
 #include <LibIPC/File.h>
 #include <LibURL/Parser.h>
 #include <LibURL/PublicSuffixData.h>
@@ -293,12 +294,18 @@ LADYBIRD_JNI(void, nativePinch, JNIEnv*, jobject, jlong instance, jfloat focus_x
 // A step of a touch scroll gesture, as the finger moves.
 LADYBIRD_JNI(void, nativeScrollGestureStep, JNIEnv*, jobject, jlong instance, jfloat x, jfloat y, jfloat raw_x, jfloat raw_y, jfloat delta_x, jfloat delta_y)
 {
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Core::AndroidTrace trace { "Ladybird.ScrollInput" };
+#endif
     view_from(instance).scroll_gesture_step(x, y, raw_x, raw_y, delta_x, delta_y);
 }
 
 // The end of a touch scroll gesture, as the finger lifts. The Compositor scrolls on if it lifts with a flick.
 LADYBIRD_JNI(void, nativeEndScrollGesture, JNIEnv*, jobject, jlong instance, jfloat x, jfloat y, jfloat raw_x, jfloat raw_y, jfloat velocity_x, jfloat velocity_y, jfloat deceleration)
 {
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Core::AndroidTrace trace { "Ladybird.ScrollInput" };
+#endif
     view_from(instance).end_scroll_gesture(x, y, raw_x, raw_y, { .velocity_x = velocity_x, .velocity_y = velocity_y, .deceleration = deceleration });
 }
 

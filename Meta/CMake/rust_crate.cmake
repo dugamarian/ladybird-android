@@ -160,6 +160,11 @@ function(_rust_crate_link_runtime_libraries target)
     # Rust allocations go through AK so allocator overrides also apply across the FFI boundary.
     target_link_libraries(${target} INTERFACE AK)
 
+    # Each staticlib can bundle libcore_rust's ATrace calls, even if its C++ consumer has no probes.
+    if (ANDROID AND LADYBIRD_ANDROID_FRAME_TRACING)
+        target_link_libraries(${target} INTERFACE android)
+    endif()
+
     # Rust staticlibs bundle the standard library, which on Windows depends on system libraries.
     if (WIN32)
         target_link_libraries(${target} INTERFACE kernel32 ntdll Ws2_32 userenv)
@@ -392,6 +397,9 @@ function(_rust_crate_common_setup)
 
     # rustc itself links the crates of the other target directories.
     set(rustc_target_flags "${RUSTC_TARGET_FLAGS}")
+    if (ANDROID AND LADYBIRD_ANDROID_FRAME_TRACING)
+        string(APPEND rustc_target_flags " --cfg=ladybird_android_frame_tracing")
+    endif()
     if (RUSTC_TARGET_LTO_FLAGS AND NOT ARG_TARGET_DIR)
         string(APPEND rustc_target_flags " ${RUSTC_TARGET_LTO_FLAGS}")
     endif()
@@ -403,7 +411,7 @@ function(_rust_crate_common_setup)
         list(APPEND cargo_env "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true")
     endif()
 
-    if (LADYBIRD_GENERATE_SYMBOL_FILES)
+    if (LADYBIRD_GENERATE_SYMBOL_FILES OR (ANDROID AND LADYBIRD_ANDROID_FRAME_TRACING))
         list(APPEND cargo_env "CARGO_PROFILE_RELEASE_DEBUG=line-tables-only")
     endif()
 

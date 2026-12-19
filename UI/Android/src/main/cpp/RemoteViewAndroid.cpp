@@ -12,6 +12,7 @@
 #include <AK/InsertionSort.h>
 #include <AK/StringBuilder.h>
 #include <AK/Utf8View.h>
+#include <LibCore/AndroidTrace.h>
 #include <LibCore/Resource.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/SharedImageBuffer.h>
@@ -617,6 +618,13 @@ void RemoteViewAndroid::did_receive_frame_acquire_fence(u64 page_id, i32 bitmap_
 
 void RemoteViewAndroid::did_present_backing_store(u64 page_id, i32 bitmap_id, Gfx::IntSize size, double device_pixel_ratio)
 {
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Core::AndroidTrace trace { "Ladybird.ReceiveFrame" };
+    if (ATrace_isEnabled()) {
+        ATrace_setCounter("Ladybird.Page", page_id);
+        ATrace_setCounter("Ladybird.Bitmap", bitmap_id);
+    }
+#endif
     // A frame that was copied out of the backing store this frame replaced is no longer read, so the Compositor may paint
     // into it again right away. One that the system's compositor shows goes back once it is done with it. The frame
     // itself is shown once the Hub accepts it.
@@ -728,6 +736,9 @@ void RemoteViewAndroid::present()
 
 void RemoteViewAndroid::copy_frame_into_window()
 {
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Core::AndroidTrace trace { "Ladybird.CopyFrame" };
+#endif
     auto* pixels = m_presenter.begin_frame(m_window_size);
     copy_frame_to_rgba(reinterpret_cast<u8*>(pixels), m_window_size.width() * sizeof(u32), m_window_size.width(), m_window_size.height());
     m_presenter.submit_frame();

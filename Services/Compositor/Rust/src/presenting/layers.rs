@@ -2181,6 +2181,8 @@ impl ContextPresenting {
         layer_update: &mut LayerUpdate,
     ) -> Vec<IntRect> {
         let viewport_rect = self.raster_rect();
+        #[cfg(ladybird_android_frame_tracing)]
+        let _trace = libcore_rust::android_trace::section(c"Ladybird.Rasterization");
         let surface_clear_color = frame.surface_clear_color();
         let painted_at = frame.frame_inputs.painted_at;
         let holder_count_by_content_hash = self.layers.tiles.holder_counts(&layer_update.shown_tiles_by_layer);
@@ -2304,6 +2306,18 @@ impl ContextPresenting {
             c"Compositor: layers composited",
             layer_update.layers.compositing_of_layers.len() as i64,
         );
+        #[cfg(ladybird_android_frame_tracing)]
+        {
+            use libcore_rust::android_trace::counter;
+            counter(
+                c"Ladybird.TilesRastered",
+                layer_update.work_counts.tiles_rastered as i64,
+            );
+            counter(
+                c"Ladybird.TileSurfacesMade",
+                layer_update.work_counts.tile_surfaces_made as i64,
+            );
+        }
         rects_painted_straight
     }
 
@@ -2320,6 +2334,8 @@ impl ContextPresenting {
         rects_painted_straight: &[IntRect],
         paints_ui_overlays: bool,
     ) -> IntRect {
+        #[cfg(ladybird_android_frame_tracing)]
+        let _trace = libcore_rust::android_trace::section(c"Ladybird.Composite");
         // A store can miss the damage of several frames, which joined can reach part of what a composited effect reads.
         // What effects read is in the pixels of the raster. A frame that maps the raster to its pixels through more than
         // a move by whole pixels repaints all of them.

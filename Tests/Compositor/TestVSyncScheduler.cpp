@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <Compositor/AndroidFrameTime.h>
 #include <Compositor/VSyncScheduler.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Timer.h>
@@ -66,4 +67,20 @@ TEST_CASE(a_refresh_rate_change_rearms_the_pending_tick)
     event_loop.exec();
 
     EXPECT_EQ(tick_count, 1);
+}
+
+TEST_CASE(android_refresh_intervals_are_independent_of_callback_latency)
+{
+    constexpr i64 start = 1'000'000'000;
+    for (auto hz : { 60, 90, 120 }) {
+        auto interval = start / hz;
+        auto late = Compositor::android_frame_time_ns(start, start + interval * 3 / 4);
+        auto next = Compositor::android_frame_time_ns(start + interval, start + interval);
+        EXPECT_EQ(next - late, interval);
+        // Missing a refresh must leave a gap in the clock.
+        EXPECT_EQ(Compositor::android_frame_time_ns(start + 3 * interval, start + 4 * interval) - next, 2 * interval);
+    }
+    EXPECT_EQ(Compositor::android_frame_time_ns(-1, start), start);
+    EXPECT_EQ(Compositor::android_frame_time_ns(0, start), start);
+    EXPECT_EQ(Compositor::android_frame_time_ns(start + 1, start), start);
 }
