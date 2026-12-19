@@ -4584,13 +4584,13 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     private fun MaterialAlertDialogBuilder.showAsScreen(reopen: () -> Unit) = keepScreenOpen(show(), reopen)
 
-    /** Has [reopen] show [dialog] again when the colors or text sizes it was made with change. */
     /** Closes the settings and other screens over the tabs, the last opened first. */
     private fun closeScreens() {
         for ((screen, _) in openScreens.asReversed().toList())
             screen.dismiss()
     }
 
+    /** Has [reopen] show [dialog] again when the colors or text sizes it was made with change. */
     private fun keepScreenOpen(dialog: Dialog, reopen: () -> Unit, onClosed: (() -> Unit)? = null) {
         openScreens.add(dialog to reopen)
         dialog.setOnDismissListener {
