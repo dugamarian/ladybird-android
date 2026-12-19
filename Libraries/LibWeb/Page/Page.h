@@ -1242,9 +1242,11 @@ public:
     virtual void page_did_set_device_pixel_ratio_for_testing([[maybe_unused]] double ratio) { }
 
     virtual void page_did_change_theme_color(Gfx::Color) { }
-    // Whether the top-level document is scrolled to its top, which a UI may start pull-to-refresh at. Told on every
-    // change, and whenever a new document becomes active.
-    virtual void page_did_change_scrolled_to_top(bool) { }
+    // Whether the top-level document is scrolled to its top, which a UI may start pull-to-refresh at, and whether the
+    // scroll gesture in progress went to something else than its viewport, such as a frame or a scrollable box, which
+    // a pull down must then scroll rather than refresh the page. Told on every change, and whenever a new document
+    // becomes active.
+    virtual void page_did_change_scrolled_to_top(bool, bool) { }
     virtual void page_did_change_top_bar_color(Gfx::Color) { }
     virtual void page_did_change_address_bar_visibility(bool) { }
     virtual void page_will_submit_form(HTML::HTMLFormElement&) { }
