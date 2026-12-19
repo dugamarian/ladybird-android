@@ -1269,6 +1269,11 @@ impl ContextPresenting {
                     self.layers.make_pending_stack_live();
                     TileKeyingAttempt::Completed(pending.take(self.pending_stack.frames_meanwhile))
                 }
+                // If we already had to wait for the plan, the live stack cannot cover another
+                // worker round trip. Finish keying with the current scroll offsets on Android.
+                None if cfg!(target_os = "android") && self.pending_stack.live_frame_wait.is_some() => {
+                    TileKeyingAttempt::Synchronous
+                }
                 None => TileKeyingAttempt::MaySubmit(submit_stack_work),
             };
             let _trace = crate::trace::section(c"Compositor: damage of frame");

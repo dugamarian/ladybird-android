@@ -715,8 +715,10 @@ impl CompositorCore {
         if switched_lists {
             self.keep_only_drawn_resources_inner(context_id, true);
         }
-        if hands_off_early {
-            self.raster.hand_off_once_gpu_work_is_scheduled(token);
+        if hands_off_early && self.raster.hand_off_once_gpu_work_is_scheduled(token) {
+            // A deferred hand-off can leave the store marked as rendering through the next display tick.
+            let _trace = crate::trace::section(c"Compositor: hand off submitted frame");
+            self.hand_off_frame(token, now);
         }
     }
 
@@ -755,7 +757,11 @@ impl CompositorCore {
 
     pub fn frame_ready_for_hand_off(&self, token: u64, now: MonotonicTime) {
         let _entered = self.enter();
+        self.hand_off_frame(token, now);
+        self.finish_entry(now);
+    }
 
+    fn hand_off_frame(&self, token: u64, now: MonotonicTime) {
         let delivery = self
             .async_presents
             .borrow_mut()
@@ -765,7 +771,6 @@ impl CompositorCore {
         if let Some(delivery) = delivery {
             self.deliver_rendered_frame(delivery, token, now);
         }
-        self.finish_entry(now);
     }
 
     fn deliver_rendered_frame(&self, mut delivery: Delivery, token: u64, now: MonotonicTime) {

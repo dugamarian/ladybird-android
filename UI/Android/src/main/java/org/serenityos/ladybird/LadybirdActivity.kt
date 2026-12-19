@@ -768,7 +768,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         // Custom tabs and installed sites keep their own identity and close controls. While typing in the
         // page, the keyboard takes the bar's place, but the address and find fields stay above it.
         val keepBar = tab == null || page == null || tab.webApp != null || tab.customTab != null ||
-            tab.isErrorPage || tab.addressBarVisible || menuPopup?.isShowing == true
+            tab.isErrorPage || tab.addressBarVisible || store.keepAddressBarVisible || menuPopup?.isShowing == true
         val visible = fullscreenTab == null && (isEditingUrl || isFinding || (!keyboardShown && keepBar))
         val bar = binding.toolbarContainer
         val atTarget = bar.isVisible == visible && bar.translationY == 0f
@@ -3707,6 +3707,10 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             header("General")
             link(R.drawable.ic_search, "Search engine", store.searchEngine) { chooseSearchEngine() }
             link(R.drawable.ic_contrast, "Theme", themeName(store.theme)) { chooseTheme() }
+            toggle(R.drawable.ic_keyboard_arrow_up, "Keep address bar visible", "Keep the page height steady while scrolling", store.keepAddressBarVisible) {
+                store.keepAddressBarVisible = it
+                updateToolbarVisibility(animate = true)
+            }
             link(R.drawable.ic_play_circle, "Autoplay", autoplayName(settings.autoplayPolicy)) { chooseAutoplay() }
             toggle(R.drawable.ic_incognito, "Open links from other apps in incognito", checked = store.openExternalLinksInIncognito) {
                 store.openExternalLinksInIncognito = it

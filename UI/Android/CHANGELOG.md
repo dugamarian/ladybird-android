@@ -8,6 +8,7 @@ explains how releases are made.
 ## Unreleased
 
 ### Added
+- **Settings → General → Keep address bar visible** keeps the page at the same height as you scroll.
 - Ladybird hides common cookie banners by default without clicking a consent button. Turn off **Hide cookie
   banners** in **Settings → Privacy and security** to choose for yourself. To disable filtering just for the
   current site, tap the icon by the address. This also pauses ad and tracker blocking on that site.
@@ -51,6 +52,7 @@ explains how releases are made.
   Ladybird keeps for drawing on the GPU, each frame freed the textures it had drawn with and the next frame made them
   again, which sometimes took a frame 10 to 20 ms. The limit now grows with what the page holds, up to 256 MiB, and
   shrinks back after the page lets go.
+- A flick could skip a refresh while a frame was waiting to be handed to Android.
 - The page no longer flashes or stretches when the address bar slides in or out while scrolling.
 - When a site slides a fixed or sticky header off the top of the page, the menu no longer shows behind the
   clock and battery. The article can still scroll through that area.
