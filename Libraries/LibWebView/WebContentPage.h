@@ -260,6 +260,8 @@ public:
     void did_update_compositor_layers(Compositing::CompositorLayersDescription const&);
     void did_not_dispatch_input_event_through_compositor(u64 event_id);
     void did_dispatch_input_event_through_compositor(u64 event_id, bool performed_default_action);
+    // Where the touch scroll gesture of the event goes, as the compositor tells the UI of Android, in WebContentPageAndroid.cpp.
+    void did_route_scroll_gesture_in_compositor(u64 event_id, bool goes_to_the_page);
     void did_present_bitmap(Gfx::IntRect content_rect, Gfx::IntRect damage_rect, i32 bitmap_id, double device_pixel_ratio);
     // A fence that signals once the GPU has painted the frame that comes next in this backing store, and the frame
     // timeline that Android is to show the frame at, or -1.

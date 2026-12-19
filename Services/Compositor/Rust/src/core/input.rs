@@ -156,6 +156,9 @@ impl CompositorCore {
             let noted = context.borrow_mut().note_wheel_event_from_ui(&event, now);
             event.wheel_gesture_mark = Some(noted.wheel_gesture_mark);
             is_first_wheel_event_with_delta = noted.is_first_wheel_event_with_delta;
+            // A page whose wheel event listeners held the gesture up may have let it through since its last step, which
+            // the end of the gesture can be the first to tell of.
+            self.report_scroll_gesture_route(context, presentation_id, &event, None);
 
             // The UI can send the end of a gesture more than once. An end that arrives during a fling belongs to the
             // flicked gesture, so it does not stop the fling.
@@ -207,6 +210,9 @@ impl CompositorCore {
         // two of which reach WebContent ahead of the event itself on the same connection. Those of a nested context
         // another process owns go on that process's connection instead, while the event reaches it through the UI.
         let handled = self.apply_context_update_result(context_id, context, &result);
+        if is_wheel_event {
+            self.report_scroll_gesture_route(context, presentation_id, &event, result.routing_decision);
+        }
         // A wheel event that lets go of a stretched scroller presents nothing itself; the rebound does from here on. A press
         // beside the thumb of a scrollbar scrolls there in an animation too.
         context.borrow_mut().request_display_ticks_if_needed(now);
@@ -227,6 +233,41 @@ impl CompositorCore {
         context
             .borrow()
             .dispatch_mouse_event_to_web_content(&event, self.nested_context_scrolled_since_last_frame(context_id));
+    }
+
+    // The UI pulls a page that is scrolled to its top down to refresh it, unless the finger scrolls a frame or a box in it
+    // up instead, such as the article that Google News shows in a frame. The UI hears which as soon as the compositor knows,
+    // rather than once the page has handled the event, which may be long after the finger lifted.
+    fn report_scroll_gesture_route(
+        &self,
+        context: &RefCell<ContextState>,
+        presentation_id: PresentationId,
+        event: &MouseEvent,
+        routing_decision: Option<InputRoutingDecision>,
+    ) {
+        if !cfg!(target_os = "android")
+            || !matches!(
+                event.scroll_gesture_phase,
+                ScrollGesturePhase::Ongoing | ScrollGesturePhase::Ended
+            )
+        {
+            return;
+        }
+        let route = context
+            .borrow_mut()
+            .take_unreported_wheel_gesture_route(routing_decision);
+        let Some(goes_to_the_page) = route else {
+            return;
+        };
+        let context_id = context.borrow().context_id();
+        self.host.post_to_presentation(
+            presentation_id,
+            compositor_presentation_client::messages::DidRouteScrollGesture {
+                context_id,
+                event_id: event.id,
+                goes_to_the_page,
+            },
+        );
     }
 }
 

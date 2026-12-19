@@ -318,6 +318,16 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     private var pullReachesThreshold = false
 
     /**
+     * Whether the touch scroll gesture goes to the page itself, as the Compositor routed it, rather than to a frame or a box
+     * in the page that the finger scrolls instead, such as the article that Google News shows in a frame. Only a pull of the
+     * page itself shows and refreshes. Null until the Compositor says, which a page that listens for wheel events can hold up.
+     */
+    private var gestureGoesToThePage: Boolean? = null
+    /** Set while a pull that the finger let go of far enough waits to hear whether it pulled the page itself. */
+    private var pullAwaitsRoute = false
+    private val giveUpPullAwaitingRoute = Runnable { endPull(false) }
+
+    /**
      * How far the Compositor stretches the page past its top for a pull of the distance, as UIKit does: by less and less the
      * further the finger pulls, and never by the height of the viewport, which starts below the bars of the UI.
      */
@@ -330,6 +340,12 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
 
     private fun pullBy(distance: Float) {
         pullDistance += distance
+        showPull()
+    }
+
+    private fun showPull() {
+        if (gestureGoesToThePage != true)
+            return
         val progress = stretchOfPull(pullDistance) / pullThreshold
         client?.onPullToRefresh(progress)
         // The phone ticks once the page is pulled far enough to refresh, as iPhones do.
@@ -339,7 +355,43 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         pullReachesThreshold = reachesThreshold
     }
 
+    /** The finger lifted, or let go of the page otherwise. A pull of the page itself that went far enough refreshes it. */
+    private fun releasePull(lifted: Boolean) {
+        if (!pulling || pullAwaitsRoute)
+            return
+        val farEnough = lifted && stretchOfPull(pullDistance) >= pullThreshold
+        when (gestureGoesToThePage) {
+            true -> endPull(farEnough)
+            false -> endPull(false)
+            null -> {
+                if (!farEnough) {
+                    endPull(false)
+                    return
+                }
+                // The Compositor may yet tell, as it handles the end of the gesture that went to it just before.
+                pullAwaitsRoute = true
+                postDelayed(giveUpPullAwaitingRoute, LONGEST_WAIT_FOR_SCROLL_GESTURE_ROUTE_MS)
+            }
+        }
+    }
+
+    /** The Compositor routed the touch scroll gesture to the page itself, or else to a frame or a box in it. */
+    fun onScrollGestureRoute(goesToThePage: Boolean) {
+        gestureGoesToThePage = goesToThePage
+        if (!pulling)
+            return
+        if (!goesToThePage) {
+            endPull(false)
+            return
+        }
+        showPull()
+        if (pullAwaitsRoute)
+            endPull(stretchOfPull(pullDistance) >= pullThreshold)
+    }
+
     private fun endPull(refresh: Boolean) {
+        removeCallbacks(giveUpPullAwaitingRoute)
+        pullAwaitsRoute = false
         if (!pulling)
             return
         pulling = false
@@ -428,6 +480,9 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
      */
     private fun sendScrollGestureStep(dx: Float, dy: Float, event: MotionEvent) {
         val scale = pageDensity()
+        // The Compositor routes each gesture afresh.
+        if (!scrollGestureActive)
+            gestureGoesToThePage = null
         scrollGestureActive = true
         impl.scrollGestureStep(event.x, event.y, event.rawX, event.rawY, dx / scale, dy / scale)
     }
@@ -587,10 +642,11 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
                 val slop = ViewConfiguration.get(context).scaledTouchSlop
                 share = if (distance > slop) (distance - slop) / distance else 0f
             }
+            sendTouchScrollStep(distanceX * share, distanceY * share, isFirstStep, e2)
             // NB: The page stretches past its top by what the finger pulls it down by, and scrolls back by what goes back up.
+            //     The step goes first: a pull of a gesture that it starts shows once the Compositor routed that gesture.
             if (pulling)
                 pullBy(-distanceY * share)
-            sendTouchScrollStep(distanceX * share, distanceY * share, isFirstStep, e2)
             return true
         }
 
@@ -817,6 +873,8 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
                 fingerDown = true
                 longPress = null
                 selectionToolbar?.finish()
+                // A pull that still waits to hear where it went is let go of by the next touch.
+                endPull(false)
                 preferFastRefresh(true)
                 // NB: The detector decides whether it waits for a long press as the finger touches the page.
                 noteFlingStoppedBy(event)
@@ -849,7 +907,7 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         val handled = gestureDetector.onTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             endScrollGesture(event)
-            endPull(event.actionMasked == MotionEvent.ACTION_UP && pullReachesThreshold)
+            releasePull(event.actionMasked == MotionEvent.ACTION_UP)
         }
         return handled || super.onTouchEvent(event)
     }
@@ -1082,6 +1140,12 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         private const val RUBBER_BAND_COEFFICIENT = 0.55f
         /** How far a page is stretched down past its top to refresh it, which leaves room above it for the indicator. */
         const val PULL_TO_REFRESH_DISTANCE_DP = 64f
+        /**
+         * How long a pull waits after the finger lifted to hear whether it pulled the page itself, which the Compositor tells
+         * once the page lets the gesture through, and the end of the gesture otherwise. A pull that hears nothing refreshes
+         * nothing.
+         */
+        private const val LONGEST_WAIT_FOR_SCROLL_GESTURE_ROUTE_MS = 300L
         /** How many CSS pixels wide [desktopLayout] lays pages out, as Chrome does for pages that are for computers. */
         private const val DESKTOP_LAYOUT_WIDTH = 980f
 

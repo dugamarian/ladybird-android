@@ -951,6 +951,10 @@ public:
     Function<void(AutofillFormOfSite const&)> on_autofill_form_submit;
     Function<void(u64 request_id, Optional<URL::URL> const& url, Optional<URL::URL> const& manifest_url, String const& title, String const& html)> on_received_page_content;
     Function<void(bool)> on_scrolled_to_top_change;
+    // Where the touch scroll gesture that the event is part of goes: to the page itself, which is its viewport or nothing
+    // that scrolls, or else to a frame or a scrollable box in it.
+    void did_route_scroll_gesture_in_compositor(Badge<WebContentPage>, u64 event_id, bool goes_to_the_page);
+    Function<void(Web::MouseEvent const&, bool goes_to_the_page)> on_scroll_gesture_route;
     Function<void(Gfx::Color)> on_top_bar_color_change;
     Function<void(bool)> on_address_bar_visibility_change;
 

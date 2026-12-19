@@ -48,6 +48,7 @@ private:
     virtual void did_update_compositor_layers(Web::CompositorContextId, Compositing::CompositorLayersDescription) override;
     virtual void did_not_dispatch_input_event(Web::CompositorContextId, u64 event_id) override;
     virtual void did_dispatch_input_event(Web::CompositorContextId, u64 event_id, bool performed_default_action) override;
+    virtual void did_route_scroll_gesture(Web::CompositorContextId, u64 event_id, bool goes_to_the_page) override;
     virtual void did_take_frame_snapshot(u64 request_id, Optional<Gfx::ShareableBitmap>) override;
     virtual void did_produce_frame_acquire_fence(Web::CompositorContextId, i32 bitmap_id, IPC::File fence, i64 frame_timeline) override;
     virtual void did_hold_synchronized_resize_frame(u64 remote_layer_id, u64 token) override;

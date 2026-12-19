@@ -154,4 +154,10 @@ void CompositorPresentationClient::did_dispatch_input_event(Web::CompositorConte
         page->did_dispatch_input_event_through_compositor(event_id, performed_default_action);
 }
 
+void CompositorPresentationClient::did_route_scroll_gesture(Web::CompositorContextId context_id, u64 event_id, bool goes_to_the_page)
+{
+    if (auto* page = page_for_compositor_context_id(context_id))
+        page->did_route_scroll_gesture_in_compositor(event_id, goes_to_the_page);
+}
+
 }

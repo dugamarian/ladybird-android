@@ -232,6 +232,11 @@ class WebViewImplementation(private val view: WebView) {
         view.isScrolledToTop = scrolledToTop
     }
 
+    /** Whether the touch scroll gesture goes to the page itself, rather than to a frame or a box in it, as the Compositor routed it. */
+    fun onScrollGestureRoute(goesToThePage: Boolean) {
+        view.onScrollGestureRoute(goesToThePage)
+    }
+
     fun onFocusedEditableChange(editable: Boolean, inputType: String) {
         view.onFocusedEditableChange(editable, inputType)
     }

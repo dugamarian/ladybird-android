@@ -407,6 +407,11 @@ void HubConnection::view_scrolled_to_top_change(u64 view_id, bool scrolled_to_to
     FOR_VIEW(view_id, did_change_scrolled_to_top(scrolled_to_top));
 }
 
+void HubConnection::view_scroll_gesture_route(u64 view_id, u64 input_id, bool goes_to_the_page)
+{
+    FOR_VIEW(view_id, did_route_scroll_gesture(input_id, goes_to_the_page));
+}
+
 void HubConnection::view_top_bar_color_change(u64 view_id, Gfx::Color color)
 {
     FOR_VIEW(view_id, did_change_top_bar_color(color));
