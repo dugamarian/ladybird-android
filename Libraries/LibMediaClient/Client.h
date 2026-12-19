@@ -51,8 +51,10 @@ public:
 
     u64 generation() const { return m_generation; }
 
-    // Set by the Browser on the controller connection; a server's request for an AudioServer connection goes here.
-    Function<ErrorOr<IPC::TransportHandle>()> on_request_audio_server_connection;
+    // Set by the Browser on the controller connection; a server's request for an AudioServer connection goes here. The
+    // answer may be given later, once the AudioServer has connected the client.
+    using AudioServerConnectionAnswer = Function<void(ErrorOr<IPC::TransportHandle>)>;
+    Function<void(AudioServerConnectionAnswer)> on_request_audio_server_connection;
     // The answer may be given later, once the Browser can launch a server.
     using VideoDecoderServerConnectionAnswer = Function<void(ErrorOr<IPC::TransportHandle>)>;
     Function<void(VideoDecoderServerConnectionAnswer)> on_request_video_decoder_server_connection;
@@ -91,7 +93,7 @@ public:
 private:
     virtual void die() override;
 
-    virtual Messages::MediaClient::RequestAudioServerConnectionResponse request_audio_server_connection() override;
+    virtual void request_audio_server_connection(u64 request_id) override;
     virtual void request_video_decoder_server_connection(u64 request_id) override;
     virtual void video_decoder_server_unresponsive() override;
     virtual void file_media_support_reported(u64 request_id, Media::MediaSupportInfo info) override;

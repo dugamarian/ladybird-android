@@ -1540,19 +1540,30 @@ void WebContentClient::request_media_server_connection()
         auto self = weak_self.strong_ref();
         if (!self || !self->is_open())
             return;
-        auto connection = connect_new_media_server_client(self->m_media_server_client, self->child_id(), self->is_private(), [weak_self]() -> ErrorOr<IPC::TransportHandle> {
+        auto controller_slot = [weak_self]() -> RefPtr<MediaClient::Client>* {
+            auto* self = weak_self.ptr();
+            return self ? &self->m_media_server_client : nullptr;
+        };
+        auto connect_audio_server = [weak_self](HelperConnectionCallback on_connected) {
             auto self = weak_self.strong_ref();
-            if (!self)
-                return Error::from_string_literal("The WebContent process is gone");
-            return self->connect_audio_server_client();
+            if (!self) {
+                on_connected(Error::from_string_literal("The WebContent process is gone"));
+                return;
+            }
+            self->connect_audio_server_client(move(on_connected));
+        };
+        connect_new_media_server_client(move(controller_slot), self->child_id(), self->is_private(), move(connect_audio_server), [weak_self](ErrorOr<MediaServerClientConnection> connection) {
+            auto self = weak_self.strong_ref();
+            if (!self || !self->is_open())
+                return;
+            if (connection.is_error()) {
+                warnln("Unable to connect a MediaServer client: {}", connection.error());
+                self->async_media_server_connection_ready(OptionalNone {});
+                return;
+            }
+            self->m_media_server_client_id = connection.value().client_id;
+            self->async_media_server_connection_ready(move(connection.value().handle));
         });
-        if (connection.is_error()) {
-            warnln("Unable to connect a MediaServer client: {}", connection.error());
-            self->async_media_server_connection_ready(OptionalNone {});
-            return;
-        }
-        self->m_media_server_client_id = connection.value().client_id;
-        self->async_media_server_connection_ready(move(connection.value().handle));
     });
 }
 
@@ -1573,19 +1584,29 @@ void WebContentClient::request_video_presentation_channel()
     m_media_server_client->async_connect_video_presentation_channel(*m_media_server_client_id, move(channel.value().second));
 }
 
-ErrorOr<IPC::TransportHandle> WebContentClient::connect_audio_server_client()
+void WebContentClient::connect_audio_server_client(Function<void(ErrorOr<IPC::TransportHandle>)> on_connected)
 {
-    // The server must know of the permission and the authorizations before any client gets its connection. A failed
-    // request can reveal that the existing server has died, so the connection is tried once more, letting a closed
-    // controller be replaced and initialized first.
-    auto connect = [this]() -> ErrorOr<IPC::TransportHandle> {
-        TRY(ensure_audio_server_controller());
-        return connect_new_audio_server_client(*m_audio_server_client, m_audio_tab_id);
-    };
-    auto handle = connect();
-    if (handle.is_error())
-        handle = connect();
-    return handle;
+    // A failed request can reveal that the existing server has died, so the connection is tried once more, letting a
+    // closed controller be replaced and initialized first.
+    try_to_connect_audio_server_client([weak_self = make_weak_ptr<WebContentClient>(), on_connected = move(on_connected)](ErrorOr<IPC::TransportHandle> handle) mutable {
+        auto self = weak_self.strong_ref();
+        if (!handle.is_error() || !self) {
+            on_connected(move(handle));
+            return;
+        }
+        self->try_to_connect_audio_server_client(move(on_connected));
+    });
+}
+
+void WebContentClient::try_to_connect_audio_server_client(Function<void(ErrorOr<IPC::TransportHandle>)> on_connected)
+{
+    // The server must know of the permission and the authorizations before any client gets its connection, which a new
+    // controller tells it ahead of the request.
+    if (auto result = ensure_audio_server_controller(); result.is_error()) {
+        on_connected(result.release_error());
+        return;
+    }
+    connect_new_audio_server_client(*m_audio_server_client, m_audio_tab_id, move(on_connected));
 }
 
 ErrorOr<void> WebContentClient::ensure_audio_server_controller()
@@ -1594,15 +1615,21 @@ ErrorOr<void> WebContentClient::ensure_audio_server_controller()
     TRY(ensure_audio_server_is_running(m_audio_server_client, child_id(), is_private()));
     if (m_audio_server_client.ptr() == previous_controller)
         return {};
-    // A server that isn't told everything gets no clients; the next attempt starts over with another.
-    if (auto result = initialize_audio_server_controller(); result.is_error()) {
-        m_audio_server_client->shutdown();
-        return result.release_error();
-    }
+    initialize_audio_server_controller();
     return {};
 }
 
-ErrorOr<void> WebContentClient::initialize_audio_server_controller()
+// A server that isn't told everything gets no clients; the next attempt starts over with another.
+static auto shut_down_audio_server_unless_told(AudioServerControlClient& controller)
+{
+    return [weak_controller = controller.make_weak_ptr<AudioServerControlClient>()](auto response) {
+        auto strong_controller = weak_controller.strong_ref();
+        if (!response && strong_controller && strong_controller->is_open())
+            strong_controller->shutdown();
+    };
+}
+
+void WebContentClient::initialize_audio_server_controller()
 {
     m_audio_server_client->on_capture_requested = [weak_self = make_weak_ptr<WebContentClient>()](u64 tab_id, u64 request_id, ByteString const&, Audio::PlaybackGroupId group) {
         auto self = weak_self.strong_ref();
@@ -1622,14 +1649,15 @@ ErrorOr<void> WebContentClient::initialize_audio_server_controller()
             auto self = weak_self.strong_ref();
             return self && tab_id == self->m_audio_tab_id;
         });
+    // The server hears all of this ahead of any request for a client, which comes after it on the same connection. So,
+    // the browser need not wait for a server that has only just been launched, and is still starting.
     if (m_audio_capture_permitted)
-        TRY(tell_audio_server_of_capture_permission());
+        send_to_helper_with_response<Messages::AudioServerControl::SetCapturePermission>(*m_audio_server_client, shut_down_audio_server_unless_told(*m_audio_server_client), m_audio_tab_id, m_audio_capture_permitted);
     // A muted group is never heard: the mutes land before the authorizations.
     for (auto group : m_muted_audio_playback_groups)
         m_audio_server_client->async_mute_playback_group(m_audio_tab_id, group);
     for (auto group : m_authorized_audio_playback_groups)
-        TRY(tell_audio_server_of_playback_authorization(group));
-    return {};
+        send_to_helper_with_response<Messages::AudioServerControl::AuthorizePlaybackGroup>(*m_audio_server_client, shut_down_audio_server_unless_told(*m_audio_server_client), m_audio_tab_id, group);
 }
 
 String WebContentClient::audio_capture_permission_key(URL::URL const& url)
@@ -1646,7 +1674,11 @@ ErrorOr<void> WebContentClient::grant_audio_capture_to_file(URL::URL const& url)
     m_audio_capture_permitted = audio_capture_permitted();
     if (!m_audio_capture_permitted)
         return {};
+    auto* previous_controller = m_audio_server_client.ptr();
     TRY(ensure_audio_server_controller());
+    // A server launched just now hears of the permission as it starts, ahead of any client.
+    if (m_audio_server_client.ptr() != previous_controller)
+        return {};
     return tell_audio_server_of_capture_permission();
 }
 
@@ -1878,14 +1910,20 @@ ErrorOr<void> WebContentClient::tell_audio_server_of_playback_authorization(Audi
     return {};
 }
 
-Messages::WebContentClient::RequestAudioServerConnectionResponse WebContentClient::request_audio_server_connection()
+void WebContentClient::request_audio_server_connection()
 {
-    auto handle = connect_audio_server_client();
-    if (handle.is_error()) {
-        warnln("Unable to connect an AudioServer client: {}", handle.error());
-        return OptionalNone {};
-    }
-    return handle.release_value();
+    // The browser goes on while an AudioServer starts, and answers once the server has connected the client.
+    connect_audio_server_client([weak_self = make_weak_ptr<WebContentClient>()](ErrorOr<IPC::TransportHandle> handle) {
+        auto self = weak_self.strong_ref();
+        if (!self || !self->is_open())
+            return;
+        if (handle.is_error()) {
+            warnln("Unable to connect an AudioServer client: {}", handle.error());
+            self->async_audio_server_connection_ready(OptionalNone {});
+            return;
+        }
+        self->async_audio_server_connection_ready(handle.release_value());
+    });
 }
 
 // The camera goes the way of the microphone: the process's CameraServer opens it, is told whether an open page of the

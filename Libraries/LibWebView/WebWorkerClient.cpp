@@ -319,19 +319,33 @@ void WebWorkerClient::request_media_server_connection()
         auto self = weak_self.strong_ref();
         if (!self || !self->is_open())
             return;
-        auto connection = connect_new_media_server_client(self->m_media_server_client, self->child_id(), self->is_private(), [weak_self]() -> ErrorOr<IPC::TransportHandle> {
+        auto controller_slot = [weak_self]() -> RefPtr<MediaClient::Client>* {
+            auto* self = weak_self.ptr();
+            return self ? &self->m_media_server_client : nullptr;
+        };
+        auto connect_audio_server = [weak_self](HelperConnectionCallback on_connected) {
             auto self = weak_self.strong_ref();
-            if (!self)
-                return Error::from_string_literal("The worker is gone");
-            TRY(ensure_audio_server_is_running(self->m_audio_server_client, self->child_id(), self->is_private()));
-            return connect_new_audio_server_client(*self->m_audio_server_client, self->m_audio_tab_id);
+            if (!self) {
+                on_connected(Error::from_string_literal("The worker is gone"));
+                return;
+            }
+            if (auto result = ensure_audio_server_is_running(self->m_audio_server_client, self->child_id(), self->is_private()); result.is_error()) {
+                on_connected(result.release_error());
+                return;
+            }
+            connect_new_audio_server_client(*self->m_audio_server_client, self->m_audio_tab_id, move(on_connected));
+        };
+        connect_new_media_server_client(move(controller_slot), self->child_id(), self->is_private(), move(connect_audio_server), [weak_self](ErrorOr<MediaServerClientConnection> connection) {
+            auto self = weak_self.strong_ref();
+            if (!self || !self->is_open())
+                return;
+            if (connection.is_error()) {
+                warnln("Unable to connect a MediaServer client: {}", connection.error());
+                self->async_media_server_connection_ready(OptionalNone {});
+                return;
+            }
+            self->async_media_server_connection_ready(move(connection.value().handle));
         });
-        if (connection.is_error()) {
-            warnln("Unable to connect a MediaServer client: {}", connection.error());
-            self->async_media_server_connection_ready(OptionalNone {});
-            return;
-        }
-        self->async_media_server_connection_ready(move(connection.value().handle));
     });
 }
 

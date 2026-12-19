@@ -670,10 +670,16 @@ void ConnectionFromClient::media_server_connection_ready(Optional<IPC::Transport
 
 ErrorOr<NonnullOwnPtr<IPC::Transport>> ConnectionFromClient::request_audio_server_transport()
 {
-    auto response = send_sync_but_allow_failure<Messages::WebContentClient::RequestAudioServerConnection>();
-    if (!response || !response->handle().has_value())
+    async_request_audio_server_connection();
+    auto answer = wait_for_specific_endpoint_message<Messages::WebContentServer::AudioServerConnectionReady>(MayCancel::Yes);
+    if (!answer || !answer->handle().has_value())
         return Error::from_string_literal("The Browser did not connect an audio server");
-    return response->take_handle()->create_transport();
+    return answer->take_handle()->create_transport();
+}
+
+void ConnectionFromClient::audio_server_connection_ready(Optional<IPC::TransportHandle>)
+{
+    dbgln("The Browser connected an audio server that nothing is waiting for");
 }
 
 ErrorOr<NonnullOwnPtr<IPC::Transport>> ConnectionFromClient::request_camera_server_transport()
