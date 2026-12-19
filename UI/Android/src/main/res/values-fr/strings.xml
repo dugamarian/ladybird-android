@@ -337,6 +337,7 @@
     <string name="render_gpu_pending">Les pages seront rendues par le GPU dès que l\'application sera fermée puis rouverte</string>
     <string name="external_a_link">un lien</string>
     <string name="external_an_app_link">un lien d\'application</string>
+    <string name="external_this_page">cette page</string>
     <string name="external_a_scheme_link">un lien %1$s:</string>
     <string name="external_an_scheme_link">un lien %1$s:</string>
     <string name="external_site_wants_to_open">%1$s veut ouvrir %2$s dans %3$s.</string>

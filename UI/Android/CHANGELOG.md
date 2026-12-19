@@ -44,6 +44,8 @@ explains how releases are made.
   came into view, about ten times a second.
 
 ### Fixed
+- A link to a site whose app is installed, such as YouTube, or itsme when you sign in with it, asks to open the app.
+  Cancel to stay in the browser. Links within a site, and addresses you type, stay in the browser.
 - Links to apps open the app when it's installed. Android hid most apps from the browser, so a link that names a web
   page to fall back on, as those of WhatsApp, YouTube or Maps do, opened that page instead, and the browser couldn't
   name the app it asked about. A link to an app that isn't installed and names no page opens the app's store page.

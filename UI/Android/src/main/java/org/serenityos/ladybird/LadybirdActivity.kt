@@ -5244,7 +5244,9 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val resolution = ExternalApps.resolve(this, url)
         if (resolution == null) {
             nativeExternalUrlHandlerResolved(requestId, -1, "")
-            noAppOpens(url)
+            // A web address that no app claims just loads in the tab.
+            if (!ExternalApps.isWebAddress(url))
+                noAppOpens(url)
             return
         }
         val handler = nextExternalUrlHandler++
@@ -5288,6 +5290,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val link = when (val scheme = Uri.parse(url).scheme?.lowercase()) {
             null -> getString(R.string.external_a_link)
             "intent" -> getString(R.string.external_an_app_link)
+            "http", "https" -> getString(R.string.external_this_page)
             else -> getString(if (scheme.first() in "aeiou") R.string.external_an_scheme_link else R.string.external_a_scheme_link, scheme)
         }
         val message = buildString {

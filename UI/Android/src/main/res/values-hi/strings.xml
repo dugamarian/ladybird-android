@@ -337,6 +337,7 @@
     <string name="render_gpu_pending">ऐप बंद करके फिर खोलने पर पेज GPU से रेंडर होंगे</string>
     <string name="external_a_link">एक लिंक</string>
     <string name="external_an_app_link">एक ऐप लिंक</string>
+    <string name="external_this_page">यह पेज</string>
     <string name="external_a_scheme_link">एक %1$s: लिंक</string>
     <string name="external_an_scheme_link">एक %1$s: लिंक</string>
     <string name="external_site_wants_to_open">%1$s, %2$s को %3$s में खोलना चाहती है।</string>

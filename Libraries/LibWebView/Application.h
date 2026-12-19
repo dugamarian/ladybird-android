@@ -479,6 +479,9 @@ public:
     virtual void open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor, IsPrivate) { }
 
     virtual void resolve_external_url_handler(URL::URL const&, ExternalURLHandlerCallback callback) const { callback(nullptr); }
+    // The app, other than a browser, that claims an http(s) URL, such as YouTube's app for youtube.com, on platforms
+    // whose links open such apps.
+    virtual void resolve_app_link_handler(URL::URL const&, ExternalURLHandlerCallback callback) const { callback(nullptr); }
 
     ChildIdentity add_child_process(Process&&);
 

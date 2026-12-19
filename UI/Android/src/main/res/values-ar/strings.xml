@@ -337,6 +337,7 @@
     <string name="render_gpu_pending">سيتم عرض الصفحات بواسطة GPU بعد إغلاق التطبيق وإعادة فتحه</string>
     <string name="external_a_link">رابطًا</string>
     <string name="external_an_app_link">رابط تطبيق</string>
+    <string name="external_this_page">هذه الصفحة</string>
     <string name="external_a_scheme_link">رابط %1$s:</string>
     <string name="external_an_scheme_link">رابط %1$s:</string>
     <string name="external_site_wants_to_open">يريد %1$s فتح %2$s في %3$s.</string>

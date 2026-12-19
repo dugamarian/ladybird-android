@@ -92,6 +92,8 @@ private:
     void create_navigation_params_from_a_srcdoc_resource();
     ErrorOr<void> create_navigation_params_by_fetching(RefPtr<Web::Fetch::Infrastructure::ClientContextSnapshot const> source_client_context);
     void fetch_the_next_response();
+    bool may_open_in_an_app(Optional<u16> redirect_status) const;
+    void fetch_the_next_response_unless_an_app_opens_it(Optional<u16> redirect_status = {});
     void cancel_fetch();
     void handle_fetch(NonnullRefPtr<Web::Fetch::Infrastructure::Request> const&, Function<void(RefPtr<Web::Fetch::Infrastructure::Response>)> on_complete);
     RefPtr<Web::Fetch::Infrastructure::Response> response_from_fetch_event_result(Web::ServiceWorker::FetchEventResult);

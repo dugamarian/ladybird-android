@@ -348,6 +348,7 @@
     <string name="render_gpu_pending">Pages render on the GPU once the app is closed and opened again</string>
     <string name="external_a_link">a link</string>
     <string name="external_an_app_link">an app link</string>
+    <string name="external_this_page">this page</string>
     <string name="external_a_scheme_link">a %1$s: link</string>
     <string name="external_an_scheme_link">an %1$s: link</string>
     <string name="external_site_wants_to_open">%1$s wants to open %2$s in %3$s.</string>

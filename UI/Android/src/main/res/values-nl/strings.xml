@@ -342,6 +342,7 @@
     <string name="render_gpu_pending">Pagina\'s worden op de GPU weergegeven zodra de app is gesloten en opnieuw geopend</string>
     <string name="external_a_link">een link</string>
     <string name="external_an_app_link">een app-link</string>
+    <string name="external_this_page">deze pagina</string>
     <string name="external_a_scheme_link">een %1$s:-link</string>
     <string name="external_an_scheme_link">een %1$s:-link</string>
     <string name="external_site_wants_to_open">%1$s wil %2$s openen in %3$s.</string>

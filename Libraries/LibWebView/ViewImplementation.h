@@ -454,6 +454,8 @@ public:
     void did_dispatch_input_event_through_compositor(Badge<WebContentPage>, u64 event_id, bool performed_default_action);
     void discard_input_events_routed_through_lost_compositor(Badge<Application>);
     void handle_external_url(Badge<WebContentPage>, URL::URL, URL::Origin, bool has_transient_activation);
+    // Offers to open a page that the user tapped a link to in the app that claims it. Answers whether the app opened.
+    void offer_to_open_navigation_in_app(URL::URL const&, URL::Origin const& initiator_origin, Function<void(bool)> on_complete);
     void did_request_cursor_change(Badge<WebContentPage>, Gfx::Cursor);
     void did_enter_tooltip_area(Badge<WebContentPage>, ByteString title);
     void did_leave_tooltip_area(Badge<WebContentPage>);

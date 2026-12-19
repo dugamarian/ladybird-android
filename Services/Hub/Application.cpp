@@ -776,6 +776,16 @@ void Application::resolve_external_url_handler(URL::URL const& url, WebView::Ext
     ui->async_external_url_resolve_handler(request_id, url);
 }
 
+void Application::resolve_app_link_handler(URL::URL const& url, WebView::ExternalURLHandlerCallback callback) const
+{
+#ifdef AK_OS_ANDROID
+    // NB: Android's UI answers for an http(s) URL with an app other than a browser that claims it, or with none.
+    resolve_external_url_handler(url, move(callback));
+#else
+    WebView::Application::resolve_app_link_handler(url, move(callback));
+#endif
+}
+
 void Application::did_resolve_external_url_handler(u64 request_id, Optional<u64> handler_id, String application_name, bool is_ladybird)
 {
     auto callback = m_pending_external_url_handlers.take(request_id);

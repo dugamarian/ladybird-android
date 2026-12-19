@@ -67,6 +67,13 @@ ExternalURLAction ExternalURLRequestPolicy::decide(URL::URL const& url, bool has
     return ExternalURLAction::Prompt;
 }
 
+bool ExternalURLRequestPolicy::has_page_request_allowance(MonotonicTime now) const
+{
+    return m_request_allowance.has_value()
+        && m_request_allowance->source == ExternalURLRequestSource::Page
+        && now - m_request_allowance->granted_at <= request_allowance_lifetime;
+}
+
 Optional<ExternalURLRequestSource> ExternalURLRequestPolicy::take_request_allowance()
 {
     if (!m_request_allowance.has_value())

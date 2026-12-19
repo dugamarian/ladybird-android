@@ -337,6 +337,7 @@
     <string name="render_gpu_pending">Seiten werden auf der GPU gerendert, sobald die App geschlossen und wieder geöffnet wird</string>
     <string name="external_a_link">einen Link</string>
     <string name="external_an_app_link">einen App-Link</string>
+    <string name="external_this_page">diese Seite</string>
     <string name="external_a_scheme_link">einen %1$s:-Link</string>
     <string name="external_an_scheme_link">einen %1$s:-Link</string>
     <string name="external_site_wants_to_open">%1$s möchte %2$s in %3$s öffnen.</string>

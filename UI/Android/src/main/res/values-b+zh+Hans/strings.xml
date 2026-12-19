@@ -337,6 +337,7 @@
     <string name="render_gpu_pending">应用关闭并重新打开后，网页将由 GPU 渲染</string>
     <string name="external_a_link">一个链接</string>
     <string name="external_an_app_link">一个应用链接</string>
+    <string name="external_this_page">此页面</string>
     <string name="external_a_scheme_link">一个 %1$s: 链接</string>
     <string name="external_an_scheme_link">一个 %1$s: 链接</string>
     <string name="external_site_wants_to_open">%1$s 想要在%3$s中打开%2$s。</string>

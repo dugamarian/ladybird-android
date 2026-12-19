@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/GenericShorthands.h>
 #include <LibCore/EventLoop.h>
 #include <LibFetch/ContentSecurityPolicy/Directives/DirectiveOperations.h>
 #include <LibFetch/ContentSecurityPolicy/RequestViolation.h>
@@ -13,6 +14,7 @@
 #include <LibFetch/Fetch/Infrastructure/FetchTimingInfo.h>
 #include <LibFetch/HTML/PolicyContainerFromFetchResponse.h>
 #include <LibURL/ExtensionScheme.h>
+#include <LibURL/Site.h>
 #include <LibWebCommon/ContentSecurityPolicy/Policy.h>
 #include <LibWebCommon/Fetch/Infrastructure/URL.h>
 #include <LibWebCommon/HTML/BrowsingContext.h>
@@ -138,7 +140,7 @@ void NavigationParamsCreation::continue_in_parallel()
     // NB: The process hosting navigable's active document takes it, and the fetch starts once it has.
     auto& take = m_other_process_steps.take_text_directive_user_activation;
     if (!take) {
-        fetch_the_next_response();
+        fetch_the_next_response_unless_an_app_opens_it();
         return;
     }
     take([weak_this = make_weak_ptr()](bool text_directive_user_activation) {
@@ -146,7 +148,7 @@ void NavigationParamsCreation::continue_in_parallel()
         if (!self || self->m_cancelled)
             return;
         self->m_request->set_text_directive_user_activation(text_directive_user_activation);
-        self->fetch_the_next_response();
+        self->fetch_the_next_response_unless_an_app_opens_it();
     });
 }
 
@@ -388,6 +390,60 @@ void NavigationParamsCreation::fetch_the_next_response()
     // 7. Wait until either response is non-null, or navigable's ongoing navigation changes to no longer equal
     //    navigationId. If the latter condition occurs, then abort fetchController, and return.
     // NB: The owner of the navigation cancels this when its ongoing navigation changes.
+}
+
+// AD-HOC: A link that the user taps to a page of another site that an app claims, as YouTube's app claims youtube.com
+//         and itsme's app its sign-in pages, offers to open the app, as browsers on phones do; a redirect to one does
+//         too. Within a site, and for addresses the user typed, the browser keeps the page.
+bool NavigationParamsCreation::may_open_in_an_app(Optional<u16> redirect_status) const
+{
+    if (!m_navigable.is_top_level_traversable())
+        return false;
+    if (!Web::Fetch::Infrastructure::is_http_or_https_scheme(m_current_url.scheme()))
+        return false;
+    if (m_request->user_agent_initiated())
+        return false;
+    // NB: The redirect that follows a form, as a sign-in's does, is fetched with GET, though the request still names
+    //     POST until it is.
+    auto const& method = m_request->method();
+    bool fetched_with_get = method == "GET"sv
+        || (redirect_status.has_value() && (*redirect_status == 303 || (first_is_one_of(*redirect_status, 301, 302) && method == "POST"sv)));
+    if (!fetched_with_get)
+        return false;
+    auto const& active_document_url = m_navigable.active_document_url();
+    if (Web::Fetch::Infrastructure::is_http_or_https_scheme(active_document_url.scheme())
+        && URL::Site::obtain(active_document_url.origin()).is_same_site(URL::Site::obtain(m_current_url.origin())))
+        return false;
+    return true;
+}
+
+void NavigationParamsCreation::fetch_the_next_response_unless_an_app_opens_it(Optional<u16> redirect_status)
+{
+    auto view = m_navigable.top_level_traversable().view();
+    if (!view.has_value() || !may_open_in_an_app(redirect_status)) {
+        fetch_the_next_response();
+        return;
+    }
+
+    // NB: Without a response, a change of the ongoing navigation while the user answers cancels this as it would a
+    //     fetch.
+    m_response = nullptr;
+    auto const& initiator_origin = m_population_request.history_entry.document_state.initiator_origin;
+    view->offer_to_open_navigation_in_app(m_current_url, initiator_origin.value_or(m_navigable.active_document_url().origin()), [weak_this = make_weak_ptr()](bool opened) {
+        auto self = weak_this.strong_ref();
+        if (!self || self->m_cancelled || !self->m_completion_steps)
+            return;
+        if (!opened) {
+            self->fetch_the_next_response();
+            return;
+        }
+        // The tab keeps its document, as for a load the embedder canceled.
+        self->cancel();
+        self->m_result.navigation_params = Web::HTML::NavigationParamsNullOrError {};
+        self->m_result.was_canceled_by_embedder = true;
+        auto completion_steps = move(self->m_completion_steps);
+        completion_steps(move(self->m_result));
+    });
 }
 
 // https://w3c.github.io/ServiceWorker/#on-fetch-request-algorithm
@@ -689,7 +745,7 @@ void NavigationParamsCreation::continue_after_response()
     // 22. Set entry's URL to currentURL.
     set_entry_url(m_current_url, replaces_fragment);
 
-    fetch_the_next_response();
+    fetch_the_next_response_unless_an_app_opens_it(redirect_response->status());
 }
 
 // DevTools shows the RequestServer requests of the navigation in the navigable's tab, of those that start while it

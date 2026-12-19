@@ -1902,6 +1902,39 @@ void ViewImplementation::handle_external_url(URL::URL url, URL::Origin initiator
     });
 }
 
+void ViewImplementation::offer_to_open_navigation_in_app(URL::URL const& url, URL::Origin const& initiator_origin, Function<void(bool)> on_complete)
+{
+    // NB: Only a tap on the page offers it, as for links of other schemes, and it uses the tap up. A page cannot send the
+    //     user to an app by itself.
+    if (m_external_url_confirmation_pending || !on_request_external_url_confirmation || !m_external_url_request_policy.has_page_request_allowance()) {
+        on_complete(false);
+        return;
+    }
+
+    auto view_id = m_view_id;
+    Application::the().resolve_app_link_handler(url, [view_id, url, initiator_origin, on_complete = move(on_complete)](RefPtr<ExternalURLHandler> handler) mutable {
+        auto view = ViewImplementation::find_view_by_id(view_id);
+        if (!view.has_value() || !handler || handler->is_ladybird() || view->m_external_url_confirmation_pending
+            || !view->on_request_external_url_confirmation || !view->m_external_url_request_policy.has_page_request_allowance()) {
+            on_complete(false);
+            return;
+        }
+        (void)view->m_external_url_request_policy.take_request_allowance();
+        view->m_external_url_confirmation_pending = true;
+        view->on_request_external_url_confirmation(url, initiator_origin, *handler, [view_id, url, handler, on_complete = move(on_complete)](bool accepted) mutable {
+            if (accepted) {
+                handler->launch(url, [view_id](bool success) {
+                    if (!success && ViewImplementation::find_view_by_id(view_id).has_value())
+                        Application::the().display_error_dialog("Unable to open external URL"sv);
+                });
+            }
+            if (auto current_view = ViewImplementation::find_view_by_id(view_id); current_view.has_value())
+                current_view->complete_external_url_request();
+            on_complete(accepted);
+        });
+    });
+}
+
 Web::UIEvents::KeyModifier ViewImplementation::history_traversal_key_modifier()
 {
 #if defined(AK_OS_MACOS)

@@ -153,3 +153,21 @@ TEST_CASE(stale_page_allowances_do_not_last_a_navigation)
     policy.clear_page_request_allowance(loaded_at);
     EXPECT_EQ(policy.decide(url, false, loaded_at), WebView::ExternalURLAction::Block);
 }
+
+TEST_CASE(page_allowances_are_seen_without_being_used_up)
+{
+    WebView::ExternalURLRequestPolicy policy;
+    auto tapped_at = MonotonicTime::now();
+    EXPECT(!policy.has_page_request_allowance(tapped_at));
+
+    policy.allow_next_request(tapped_at);
+    EXPECT(policy.has_page_request_allowance(tapped_at));
+    EXPECT(policy.has_page_request_allowance(tapped_at));
+    EXPECT(!policy.has_page_request_allowance(tapped_at + AK::Duration::from_seconds(6)));
+
+    EXPECT(policy.take_request_allowance().has_value());
+    EXPECT(!policy.has_page_request_allowance(tapped_at));
+
+    policy.allow_request_from_browser_ui(parse_url("mailto:foo@example.com"sv), tapped_at);
+    EXPECT(!policy.has_page_request_allowance(tapped_at));
+}

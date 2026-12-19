@@ -57,6 +57,8 @@ public:
     ExternalURLAction decide(URL::URL const&, bool has_transient_activation, MonotonicTime now = MonotonicTime::now());
     void allow_next_request(MonotonicTime now = MonotonicTime::now()) { m_request_allowance = RequestAllowance { ExternalURLRequestSource::Page, {}, now }; }
     void allow_request_from_browser_ui(URL::URL const& url, MonotonicTime now = MonotonicTime::now()) { m_request_allowance = RequestAllowance { ExternalURLRequestSource::BrowserUI, url, now }; }
+    // Whether a tap on the page allows a request now, without using it up.
+    bool has_page_request_allowance(MonotonicTime now = MonotonicTime::now()) const;
     Optional<ExternalURLRequestSource> take_request_allowance();
     void clear_page_request_allowance(MonotonicTime now = MonotonicTime::now());
 

@@ -104,6 +104,7 @@ private:
     virtual void show_extension_notice(String const& title, String const& text) override;
     virtual void choose_extension_to_install() override;
     virtual void resolve_external_url_handler(URL::URL const& url, WebView::ExternalURLHandlerCallback callback) const override;
+    virtual void resolve_app_link_handler(URL::URL const& url, WebView::ExternalURLHandlerCallback callback) const override;
     virtual bool supports_clipboard_type(WebView::Application::ClipboardType type) const override;
     virtual bool supports_system_menu_bar() const override;
     virtual bool supports_vertical_tabs() const override;

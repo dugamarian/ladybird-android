@@ -12,8 +12,9 @@ import android.content.pm.PackageManager
 import android.net.Uri
 
 /**
- * Links that other apps open, such as mailto:, tel:, geo: and Android's intent: links. A page may only reach what any
- * web page may: activities of other apps that say they're browsable, given no access to the browser's own files.
+ * Links that other apps open, such as mailto:, tel:, geo: and Android's intent: links, and web addresses that an app
+ * claims, as YouTube's app claims youtube.com. A page may only reach what any web page may: activities of other apps
+ * that say they're browsable, given no access to the browser's own files.
  */
 object ExternalApps {
     /** Schemes that are the browser's own, or that would hand over files. */
@@ -76,6 +77,8 @@ object ExternalApps {
      * manifest), so an app that Android doesn't find isn't installed.
      */
     fun resolve(context: Context, url: String): Resolution? {
+        if (isWebAddress(url))
+            return resolveAppLink(context, url)
         val intent = intentFor(context, url) ?: return null
         val info = context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY) ?: return null
         val packageName = info.activityInfo.packageName
@@ -84,5 +87,36 @@ object ExternalApps {
         if (packageName in choosers)
             return Resolution(intent, null)
         return Resolution(intent, info.loadLabel(context.packageManager).toString())
+    }
+
+    fun isWebAddress(url: String) = Uri.parse(url).scheme?.lowercase().let { it == "http" || it == "https" }
+
+    /**
+     * The app other than a browser that claims a web address, such as YouTube's app for youtube.com: its name, or null
+     * where several do. Null if none does. Browsers are the apps that open the pages of any site, which apps that
+     * claim the pages of their own site don't.
+     */
+    private fun resolveAppLink(context: Context, url: String): Resolution? {
+        val uri = Uri.parse(url)
+        val packageManager = context.packageManager
+        fun handlersOf(uri: Uri): List<String> {
+            val intent = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+            // MATCH_ALL: Android otherwise answers a web address with the app chosen to open it alone, if any.
+            return packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_ALL)
+                .map { it.activityInfo.packageName }
+                .distinct()
+        }
+        val browsers = handlersOf(Uri.parse(uri.scheme + "://www.example.com/")).toSet()
+        val apps = handlersOf(uri).filter { it !in browsers && it != context.packageName }
+        if (apps.isEmpty())
+            return null
+        val intent = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+        // An app, never a browser, opens it: Android asks where several do.
+        intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER
+        if (apps.size > 1)
+            return Resolution(intent, null)
+        intent.`package` = apps.single()
+        val name = runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(apps.single(), 0)).toString() }.getOrNull()
+        return Resolution(intent, name)
     }
 }
