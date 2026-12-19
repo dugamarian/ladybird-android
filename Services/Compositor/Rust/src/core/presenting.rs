@@ -39,6 +39,9 @@ pub(crate) struct PendingAsyncPresent {
     token: u64,
     was_cancelled: bool,
     was_delivered: bool,
+    // The frame is handed off on the next turn of the event loop, so it may be handed off on any turn after the one
+    // that submitted it.
+    is_ready_for_hand_off: bool,
     delivery: Delivery,
 }
 
@@ -688,6 +691,7 @@ impl CompositorCore {
             token,
             was_cancelled: false,
             was_delivered: false,
+            is_ready_for_hand_off: false,
             delivery: Delivery {
                 context_id,
                 viewport_rect: pending_frame.viewport_rect,
@@ -715,9 +719,35 @@ impl CompositorCore {
         if switched_lists {
             self.keep_only_drawn_resources_inner(context_id, true);
         }
-        if hands_off_early {
-            self.raster.hand_off_once_gpu_work_is_scheduled(token);
+        if hands_off_early && self.raster.hand_off_once_gpu_work_is_scheduled(token) {
+            let mut presents = self.async_presents.borrow_mut();
+            if let Some(present) = presents.iter_mut().find(|present| present.token == token) {
+                present.is_ready_for_hand_off = true;
+            }
         }
+    }
+
+    // A tick that came in while a frame was rendered is handled before the turn that hands that frame off, and would
+    // find its store still being rendered into. So the tick hands off the frames that are ready first, and gets to
+    // render its own frame. Answers whether it handed off any.
+    fn hand_off_ready_frames_before_tick(&self, context_id: CompositorContextId, now: MonotonicTime) -> bool {
+        let deliveries: Vec<_> = self
+            .async_presents
+            .borrow_mut()
+            .iter_mut()
+            .filter(|present| {
+                present.is_ready_for_hand_off
+                    && !present.was_cancelled
+                    && !present.was_delivered
+                    && present.delivery.context_id == context_id
+            })
+            .filter_map(|present| Some((present.token, self.take_delivery(present)?)))
+            .collect();
+        let handed_off_any = !deliveries.is_empty();
+        for (token, delivery) in deliveries {
+            self.hand_over_rendered_frame(delivery, token, now);
+        }
+        handed_off_any
     }
 
     fn take_delivery(&self, present: &mut PendingAsyncPresent) -> Option<Delivery> {
@@ -768,12 +798,20 @@ impl CompositorCore {
         self.finish_entry(now);
     }
 
-    fn deliver_rendered_frame(&self, mut delivery: Delivery, token: u64, now: MonotonicTime) {
+    fn deliver_rendered_frame(&self, delivery: Delivery, token: u64, now: MonotonicTime) {
+        let context_id = delivery.context_id;
+        if self.hand_over_rendered_frame(delivery, token, now) {
+            self.go_on_after_frame_delivery(context_id, now);
+        }
+    }
+
+    // Answers false where the context of the frame is gone.
+    fn hand_over_rendered_frame(&self, mut delivery: Delivery, token: u64, now: MonotonicTime) -> bool {
         let _trace = crate::trace::section(c"Compositor: deliver frame");
         let context_id = delivery.context_id;
         let (Some(context), Some(presenting)) = (self.context_if_present(context_id), self.presenting_of(context_id))
         else {
-            return;
+            return false;
         };
         let viewport_size = IntSize {
             width: delivery.viewport_rect.width,
@@ -841,6 +879,10 @@ impl CompositorCore {
             );
         }
         self.resize_backing_stores_if_needed(context_id, now);
+        true
+    }
+
+    fn go_on_after_frame_delivery(&self, context_id: CompositorContextId, now: MonotonicTime) {
         self.schedule_pending_present_frame_if_unblocked(context_id, now);
         self.raster_tile_ahead_of_scroll(context_id, now);
     }
@@ -1559,6 +1601,7 @@ impl CompositorCore {
                 continue;
             }
 
+            let handed_off_frame = self.hand_off_ready_frames_before_tick(context_id, now);
             self.add_backing_store_for_pending_frame_if_needed(context_id);
             let pending_frame = presenting.borrow_mut().take_pending_present_frame_if_unblocked();
             let Some(pending_frame) = pending_frame else {
@@ -1571,6 +1614,10 @@ impl CompositorCore {
                     };
                     format!("Compositor: no frame at this tick, as {reason}")
                 });
+                // The frame this tick handed off goes on as it would have on its own turn.
+                if handed_off_frame {
+                    self.go_on_after_frame_delivery(context_id, now);
+                }
                 let present_is_scheduled = {
                     let presenting = presenting.borrow();
                     presenting.pending_present_frame_scheduled() && presenting.display_id == display_id

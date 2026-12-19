@@ -90,6 +90,10 @@ explains how releases are made.
 - Pages with videos or animations stutter less when a video starts to play, and when one plays after half a minute
   without any. The browser keeps showing frames while the processes that decode video and play sound start. It used
   to stop for up to a fifth of a second for each of them.
+- Animations that pages run as you scroll, such as on apple.com/airpods-pro, are smoother. A frame that the browser
+  finished just as the display refreshed was handed to Android only after that refresh began, and the browser drew no
+  new frame for that refresh while it waited. It now hands such a frame over first and draws the next one on time. On
+  that page, about one refresh in seven was lost this way.
 
 ## 0.3.4.2 (2026-12-15)
 

@@ -1537,27 +1537,27 @@ int CompositorState::take_acquire_fence(u64 token, i64& frame_timeline)
 }
 
 #ifdef AK_OS_ANDROID
-void CompositorState::hand_off_once_acquire_fence_is_taken(u64 token)
+bool CompositorState::hand_off_once_acquire_fence_is_taken(u64 token)
 {
     // Android's compositor waits for the GPU to paint a hardware buffer, through the fence the frame carries, so the
     // frame is delivered on the next turn of the event loop. A frame without one is delivered once its GPU work is
     // done, as before.
     if (!m_acquire_fences.contains(token))
-        return;
+        return false;
     Core::deferred_invoke([self = NonnullRefPtr { *this }, token] {
         RustFFI::compositor_core_frame_ready_for_hand_off(self->m_core, token, now_nanoseconds());
     });
+    return true;
 }
 #endif
 
-void CompositorState::hand_off_once_gpu_work_is_scheduled(u64 token)
+bool CompositorState::hand_off_once_gpu_work_is_scheduled(u64 token)
 {
     // The frame waits for no GPU work, and is delivered as finished on the next turn of the event loop.
     if (m_frame_submitted_with_no_gpu_work_in_flight == token)
-        return;
+        return false;
 #ifdef AK_OS_ANDROID
-    hand_off_once_acquire_fence_is_taken(token);
-    return;
+    return hand_off_once_acquire_fence_is_taken(token);
 #endif
 #if defined(AK_OS_MACOS) || (defined(AK_OS_WINDOWS) && defined(USE_DIRECTX))
     auto deliver = [self = NonnullRefPtr { *this }, token] {
@@ -1567,8 +1567,10 @@ void CompositorState::hand_off_once_gpu_work_is_scheduled(u64 token)
 #ifdef AK_OS_MACOS
     // The window server's reads of an IOSurface wait for GPU work that is already scheduled to write it.
     m_skia_backend_context->metal_context().when_committed_work_is_scheduled(move(deliver));
+    return false;
 #elif defined(AK_OS_WINDOWS) && defined(USE_DIRECTX)
     Core::deferred_invoke(move(deliver));
+    return true;
 #else
     VERIFY_NOT_REACHED();
 #endif
@@ -1801,7 +1803,7 @@ RustFFI::FfiRasterHost CompositorState::raster_host(CompositorState& state)
         },
         .live_content = [](void* host, u64 context_id, ReadonlySpan<u64> canvas_ids, ReadonlySpan<u64> video_sink_handles, void* receiver, void (*receive)(void*, RustFFI::FfiLiveContent const*)) { state_of(host).report_live_content(Context { context_id }, canvas_ids, video_sink_handles, receiver, receive); },
         .submit_frame = [](void* host, u64, Gfx::PaintingSurface const* surface) { return state_of(host).submit_frame(const_cast<Gfx::PaintingSurface*>(surface)); },
-        .hand_off_once_gpu_work_is_scheduled = [](void* host, u64 token) { state_of(host).hand_off_once_gpu_work_is_scheduled(token); },
+        .hand_off_once_gpu_work_is_scheduled = [](void* host, u64 token) { return state_of(host).hand_off_once_gpu_work_is_scheduled(token); },
         .take_acquire_fence = [](void* host, u64 token, i64* frame_timeline) { return state_of(host).take_acquire_fence(token, *frame_timeline); },
         .window_server_gpu_device = [](void* host, RustFFI::FfiWindowServerGpuDevice* device) { return state_of(host).window_server_gpu_device(*device); },
         .wrap_d3d12_resource_as_surface = [](void* host, void* resource, Gfx::IntSize size) { return state_of(host).wrap_d3d12_resource_as_surface(resource, size); },
