@@ -1312,22 +1312,129 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     private fun refreshNewTabPage() {
+        val favorites = binding.ntp.ntpFavorites
+        favorites.removeAllViews()
+        for (favorite in store.favorites.toList())
+            addNtpTile(favorites, favorite.url, favorite.title, onLongClick = { showFavoriteOptions(favorite) })
+        addNtpTile(favorites, null, getString(R.string.add_site), onLongClick = null) { editFavorite(null) }
+
+        // The sites that are favorites already show above.
+        val favoriteHosts = store.favorites.map { BrowserStore.hostOf(it.url) }.toSet()
+        val entries = store.mostVisited(8 + favoriteHosts.size).filter { BrowserStore.hostOf(it.url) !in favoriteHosts }.take(8)
         val grid = binding.ntp.ntpTiles
         grid.removeAllViews()
-        val entries = store.mostVisited(8)
         binding.ntp.ntpTilesLabel.isVisible = entries.isNotEmpty()
-        for (entry in entries) {
-            val tile = layoutInflater.inflate(R.layout.item_ntp_tile, grid, false)
-            val host = BrowserStore.hostOf(entry.url)
-            tile.findViewById<TextView>(R.id.tile_letter).apply {
-                text = host.firstOrNull()?.uppercase() ?: "?"
-                backgroundTintList = ColorStateList.valueOf(getColor(TILE_COLORS[Math.floorMod(host.hashCode(), TILE_COLORS.size)]))
-            }
-            tile.findViewById<TextView>(R.id.tile_title).text = entry.title.ifBlank { host }
-            tile.setOnClickListener { navigate(entry.url) }
-            tile.layoutParams = GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f)).apply { width = 0 }
-            grid.addView(tile)
+        for (entry in entries)
+            addNtpTile(grid, entry.url, entry.title, onLongClick = { showMostVisitedOptions(entry.url, entry.title) })
+    }
+
+    /** A tile of the new tab page for a site, or the tile that adds one where [url] is null. */
+    private fun addNtpTile(grid: GridLayout, url: String?, title: String, onLongClick: (() -> Unit)?, onClick: (() -> Unit)? = null) {
+        val tile = layoutInflater.inflate(R.layout.item_ntp_tile, grid, false)
+        val host = url?.let { BrowserStore.hostOf(it) }
+        tile.findViewById<TextView>(R.id.tile_letter).apply {
+            text = if (host == null) "+" else host.firstOrNull()?.uppercase() ?: "?"
+            val color = if (host == null) R.color.accent else TILE_COLORS[Math.floorMod(host.hashCode(), TILE_COLORS.size)]
+            backgroundTintList = ColorStateList.valueOf(getColor(color))
         }
+        tile.findViewById<TextView>(R.id.tile_title).text = title.ifBlank { host.orEmpty() }
+        tile.setOnClickListener { if (onClick != null) onClick() else if (url != null) navigate(url) }
+        if (onLongClick != null) {
+            tile.setOnLongClickListener {
+                onLongClick()
+                true
+            }
+        }
+        tile.layoutParams = GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f)).apply { width = 0 }
+        grid.addView(tile)
+    }
+
+    private fun showFavoriteOptions(favorite: Favorite) {
+        menuDialog()
+            .setTitle(favorite.title.ifBlank { BrowserStore.hostOf(favorite.url) })
+            .setItems(arrayOf(getString(R.string.edit), getString(R.string.remove_from_favorites))) { _, which ->
+                if (which == 0) {
+                    editFavorite(favorite)
+                } else {
+                    store.removeFavorite(favorite.url)
+                    refreshNewTabPage()
+                }
+            }
+            .show()
+    }
+
+    private fun showMostVisitedOptions(url: String, title: String) {
+        menuDialog()
+            .setTitle(title.ifBlank { BrowserStore.hostOf(url) })
+            .setItems(arrayOf(getString(R.string.add_to_favorites))) { _, _ ->
+                store.addFavorite(url, title)
+                refreshNewTabPage()
+            }
+            .show()
+    }
+
+    /** The web address that the user typed for a favorite, with https:// where it names no scheme, or null. */
+    private fun favoriteUrl(text: String): String? {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() })
+            return null
+        val url = if (trimmed.contains("://")) trimmed else "https://$trimmed"
+        val uri = Uri.parse(url)
+        val host = uri.host ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if ((scheme != "http" && scheme != "https") || (!host.contains('.') && host != "localhost"))
+            return null
+        return url
+    }
+
+    /** Asks for a favorite's name and address: of a new one when [favorite] is null. */
+    private fun editFavorite(favorite: Favorite?) {
+        fun field(text: String, hint: Int, type: Int) = EditText(this).apply {
+            setText(text)
+            this.hint = getString(hint)
+            isSingleLine = true
+            inputType = type
+        }
+        val address = field(favorite?.url.orEmpty(), R.string.site_address_hint,
+            android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI)
+        val name = field(favorite?.title.orEmpty(), R.string.site_name_hint,
+            android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(address)
+            addView(name)
+        }
+        val dialog = menuDialog()
+            .setTitle(if (favorite == null) R.string.add_site else R.string.edit_site)
+            .setView(container)
+            .setPositiveButton(if (favorite == null) R.string.add else R.string.save, null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        // A wrong address keeps the dialog open, to be put right.
+        dialog.setOnShowListener {
+            dialog.getButton(Dialog.BUTTON_POSITIVE).setOnClickListener {
+                val url = favoriteUrl(address.text.toString())
+                if (url == null) {
+                    address.error = getString(R.string.invalid_site_address)
+                    return@setOnClickListener
+                }
+                val siteName = name.text.toString().trim().ifEmpty { BrowserStore.hostOf(url) }
+                if (favorite == null)
+                    store.addFavorite(url, siteName)
+                else
+                    store.updateFavorite(favorite, url, siteName)
+                dialog.dismiss()
+                refreshNewTabPage()
+            }
+        }
+        name.setOnEditorActionListener { _, _, _ ->
+            dialog.getButton(Dialog.BUTTON_POSITIVE)?.performClick()
+            true
+        }
+        dialog.show()
+        if (favorite == null)
+            address.requestFocus()
     }
 
     // --- Tabs ---
@@ -3592,6 +3699,17 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             add(R.drawable.ic_content_copy, R.string.copy_link) { copyToClipboard(tab.pageUrl) }
             if (!tab.isIncognito && !isWebApp && customTab == null)
                 add(R.drawable.ic_add_to_home_screen, R.string.add_to_home_screen) { addToHomeScreen(tab) }
+            // A site on the browser's own new tab page.
+            if (bookmarkable && !isWebApp && customTab == null) {
+                val isFavorite = store.isFavorite(tab.url)
+                add(R.drawable.ic_home, if (isFavorite) R.string.remove_from_favorites else R.string.add_to_favorites) {
+                    if (isFavorite)
+                        store.removeFavorite(tab.url)
+                    else
+                        store.addFavorite(tab.url, tab.title)
+                    snackbar(getString(if (isFavorite) R.string.removed_from_favorites else R.string.added_to_favorites), Snackbar.LENGTH_SHORT).show()
+                }
+            }
             add(R.drawable.ic_print, R.string.print) { printPage(tab) }
 
             // Zoom: "−  100%  +" inline. Pinching the page changes the same zoom level.

@@ -373,4 +373,16 @@
     <string name="filter_lang_vietnamese">Sites en vietnamien</string>
     <string name="rename_note_title">Ladybird for Android s\'appelle désormais Vedalia</string>
     <string name="rename_note_text">C\'est le même navigateur, avec vos onglets, favoris et paramètres, sous un nouveau nom et avec une nouvelle icône.\n\nLe nom vient de la vedalia, la coccinelle introduite en Californie dans les années 1880 pour sauver les agrumes des ravageurs.</string>
+    <string name="favorites">Favoris</string>
+    <string name="add_to_favorites">Ajouter aux favoris</string>
+    <string name="remove_from_favorites">Retirer des favoris</string>
+    <string name="added_to_favorites">Ajouté aux favoris</string>
+    <string name="removed_from_favorites">Retiré des favoris</string>
+    <string name="add_site">Ajouter un site</string>
+    <string name="edit_site">Modifier le site</string>
+    <string name="site_name_hint">Nom</string>
+    <string name="site_address_hint">Adresse, par exemple example.com</string>
+    <string name="invalid_site_address">Saisissez une adresse web</string>
+    <string name="edit">Modifier</string>
+    <string name="add">Ajouter</string>
 </resources>

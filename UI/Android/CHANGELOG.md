@@ -8,6 +8,9 @@ explains how releases are made.
 ## Unreleased
 
 ### Added
+- Favorites on the new tab page: sites of your own, above the most visited ones. Add the page you're on from the
+  menu, a site by its address with the + tile, or a most visited site with a long press. A long press on a favorite
+  edits or removes it.
 - **Settings → General → Keep address bar visible** keeps the page at the same height as you scroll.
 - Ladybird hides common cookie banners by default without clicking a consent button. Turn off **Hide cookie
   banners** in **Settings → Privacy and security** to choose for yourself. To disable filtering just for the

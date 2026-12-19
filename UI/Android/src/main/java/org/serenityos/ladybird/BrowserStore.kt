@@ -13,6 +13,8 @@ import java.io.File
 
 data class HistoryEntry(val url: String, var title: String, var lastVisit: Long, var visitCount: Int)
 data class Bookmark(val url: String, var title: String, val added: Long)
+/** A site the user put on the new tab page. */
+data class Favorite(var url: String, var title: String)
 
 /** History, bookmarks, settings and the open tabs, kept as small JSON files in the app's private storage. */
 class BrowserStore(context: Context) {
@@ -21,6 +23,7 @@ class BrowserStore(context: Context) {
 
     val history = mutableListOf<HistoryEntry>()
     val bookmarks = mutableListOf<Bookmark>()
+    val favorites = mutableListOf<Favorite>()
 
     init {
         readArray("history.json")?.let { array ->
@@ -33,6 +36,12 @@ class BrowserStore(context: Context) {
             for (i in 0 until array.length()) {
                 val o = array.getJSONObject(i)
                 bookmarks.add(Bookmark(o.getString("url"), o.optString("title"), o.optLong("added")))
+            }
+        }
+        readArray("favorites.json")?.let { array ->
+            for (i in 0 until array.length()) {
+                val o = array.getJSONObject(i)
+                favorites.add(Favorite(o.getString("url"), o.optString("title")))
             }
         }
     }
@@ -238,6 +247,34 @@ class BrowserStore(context: Context) {
         val array = JSONArray()
         bookmarks.forEach { array.put(JSONObject().put("url", it.url).put("title", it.title).put("added", it.added)) }
         writeArray("bookmarks.json", array)
+    }
+
+    // --- Favorites, on the new tab page ---
+
+    fun isFavorite(url: String) = favorites.any { it.url == url }
+
+    fun addFavorite(url: String, title: String) {
+        if (isFavorite(url))
+            return
+        favorites.add(Favorite(url, title))
+        saveFavorites()
+    }
+
+    fun updateFavorite(favorite: Favorite, url: String, title: String) {
+        favorite.url = url
+        favorite.title = title
+        saveFavorites()
+    }
+
+    fun removeFavorite(url: String) {
+        if (favorites.removeAll { it.url == url })
+            saveFavorites()
+    }
+
+    private fun saveFavorites() {
+        val array = JSONArray()
+        favorites.forEach { array.put(JSONObject().put("url", it.url).put("title", it.title)) }
+        writeArray("favorites.json", array)
     }
 
     // --- Suggestions ---

@@ -107,6 +107,27 @@
         </LinearLayout>
 
         <TextView
+            android:id="@+id/ntp_favorites_label"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="24dp"
+            android:layout_marginTop="28dp"
+            android:layout_marginEnd="24dp"
+            android:layout_marginBottom="8dp"
+            android:text="@string/favorites"
+            android:textAppearance="@style/TextAppearance.Ladybird.Title"
+            android:textColor="@color/ntp_label" />
+
+        <!-- The user's own sites, then a tile to add one. A long press edits or removes a site. -->
+        <GridLayout
+            android:id="@+id/ntp_favorites"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp"
+            android:columnCount="4" />
+
+        <TextView
             android:id="@+id/ntp_tiles_label"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

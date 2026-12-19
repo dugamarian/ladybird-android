@@ -373,4 +373,16 @@
     <string name="filter_lang_vietnamese">Вьетнамские сайты</string>
     <string name="rename_note_title">Ladybird for Android теперь называется Vedalia</string>
     <string name="rename_note_text">Это тот же браузер, с вашими вкладками, закладками и настройками, но с новым названием и значком.\n\nНазвание дано в честь ведалии — божьей коровки, которую в 1880-х годах завезли в Калифорнию, чтобы спасти цитрусовые от вредителей.</string>
+    <string name="favorites">Избранное</string>
+    <string name="add_to_favorites">Добавить в избранное</string>
+    <string name="remove_from_favorites">Удалить из избранного</string>
+    <string name="added_to_favorites">Добавлено в избранное</string>
+    <string name="removed_from_favorites">Удалено из избранного</string>
+    <string name="add_site">Добавить сайт</string>
+    <string name="edit_site">Изменить сайт</string>
+    <string name="site_name_hint">Название</string>
+    <string name="site_address_hint">Адрес, например example.com</string>
+    <string name="invalid_site_address">Введите веб-адрес</string>
+    <string name="edit">Изменить</string>
+    <string name="add">Добавить</string>
 </resources>
