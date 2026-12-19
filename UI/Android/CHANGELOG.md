@@ -19,6 +19,8 @@ explains how releases are made.
   compositor does for each frame, and which refresh of the display each frame is for.
 
 ### Changed
+- Over a page, the status bar has the light or dark color of the system, rather than that of the top of the page,
+  which on some sites left it white over a dark page.
 - The address bar is at the bottom of the screen, in reach of the thumb, as in Safari. The menu opens up from it, and
   the suggestions list up from it too, the best one nearest to it. The keyboard covers it while you type into the page.
 - The address bar slides away as you scroll down and returns when you scroll up. It stays in view on pages that
