@@ -4,10 +4,12 @@
 #
 #   UI/Android/release.sh <version> [--publish | --publish-prerelease]
 #
-# 1. Checks that the tree is clean and that CHANGELOG.md has notes under "## Unreleased".
+# 1. Checks that the tree is clean, that CHANGELOG.md has notes under "## Unreleased", and that the store listing's
+#    changelog made from them stays within 400 characters (F-Droid shows 500). If it doesn't, write a shorter one in
+#    fastlane/metadata/android/en-US/changelogs/<version code>.txt and commit it: the script then takes that one.
 # 2. Updates the list of Certificate Transparency's logs (update-ct-logs.py), which expires 70 days after it's made.
-# 3. Turns those notes into the section of <version> and the store listing's changelog, sets the version in
-#    version.properties, commits all of that, and tags the commit v<version>.
+# 3. Turns those notes into the section of <version> and, without a written one, the store listing's changelog, sets
+#    the version in version.properties, commits all of that, and tags the commit v<version>.
 # 4. Builds the native code (build-native.sh) and a release APK, Build/release/Vedalia-<version>-arm64-v8a.apk.
 # 5. With --publish, pushes the commit and the tag, and makes a GitHub release with the APK and the version's notes.
 #    Then it updates the F-Droid repository (fdroid-repo.sh), if this computer has one.
@@ -64,6 +66,22 @@ if [ -z "$(echo "$NOTES" | tr -d '[:space:]')" ]; then
     echo "CHANGELOG.md has no notes under \"## Unreleased\"." >&2
     exit 1
 fi
+# The store listing's changelog is plain text, and F-Droid shows 500 characters of it. It's made from the notes, unless
+# one was written for the version beforehand, and it has to stay within 400 characters, so that F-Droid shows it all.
+VERSION_CODE=$(echo "$VERSION" | awk -F. '{ print $1 * 100000000 + $2 * 100000 + $3 * 100 + $4 }')
+STORE_CHANGELOG="$SCRIPT_DIR/fastlane/metadata/android/en-US/changelogs/$VERSION_CODE.txt"
+if [ -f "$STORE_CHANGELOG" ]; then
+    STORE_NOTES=$(cat "$STORE_CHANGELOG")
+else
+    STORE_NOTES=$(echo "$NOTES" | sed -e '/^### /d' -e 's/`//g' -e 's/\[\([^]]*\)\]([^)]*)/\1/g' | cat -s |
+        sed -e '/./,$!d')
+fi
+STORE_LENGTH=$(printf '%s\n' "$STORE_NOTES" | LC_ALL=C.UTF-8 wc -m)
+if [ "$STORE_LENGTH" -gt 400 ]; then
+    echo "The store listing's changelog would be $STORE_LENGTH characters, and F-Droid shows 500 of them." >&2
+    echo "Write one of 400 at most in $STORE_CHANGELOG, and commit it." >&2
+    exit 1
+fi
 
 # Before anything else changes, as this needs the network.
 "$SCRIPT_DIR/update-ct-logs.py"
@@ -72,10 +90,7 @@ fi
 DATE=$(date +%Y-%m-%d)
 sed -i "s/^## Unreleased$/## Unreleased\n\n## $VERSION ($DATE)/" "$CHANGELOG"
 sed -i "s/^version=.*/version=$VERSION/" "$SCRIPT_DIR/version.properties"
-# The store listing's changelog is plain text, and F-Droid shows 500 characters of it.
-VERSION_CODE=$(echo "$VERSION" | awk -F. '{ print $1 * 100000000 + $2 * 100000 + $3 * 100 + $4 }')
-STORE_CHANGELOG="$SCRIPT_DIR/fastlane/metadata/android/en-US/changelogs/$VERSION_CODE.txt"
-echo "$NOTES" | sed -e '/^### /d' -e 's/`//g' -e 's/\[\([^]]*\)\]([^)]*)/\1/g' | cat -s | sed -e '/./,$!d' > "$STORE_CHANGELOG"
+printf '%s\n' "$STORE_NOTES" > "$STORE_CHANGELOG"
 git add "$CHANGELOG" "$SCRIPT_DIR/version.properties" "$STORE_CHANGELOG" "$SCRIPT_DIR/src/main/res/raw/ct_logs.cnf"
 git commit -q -m "Android: Release $VERSION"
 git tag -a "$TAG" -m "Vedalia (Ladybird for Android) $VERSION"

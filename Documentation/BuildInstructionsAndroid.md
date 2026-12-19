@@ -89,7 +89,9 @@ the `android` branch.
 The version is in [UI/Android/version.properties](../UI/Android/version.properties), as `major.minor.patch`, or
 `major.minor.patch.fix` for a fix between two releases. It stays below 1.0 while the port is in alpha. The version code that Android orders versions by follows from it.
 [UI/Android/CHANGELOG.md](../UI/Android/CHANGELOG.md) lists what each release changed, with what's coming under
-"Unreleased".
+"Unreleased". The release's changelog in the store listing is made from those notes and has to stay within 400
+characters, as F-Droid shows 500: when the notes are longer, `release.sh` stops before it changes anything, and asks
+for a shorter one in `UI/Android/fastlane/metadata/android/en-US/changelogs/<version code>.txt`.
 
 To make a release:
 
