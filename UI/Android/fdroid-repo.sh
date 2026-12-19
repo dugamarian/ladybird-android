@@ -1,7 +1,7 @@
 #!/bin/sh
 #
-# Updates the F-Droid repository of Ladybird for Android, https://kleops9.github.io/ladybird-android-fdroid/repo, with
-# the newest releases on GitHub:
+# Updates the F-Droid repository of Vedalia (Ladybird for Android),
+# https://kleops9.github.io/ladybird-android-fdroid/repo, with the newest releases on GitHub:
 #
 #   UI/Android/fdroid-repo.sh [--publish]
 #
@@ -126,8 +126,8 @@ if [ "$PUBLISH" = yes ]; then
 <!doctype html>
 <meta charset="utf-8">
 <meta http-equiv="refresh" content="0; url=repo/">
-<title>Ladybird for Android F-Droid repository</title>
-<a href="repo/">Ladybird for Android F-Droid repository</a>
+<title>Vedalia (Ladybird for Android) F-Droid repository</title>
+<a href="repo/">Vedalia (Ladybird for Android) F-Droid repository</a>
 EOF
     cd "$PAGES_DIR"
     git init -q -b main
