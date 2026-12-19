@@ -5088,13 +5088,19 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         externalUrlHandlers.remove(handler)
     }
 
-    /** Opens the web page that an intent: link names instead, or says that no app opens the link. */
+    /**
+     * Opens the web page that an intent: link names instead, or else the store's page of the app that it names, or
+     * says that no app opens the link.
+     */
     private fun noAppOpens(url: String) {
         val fallback = ExternalApps.fallbackUrl(url)
         if (fallback != null) {
             activeTab?.load(this, fallback)
             return
         }
+        val store = ExternalApps.storePageFor(this, url)
+        if (store != null && runCatching { startActivity(store) }.isSuccess)
+            return
         if (ExternalApps.intentFor(this, url) != null)
             snackbar("No app on this phone opens this link", Snackbar.LENGTH_LONG).show()
     }

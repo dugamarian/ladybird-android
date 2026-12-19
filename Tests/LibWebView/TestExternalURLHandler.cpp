@@ -107,6 +107,7 @@ TEST_CASE(navigation_only_clears_page_allowances)
 
     policy.allow_next_request();
     policy.clear_page_request_allowance();
+    policy.clear_page_request_allowance();
     EXPECT_EQ(policy.decide(url, true), WebView::ExternalURLAction::Block);
 
     policy.allow_request_from_browser_ui(url);
@@ -121,4 +122,34 @@ TEST_CASE(denied_schemes_do_not_consume_the_request_allowance)
 
     EXPECT_EQ(policy.decide(parse_url("file:///tmp/example"sv), true), WebView::ExternalURLAction::Block);
     EXPECT_EQ(policy.decide(parse_url("mailto:foo@example.com"sv), true), WebView::ExternalURLAction::Launch);
+}
+
+TEST_CASE(page_allowances_last_one_navigation)
+{
+    WebView::ExternalURLRequestPolicy policy;
+    auto url = parse_url("whatsapp://send?phone=1"sv);
+    auto tapped_at = MonotonicTime::now();
+
+    // The page a tapped link leads to may hand the user on to an app, but only with a prompt.
+    policy.allow_next_request(tapped_at);
+    auto loaded_at = tapped_at + AK::Duration::from_seconds(3);
+    policy.clear_page_request_allowance(loaded_at);
+    EXPECT_EQ(policy.decide(url, false, loaded_at + AK::Duration::from_seconds(4)), WebView::ExternalURLAction::Prompt);
+    EXPECT_EQ(policy.decide(parse_url("mailto:foo@example.com"sv), false, loaded_at), WebView::ExternalURLAction::Prompt);
+
+    // The page after it doesn't.
+    policy.clear_page_request_allowance(loaded_at + AK::Duration::from_seconds(1));
+    EXPECT_EQ(policy.decide(url, false, loaded_at + AK::Duration::from_seconds(1)), WebView::ExternalURLAction::Block);
+}
+
+TEST_CASE(stale_page_allowances_do_not_last_a_navigation)
+{
+    WebView::ExternalURLRequestPolicy policy;
+    auto url = parse_url("whatsapp://send?phone=1"sv);
+    auto tapped_at = MonotonicTime::now();
+
+    policy.allow_next_request(tapped_at);
+    auto loaded_at = tapped_at + AK::Duration::from_seconds(6);
+    policy.clear_page_request_allowance(loaded_at);
+    EXPECT_EQ(policy.decide(url, false, loaded_at), WebView::ExternalURLAction::Block);
 }

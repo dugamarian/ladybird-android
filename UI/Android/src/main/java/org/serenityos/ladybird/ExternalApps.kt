@@ -19,9 +19,6 @@ object ExternalApps {
     /** Schemes that are the browser's own, or that would hand over files. */
     private val refusedSchemes = setOf("http", "https", "about", "blob", "data", "file", "content", "javascript", "filesystem", "android-app")
 
-    /** Schemes of apps that the manifest's <queries> makes visible, so a lack of an app to open them is certain. */
-    private val visibleSchemes = setOf("mailto", "tel", "sms", "smsto", "mms", "mmsto", "geo", "market")
-
     /** The packages of Android's own chooser of apps, which resolving finds where several apps open a link. */
     private val choosers = setOf("android", "com.android.intentresolver")
 
@@ -50,6 +47,19 @@ object ExternalApps {
         return intent
     }
 
+    /**
+     * The app's page in the store, for an intent: link to an app that isn't installed and names no web page, as
+     * other browsers do. Null if the link names no app, or no store is installed.
+     */
+    fun storePageFor(context: Context, url: String): Intent? {
+        if (!url.startsWith("intent:", ignoreCase = true))
+            return null
+        val intent = intentFor(context, url) ?: return null
+        val packageName = intent.`package`?.takeIf { it.isNotEmpty() && it != context.packageName } ?: return null
+        val store = intentFor(context, "market://details?id=" + Uri.encode(packageName)) ?: return null
+        return store.takeIf { context.packageManager.resolveActivity(it, PackageManager.MATCH_DEFAULT_ONLY) != null }
+    }
+
     /** The page that an intent: link names for when no app opens it, if it's a web page. */
     fun fallbackUrl(url: String): String? {
         if (!url.startsWith("intent:", ignoreCase = true))
@@ -61,18 +71,13 @@ object ExternalApps {
     }
 
     /**
-     * The app that opens the link: its name, or null for an app that can't be named, such as when several do or
-     * Android doesn't let the browser see it. Null if a page may not open the link, or if no app surely does.
+     * The app that opens the link: its name, or null for an app that can't be named, such as when several do. Null
+     * if a page may not open the link, or if no app does. The browser sees every app (QUERY_ALL_PACKAGES in the
+     * manifest), so an app that Android doesn't find isn't installed.
      */
     fun resolve(context: Context, url: String): Resolution? {
         val intent = intentFor(context, url) ?: return null
-        val info = context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
-        if (info == null) {
-            val scheme = Uri.parse(url).scheme?.lowercase()
-            if (scheme in visibleSchemes || fallbackUrl(url) != null)
-                return null
-            return Resolution(intent, null)
-        }
+        val info = context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY) ?: return null
         val packageName = info.activityInfo.packageName
         if (packageName == context.packageName)
             return null
