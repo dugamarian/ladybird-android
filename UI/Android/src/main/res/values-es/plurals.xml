@@ -1,0 +1,22 @@
+<resources>
+    <plurals name="open_tabs">
+        <item quantity="one">%d pestaña</item>
+        <item quantity="many">%d de pestañas</item>
+        <item quantity="other">%d pestañas</item>
+    </plurals>
+    <plurals name="sites">
+        <item quantity="one">%d sitio</item>
+        <item quantity="many">%d de sitios</item>
+        <item quantity="other">%d sitios</item>
+    </plurals>
+    <plurals name="tabs_closed">
+        <item quantity="one">%d pestaña cerrada</item>
+        <item quantity="many">%d de pestañas cerradas</item>
+        <item quantity="other">%d pestañas cerradas</item>
+    </plurals>
+    <plurals name="incognito_tabs_open">
+        <item quantity="one">%d pestaña de incógnito abierta</item>
+        <item quantity="many">%d de pestañas de incógnito abiertas</item>
+        <item quantity="other">%d pestañas de incógnito abiertas</item>
+    </plurals>
+</resources>

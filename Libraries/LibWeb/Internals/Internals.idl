@@ -64,7 +64,7 @@ interface Internals {
     [ImplementedIn=Rust] boolean hasPendingActivity(object object, optional Document document);
     unsigned long long messagePortPendingOutgoingMessageCount(MessagePort port);
     // Whether the collection holds the elements it collected, which a mutation that may change them discards.
-    boolean htmlCollectionHasValidCache(HTMLCollection collection);
+    [ImplementedIn=Rust] boolean htmlCollectionHasValidCache(HTMLCollection collection);
     undefined failNextMessagePortTransfer(MessagePort port);
     boolean messagePortsAreDirectlyEntangled(MessagePort first, MessagePort second);
     DOMString messagePortEntanglementKind(MessagePort port);
@@ -73,8 +73,7 @@ interface Internals {
     XMLHttpRequest createXMLHttpRequestForDocument(Document document);
     [ImplementedIn=Rust] object? hitTest(double x, double y);
     [ImplementedIn=Rust] object? takeContextMenuRequest();
-    // Selects the word at the point for a dictionary lookup, as a long press or a Look Up tap does on macOS.
-    boolean selectWordForDictionaryLookup(double x, double y);
+    DOMString? dictionaryLookupAt(double x, double y);
     // Copies the image of the image context menu, as the menu's Copy Image item does.
     undefined copyContextMenuImage();
     // Enters or exits Picture-in-Picture for the media context menu's video, as the menu's item does.
@@ -119,6 +118,8 @@ interface Internals {
     undefined sendTextThroughUIProcess(DOMString text);
     undefined sendKeyThroughUIProcess(DOMString keyName, optional unsigned short modifiers = 0);
     undefined grantTransientActivation();
+    // Whether this page blocks popups that script opens without the user's activation. Tests run with it off.
+    undefined setBlocksPopUps(boolean blocks);
     // These send input as the UI process would send the user's, after the compositor has every frame rendered so far,
     // and resolve once the UI process reports that the input has been handled.
     [CreatesPromise] Promise<undefined> clickThroughUIProcess(double x, double y);
@@ -132,7 +133,10 @@ interface Internals {
     [CreatesPromise] Promise<undefined> wheelThroughUIProcess(double x, double y, double deltaX, double deltaY, optional boolean precise = false, optional ScrollGesturePhase scrollGesturePhase = "none", optional WheelTicks ticks = {}, optional unsigned short modifiers = 0);
     undefined sendKey(HTMLElement target, DOMString keyName, optional unsigned short modifiers = 0, optional unsigned long repeatCount = 1);
     // The labels of the items the open select picker shows, joined by " | ", with a "*" before the selected ones.
+    DOMString dataListSuggestions();
+    undefined chooseDataListSuggestion(unsigned long index);
     DOMString selectPickerItems();
+    DOMRect lastSelectPickerAnchor();
     // Closes the open select picker by choosing its item with the given label, as the user would.
     undefined chooseSelectPickerItem(DOMString label);
     // The ID the open select picker gives its item with the given label, or 0 if it shows no such item.
@@ -231,7 +235,7 @@ interface Internals {
     // session-history traversal-queue steps, as can one requested by ConnectionFromClient::load_url in the UI process.
     undefined loadURL(USVString url);
 
-    InternalAnimationTimeline createInternalAnimationTimeline();
+    [ImplementedIn=Rust] InternalAnimationTimeline createInternalAnimationTimeline();
 
     undefined simulateDragStart(double x, double y, DOMString mimeType, DOMString contents);
     undefined simulateDragMove(double x, double y);
@@ -275,7 +279,7 @@ interface Internals {
     // update: its scope, then a line per node of a box it allocated, repurposed, updated or released, and whether it
     // gave the tree a new structural epoch or needs a new recording. Updates run by the render clock are not traced.
     [ImplementedIn=Rust] undefined beginVisualContextTrace();
-    DOMString takeVisualContextTrace();
+    [ImplementedIn=Rust] DOMString takeVisualContextTrace();
     // Lays out and brings the visual context tree up to date, as a read of paint properties does.
     undefined updateVisualContextsForTesting();
     // Asks for the owners of no nodes of the visual context tree, as the layers window does without updating style or
@@ -319,7 +323,7 @@ interface Internals {
 
     readonly attribute boolean needsRepaint;
     readonly attribute boolean needsDisplayListRecord;
-    readonly attribute boolean hasAnimationFrameCallbacks;
+    [ImplementedIn=Rust] readonly attribute boolean hasAnimationFrameCallbacks;
 
     DOMString dumpDisplayList(optional DisplayListDumpOptions options = {});
     // What changed in the display list since the previous call for the document, which the first call only summarizes.
@@ -356,7 +360,7 @@ interface Internals {
     // Whether the canvas drew content that it has not presented to the compositor yet.
     boolean canvasHasUnpresentedContent(HTMLCanvasElement canvas);
     undefined crashRemoteFrameProcesses();
-    long webContentProcessId();
+    [ImplementedIn=Rust] long webContentProcessId();
     // The URLs of the documents this process has not collected yet, whether or not they are still displayed.
     sequence<USVString> documentsInThisProcess();
     // Whether the object lives in the realm of a window whose document has been destroyed, which the object keeps alive.
@@ -430,6 +434,34 @@ interface Internals {
     // Unloads the extension with the ID, as disabling it would. Resolves with the empty string once it is unloaded, or
     // with why it was not.
     Promise<DOMString> unloadExtension(DOMString id);
+    // Lets the extension with the ID run in private windows, or not, as the user would, which loads it again. Resolves
+    // with the empty string once it loaded again, or with why it did not.
+    Promise<DOMString> setExtensionPrivateBrowsingAllowed(DOMString id, boolean allowed);
+    // Resolves with the URL that opens once the user removes the loaded extension with the ID, or the empty string.
+    Promise<DOMString> extensionUninstallURL(DOMString id);
+    // The next prompt that asks the user whether the loaded extension with the ID gets optional permissions is answered
+    // with the answer, "allow" or "deny", rather than shown, or with "hold" waits for no answer without being shown.
+    // Resolves with the empty string.
+    Promise<DOMString> answerNextExtensionPermissionPrompt(DOMString id, DOMString answer);
+    // Unloads the extension with the ID and forgets its UUID, as removing it would, then loads it again with the same
+    // UUID, as an extension with a fixed UUID would load. Resolves with the empty string once its background page has
+    // loaded, or with why it could not.
+    Promise<DOMString> forgetExtensionAndLoadAgain(DOMString id);
+    // Loads the extension with the ID again as it loads when the browser starts, with the blocking webRequest listeners
+    // of its background page holding the requests they match, but does not start that page until
+    // startExtensionBackgroundPage(). Resolves with the empty string, or with why it could not.
+    Promise<DOMString> restartExtensionAsAtBrowserStart(DOMString id);
+    Promise<DOMString> startExtensionBackgroundPage(DOMString id);
+    // Resolves with the empty string once a request waits for the background page of an extension that starts.
+    Promise<DOMString> extensionRequestHeldAtStart();
+    Promise<DOMString> noExtensionEventWaitsForRequest(USVString url);
+    // Plays the part of the UI for the history, bookmarks and closed tabs that extensions read: "history-visit" with the
+    // JSON {url, title, time} records a visit of the page, "history-remove" with the JSON {url} removes the page,
+    // "bookmarks-set" with a JSON array of items sets the bookmarks, "sessions-close" with the JSON {extension, url,
+    // time} records a closed tab for the extension with that ID. Resolves with the empty string, or with why it could not.
+    Promise<DOMString> changeHistoryForTesting(DOMString action, DOMString json);
+    // How many speculative connections, lookups and prefetches this process made so far.
+    unsigned long long speculativeRequestCount();
     // Clicks the toolbar button of the extension with the ID, in the tab of this page. Resolves with the empty string
     // once the click is sent, or with why it was not.
     Promise<DOMString> clickExtensionAction(DOMString id);
@@ -449,16 +481,28 @@ interface Internals {
     // Answers a request as the UI does once it did it, from the JSON {id, error, window}, where window is the key of a
     // window that the request opened. Resolves with the empty string, or with why the answer was not taken.
     Promise<DOMString> answerWindowRequestForTesting(DOMString answer);
+    // The tabs that this page opens from now on wait for their place in a window, as tabs wait for the UI, until
+    // releaseTabPlacementForTesting() places them, or only the one with the tab ID if it is given. Both resolve with the
+    // empty string once the browser took them.
+    Promise<DOMString> holdTabPlacementForTesting();
+    Promise<DOMString> releaseTabPlacementForTesting(optional DOMString tabId = "");
     // Resolves with the JSON list of the items of extensions that a context menu of the tab of this page would show, for
     // the context as JSON: {linkUrl, srcUrl, mediaType, selectionText, editable}, or of the last context menu of the tab
     // for the empty string. Each item has {id, parentId, extension (its ID), type, title, enabled, checked}, and the IDs
     // are those that extensionMenuItemClickForTesting() takes.
     Promise<DOMString> extensionMenuItemsForTesting(DOMString context);
-    // Clicks the item with the ID of the last list of extensionMenuItemsForTesting(). Resolves with the empty string
-    // once the click is sent, or with why it was not.
-    Promise<DOMString> extensionMenuItemClickForTesting(unsigned long long id);
+    // Clicks the item with the ID of the last list of extensionMenuItemsForTesting(), with the keyboard modifiers as the
+    // bits of Web::UIEvents::KeyModifier. Resolves with the empty string once the click is sent, or with why it was not.
+    Promise<DOMString> extensionMenuItemClickForTesting(unsigned long long id, optional unsigned long modifiers = 0);
     // Resolves with "true" if a top-level page of the origin asked the browser for a prompt to unload, else "false".
     Promise<DOMString> beforeUnloadPromptRequested(DOMString origin);
+    // Holds the prompts to unload of a top-level page of the origin from now on, as a user who does not answer yet, and
+    // resolves with how many the origin asked for since they were first held.
+    Promise<DOMString> holdBeforeUnloadPrompts(DOMString origin);
+    // Resolves with that number once the origin has a held prompt.
+    Promise<DOMString> waitForBeforeUnloadPrompt(DOMString origin);
+    // Answers the oldest held prompt of the origin, and resolves with that number.
+    Promise<DOMString> answerBeforeUnloadPrompt(DOMString origin, boolean accept);
 
     // Runs a command of the WebAuthn WebDriver extension, https://w3c.github.io/webauthn/#sctn-automation, with its
     // parameters as JSON, and returns {"value": ...} or {"error": a WebDriver error code} as JSON.
@@ -491,19 +535,19 @@ interface Internals {
     undefined injectRenderingOpportunity(double frameTimeMs, optional double cadenceMs, optional boolean displayTick = false);
     // Hands the clock lanes of the current document a tick at the given time, and waits until it has run.
     // With a viewport scroll offset, the compositor had scrolled the viewport down to it at the tick.
-    undefined injectClockTick(double frameTimeMs, optional double viewportScrollY);
+    [ImplementedIn=Rust] undefined injectClockTick(double frameTimeMs, optional double viewportScrollY);
     // As injectClockTick(), with the compositor having scrolled the given element to the given offset, in CSS pixels.
-    undefined injectClockTickScrollingElement(double frameTimeMs, Element scroller, double x, double y);
+    [ImplementedIn=Rust] undefined injectClockTickScrollingElement(double frameTimeMs, Element scroller, double x, double y);
     // Hands the clock lanes of the current document a pointer move to the given point in CSS pixels as the compositor
     // would, beside the mouse event with the given input event id, if any, and waits until the tick that hovers what is
     // under it has run, at the given frame time, or now.
     undefined injectHoverPointer(double x, double y, optional double frameTimeMs, optional unsigned long long inputEventId, optional unsigned long buttons = 0);
     // Hands the clock lanes of the current document the pointer leaving it, and waits as injectHoverPointer() does.
-    undefined injectHoverPointerLeft(double frameTimeMs);
+    [ImplementedIn=Rust] undefined injectHoverPointerLeft(double frameTimeMs);
     // Reports to the current document's navigable, as the compositor would, that a frame of a transform animation it
     // runs moved content under the pointer at rest, or away from it, as of the given frame time.
     undefined noteAnimatedContentMovedUnderPointer(double frameTimeMs);
-    undefined injectPointerRestsOnMovingContent(double frameTimeMs);
+    [ImplementedIn=Rust] undefined injectPointerRestsOnMovingContent(double frameTimeMs);
     // Queues a mouse move to the given point in CSS pixels, with the given mouse buttons held, as the UI process would
     // send it, which the next rendering update handles, and answers its input event id.
     unsigned long long queueMouseMove(double x, double y, optional unsigned long buttons = 0);
@@ -514,29 +558,29 @@ interface Internals {
     // What the clock lane of the document's presented frame does: "none" where there is none, "ticking" while it samples
     // animations, "parked" once a tick parked it, and "hovering" where it samples no animation and only follows the
     // pointer.
-    DOMString clockLaneState(Document document);
+    [ImplementedIn=Rust] DOMString clockLaneState(Document document);
     // Whether the lane of a frame the document sampled after the one it presented last has yet to come together.
-    boolean clockLaneIsComing(Document document);
+    [ImplementedIn=Rust] boolean clockLaneIsComing(Document document);
     // The color, as a CSS color string, that the box of the element, or of its "::before", "::after" or "::marker"
     // pseudo-element, showed in the last frame a tick of a clock lane presented where the tick restyled it, or null.
-    DOMString? presentedColor(Element element, optional DOMString pseudoElement);
+    [ImplementedIn=Rust] DOMString? presentedColor(Element element, optional DOMString pseudoElement);
     // The text and elements the selection highlights in the fork of the document's clock lane, joined by " | ", each
     // with the colors its ::selection styles give it, if any.
-    DOMString presentedSelection();
+    [ImplementedIn=Rust] DOMString presentedSelection();
     // The text and elements the selection highlights in what the host paints, joined by " | ", each with the colors its
     // ::selection styles give it, if any.
-    DOMString paintedSelection();
+    [ImplementedIn=Rust] DOMString paintedSelection();
     // The border box of the element in the last frame a clock tick presented.
-    DOMRect? presentedBorderBox(Element element);
+    [ImplementedIn=Rust] DOMRect? presentedBorderBox(Element element);
     // The scroll position in CSS pixels the last frame a clock tick presented was recorded with, or null if the frame
     // had no scroll node for the element.
-    DOMPointReadOnly? presentedScrollOffset(Element scroller);
+    [ImplementedIn=Rust] DOMPointReadOnly? presentedScrollOffset(Element scroller);
     // The properties compositor animations drove on the box of the element in the last frame a clock tick presented, or
     // null where the frame showed no border box of it.
-    sequence<DOMString>? presentedCompositorAnimations(Element element);
+    [ImplementedIn=Rust] sequence<DOMString>? presentedCompositorAnimations(Element element);
     // The opacity the visual contexts of the box of the element gave it in the last frame a clock tick presented, or
     // null where the frame showed no border box of it.
-    double? presentedOpacity(Element element);
+    [ImplementedIn=Rust] double? presentedOpacity(Element element);
     // "laying-out" while a rendering update's layout runs beside the event loop, or has and the update has not run its
     // steps after it yet, "in-flight" while a rendering update's frame or recording flies beside the event loop,
     // "landed" once the event loop took the frame in and the update has not run its steps from its style and layout on
@@ -604,14 +648,14 @@ interface Internals {
     [ImplementedIn=Rust] undefined panicRenderStateForTesting();
     // Each way what live style holds for the document disagrees with a cold pass over the same inputs, or with the
     // records the host installed, one per element or pseudo-element. Empty where they agree.
-    sequence<DOMString> styleSelfCheck();
+    [ImplementedIn=Rust] sequence<DOMString> styleSelfCheck();
     // Records the passes of live style that the host keeps, until takeStyleTrace(), which answers them one per block: a
     // "style FULL", "style PARTIAL" or "style COLD" line, then a line per element the pass styled, in tree order, with
     // how it came by its record and whether the record changed. A full pass lists only the elements it changed. A
     // "style ANIMATION" block names the elements whose animations the host composed over their records, and a "style
     // PROGRAM" block what the engine did to the rules it styles from.
-    undefined beginStyleTrace();
-    DOMString takeStyleTrace();
+    [ImplementedIn=Rust] undefined beginStyleTrace();
+    [ImplementedIn=Rust] DOMString takeStyleTrace();
     // Reports a snapshot of StyleEngine's matched rules for the whole document.
     DOMString styleEngineMatchedRules();
     // Every element under the root, the document by default, shadow trees included, one per line in tree order indented
@@ -628,15 +672,16 @@ interface Internals {
     // Simulates the page being shown or hidden (e.g. switching to another tab). Accepts "visible" or "hidden".
     undefined setSystemVisibilityState(DOMString state);
     // Overrides the interval between the wake-ups a hidden document holds its delayed timers back to (1000 ms by default).
-    undefined setHiddenDocumentTimerWakeUpInterval(double milliseconds);
+    [ImplementedIn=Rust] undefined setHiddenDocumentTimerWakeUpInterval(double milliseconds);
     // Overrides the interval between the wake-ups a hidden document holds its chained timers back to once it has been
     // hidden for the grace period, and that grace period, both in milliseconds (60000 ms and 300000 ms by default).
-    undefined setHiddenDocumentIntensiveTimerThrottling(double wakeUpInterval, double gracePeriodOnceLoaded, double gracePeriodWhileLoading);
+    [ImplementedIn=Rust] undefined setHiddenDocumentIntensiveTimerThrottling(double wakeUpInterval, double gracePeriodOnceLoaded, double gracePeriodWhileLoading);
     // Returns how many timers are armed on the given window (a Window or WindowProxy object).
     [ImplementedIn=Rust] unsigned long long activeTimerCount(object window);
     [ImplementedIn=Rust] sequence<long> activeTimerIds(object window);
     // Returns how many tasks sit in the main thread event loop's task queue, runnable or not.
     unsigned long long taskQueueLength();
+    Node? activeFavicon();
     DOMString canvasColorScheme();
     // The URLs of the shared image requests the given document owns, sorted.
     [ImplementedAs=image_request_urls] sequence<USVString> imageRequestURLs(Document document);
@@ -681,7 +726,7 @@ interface Internals {
     undefined setMediaElementSeeking(HTMLMediaElement element, boolean seeking);
     // Closes this process's connection to its media server, which is what a media server crash looks like from here.
     undefined disconnectMediaServer();
-    // Closes this process's connection to its AudioServer, which is what an AudioServer crash looks like from here.
+    // Closes this process's connections to its AudioServer, which is what an AudioServer crash looks like from here.
     undefined disconnectAudioServer();
 
     DOMString viewportOverflowX();

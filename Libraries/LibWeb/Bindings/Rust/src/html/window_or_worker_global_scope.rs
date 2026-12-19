@@ -12,26 +12,26 @@
 
 use core::ffi::c_void;
 use core::ptr::NonNull;
+use std::borrow::Cow;
 
-use ak::{Utf16String, Utf16StringUnits};
-use libjs_rust::api::{EmbedderCell, EmbedderClass, EmbedderValue, Gc, MarkedVec, Object, Trace, Value, Vm};
+use ak::{Base64Alphabet, LastChunkHandling, Utf16String, Utf16StringUnits, decode_base64, encode_base64};
+use libjs_rust::api::{Gc, MarkedVec, Object, Trace, Value, Vm};
 use libweb_rust::dom::bindings::{self as dom_bindings, HookException};
 
 use crate::bindings::callback::CallbackFunction;
 use crate::bindings::conversions::{ByteString, UsvString};
-use crate::bindings::cpp_cell::{LentCppCell, cpp_class};
 use crate::bindings::dom_event_target::DomEventTarget;
 use crate::bindings::dom_node::{hook_exception, wrap_wrappable};
-use crate::bindings::environment_settings_object::{
-    CppEnvironmentSettingsObject, relevant_settings_object, settings_object_of_realm,
-};
-use crate::bindings::interface::{Ref, cell_from_abi, cell_into_abi};
-use crate::bindings::promise::{pending_steps, run_pending_steps};
+use crate::bindings::environment_settings_object::{CppEnvironmentSettingsObject, relevant_settings_object};
+use crate::bindings::interface::{Ref, cell_from_abi};
+use crate::bindings::promise::OnceSteps;
 use crate::bindings::realm_data::wrapper_world_of;
 use crate::bindings::world::{self, BrandedCallContext, StoredPromise, StoredValue, ToWorldValue};
+use crate::bindings::wrapper::main_world_wrapper;
 use crate::bindings::wrapper::wrap_rust_interface_object;
 use crate::bindings::{Exception, WebIdlResult};
 use crate::fetch::request::{RequestInfo, RequestInit, fetch_steps};
+use crate::html::animation_frame_callbacks;
 use crate::html::exception_reporting::{OmitError, report_an_exception};
 use crate::html::message_port::StructuredSerializeOptions;
 use crate::html::microtask_queue;
@@ -39,16 +39,14 @@ use crate::html::structured_serialize::transfer_record::TransferRecord;
 use crate::html::structured_serialize::{
     TransferListEntry, structured_deserialize_with_transfer, structured_serialize_with_transfer,
 };
+use crate::html::timers::{
+    GlobalTimers, TimerArguments, run_timer_initialization_steps, timers_of, timers_of_global_if_any,
+    timers_of_settings_object_if_any,
+};
 use crate::trusted_types::trusted_script::TrustedScript;
 use crate::trusted_types::trusted_type_policy_factory::TrustedTypePolicyFactory;
 
 unsafe extern "C" {
-    fn web_html_window_or_worker_global_scope_run_steps_after_a_timeout(
-        global_settings_object: *mut c_void,
-        milliseconds: u64,
-        cell: *mut c_void,
-        steps: unsafe extern "C" fn(*mut c_void),
-    );
     fn web_html_window_or_worker_global_scope_trusted_types(global_settings_object: *mut c_void) -> *mut c_void;
 }
 
@@ -87,24 +85,23 @@ pub(crate) struct CppWindowOrWorkerGlobalScope(pub(crate) CppEnvironmentSettings
 
 impl CppWindowOrWorkerGlobalScope {
     // https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#run-steps-after-a-timeout
+    // NB: Returns the key of the timer, which cancel_timeout_steps() takes.
     pub(crate) fn run_steps_after_a_timeout<C: Trace + Clone + 'static>(
         &self,
         vm: &Vm,
         milliseconds: u64,
         captures: C,
         steps: fn(&Vm, C),
-    ) {
-        let cell = pending_steps(vm, captures, steps);
-        let global_settings_object = &self.0;
-        // SAFETY: The settings object is that of a live Window or WorkerGlobalScope, and LibWeb keeps the steps alive
-        // until the timeout completes.
-        unsafe {
-            web_html_window_or_worker_global_scope_run_steps_after_a_timeout(
-                global_settings_object.as_ptr(),
-                milliseconds,
-                cell,
-                run_pending_steps,
-            );
+    ) -> i32 {
+        let steps = OnceSteps::new(vm, captures, steps);
+        GlobalTimers::run_steps_after_a_timeout(timers_of(vm, self.0.global_object()), vm, milliseconds, steps)
+    }
+
+    /// Stops the timer of run_steps_after_a_timeout() with the key, so that its steps do not run.
+    pub(crate) fn cancel_timeout_steps(&self, timer_key: i32) {
+        let vm = Vm::of_this_thread();
+        if let Some(timers) = timers_of_settings_object_if_any(vm, &self.0) {
+            timers.cancel_timeout_steps(vm, timer_key);
         }
     }
 }
@@ -158,26 +155,7 @@ pub(crate) enum GlobalScopeObject {
 pub(crate) enum GlobalScopeString {
     WindowName = 0,
     WindowStatus = 1,
-    Origin = 2,
-    WorkerName = 3,
-}
-
-/// The booleans of a Window or a worker global scope that web_html_global_scope_boolean() reads.
-#[derive(Clone, Copy)]
-#[repr(u8)]
-pub(crate) enum GlobalScopeBoolean {
-    OriginAgentCluster = 0,
-    IsSecureContext = 1,
-    CrossOriginIsolated = 2,
-}
-
-/// The kinds of a TimerHandler that web_html_global_scope_set_timer() takes.
-#[derive(Clone, Copy)]
-#[repr(u8)]
-enum TimerHandlerKind {
-    String = 0,
-    Function = 1,
-    TrustedScript = 2,
+    WorkerName = 2,
 }
 
 unsafe extern "C" {
@@ -189,50 +167,7 @@ unsafe extern "C" {
         which: GlobalScopeObject,
         result: *mut ObjectToWrap,
     ) -> bool;
-    fn web_html_global_scope_string(global_scope: *mut c_void, is_window: bool, which: GlobalScopeString) -> usize;
-    fn web_html_global_scope_boolean(global_scope: *mut c_void, is_window: bool, which: GlobalScopeBoolean) -> bool;
-    fn web_html_global_scope_request_animation_frame(
-        exception: *mut HookException,
-        global_scope: *mut c_void,
-        is_window: bool,
-        callback: *mut c_void,
-        handle: *mut u32,
-    ) -> bool;
-    fn web_html_global_scope_cancel_animation_frame(
-        exception: *mut HookException,
-        global_scope: *mut c_void,
-        is_window: bool,
-        handle: u32,
-    ) -> bool;
-    fn web_html_global_scope_relevant_settings_object(global_scope: *mut c_void, is_window: bool) -> *mut c_void;
-    fn web_html_global_scope_btoa(
-        exception: *mut HookException,
-        global_scope: *mut c_void,
-        is_window: bool,
-        data: usize,
-        result: *mut usize,
-    ) -> bool;
-    fn web_html_global_scope_atob(
-        exception: *mut HookException,
-        global_scope: *mut c_void,
-        is_window: bool,
-        data: usize,
-        result: *mut usize,
-    ) -> bool;
-    fn web_html_global_scope_set_timer(
-        exception: *mut HookException,
-        global_scope: *mut c_void,
-        is_window: bool,
-        kind: TimerHandlerKind,
-        string: usize,
-        handler: *mut c_void,
-        timeout: i32,
-        arguments: *mut c_void,
-        repeat: bool,
-        world_realm: *mut c_void,
-        id: *mut i32,
-    ) -> bool;
-    fn web_html_global_scope_clear_timer(global_scope: *mut c_void, is_window: bool, id: i32, repeat: bool);
+    fn web_html_global_scope_string(global_scope: *mut c_void, which: GlobalScopeString) -> usize;
 }
 
 /// The global scope that a binding runs on, as LibWeb's exports for the bindings take it: the start of its cell.
@@ -311,52 +246,42 @@ pub(crate) fn global_scope_object(
 /// The string of the global scope.
 pub(crate) fn global_scope_string(
     this: &DomEventTarget,
-    cx: &BrandedCallContext<'_>,
+    _: &BrandedCallContext<'_>,
     which: GlobalScopeString,
 ) -> Utf16String {
-    let (global_scope, is_window) = window_or_worker(this, cx);
     // SAFETY: The global scope is live, and LibWeb returns an owned string.
-    unsafe { Utf16String::from_raw_owned(web_html_global_scope_string(global_scope, is_window, which)) }
+    unsafe { Utf16String::from_raw_owned(web_html_global_scope_string(global_scope_cell(this), which)) }
 }
 
-/// The boolean of the global scope.
-pub(crate) fn global_scope_boolean(
-    this: &DomEventTarget,
-    cx: &BrandedCallContext<'_>,
-    which: GlobalScopeBoolean,
-) -> bool {
-    let (global_scope, is_window) = window_or_worker(this, cx);
-    // SAFETY: The global scope is live.
-    unsafe { web_html_global_scope_boolean(global_scope, is_window, which) }
-}
-
-/// An owned string that LibWeb wrote, once the call that wrote it completed normally.
-fn string_result(vm: &Vm, completed: bool, exception: &mut HookException, string: usize) -> WebIdlResult<Utf16String> {
-    if !completed {
-        return Err(hook_exception(vm, exception));
-    }
-    // SAFETY: LibWeb wrote an owned string where the call completed normally.
-    Ok(unsafe { Utf16String::from_raw_owned(string) })
+/// The relevant settings object of the Window or the WorkerGlobalScope, that of the realm of its wrapper in the main
+/// world.
+fn relevant_settings_object_of(this: &DomEventTarget) -> CppEnvironmentSettingsObject {
+    // SAFETY: The global scope is live, and is a Bindings::Wrappable.
+    let wrapper = unsafe { main_world_wrapper(NonNull::from(this.cell()).cast()) }
+        .expect("a global scope has a wrapper in its relevant realm");
+    relevant_settings_object(wrapper)
 }
 
 /// https://html.spec.whatwg.org/multipage/webappapis.html#dom-origin
-pub(crate) fn origin(this: &DomEventTarget, cx: &BrandedCallContext<'_>) -> WebIdlResult<UsvString> {
+pub(crate) fn origin(this: &DomEventTarget, _: &BrandedCallContext<'_>) -> WebIdlResult<UsvString> {
+    // The origin getter steps are to return this's relevant settings object's origin, serialized.
     // NB: The serialization of an origin is ASCII.
-    Ok(UsvString::from_ascii_string(global_scope_string(
-        this,
-        cx,
-        GlobalScopeString::Origin,
-    )))
+    let origin = relevant_settings_object_of(this).origin().serialize();
+    Ok(UsvString::from_ascii_string(Utf16String::from_ascii(origin.as_bytes())))
 }
 
 /// https://html.spec.whatwg.org/multipage/webappapis.html#dom-issecurecontext
-pub(crate) fn is_secure_context(this: &DomEventTarget, cx: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
-    Ok(global_scope_boolean(this, cx, GlobalScopeBoolean::IsSecureContext))
+pub(crate) fn is_secure_context(this: &DomEventTarget, _: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
+    // The isSecureContext getter steps are to return true if this's relevant settings object is a secure context, or
+    // false otherwise.
+    Ok(relevant_settings_object_of(this).is_secure_context())
 }
 
 /// https://html.spec.whatwg.org/multipage/webappapis.html#dom-crossoriginisolated
-pub(crate) fn cross_origin_isolated(this: &DomEventTarget, cx: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
-    Ok(global_scope_boolean(this, cx, GlobalScopeBoolean::CrossOriginIsolated))
+pub(crate) fn cross_origin_isolated(this: &DomEventTarget, _: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
+    // The crossOriginIsolated getter steps are to return this's relevant settings object's cross-origin isolated
+    // capability.
+    Ok(relevant_settings_object_of(this).cross_origin_isolated_capability())
 }
 
 /// https://html.spec.whatwg.org/multipage/webappapis.html#dom-reporterror
@@ -375,58 +300,57 @@ pub(crate) fn report_error<'w>(
 }
 
 /// https://html.spec.whatwg.org/multipage/webappapis.html#dom-btoa
-pub(crate) fn btoa(this: &DomEventTarget, cx: &BrandedCallContext<'_>, data: Utf16String) -> WebIdlResult<Utf16String> {
-    let (global_scope, is_window) = window_or_worker(this, cx);
-    let mut exception = HookException::new();
-    let mut string = 0;
-    // SAFETY: The slot holds no exception, the global scope is live, and the data is lent for the call.
-    let completed = unsafe {
-        web_html_global_scope_btoa(
-            &raw mut exception,
-            global_scope,
-            is_window,
-            data.raw_identity(),
-            &raw mut string,
-        )
+pub(crate) fn btoa(
+    _this: &DomEventTarget,
+    _cx: &BrandedCallContext<'_>,
+    data: Utf16String,
+) -> WebIdlResult<Utf16String> {
+    // The btoa(data) method must throw an "InvalidCharacterError" DOMException if data contains any character whose code point is greater than U+00FF.
+    // NB: A code point above U+00FF is either a code unit above 0xFF or a surrogate pair, whose code units are too.
+    let byte_string: Cow<'_, [u8]> = match data.as_units() {
+        Utf16StringUnits::Ascii(bytes) | Utf16StringUnits::Latin1(bytes) => Cow::Borrowed(bytes),
+        Utf16StringUnits::Utf16(units) => {
+            if units.iter().any(|&unit| unit > 0xff) {
+                return Err(Exception::Dom(
+                    "InvalidCharacterError",
+                    Utf16String::from_ascii(b"Data contains characters outside the range U+0000 and U+00FF"),
+                ));
+            }
+            Cow::Owned(units.iter().map(|&unit| unit as u8).collect())
+        }
     };
-    string_result(cx.vm(), completed, &mut exception, string)
+
+    // Otherwise, the user agent must convert data to a byte sequence whose nth byte is the eight-bit representation of the nth code point of data,
+    // and then must apply forgiving-base64 encode to that byte sequence and return the result.
+    Ok(encode_base64(&byte_string, Base64Alphabet::Base64, false))
 }
 
 /// https://html.spec.whatwg.org/multipage/webappapis.html#dom-atob
-pub(crate) fn atob(this: &DomEventTarget, cx: &BrandedCallContext<'_>, data: Utf16String) -> WebIdlResult<ByteString> {
-    let (global_scope, is_window) = window_or_worker(this, cx);
-    let mut exception = HookException::new();
-    let mut string = 0;
-    // SAFETY: The slot holds no exception, the global scope is live, and the data is lent for the call.
-    let completed = unsafe {
-        web_html_global_scope_atob(
-            &raw mut exception,
-            global_scope,
-            is_window,
-            data.raw_identity(),
-            &raw mut string,
-        )
-    };
-    let decoded = string_result(cx.vm(), completed, &mut exception, string)?;
-    // NB: LibWeb returns the decoded bytes as the code units of the string.
-    let bytes = match decoded.as_units() {
-        Utf16StringUnits::Ascii(bytes) | Utf16StringUnits::Latin1(bytes) => bytes.to_vec(),
-        Utf16StringUnits::Utf16(units) => units.iter().map(|&unit| unit as u8).collect(),
-    };
-    Ok(ByteString::from_bytes(bytes))
+pub(crate) fn atob(
+    _this: &DomEventTarget,
+    _cx: &BrandedCallContext<'_>,
+    data: Utf16String,
+) -> WebIdlResult<ByteString> {
+    // 1. Let decodedData be the result of running forgiving-base64 decode on data.
+    let decoded_data = decode_base64(data.as_units(), Base64Alphabet::Base64, LastChunkHandling::Loose, None);
+
+    // 2. If decodedData is failure, then throw an "InvalidCharacterError" DOMException.
+    if decoded_data.error.is_some() {
+        return Err(Exception::Dom(
+            "InvalidCharacterError",
+            Utf16String::from_ascii(b"Input string is not valid base64 data"),
+        ));
+    }
+
+    // 3. Return decodedData.
+    Ok(ByteString::from_bytes(decoded_data.bytes))
 }
 
-/// The arguments of a timer whose handler is a Function, which the timer initialization steps keep in the task that
-/// invokes the handler, and pass again when they run for a repeating timer.
-#[derive(Trace)]
-struct TimerArguments {
-    values: Box<[StoredValue]>,
-}
-
-static TIMER_ARGUMENTS_CLASS: EmbedderClass<TimerArguments> = EmbedderClass::new("HTMLTimerArguments");
-
-impl EmbedderValue for TimerArguments {
-    const CLASS: &'static EmbedderClass<Self> = &TIMER_ARGUMENTS_CLASS;
+/// The global object of the global scope, a Window or a WorkerGlobalScope: its wrapper in the main world.
+fn global_object_of(this: &DomEventTarget) -> Gc<Object> {
+    // SAFETY: The global scope is a live Bindings::GCAllocatedWrappable.
+    unsafe { main_world_wrapper(NonNull::from(this.cell()).cast()) }
+        .expect("a global scope has its wrapper in the main world")
 }
 
 /// The timer initialization steps of setTimeout() and setInterval(),
@@ -439,22 +363,13 @@ fn set_timer(
     arguments: &MarkedVec<'_, StoredValue>,
     repeat: bool,
 ) -> WebIdlResult<i32> {
-    let (global_scope, is_window) = window_or_worker(this, cx);
-    let (kind, string, handler_cell) = match &handler {
-        TimerHandler::DOMString(string) => (TimerHandlerKind::String, string.raw_identity(), core::ptr::null_mut()),
-        TimerHandler::Function(callback) => (TimerHandlerKind::Function, 0, callback.as_ptr()),
-        TimerHandler::TrustedScript(script) => (TimerHandlerKind::TrustedScript, 0, cell_into_abi(*script)),
-    };
     // NB: Only a Function handler is invoked with the arguments, so they are kept for no other handler, and not
     //     when there are none.
     let arguments = match &handler {
-        TimerHandler::Function(_) if !arguments.is_empty() => TIMER_ARGUMENTS_CLASS
-            .allocate(cx.vm(), |_| TimerArguments {
-                values: arguments.values().iter().copied().collect(),
-            })
-            .as_ptr()
-            .cast(),
-        _ => core::ptr::null_mut(),
+        TimerHandler::Function(_) if !arguments.is_empty() => {
+            Some(TimerArguments::create(cx.vm(), &arguments.values()))
+        }
+        _ => None,
     };
     // NB: The string of a handler is a script of the realm of the call if that is of a wrapper world other than the
     //     main one, as the realm of such a world has the settings object of the principal realm, whose scripts are of
@@ -464,81 +379,12 @@ fn set_timer(
         TimerHandler::DOMString(_) | TimerHandler::TrustedScript(_)
             if !wrapper_world_of(cx.vm(), cx.realm()).is_main_world() =>
         {
-            cx.realm().as_ptr().cast()
+            Some(cx.realm())
         }
-        _ => core::ptr::null_mut(),
+        _ => None,
     };
-    let mut exception = HookException::new();
-    let mut id = 0;
-    // SAFETY: The slot holds no exception, the global scope, the handler, the arguments and the realm are live, and the
-    //         string is lent for the call.
-    let completed = unsafe {
-        web_html_global_scope_set_timer(
-            &raw mut exception,
-            global_scope,
-            is_window,
-            kind,
-            string,
-            handler_cell,
-            timeout,
-            arguments,
-            repeat,
-            world_realm,
-            &raw mut id,
-        )
-    };
-    if !completed {
-        return Err(hook_exception(cx.vm(), &mut exception));
-    }
-    Ok(id)
-}
-
-/// Step 5 of the task of the timer initialization steps: invokes the handler, a Function, given the arguments and
-/// "report", and with callback this value set to thisArg, given the global scope, a Window or a WorkerGlobalScope, and
-/// whether it is a Window, and the arguments that set_timer() kept, or null for none,
-/// https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#timer-initialisation-steps
-///
-/// # Safety
-///
-/// `global_scope` must be the live cell of the global scope, and `arguments` null or live timer arguments.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn web_html_invoke_timer_handler(
-    callback: &LentCppCell<cpp_class::CallbackType>,
-    global_scope: NonNull<c_void>,
-    is_window: bool,
-    arguments: *mut c_void,
-) {
-    let vm = Vm::of_this_thread();
-    let callback = CallbackFunction::from_lent(callback);
-
-    // 2. Let thisArg be global if that is a WorkerGlobalScope object; otherwise let thisArg be the WindowProxy that
-    //    corresponds to global.
-    // NB: That is the this value of the global environment of the relevant realm of global.
-    // SAFETY: Guaranteed by the caller, and LibWeb returns the live relevant settings object.
-    let global = unsafe {
-        CppEnvironmentSettingsObject::from_raw(web_html_global_scope_relevant_settings_object(
-            global_scope.as_ptr(),
-            is_window,
-        ))
-    }
-    .global_object();
-    // NB: A handler of another world than the main one, such as that of a browser extension, gets the WindowProxy that
-    //     script of its world sees, which is the this value of the global environment of its realm for global.
-    let global_realm = global.shape().realm();
-    let callback_realm = callback.callback_realm();
-    let realm = if settings_object_of_realm(vm, callback_realm).realm() == global_realm {
-        callback_realm
-    } else {
-        global_realm
-    };
-    let this_value = realm.global_environment().global_this_value();
-
-    let arguments = NonNull::new(arguments).map(|arguments| {
-        // SAFETY: Guaranteed by the caller.
-        unsafe { Gc::<EmbedderCell<TimerArguments>>::from_non_null(arguments.cast()) }
-    });
-    let values = arguments.as_ref().map_or(&[][..], |arguments| &arguments.values[..]);
-    callback.invoke_and_report(vm, Value::from_object(this_value), values);
+    let timers = timers_of(cx.vm(), global_object_of(this));
+    run_timer_initialization_steps(cx.vm(), timers, handler, timeout, arguments, world_realm, repeat)
 }
 
 /// https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#dom-settimeout
@@ -565,18 +411,15 @@ pub(crate) fn set_interval(
 
 /// https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#dom-cleartimeout
 pub(crate) fn clear_timeout(this: &DomEventTarget, cx: &BrandedCallContext<'_>, id: i32) -> WebIdlResult<()> {
-    let (global_scope, is_window) = window_or_worker(this, cx);
-    // SAFETY: The global scope is live.
-    unsafe { web_html_global_scope_clear_timer(global_scope, is_window, id, false) };
+    if let Some(timers) = timers_of_global_if_any(cx.vm(), global_object_of(this)) {
+        timers.clear_timeout(cx.vm(), id);
+    }
     Ok(())
 }
 
 /// https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#dom-clearinterval
 pub(crate) fn clear_interval(this: &DomEventTarget, cx: &BrandedCallContext<'_>, id: i32) -> WebIdlResult<()> {
-    let (global_scope, is_window) = window_or_worker(this, cx);
-    // SAFETY: The global scope is live.
-    unsafe { web_html_global_scope_clear_timer(global_scope, is_window, id, true) };
-    Ok(())
+    clear_timeout(this, cx, id)
 }
 
 /// https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#dom-queuemicrotask
@@ -649,23 +492,17 @@ pub(crate) fn request_animation_frame(
     cx: &BrandedCallContext<'_>,
     callback: CallbackFunction,
 ) -> WebIdlResult<u32> {
-    let (global_scope, is_window) = window_or_worker(this, cx);
-    let mut exception = HookException::new();
-    let mut handle = 0;
-    // SAFETY: The slot holds no exception, and the global scope and the callback are live.
-    let completed = unsafe {
-        web_html_global_scope_request_animation_frame(
-            &raw mut exception,
-            global_scope,
+    let is_window = dom_bindings::event_target_is_window(cx, this.cell());
+    // SAFETY: The global scope is live, and is a Window if it says so, or else a DedicatedWorkerGlobalScope, the other
+    //         global scope that the AnimationFrameProvider mixin is included in.
+    unsafe {
+        animation_frame_callbacks::request_animation_frame(
+            cx.vm(),
+            NonNull::from(this.cell()).cast(),
             is_window,
-            callback.as_ptr(),
-            &raw mut handle,
+            callback,
         )
-    };
-    if !completed {
-        return Err(hook_exception(cx.vm(), &mut exception));
     }
-    Ok(handle)
 }
 
 /// https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#animationframeprovider-cancelanimationframe
@@ -674,22 +511,10 @@ pub(crate) fn cancel_animation_frame(
     cx: &BrandedCallContext<'_>,
     handle: u32,
 ) -> WebIdlResult<()> {
-    let (global_scope, is_window) = window_or_worker(this, cx);
-    let mut exception = HookException::new();
-    // SAFETY: The slot holds no exception, and the global scope is live.
-    if !unsafe { web_html_global_scope_cancel_animation_frame(&raw mut exception, global_scope, is_window, handle) } {
-        return Err(hook_exception(cx.vm(), &mut exception));
-    }
-    Ok(())
-}
-
-/// Invokes the frame request callback of requestAnimationFrame() of a Window or a DedicatedWorkerGlobalScope with the
-/// timestamp, and reports what it throws to the console of the realm of the callback function.
-#[unsafe(no_mangle)]
-pub extern "C" fn web_html_invoke_frame_request_callback(callback: &LentCppCell<cpp_class::CallbackType>, now: f64) {
-    let vm = Vm::of_this_thread();
-    let callback = CallbackFunction::from_lent(callback);
-    if let Err(Exception::Thrown(error)) = callback.invoke_detached(vm, (), (now,)) {
-        crate::bindings::interface::report_an_exception(callback.callback_realm(), error.value());
+    let is_window = dom_bindings::event_target_is_window(cx, this.cell());
+    // SAFETY: The global scope is live, and is a Window if it says so, or else a DedicatedWorkerGlobalScope, the other
+    //         global scope that the AnimationFrameProvider mixin is included in.
+    unsafe {
+        animation_frame_callbacks::cancel_animation_frame(cx.vm(), NonNull::from(this.cell()).cast(), is_window, handle)
     }
 }

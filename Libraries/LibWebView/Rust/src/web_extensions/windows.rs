@@ -11,7 +11,8 @@
 use serde_json::{Map, Value, json};
 
 use super::tabs::{
-    Action, Caller, PartialBounds, Tab, TabAccess, UiRequest, optional_bool, optional_string, properties, tab_id_of,
+    Action, Caller, PartialBounds, Tab, TabAccess, UiRequest, invalid_tab_id, optional_bool, optional_string,
+    properties, tab_id_of,
 };
 use super::window_model::{Event, Window, WindowState};
 
@@ -91,7 +92,7 @@ fn state_and_bounds(object: &Map<String, Value>) -> Result<(Option<WindowState>,
     Ok((state, bounds))
 }
 
-fn type_name(window: &Window) -> &'static str {
+pub(super) fn type_name(window: &Window) -> &'static str {
     if window.is_popup { "popup" } else { "normal" }
 }
 
@@ -158,7 +159,7 @@ impl TabAccess {
         object.insert("left".to_owned(), json!(window.bounds.left));
         object.insert("width".to_owned(), json!(window.bounds.width));
         object.insert("height".to_owned(), json!(window.bounds.height));
-        object.insert("incognito".to_owned(), json!(false));
+        object.insert("incognito".to_owned(), json!(window.is_private));
         object.insert("type".to_owned(), json!(type_name(window)));
         object.insert("state".to_owned(), json!(state_name(window.state)));
         object.insert("alwaysOnTop".to_owned(), json!(false));
@@ -232,8 +233,8 @@ impl TabAccess {
             ("create", [create_data]) => {
                 let empty = Map::new();
                 let object = properties(create_data, "create data")?.unwrap_or(&empty);
-                // NB: No extension may run in private windows, as extension.isAllowedIncognitoAccess() tells.
-                if optional_bool(object, "incognito")? == Some(true) {
+                let incognito = optional_bool(object, "incognito")?;
+                if incognito == Some(true) && !self.private_browsing_allowed {
                     return Err("Extension does not have permission for incognito mode".to_owned());
                 }
                 if optional_string(object, "cookieStoreId")?.is_some_and(|id| id != "firefox-default") {
@@ -254,13 +255,17 @@ impl TabAccess {
                         .collect::<Result<_, _>>()?,
                     Some(_) => return Err("url is not a URL or a short list of URLs".to_owned()),
                 };
+                let mut is_private = incognito == Some(true);
                 let tab_id = match object.get("tabId") {
                     None | Some(Value::Null) => None,
                     Some(id) => {
                         let id = tab_id_of(id)?;
-                        tabs.iter()
-                            .find(|tab| tab.id == id)
-                            .ok_or_else(|| format!("Invalid tab ID: {id}"))?;
+                        let tab = tabs.iter().find(|tab| tab.id == id).ok_or_else(|| invalid_tab_id(id))?;
+                        // NB: A tab stays as private as it is, so the window that it moves to is too.
+                        if incognito.is_some_and(|incognito| incognito != tab.incognito) {
+                            return Err("`incognito` property must match the incognito state of tab".to_owned());
+                        }
+                        is_private = tab.incognito;
                         Some(id)
                     }
                 };
@@ -285,9 +290,11 @@ impl TabAccess {
                         state,
                         is_popup,
                         bounds,
+                        is_private,
                     }));
                 }
                 if urls.len() > 1
+                    || is_private
                     || tab_id.is_some()
                     || is_popup
                     || state.is_some_and(|state| state != WindowState::Normal)
@@ -300,6 +307,7 @@ impl TabAccess {
                     active: true,
                     source_tab: None,
                     opens_window: true,
+                    placement: None,
                 })
             }
             // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/windows/update

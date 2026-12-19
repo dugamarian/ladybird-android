@@ -15,7 +15,7 @@
     <!-- The chrome takes the brand band's darker indigo, around black pages as on ladybird.org -->
     <color name="toolbar_bg">@color/brand_indigo_900</color>
     <color name="ntp_hero_bottom">#FF0D0628</color>
-    <color name="ntp_hero_light">#336D98CC</color>
+    <color name="ntp_hero_light">#338A64E5</color>
     <color name="menu_bg">@color/subtle_bg</color>
     <color name="menu_icon_row">#FF1A1A1D</color>
     <color name="ntp_search">@color/subtle_bg</color>

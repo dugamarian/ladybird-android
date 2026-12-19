@@ -202,6 +202,23 @@ pub(crate) fn clean_up_after_running_script(vm: &Vm, settings: &CppEnvironmentSe
     }
 }
 
+/// Runs the steps with the settings object prepared to run script and to run a callback, and cleans up after both, as
+/// an HTML::TemporaryExecutionContext with CallbacksEnabled::Yes does for C++.
+pub(crate) fn with_settings_prepared_to_run_a_callback<R>(
+    vm: &Vm,
+    settings: &CppEnvironmentSettingsObject,
+    steps: impl FnOnce() -> R,
+) -> R {
+    prepare_to_run_script(vm, settings);
+    prepare_to_run_a_callback(vm, settings);
+    let result = steps();
+    // NB: In the reverse order, so that the callback cleanup finds the topmost script-having execution context that its
+    //     preparation found.
+    clean_up_after_running_a_callback(vm, settings);
+    clean_up_after_running_script(vm, settings);
+    result
+}
+
 /// Runs the steps with the realm as the current realm, once its settings object was prepared to run script, and with
 /// the script or module as that of the realm's execution context.
 ///
@@ -335,7 +352,13 @@ fn entry_realm(vm: &Vm) -> Gc<Realm> {
     let entry_execution_context = vm
         .last_execution_context_matching(|context| {
             // SAFETY: The VM passes a live context of its stack.
-            let Some(realm) = unsafe { context.as_ref() }.realm() else {
+            let frame = unsafe { context.as_ref() };
+            // A realm execution context has no function. Skip function calls before
+            // resolving their realms and looking up the corresponding settings objects.
+            if frame.function.get().is_some() {
+                return false;
+            }
+            let Some(realm) = frame.realm() else {
                 return false;
             };
             realm_execution_context(&settings_object_of_realm(vm, realm)) == context

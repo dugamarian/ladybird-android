@@ -1,0 +1,18 @@
+<resources>
+    <plurals name="open_tabs">
+        <item quantity="one">%d καρτέλα</item>
+        <item quantity="other">%d καρτέλες</item>
+    </plurals>
+    <plurals name="sites">
+        <item quantity="one">%d ιστότοπος</item>
+        <item quantity="other">%d ιστότοποι</item>
+    </plurals>
+    <plurals name="tabs_closed">
+        <item quantity="one">Έκλεισε %d καρτέλα</item>
+        <item quantity="other">Έκλεισαν %d καρτέλες</item>
+    </plurals>
+    <plurals name="incognito_tabs_open">
+        <item quantity="one">%d καρτέλα ανώνυμης περιήγησης είναι ανοιχτή</item>
+        <item quantity="other">%d καρτέλες ανώνυμης περιήγησης είναι ανοιχτές</item>
+    </plurals>
+</resources>

@@ -6,7 +6,7 @@
 
 //! Display ticks paced to a maximum frame rate, and the slower pace of the frames that only move what animates by itself.
 
-use libcompositing_rust::time::{Duration, MonotonicTime};
+use ak::time::{Duration, MonotonicTime};
 
 // INTEROP: Like Safari, which draws pages at 60 frames a second on displays that refresh faster, and like Android, whose own
 //          views ask no more than that for a small animation. What the user scrolls still moves at every refresh.
@@ -87,7 +87,7 @@ pub fn frame_between_ticks_waits_for_next_tick(
 }
 
 fn milliseconds_between(earlier: MonotonicTime, later: MonotonicTime) -> f64 {
-    (later - earlier).nanoseconds() as f64 / 1_000_000.0
+    (later - earlier).to_nanoseconds() as f64 / 1_000_000.0
 }
 
 /// The ticks of a display, which tell how fast it refreshes now. Android has a display that can refresh 120 times a

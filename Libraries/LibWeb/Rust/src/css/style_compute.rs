@@ -2123,7 +2123,7 @@ fn canonicalize_animation_range(value: &StyleValueData, default_offset: f64) -> 
 /// Returns `None` when the value is already canonical.
 #[allow(clippy::arc_with_non_send_sync)]
 fn canonicalize_offset_rotate(value: &StyleValueData) -> Option<StyleValueArc> {
-    // NB: The C++ AngleUnit for degrees.
+    // NB: The index of degrees in Units.json.
     const DEGREES: u8 = 0;
     let degrees = match value {
         StyleValueData::Keyword {
@@ -2834,9 +2834,7 @@ impl<'a> ParentSnapshot<'a> {
         //     it computes.
         if property_id != crate::css::property_metadata::property_id::COLOR {
             for (property, value) in self.longhands.inheritance_dependent_values() {
-                if property == property_id
-                    && crate::css::style_value::style_value_dependency_flags(value.data()) & 1 != 0
-                {
+                if property == property_id && crate::css::style_value::retained_value_depends_on_current_color(value) {
                     return Some(value);
                 }
             }
@@ -2973,7 +2971,7 @@ pub(crate) fn property_computation_order_for_phase(phase: u8) -> &'static [u16] 
 /// The longhands a partial drive evaluates in one phase: the selected ones, the inputs every drive
 /// evaluates, and the background layer longhands when background-image is selected, in computation
 /// order. A partial drive selects few longhands, so this is much shorter than the phase's order.
-fn partial_drive_phase_order(phase: u8, words: &[u64], background_image_is_selected: bool) -> SmallVec<[u16; 48]> {
+fn partial_drive_phase_order(phase: u8, words: &[u64]) -> SmallVec<[u16; 48]> {
     use crate::css::property_metadata::{
         FIRST_LONGHAND_PROPERTY_ID, NUMBER_OF_LONGHAND_PROPERTIES, property_id as prop,
     };
@@ -3020,7 +3018,8 @@ fn partial_drive_phase_order(phase: u8, words: &[u64], background_image_is_selec
     for property_id in REQUIRED_DRIVER_INPUTS {
         offer(property_id);
     }
-    if background_image_is_selected {
+    let image = usize::from(prop::BACKGROUND_IMAGE - FIRST_LONGHAND_PROPERTY_ID);
+    if words[image / 64] & (1 << (image % 64)) != 0 {
         for property_id in BACKGROUND_LAYER_LONGHANDS {
             offer(property_id);
         }
@@ -3387,7 +3386,6 @@ pub(crate) unsafe fn drive_property_computation(
     let mut evaluated_words = [0; LONGHAND_WORD_COUNT];
     let mut cached_writing_mode_and_direction: Option<(u8, u8)> = None;
 
-    let computation_order = property_computation_order_for_phase(phase);
     // https://drafts.csswg.org/css-viewport/#effective-zoom
     // The effective zoom of an element is the product of its computed value of zoom and all flat tree ancestors'
     // computed values of zoom.
@@ -3425,24 +3423,13 @@ pub(crate) unsafe fn drive_property_computation(
     let mut computed_float: Option<u16> = None;
     let mut computed_position: Option<u16> = None;
     debug_assert!(computed_property_words.is_none_or(|words| words.len() == LONGHAND_WORD_COUNT));
-    let is_selected = |property_id: u16| {
-        let property_index = usize::from(property_id - crate::css::property_metadata::FIRST_LONGHAND_PROPERTY_ID);
-        computed_property_words.is_some_and(|words| words[property_index / 64] & (1 << (property_index % 64)) != 0)
-    };
-    // NB: The background layer longhands are coordinated with the number of background-image layers as they compute,
-    //     so a drive that evaluates background-image again evaluates them again as well.
-    let background_image_is_selected = is_selected(prop::BACKGROUND_IMAGE);
-    let partial_order =
-        computed_property_words.map(|words| partial_drive_phase_order(phase, words, background_image_is_selected));
-    let computation_order = partial_order.as_deref().unwrap_or(computation_order);
+    let partial_order = computed_property_words.map(|words| partial_drive_phase_order(phase, words));
+    let computation_order = partial_order
+        .as_deref()
+        .unwrap_or_else(|| property_computation_order_for_phase(phase));
 
+    // The partial order already includes exactly the selected longhands and their required inputs.
     for &property_id in computation_order {
-        let required_driver_input = is_required_driver_input(property_id);
-        let property_is_selected = is_selected(property_id)
-            || (background_image_is_selected && BACKGROUND_LAYER_LONGHANDS.contains(&property_id));
-        if !required_driver_input && !property_is_selected && computed_property_words.is_some() {
-            continue;
-        }
         if BACKGROUND_LAYER_LONGHANDS.contains(&property_id) {
             writer.set_uncoordinated_background_value(property_id, None);
         }
@@ -4587,11 +4574,7 @@ fn adjust_computed_box(
     let mut box_type_input = *box_type_input;
     box_type_input.display = display_before;
     box_type_input.float_value = inputs.float_value;
-    box_type_input.writing_mode = writing_mode_and_direction_of(
-        Some(writer.value(prop::WRITING_MODE)),
-        Some(writer.value(prop::DIRECTION)),
-    )
-    .0;
+    box_type_input.writing_mode = writer.bits().inherited.bits.writing_mode();
     box_type_input.position = inputs.position;
     box_type_input.force_line_height_normal &= keyword_of(prop::APPEARANCE) != keyword::NONE;
     box_type_input.webkit_box_layout_transformation_applies =
@@ -5349,12 +5332,6 @@ fn append_transition_longhands(
     }
 }
 
-fn computed_writing_mode_and_direction(longhands: crate::css::style::ViewLonghands<'_>) -> (u8, u8) {
-    use crate::css::property_metadata::property_id as prop;
-
-    writing_mode_and_direction_of(longhands.handle(prop::WRITING_MODE), longhands.handle(prop::DIRECTION))
-}
-
 /// The writing mode and direction the computed `writing-mode` and `direction` values hold.
 pub(crate) fn writing_mode_and_direction_of(
     writing_mode: Option<&RetainedStyleValueData>,
@@ -5421,8 +5398,10 @@ pub(crate) fn transition_values_declare_transitions(
 
 /// The `transition-*` values of `longhands`, per physical longhand they name: shorthands expanded,
 /// logical aliases mapped, and a longhand named more than once taking its last entry.
+/// When given, the mask limits the expansion of `all` to the longhands the caller needs.
 pub(crate) fn transition_entries(
     longhands: crate::css::style::ViewLonghands<'_>,
+    for_all: impl Fn() -> Option<crate::css::computed_values::LonghandMask>,
 ) -> Vec<crate::css::transition::TransitionEntry> {
     use crate::css::property_metadata::property_id as prop;
 
@@ -5431,8 +5410,7 @@ pub(crate) fn transition_entries(
     let timing_function_values = computed_value_list(longhands, prop::TRANSITION_TIMING_FUNCTION);
     let delay_values = computed_value_list(longhands, prop::TRANSITION_DELAY);
     let behavior_values = computed_value_list(longhands, prop::TRANSITION_BEHAVIOR);
-    let (writing_mode, direction) =
-        writing_mode_and_direction_of(longhands.handle(prop::WRITING_MODE), longhands.handle(prop::DIRECTION));
+    let (writing_mode, direction) = longhands.flow();
 
     let mut entries: Vec<crate::css::transition::TransitionEntry> = Vec::new();
     // Where each longhand's entry is in `entries`, so a longhand named again takes the later entry's place.
@@ -5448,7 +5426,18 @@ pub(crate) fn transition_entries(
             continue;
         };
         properties.clear();
-        append_transition_longhands(&mut properties, transition_property, &mut || (writing_mode, direction));
+        if transition_property == prop::ALL
+            && let Some(mask) = for_all()
+        {
+            crate::css::computed_values::append_masked_transition_longhands(
+                &mut properties,
+                writing_mode,
+                direction,
+                mask,
+            );
+        } else {
+            append_transition_longhands(&mut properties, transition_property, &mut || (writing_mode, direction));
+        }
         // A `transition: all` entry names every longhand, and each takes the same attributes.
         let delay = time_value_to_milliseconds(delay_values[index % delay_values.len()].data());
         let duration = time_value_to_milliseconds(duration_values[index % duration_values.len()].data());
@@ -6337,6 +6326,7 @@ unsafe fn create_document_style_record(
             is_mathml_mtr: false,
             is_mathml_mtd: false,
             has_parent_display: false,
+            parent_inlinifies: false,
             writing_mode: crate::css::css_enums::writing_mode::HORIZONTAL_TB,
             parent_writing_mode: crate::css::css_enums::writing_mode::HORIZONTAL_TB,
             is_svg_element: false,
@@ -6694,7 +6684,6 @@ pub struct FfiHostAnimationSample {
     pub base_custom_property_store: *const c_void,
     /// The store of the element the sampled one inherits from.
     pub inheritance_custom_property_store: *const c_void,
-    pub element_declares_own_custom_properties: bool,
     /// The identities of the element's custom-property environment and the one it inherits, under
     /// which values substituted against the element hold.
     pub custom_property_environments: [u64; 2],
@@ -6786,6 +6775,7 @@ pub(crate) fn animation_length_resolution_context(
 pub(crate) struct HostSampledEffect {
     pub(crate) description: std::sync::Arc<crate::css::style::effect_descriptions::EffectDescription>,
     pub(crate) timing: crate::animations::snapshot::CompactEffectTiming,
+    pub(crate) is_smil: bool,
 }
 
 /// The effects a host samples on an element, in composite order.
@@ -6938,7 +6928,6 @@ impl FfiHostAnimationSample {
                 substitution: self.custom_property_store,
                 base: self.base_custom_property_store,
                 inheritance: self.inheritance_custom_property_store,
-                element_declares_custom_properties: self.element_declares_own_custom_properties,
             },
             custom_property_environments: self.custom_property_environments,
             custom_property_registration_generation: self.custom_property_registration_generation,
@@ -7012,28 +7001,45 @@ pub unsafe extern "C" fn rust_compute_css_keyframe_values(
     description.animation = EffectAnimation::Animation(crate::animations::easing::CompactEasing::Linear);
     let effect = PublishedEffect::new(std::sync::Arc::new(description));
     let resolved = with_engine(read, host, |engine| {
-        let (writing_mode, direction) = computed_writing_mode_and_direction(sample.longhands);
-        let conversions = std::cell::RefCell::new(anim::KeyframeConversionCache::new(
-            None,
-            sample.stores,
-            sample.custom_property_registration_generation,
-        ));
-        anim::resolve_published_animation_declarations(
-            engine,
-            node,
-            sample.pseudo(),
-            &[anim::SelectedEffect {
-                effect: &effect,
-                current_key: 0.0,
-            }],
-            sample.longhands,
-            sample.stores,
-            writing_mode,
-            direction,
-            &[],
-            &conversions,
-        )
-        .resolved
+        let (writing_mode, direction) = sample.longhands.flow();
+        let resolve = |engine: &crate::css::style::StyleEngine,
+                       random_requests: &std::cell::RefCell<
+            Vec<crate::css::style::random_bases::RandomBaseRequest>,
+        >| {
+            let conversions = std::cell::RefCell::new(anim::KeyframeConversionCache::new(
+                None,
+                sample.stores,
+                sample.custom_property_registration_generation,
+            ));
+            anim::resolve_published_animation_declarations(
+                engine,
+                node,
+                sample.pseudo(),
+                &[anim::SelectedEffect {
+                    effect: &effect,
+                    current_key: 0.0,
+                }],
+                sample.longhands,
+                sample.stores,
+                writing_mode,
+                direction,
+                &[],
+                &conversions,
+                random_requests,
+            )
+            .resolved
+        };
+        // NB: A retry can select an option that asks for another key, so this repeats until none is asked for.
+        loop {
+            let random_requests = std::cell::RefCell::new(Vec::new());
+            let resolved = resolve(engine, &random_requests);
+            let random_requests = random_requests.into_inner();
+            if random_requests.is_empty() {
+                return resolved;
+            }
+            drop(resolved);
+            draw_requested_random_base_values(engine, random_requests);
+        }
     });
     let values = with_engine(read, host, |engine| {
         // SAFETY: Nothing writes the working set while its keyframes compute.
@@ -7163,8 +7169,7 @@ pub unsafe extern "C" fn rust_sample_animation_effects(
 }
 
 /// https://drafts.csswg.org/web-animations-1/#commit-computed-styles
-/// Sample the effects `input` names onto its working set's overlay as committing computed styles does: each at the key
-/// its timing gives with the endpoint-inclusive active interval flag set, from descriptions the sample makes of its own,
+/// Sample the effects `input` names onto its working set's overlay as committing computed styles does,
 /// publishing nothing to the style engine and recording nothing the element's style depends on.
 ///
 /// # Safety
@@ -7198,11 +7203,18 @@ pub unsafe extern "C" fn rust_sample_animation_effects_for_commit_styles(
         .iter()
         .filter(|effect| effect.description.keyframes().len() >= 2)
         .filter_map(|effect| {
+            let easing = effect.description.timing_function.as_easing();
+            let current_key = if effect.is_smil {
+                effect.timing.key(easing)
+            } else {
+                effect.timing.endpoint_inclusive_key(easing)
+            }?;
             Some(crate::css::animation::SampledAnimationEffect {
-                description: effect.description.clone(),
-                current_key: effect
+                accumulated_iterations: effect
                     .timing
-                    .endpoint_inclusive_key(effect.description.timing_function.as_easing())?,
+                    .accumulated_iterations(effect.description.keyframe_set.as_deref(), Default::default()),
+                description: effect.description.clone(),
+                current_key,
             })
         })
         .collect();
@@ -7215,15 +7227,36 @@ pub unsafe extern "C" fn rust_sample_animation_effects_for_commit_styles(
         };
         let reference_box =
             crate::painting::ffi::committed_transform_reference_box(&arena.paintable_rows(), element_box);
-        let step = begin_animation_sample(
-            &sample,
-            working_set,
-            engine,
-            &descriptions,
-            composed,
-            reference_box,
-            Default::default(),
-        );
+        let begin = |engine: &crate::css::style::StyleEngine,
+                     working_set: &mut AnimationWorkingSet,
+                     composed: SampledEffects,
+                     random_requests: &std::cell::RefCell<Vec<_>>| {
+            begin_animation_sample(
+                &sample,
+                working_set,
+                engine,
+                &descriptions,
+                composed,
+                reference_box,
+                Default::default(),
+                random_requests,
+            )
+        };
+        let mut discarded_write = false;
+        let mut step = loop {
+            let random_requests = std::cell::RefCell::new(Vec::new());
+            let mut step = begin(engine, working_set, composed.clone(), &random_requests);
+            let random_requests = random_requests.into_inner();
+            if random_requests.is_empty() {
+                break step;
+            }
+            discarded_write |= step.wrote_overlay();
+            drop(step);
+            draw_requested_random_base_values(engine, random_requests);
+        };
+        if discarded_write {
+            step.follow_discarded_write();
+        }
         finish_sample_in_engine(&sample, working_set, engine, reference_box, step)
     });
     working_set.finish_sample(&mut result);
@@ -7289,15 +7322,30 @@ fn sample_in_engine(
     };
     let reference_box = crate::painting::ffi::committed_transform_reference_box(&arena.paintable_rows(), element_box);
     let composed = host_sampled_effects(input, engine);
-    let step = begin_animation_sample(
-        input,
-        host,
-        engine,
-        described_effects(input, engine),
-        composed,
-        reference_box,
-        Default::default(),
-    );
+    let mut discarded_write = false;
+    let mut step = loop {
+        let random_requests = std::cell::RefCell::new(Vec::new());
+        let mut step = begin_animation_sample(
+            input,
+            host,
+            engine,
+            described_effects(input, engine),
+            composed.clone(),
+            reference_box,
+            Default::default(),
+            &random_requests,
+        );
+        let random_requests = random_requests.into_inner();
+        if random_requests.is_empty() {
+            break step;
+        }
+        discarded_write |= step.wrote_overlay();
+        drop(step);
+        draw_requested_random_base_values(engine, random_requests);
+    };
+    if discarded_write {
+        step.follow_discarded_write();
+    }
     finish_sample_in_engine(input, host, engine, reference_box, step)
 }
 
@@ -7327,6 +7375,28 @@ enum AnimationSampleStep {
     Sampled(FfiHostAnimationSampleResult),
     /// The declarations are resolved, and the keyframes compute over the element's length contexts.
     Resolved(ResolvedAnimationSample),
+}
+
+impl AnimationSampleStep {
+    fn result_mut(&mut self) -> &mut FfiHostAnimationSampleResult {
+        match self {
+            Self::Sampled(result) => result,
+            Self::Resolved(sample) => &mut sample.result,
+        }
+    }
+
+    /// Whether this step wrote the working set's overlay.
+    fn wrote_overlay(&mut self) -> bool {
+        self.result_mut().outcome == FfiHostAnimationSampleOutcome::Evaluated
+    }
+
+    /// Notes that a step this one took the place of wrote the overlay, which this one found as that one left it.
+    fn follow_discarded_write(&mut self) {
+        let outcome = &mut self.result_mut().outcome;
+        if *outcome == FfiHostAnimationSampleOutcome::Unchanged {
+            *outcome = FfiHostAnimationSampleOutcome::Evaluated;
+        }
+    }
 }
 
 /// The length contexts a sample without the host computes its keyframes over, which need no container base.
@@ -7391,6 +7461,9 @@ fn host_sampled_effects(input: &AnimationSampleInput, engine: &mut crate::css::s
             debug_assert!(described, "the host describes every effect it samples");
             (described && effect.description.keyframes().len() >= 2).then_some(
                 crate::css::animation::SampledAnimationEffect {
+                    accumulated_iterations: effect
+                        .timing
+                        .accumulated_iterations(effect.description.keyframe_set.as_deref(), Default::default()),
                     description: effect.description.clone(),
                     current_key: key?,
                 },
@@ -7438,8 +7511,20 @@ fn implicit_will_change_properties(
     properties
 }
 
+/// Draw the base values of the random caching keys a sample asked for, which it had none of, so that it can be taken
+/// again with them. A sample taken again can ask for more keys: an option it selects now can hold one.
+fn draw_requested_random_base_values(
+    engine: &mut crate::css::style::StyleEngine,
+    requests: Vec<crate::css::style::random_bases::RandomBaseRequest>,
+) {
+    for request in requests {
+        engine.draw_random_base_value(request);
+    }
+}
+
 /// Take a sample of `composed`, effects `descriptions` describes, as far as the style engine goes
 /// without the host: to its end, or to the length contexts its keyframes compute over.
+#[allow(clippy::too_many_arguments)]
 fn begin_animation_sample(
     input: &AnimationSampleInput,
     host: &mut dyn AnimationSampleHost,
@@ -7448,6 +7533,7 @@ fn begin_animation_sample(
     composed: SampledEffects,
     reference_box: Option<CssPixelRect>,
     timeline_samples: crate::css::style::animations::AnimationTimelineSamples<'_>,
+    random_requests: &std::cell::RefCell<Vec<crate::css::style::random_bases::RandomBaseRequest>>,
 ) -> AnimationSampleStep {
     use crate::css::animation as anim;
     use FfiHostAnimationSampleOutcome::{Cleared, Evaluated, Unchanged};
@@ -7457,7 +7543,7 @@ fn begin_animation_sample(
         return finished(Cleared);
     };
     let pseudo = input.pseudo();
-    let (writing_mode, direction) = computed_writing_mode_and_direction(input.longhands);
+    let (writing_mode, direction) = input.longhands.flow();
     let description = |composed: &crate::css::animation::SampledAnimationEffect| {
         descriptions
             .iter()
@@ -7481,6 +7567,20 @@ fn begin_animation_sample(
             .clone_into(old_implicit_will_change_entries);
     }
     if composed.is_empty() {
+        return finished(Evaluated);
+    }
+
+    // A single transition between computed values can often be sampled without resolving
+    // declarations or preparing keyframes. Leave clearing any former inheritance dependency
+    // to the full sample.
+    if let [effect] = composed.as_slice()
+        && description(effect).is_some()
+        && !engine.keyframes_read_parent_reset_values(node)
+        && let Some((property, value)) = effect.simple_transition_value()
+    {
+        mutated_overlay.animation_preparation = None;
+        mutated_overlay.keyframe_conversions = None;
+        mutated_overlay.set_owned(property, value, false, true);
         return finished(Evaluated);
     }
 
@@ -7537,6 +7637,7 @@ fn begin_animation_sample(
             direction,
             input.longhands.importance_bits(),
             &conversions,
+            random_requests,
         );
         // SAFETY: The stores are null or live for the sample.
         host.overlay_for_mutation().keyframe_conversions = unsafe {
@@ -7829,16 +7930,31 @@ pub(crate) fn sample_without_host(
     use crate::css::style::engine_sample::NeedsHost;
 
     let mut host = EngineSampleHost(overlay);
-    let descriptions = fresh.unwrap_or_else(|| described_effects(input, engine));
-    let sample = match begin_animation_sample(
-        input,
-        &mut host,
-        engine,
-        descriptions,
-        composed,
-        reference_box,
-        timeline_samples,
-    ) {
+    let mut discarded_write = false;
+    let mut step = loop {
+        let random_requests = std::cell::RefCell::new(Vec::new());
+        let mut step = begin_animation_sample(
+            input,
+            &mut host,
+            engine,
+            fresh.unwrap_or_else(|| described_effects(input, engine)),
+            composed.clone(),
+            reference_box,
+            timeline_samples,
+            &random_requests,
+        );
+        let random_requests = random_requests.into_inner();
+        if random_requests.is_empty() {
+            break step;
+        }
+        discarded_write |= step.wrote_overlay();
+        drop(step);
+        draw_requested_random_base_values(engine, random_requests);
+    };
+    if discarded_write {
+        step.follow_discarded_write();
+    }
+    let sample = match step {
         AnimationSampleStep::Sampled(result) => return Ok(result),
         AnimationSampleStep::Resolved(sample) => sample,
     };
@@ -7983,7 +8099,12 @@ pub(crate) fn value_is_css_wide_keyword(value: &StyleValueData) -> bool {
     match value {
         StyleValueData::Keyword { keyword } => matches!(
             *keyword,
-            keyword::INHERIT | keyword::INITIAL | keyword::UNSET | keyword::REVERT | keyword::REVERT_LAYER
+            keyword::INHERIT
+                | keyword::INITIAL
+                | keyword::UNSET
+                | keyword::REVERT
+                | keyword::REVERT_LAYER
+                | keyword::REVERT_RULE
         ),
         _ => false,
     }

@@ -1,0 +1,18 @@
+<resources>
+    <plurals name="open_tabs">
+        <item quantity="one">%d Tab</item>
+        <item quantity="other">%d Tabs</item>
+    </plurals>
+    <plurals name="sites">
+        <item quantity="one">%d Website</item>
+        <item quantity="other">%d Websites</item>
+    </plurals>
+    <plurals name="tabs_closed">
+        <item quantity="one">%d Tab geschlossen</item>
+        <item quantity="other">%d Tabs geschlossen</item>
+    </plurals>
+    <plurals name="incognito_tabs_open">
+        <item quantity="one">%d Inkognito-Tab ist geöffnet</item>
+        <item quantity="other">%d Inkognito-Tabs sind geöffnet</item>
+    </plurals>
+</resources>

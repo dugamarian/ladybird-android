@@ -6,13 +6,10 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-#include <AK/NeverDestroyed.h>
 #include <AK/Utf16StringBuilder.h>
 #include <LibWeb/Bindings/CSS.h>
 #include <LibWeb/CSS/Invalidation/FormControlInvalidator.h>
-#include <LibWeb/CSS/Invalidation/LanguageInvalidator.h>
 #include <LibWeb/DOM/Document.h>
-#include <LibWeb/DOM/EditingHostManager.h>
 #include <LibWeb/DOM/Event.h>
 #include <LibWeb/DOM/Position.h>
 #include <LibWeb/DOM/SelectionchangeEventDispatching.h>
@@ -27,8 +24,6 @@
 #include <LibWeb/HTML/LocalNavigable.h>
 #include <LibWeb/HTML/Parser/HTMLParser.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
-#include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
-#include <LibWeb/HTML/Window.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
 #include <LibWeb/Layout/Node.h>
 #include <LibWeb/Page/EventHandler.h>
@@ -37,21 +32,6 @@
 #include <LibWebCommon/Infra/Strings.h>
 
 namespace Web::HTML {
-
-FormAssociatedElement::FACERareData& FormAssociatedElement::ensure_face_rare_data()
-{
-    auto& face_rare_data = form_associated_element_to_html_element().ensure_form_associated_rare_data().face_rare_data;
-    if (!face_rare_data)
-        face_rare_data = make<FACERareData>();
-    return *face_rare_data;
-}
-
-FormAssociatedElement::FACERareData const& FormAssociatedElement::face_rare_data() const
-{
-    static NeverDestroyed<FACERareData> empty_data;
-    auto const* rare_data = form_associated_element_to_html_element().form_associated_rare_data();
-    return rare_data && rare_data->face_rare_data ? *rare_data->face_rare_data : *empty_data;
-}
 
 // NB: libweb_rust keeps the form owner, see Rust/src/html/form_owner.rs.
 HTMLFormElement* FormAssociatedElement::form()
@@ -62,11 +42,6 @@ HTMLFormElement* FormAssociatedElement::form()
 HTMLFormElement const* FormAssociatedElement::form() const
 {
     return static_cast<HTMLFormElement const*>(DOM::RustFFI::rust_html_form_owner(&form_associated_element_to_html_element()));
-}
-
-FormAssociatedElement::FACESubmissionValue const& FormAssociatedElement::face_submission_value() const
-{
-    return face_rare_data().submission_value;
 }
 
 // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-disabled
@@ -98,11 +73,6 @@ void FormAssociatedElement::submit_button_state_changed()
     DOM::RustFFI::rust_html_submit_button_state_changed(&form_associated_element_to_html_element());
 }
 
-bool FormAssociatedElement::is_submit_button() const
-{
-    return DOM::RustFFI::rust_html_is_submit_button(&form_associated_element_to_html_element());
-}
-
 HTMLElement& FormAssociatedElement::form_associated_element_to_html_element()
 {
     return static_cast<HTMLElement&>(*this);
@@ -111,11 +81,6 @@ HTMLElement& FormAssociatedElement::form_associated_element_to_html_element()
 Utf16String FormAssociatedElement::form_value() const
 {
     return form_associated_element_to_html_element().form_value();
-}
-
-Optional<Utf16String> FormAssociatedElement::optional_value() const
-{
-    return form_associated_element_to_html_element().optional_value();
 }
 
 void FormAssociatedElement::clear_algorithm()
@@ -128,34 +93,20 @@ bool FormAssociatedElement::is_mutable() const
     return form_associated_element_to_html_element().is_mutable();
 }
 
-bool FormAssociatedElement::is_candidate_for_constraint_validation() const
-{
-    return DOM::RustFFI::rust_html_is_candidate_for_constraint_validation(&form_associated_element_to_html_element());
-}
-
-bool FormAssociatedElement::satisfies_its_constraints() const
-{
-    return DOM::RustFFI::rust_html_satisfies_its_constraints(&form_associated_element_to_html_element());
-}
-
 // NB: Reports the problems with the constraints of this element to the user, as the report validity steps and the
 //     interactive validation of the constraints of a form do.
 bool FormAssociatedElement::show_validation_message()
 {
     auto& element = form_associated_element_to_html_element();
-    auto validation_anchor = face_rare_data().validation_anchor.ptr();
-    auto& anchor = validation_anchor ? *validation_anchor : element;
+    auto* validation_anchor = const_cast<DOM::Node*>(DOM::RustFFI::rust_html_face_validation_anchor(&element));
+    auto& anchor = validation_anchor ? as<HTMLElement>(*validation_anchor) : element;
     if (!anchor.check_visibility({}))
         return false;
     DOM::RustFFI::rust_html_run_focusing_steps(&anchor, nullptr, DOM::RustFFI::FocusTrigger::Other, DOM::RustFFI::ScrollIntoViewOnFocus::Yes, DOM::RustFFI::RequestedFocusVisibility::Unspecified);
     // A focus handler can hide the anchor. Keep the focus decision, and omit the prompt for the hidden field.
     if (!anchor.check_visibility({}))
         return true;
-    DOM::Element::ScrollIntoViewOptions options;
-    options.block = DOM::Element::ScrollLogicalPosition::Nearest;
-    options.inline_ = DOM::Element::ScrollLogicalPosition::Nearest;
-    options.behavior = DOM::Element::ScrollBehavior::Instant;
-    anchor.scroll_into_view(options, nullptr);
+    DOM::web_dom_scroll_into_view(&anchor, nullptr, Bindings::ScrollBehavior::Instant, Bindings::ScrollLogicalPosition::Nearest, Bindings::ScrollLogicalPosition::Nearest);
 
     auto& document = anchor.document();
     auto navigable = document.navigable();
@@ -169,39 +120,6 @@ bool FormAssociatedElement::show_validation_message()
     auto position = navigable->to_page_position(CSSPixelPoint { rect.left(), rect.bottom() });
     document.page().client().page_did_show_validation_message(navigable->local_root()->id(), position, move(message));
     return true;
-}
-
-void FormAssociatedElement::set_face_validation_anchor(Badge<ElementInternals>, GC::Ptr<HTMLElement> value)
-{
-    ensure_face_rare_data().validation_anchor = value;
-}
-
-void FormAssociatedElement::set_face_submission_value(Badge<ElementInternals>, FACESubmissionValue const& value)
-{
-    ensure_face_rare_data().submission_value = value;
-}
-
-void FormAssociatedElement::set_face_state(Badge<ElementInternals>, FACESubmissionValue const& value)
-{
-    ensure_face_rare_data().state = value;
-}
-
-void FormAssociatedElement::RareData::visit_edges(GC::Cell::Visitor& visitor)
-{
-    if (!face_rare_data)
-        return;
-
-    face_rare_data->submission_value.visit(
-        [&visitor](GC::Ref<FileAPI::File> file) {
-            visitor.visit(file);
-        },
-        [](auto&) { });
-
-    face_rare_data->state.visit(
-        [&visitor](GC::Ref<FileAPI::File> file) {
-            visitor.visit(file);
-        },
-        [](auto&) { });
 }
 
 // NB: libweb_rust keeps the selection and runs the APIs of the selection, see Rust/src/html/text_control.rs.
@@ -282,57 +200,17 @@ void FormAssociatedTextControlElement::run_text_control_step(DOM::RustFFI::TextC
 
         selection_was_changed(source);
         return;
-    case DOM::RustFFI::TextControlStep::InvalidateStyleAfterDirectionalityChange:
-        CSS::Invalidation::invalidate_style_after_directionality_change(html_element);
-        return;
     case DOM::RustFFI::TextControlStep::FocusWithoutScrolling:
         html_element.focus({ .prevent_scroll = true });
         return;
     case DOM::RustFFI::TextControlStep::DidFocusWebAuthenticationField:
         html_element.document().page().client().page_did_focus_web_authentication_field(html_element.document().id());
         return;
-    case DOM::RustFFI::TextControlStep::SelectAll:
-        select_all();
+    case DOM::RustFFI::TextControlStep::SelectionWasChangedBySource:
+        selection_was_changed(source);
         return;
     }
     VERIFY_NOT_REACHED();
-}
-
-Optional<CSSPixels> FormAssociatedTextControlElement::line_move_inline_coordinate() const
-{
-    if (!has_text_control_flag(DOM::RustFFI::TEXT_CONTROL_HAS_LINE_MOVE_INLINE_COORDINATE))
-        return {};
-    return CSSPixels::from_raw(m_text_control_core.line_move_inline_coordinate);
-}
-
-void FormAssociatedTextControlElement::set_line_move_inline_coordinate(Optional<CSSPixels> coordinate)
-{
-    set_text_control_flag(DOM::RustFFI::TEXT_CONTROL_HAS_LINE_MOVE_INLINE_COORDINATE, coordinate.has_value());
-    m_text_control_core.line_move_inline_coordinate = coordinate.has_value() ? coordinate->raw_value() : 0;
-}
-
-// NB: libweb_rust runs the user edits of the element, see Rust/src/html/text_control_editing.rs.
-void FormAssociatedTextControlElement::handle_insert(Utf16FlyString const& input_type, Utf16View data)
-{
-    if (data.has_latin1_storage())
-        DOM::RustFFI::rust_html_text_control_handle_insert(&text_control_to_html_element(), input_type.raw_identity(), data.latin1_span().data(), nullptr, data.length_in_code_units());
-    else
-        DOM::RustFFI::rust_html_text_control_handle_insert(&text_control_to_html_element(), input_type.raw_identity(), nullptr, reinterpret_cast<u16 const*>(data.utf16_span().data()), data.length_in_code_units());
-}
-
-GC::Ptr<DOM::StaticRange> FormAssociatedTextControlElement::deletion_target_range(Utf16FlyString const& input_type)
-{
-    size_t start = 0;
-    size_t end = 0;
-    if (!DOM::RustFFI::rust_html_text_control_deletion_target_range(&text_control_to_html_element(), input_type.raw_identity(), &start, &end))
-        return nullptr;
-    auto text = form_associated_element_to_text_node();
-    return text->heap().allocate<DOM::StaticRange>(*text, start, *text, end);
-}
-
-void FormAssociatedTextControlElement::handle_delete(Utf16FlyString const& input_type, [[maybe_unused]] DispatchInputEvent dispatch_input_event)
-{
-    DOM::RustFFI::rust_html_text_control_handle_delete(&text_control_to_html_element(), input_type.raw_identity());
 }
 
 // NB: libweb_rust calls these around the input event of a user edit of the element, see
@@ -352,6 +230,8 @@ void FormAssociatedTextControlElement::did_fire_user_edit_input_event(DOM::Node*
     auto& html_element = as<HTMLElement>(*node);
     Editing::did_user_edit_text_control(html_element);
     html_element.fast_as<FormAssociatedTextControlElement>()->reveal_cursor_after_edit();
+    if (auto* input = as_if<HTMLInputElement>(html_element))
+        input->show_data_list_suggestions();
 }
 
 // https://w3c.github.io/selection-api/#dom-selection-stringifier
@@ -363,23 +243,6 @@ Optional<Utf16String> FormAssociatedTextControlElement::selected_text_for_string
     return {};
 }
 
-void FormAssociatedTextControlElement::collapse_selection_to_offset(size_t position, TextAffinity affinity)
-{
-    move_selection_end_to(position, affinity, CollapseSelection::Yes);
-}
-
-// NB: libweb_rust moves the selection end, see Rust/src/html/text_control_editing.rs.
-void FormAssociatedTextControlElement::move_selection_end_to(size_t offset, TextAffinity affinity, CollapseSelection collapse)
-{
-    DOM::RustFFI::rust_html_text_control_move_selection_end_to(&text_control_to_html_element(), offset, affinity == TextAffinity::Downstream, collapse == CollapseSelection::Yes);
-}
-
-void FormAssociatedTextControlElement::move_cursor(DOM::RustFFI::TextControlCaretMovement movement, CollapseSelection collapse)
-{
-    if (DOM::RustFFI::rust_html_text_control_move_cursor(&text_control_to_html_element(), movement, collapse == CollapseSelection::Yes))
-        selection_was_changed(SelectionSource::UI);
-}
-
 // INTEROP: Other engines also bring the cursor into view in the scrolling boxes around the text control when the user
 //          edits it, as near as it takes and respecting their scroll padding.
 static void reveal_cursor_in_scrolling_boxes(HTMLElement& element, DOM::Text* text_node, WebIDL::UnsignedLong selection_end)
@@ -389,12 +252,10 @@ static void reveal_cursor_in_scrolling_boxes(HTMLElement& element, DOM::Text* te
         return;
     if (!text_node || !text_node->is_connected())
         return;
-    auto& document = text_node->document();
-    Layout::ForcedReadScope read { document };
     auto offset = min<WebIDL::UnsignedLong>(selection_end, text_node->length());
     // OPTIMIZATION: A live range would stay registered with the document until it is garbage collected, and every change
     //               to the DOM would have to adjust it until then.
-    auto cursor = text_node->heap().allocate<DOM::StaticRange>(*text_node, offset, *text_node, offset);
+    auto cursor = DOM::StaticRange::create(*text_node, offset, *text_node, offset);
     // NB: A cursor on an empty line has no client rect to bring into view, and the text control already shows it.
     bool cursor_has_rect = false;
     DOM::RustFFI::rust_dom_range_client_rects(cursor.ptr(), &cursor_has_rect, [](void* has_rect, DOM::RustFFI::ClientRect) {
@@ -402,7 +263,7 @@ static void reveal_cursor_in_scrolling_boxes(HTMLElement& element, DOM::Text* te
     });
     if (!cursor_has_rect)
         return;
-    DOM::scroll_a_target_into_view(read, DOM::ScrollIntoViewTarget { static_cast<DOM::AbstractRange*>(cursor.ptr()) }, DOM::Element::ScrollBehavior::Instant, DOM::Element::ScrollLogicalPosition::Nearest, DOM::Element::ScrollLogicalPosition::Nearest);
+    DOM::web_dom_scroll_into_view(nullptr, cursor.ptr(), Bindings::ScrollBehavior::Instant, Bindings::ScrollLogicalPosition::Nearest, Bindings::ScrollLogicalPosition::Nearest);
 }
 
 void FormAssociatedTextControlElement::reveal_cursor_after_edit()
@@ -459,6 +320,8 @@ void FormAssociatedTextControlElement::selection_was_changed(SelectionSource sou
     auto& element = text_control_to_html_element();
     if (auto* input_element = as_if<HTMLInputElement>(element)) {
         schedule_a_selectionchange_event(*input_element, element.document());
+        if (source == SelectionSource::UI && input_element->is_open() && input_element->accepts_multiple_email_addresses())
+            input_element->show_data_list_suggestions();
     } else if (auto* text_area_element = as_if<HTMLTextAreaElement>(element)) {
         schedule_a_selectionchange_event(*text_area_element, element.document());
     } else {
@@ -491,192 +354,6 @@ void FormAssociatedTextControlElement::selection_was_changed(SelectionSource sou
     }
 }
 
-void FormAssociatedTextControlElement::select_all()
-{
-    auto text_node = form_associated_element_to_text_node();
-    if (!text_node)
-        return;
-    set_the_selection_range(0, text_node->length());
-    selection_was_changed(SelectionSource::UI);
-}
-
-GC::Ptr<DOM::Node> FormAssociatedTextControlElement::mouse_selection_scope()
-{
-    return form_associated_element_to_text_node();
-}
-
-void FormAssociatedTextControlElement::set_selection_anchor(GC::Ref<DOM::Node> anchor_node, size_t anchor_offset, TextAffinity affinity)
-{
-    auto editing_host_manager = text_control_to_html_element().document().editing_host_manager();
-    editing_host_manager->set_selection_anchor(anchor_node, anchor_offset);
-    auto text_node = form_associated_element_to_text_node();
-    if (!text_node || anchor_node != text_node)
-        return;
-    collapse_selection_to_offset(anchor_offset, affinity);
-    selection_was_changed(SelectionSource::UI);
-}
-
-void FormAssociatedTextControlElement::set_selection_focus(GC::Ref<DOM::Node> focus_node, size_t focus_offset, TextAffinity affinity)
-{
-    auto editing_host_manager = text_control_to_html_element().document().editing_host_manager();
-    editing_host_manager->set_selection_focus(focus_node, focus_offset);
-    auto text_node = form_associated_element_to_text_node();
-    if (!text_node || focus_node != text_node)
-        return;
-    move_selection_end_to(focus_offset, affinity, CollapseSelection::No);
-    selection_was_changed(SelectionSource::UI);
-}
-
-void FormAssociatedTextControlElement::move_cursor_to_start(CollapseSelection collapse)
-{
-    move_cursor(DOM::RustFFI::TextControlCaretMovement::Start, collapse);
-}
-
-void FormAssociatedTextControlElement::move_cursor_to_end(CollapseSelection collapse)
-{
-    move_cursor(DOM::RustFFI::TextControlCaretMovement::End, collapse);
-}
-
-void FormAssociatedTextControlElement::move_cursor_on_lines(Layout::RustFFI::FfiTextCaretMovement movement, CollapseSelection collapse, CSSPixels page_distance)
-{
-    auto text = form_associated_element_to_text_node();
-    if (!text)
-        return;
-    auto& document = text_control_to_html_element().document();
-    Layout::ForcedReadScope read { document };
-    document.update_layout_if_needed_for_node(*text, DOM::UpdateLayoutReason::CursorLineNavigation);
-    auto const* layout_node = text->layout_node(read);
-    if (!layout_node)
-        return;
-    Layout::RustFFI::FfiTextCaretMove move;
-    Layout::RustFFI::render_state_text_caret_move(layout_node->document_host(), Layout::Node::slot_id(layout_node),
-        m_text_control_core.selection_end, selection_end_affinity() == TextAffinity::Downstream, text->length(), movement,
-        { .has_value = line_move_inline_coordinate().has_value(), .value = line_move_inline_coordinate().value_or(0) },
-        page_distance, &move);
-    if (!move.found)
-        return;
-    move_selection_end_to(move.offset, move.downstream ? TextAffinity::Downstream : TextAffinity::Upstream, collapse);
-    if (move.inline_coordinate.has_value)
-        set_line_move_inline_coordinate(move.inline_coordinate.value);
-    selection_was_changed(SelectionSource::UI);
-}
-
-void FormAssociatedTextControlElement::move_cursor_to_start_of_current_line(CollapseSelection collapse)
-{
-    move_cursor_on_lines(Layout::RustFFI::FfiTextCaretMovement::LineStart, collapse);
-}
-
-void FormAssociatedTextControlElement::move_cursor_to_end_of_current_line(CollapseSelection collapse)
-{
-    move_cursor_on_lines(Layout::RustFFI::FfiTextCaretMovement::LineEnd, collapse);
-}
-
-void FormAssociatedTextControlElement::move_cursor_to_start_of_paragraph(CollapseSelection collapse)
-{
-    move_cursor(DOM::RustFFI::TextControlCaretMovement::StartOfParagraph, collapse);
-}
-
-void FormAssociatedTextControlElement::move_cursor_to_end_of_paragraph(CollapseSelection collapse)
-{
-    move_cursor(DOM::RustFFI::TextControlCaretMovement::EndOfParagraph, collapse);
-}
-
-void FormAssociatedTextControlElement::move_cursor_by_page(bool forward, CollapseSelection collapse)
-{
-    auto& element = text_control_to_html_element();
-    TemporaryExecutionContext temporary_execution_context { element.document().relevant_settings_object() };
-    Layout::ForcedReadScope read { element.document() };
-    element.document().update_layout_if_needed_for_node(element, DOM::UpdateLayoutReason::CursorLineNavigation);
-    auto* layout = element.layout_node(read);
-    auto window = element.document().window();
-    if (!layout || !window)
-        return;
-    auto page_height = min(Painting::absolute_padding_box_rect(*layout).height().to_int(), window->inner_height());
-    if (page_height <= 0)
-        return;
-    auto distance = static_cast<i32>(page_height * 0.875);
-#ifdef AK_OS_MACOS
-    distance = max(distance, page_height - 40);
-#endif
-    distance = max(distance, 1);
-
-    // NB: Moving the cursor by a page scrolls the text control by the same page, so the cursor keeps its place in the
-    //     view. Extending the selection by a page only reveals its end, as any selection change does.
-    if (collapse == CollapseSelection::Yes)
-        DOM::RustFFI::rust_dom_element_set_scroll_position(&element, DOM::RustFFI::LayoutMetric::ScrollTop, DOM::RustFFI::rust_dom_element_layout_metric(&element, DOM::RustFFI::LayoutMetric::ScrollTop) + (forward ? distance : -distance));
-
-    move_cursor_on_lines(forward ? Layout::RustFFI::FfiTextCaretMovement::NextPage : Layout::RustFFI::FfiTextCaretMovement::PreviousPage, collapse, distance);
-}
-
-void FormAssociatedTextControlElement::move_cursor_to_physical_line_boundary(bool left, CollapseSelection collapse)
-{
-    move_cursor_on_lines(left ? Layout::RustFFI::FfiTextCaretMovement::LineLeft : Layout::RustFFI::FfiTextCaretMovement::LineRight, collapse);
-}
-
-// One grapheme step in the text. At a soft wrap, the offset has a caret position at the end of the earlier line and at
-// the start of the next, and a step visits both.
-static Optional<DOM::RustFFI::CaretLocation> location_after_character_step(DOM::Text& text, size_t offset, TextAffinity affinity, DOM::RustFFI::SelectionDirection direction)
-{
-    auto& document = text.document();
-    Layout::ForcedReadScope read { document };
-    DOM::RustFFI::CaretLocation location {};
-    if (!DOM::RustFFI::rust_selection_location_after_character_step(&document, document.layout_node_arena().host(), read, &text, offset, affinity == TextAffinity::Downstream, direction, &location))
-        return {};
-    return location;
-}
-
-void FormAssociatedTextControlElement::increment_cursor_position_offset(CollapseSelection collapse)
-{
-    auto const text_node = form_associated_element_to_text_node();
-    if (!text_node)
-        return;
-    // If there is a selection range, collapse to the end (max) of that range without moving forward
-    if (collapse == CollapseSelection::Yes && (m_text_control_core.selection_start != m_text_control_core.selection_end)) {
-        collapse_selection_to_offset(max(m_text_control_core.selection_start, m_text_control_core.selection_end));
-    }
-    // Otherwise, move forward if possible
-    else if (auto new_position = location_after_character_step(*text_node, m_text_control_core.selection_end, selection_end_affinity(), DOM::RustFFI::SelectionDirection::Forward); new_position.has_value()) {
-        move_selection_end_to(new_position->offset, new_position->downstream ? TextAffinity::Downstream : TextAffinity::Upstream, collapse);
-    }
-    selection_was_changed(SelectionSource::UI);
-}
-
-void FormAssociatedTextControlElement::decrement_cursor_position_offset(CollapseSelection collapse)
-{
-    auto const text_node = form_associated_element_to_text_node();
-    if (!text_node)
-        return;
-    // If there is a selection range, collapse to the start (min) of that range without moving backward
-    if (collapse == CollapseSelection::Yes && (m_text_control_core.selection_start != m_text_control_core.selection_end)) {
-        collapse_selection_to_offset(min(m_text_control_core.selection_start, m_text_control_core.selection_end));
-    }
-    // Otherwise, move backward if possible
-    else if (auto new_position = location_after_character_step(*text_node, m_text_control_core.selection_end, selection_end_affinity(), DOM::RustFFI::SelectionDirection::Backward); new_position.has_value()) {
-        move_selection_end_to(new_position->offset, new_position->downstream ? TextAffinity::Downstream : TextAffinity::Upstream, collapse);
-    }
-    selection_was_changed(SelectionSource::UI);
-}
-
-void FormAssociatedTextControlElement::increment_cursor_position_to_next_word(CollapseSelection collapse)
-{
-    move_cursor(DOM::RustFFI::TextControlCaretMovement::NextWord, collapse);
-}
-
-void FormAssociatedTextControlElement::decrement_cursor_position_to_previous_word(CollapseSelection collapse)
-{
-    move_cursor(DOM::RustFFI::TextControlCaretMovement::PreviousWord, collapse);
-}
-
-void FormAssociatedTextControlElement::increment_cursor_position_to_next_line(CollapseSelection collapse)
-{
-    move_cursor_on_lines(Layout::RustFFI::FfiTextCaretMovement::NextLine, collapse);
-}
-
-void FormAssociatedTextControlElement::decrement_cursor_position_to_previous_line(CollapseSelection collapse)
-{
-    move_cursor_on_lines(Layout::RustFFI::FfiTextCaretMovement::PreviousLine, collapse);
-}
-
 GC::Ptr<DOM::Position> FormAssociatedTextControlElement::cursor_position() const
 {
     auto node = form_associated_element_to_text_node();
@@ -685,11 +362,6 @@ GC::Ptr<DOM::Position> FormAssociatedTextControlElement::cursor_position() const
     if (m_text_control_core.selection_start != m_text_control_core.selection_end)
         return nullptr;
     return DOM::Position::create(const_cast<DOM::Text&>(*node), m_text_control_core.selection_start, selection_end_affinity());
-}
-
-GC::Ref<GC::Cell> FormAssociatedTextControlElement::as_cell()
-{
-    return text_control_to_html_element();
 }
 
 void set_associated_shadow_host_pseudo_element(DOM::Node* element, DOM::RustFFI::ShadowHostPseudoElement pseudo_element)
@@ -712,6 +384,8 @@ void set_associated_shadow_host_pseudo_element(DOM::Node* element, DOM::RustFFI:
             return CSS::PseudoElement::SliderThumb;
         case DOM::RustFFI::ShadowHostPseudoElement::FileSelectorButton:
             return CSS::PseudoElement::FileSelectorButton;
+        case DOM::RustFFI::ShadowHostPseudoElement::DetailsContent:
+            return CSS::PseudoElement::DetailsContent;
         }
         VERIFY_NOT_REACHED();
     }();

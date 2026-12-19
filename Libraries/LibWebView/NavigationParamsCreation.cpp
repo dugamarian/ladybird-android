@@ -25,8 +25,10 @@
 #include <LibWebView/CanonicalDocument.h>
 #include <LibWebView/CanonicalNavigable.h>
 #include <LibWebView/CanonicalTraversable.h>
+#include <LibWebView/ExtensionIdentity.h>
 #include <LibWebView/NavigationParamsCreation.h>
 #include <LibWebView/NavigationRequest.h>
+#include <LibWebView/RequestServerManager.h>
 #include <LibWebView/ServiceWorkerRegistry.h>
 #include <LibWebView/ViewImplementation.h>
 
@@ -427,7 +429,7 @@ void NavigationParamsCreation::handle_fetch(NonnullRefPtr<Web::Fetch::Infrastruc
     // NB: The session's service worker registry runs the steps that follow.
     m_service_worker_response_body = nullptr;
     auto weak_this = make_weak_ptr();
-    m_navigation_fetch_event = m_session->service_worker_registry->handle_fetch_of_navigation(*reserved_client, *request, [weak_this, on_complete = move(on_complete)](Web::ServiceWorker::FetchEventResult result) {
+    m_navigation_fetch_event = m_session->service_worker_registry->handle_fetch_of_navigation(*reserved_client, *request, m_navigable.navigation_frame(), [weak_this, on_complete = move(on_complete)](Web::ServiceWorker::FetchEventResult result) {
         auto self = weak_this.strong_ref();
         if (!self || self->m_cancelled)
             return;
@@ -614,6 +616,12 @@ void NavigationParamsCreation::continue_after_response()
 
     // 16. Assert: locationURL is a URL.
     auto location_url = m_location_url.value().value();
+    if (ExtensionIdentity::intercept_navigation(m_navigable, location_url)) {
+        cancel();
+        auto completion_steps = move(m_completion_steps);
+        completion_steps(null_navigation_population_result());
+        return;
+    }
 
     // NB: A fragment that the redirect names itself replaces the entry's fragment directive, which a fragment
     //     inherited from currentURL keeps.
@@ -848,6 +856,7 @@ void NavigationParamsCreation::finish()
         m_result.navigation_params = m_response->network_error_message().map([](auto const& error_message) {
             return Utf16String::from_utf8(error_message);
         });
+        m_result.was_canceled_by_embedder = m_network_loader->canceled_a_load();
         complete();
         return;
     }

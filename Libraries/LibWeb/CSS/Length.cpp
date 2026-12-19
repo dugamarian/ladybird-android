@@ -48,7 +48,7 @@ static bool query_container_is_eligible_for_axis(DOM::Element const& container, 
     auto style = container.computed_style();
     if (!style)
         return false;
-    auto box_kind = box_kind_for_layout(container);
+    auto box_kind = static_cast<ElementBoxKind>(StyleEngineFFI::style_engine_element_box_kind(&container));
     if (box_kind == ElementBoxKind::NoBox)
         return false;
     // NB: Containment does not apply to the boxes SVG lays out inside an svg element, foreignObject included.
@@ -308,15 +308,8 @@ Length Length::from_style_value(NonnullRefPtr<StyleValue const> const& style_val
     if (style_value->is_length())
         return style_value->as_length().length();
 
-    if (style_value->is_calculated()) {
-        CalculationResolutionContext::PercentageBasis resolved_percentage_basis;
-
-        if (percentage_basis.has_value()) {
-            resolved_percentage_basis = percentage_basis.value();
-        }
-
-        return style_value->as_calculated().resolve_length({ .percentage_basis = resolved_percentage_basis }).value();
-    }
+    if (style_value->is_calculated())
+        return style_value->as_calculated().resolve_length({ .percentage_basis = percentage_basis }).value();
 
     if (style_value->is_percentage()) {
         VERIFY(percentage_basis.has_value());

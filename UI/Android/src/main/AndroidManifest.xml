@@ -95,7 +95,7 @@
         android:fullBackupOnly="false"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
-        android:label="@string/app_name"
+        android:label="@string/app_label"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Ladybird"
@@ -149,6 +149,10 @@
             android:exported="false"
             android:isolatedProcess="true"
             android:process=":isolated" />
+        <!-- Closes the incognito tabs when the user taps their notification (IncognitoTabs.kt). -->
+        <receiver
+            android:name=".IncognitoTabsReceiver"
+            android:exported="false" />
         <!-- Tells apps that Ladybird opens custom tabs (CustomTabs.kt). -->
         <service
             android:name=".CustomTabsConnection"

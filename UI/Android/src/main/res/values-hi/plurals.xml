@@ -1,0 +1,18 @@
+<resources>
+    <plurals name="open_tabs">
+        <item quantity="one">%d टैब</item>
+        <item quantity="other">%d टैब</item>
+    </plurals>
+    <plurals name="sites">
+        <item quantity="one">%d साइट</item>
+        <item quantity="other">%d साइटें</item>
+    </plurals>
+    <plurals name="tabs_closed">
+        <item quantity="one">%d टैब बंद किया गया</item>
+        <item quantity="other">%d टैब बंद किए गए</item>
+    </plurals>
+    <plurals name="incognito_tabs_open">
+        <item quantity="one">%d गुप्त टैब खुला है</item>
+        <item quantity="other">%d गुप्त टैब खुले हैं</item>
+    </plurals>
+</resources>

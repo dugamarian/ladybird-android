@@ -20,13 +20,13 @@ use libjs_rust::api::{
 };
 use liburl_rust::url::ExcludeFragment;
 use liburl_rust::{RustUrl, Url};
-use libweb_rust::dom::bindings::HookException;
+use libweb_rust::dom::bindings::{self as dom_bindings, HookException, OnMainThreadByContract};
 
 use crate::bindings::conversions::UsvString;
 use crate::bindings::cpp_cell::{CppCell, LentCppCell, cpp_class};
 use crate::bindings::dom_node::hook_exception_in_realm;
 use crate::bindings::environment_settings_object::relevant_settings_object;
-use crate::bindings::event_target::{CppEvent, CppEventTarget, GetTheParent};
+use crate::bindings::event_target::{CppEventTarget, GetTheParent};
 use crate::bindings::global_object::CppWindow;
 use crate::bindings::interface::{
     InterfaceCell, Ref, Wrappable, allocate, cell_from_abi, cell_into_abi, with_temporary_execution_context,
@@ -39,7 +39,9 @@ use crate::bindings::world::{StoredPromise, StoredValue};
 use crate::bindings::{Exception, WebIdlResult};
 use crate::dom::abort_controller::AbortController;
 use crate::dom::document::CppDocument;
+use crate::dom::event::Event;
 use crate::dom::event::EventInit;
+use crate::dom::event::EventInterface;
 use crate::html::exception_reporting::extract_error_information;
 use crate::html::navigate_event::{InterceptionState, NavigateEvent, NavigateEventFields, dom_exception};
 use crate::html::navigation_activation::NavigationActivation;
@@ -57,8 +59,6 @@ use crate::xhr::form_data::FormData;
 
 unsafe extern "C" {
     fn web_html_window_navigation(window: *mut c_void) -> *mut c_void;
-    fn web_html_navigation_document_unload_counter_is_positive(document: *mut c_void) -> bool;
-    fn web_html_navigation_document_is_initial_about_blank(document: *mut c_void) -> bool;
     fn web_html_navigation_is_too_deeply_nested_to_load(document: *mut c_void, url: *const RustUrl) -> bool;
     fn web_html_navigation_must_be_a_replace(document: *mut c_void, url: *const RustUrl) -> bool;
     fn web_html_navigation_can_have_its_url_rewritten(document: *mut c_void, url: *const RustUrl) -> bool;
@@ -545,7 +545,7 @@ impl Navigation {
             navigation_type,
             from,
         );
-        self.event_target.dispatch_event(event.event());
+        self.event_target.dispatch_event(event);
     }
 
     // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-navigation-transition
@@ -658,8 +658,7 @@ impl Navigation {
         }
 
         // 9. If document's unload counter is greater than 0, then return an early error result for an "InvalidStateError" DOMException.
-        // SAFETY: The Document is live.
-        if unsafe { web_html_navigation_document_unload_counter_is_positive(document.as_ptr()) } {
+        if dom_bindings::document_unload_counter(cx, document.cell()) > 0 {
             return Ok(self.early_error_result(vm, dom_exception("InvalidStateError", "Document already unloaded")));
         }
 
@@ -752,8 +751,7 @@ impl Navigation {
         }
 
         // 6. If document's unload counter is greater than 0, then return an early error result for an "InvalidStateError" DOMException.
-        // SAFETY: The Document is live.
-        if unsafe { web_html_navigation_document_unload_counter_is_positive(document.as_ptr()) } {
+        if dom_bindings::document_unload_counter(cx, document.cell()) > 0 {
             return Ok(self.early_error_result(vm, dom_exception("InvalidStateError", "Document already unloaded")));
         }
 
@@ -895,8 +893,8 @@ impl Navigation {
         }
 
         // 3. If document's is initial about:blank is true, then return true.
-        // SAFETY: The Document is live.
-        if unsafe { web_html_navigation_document_is_initial_about_blank(document.as_ptr()) } {
+        // SAFETY: Navigation objects live on the main thread.
+        if dom_bindings::document_is_initial_about_blank(unsafe { OnMainThreadByContract::new() }, document.cell()) {
             return true;
         }
 
@@ -1081,8 +1079,7 @@ impl Navigation {
         }
 
         // 3. If document's unload counter is greater than 0, then return an early error result for an "InvalidStateError" DOMException.
-        // SAFETY: The Document is live.
-        if unsafe { web_html_navigation_document_unload_counter_is_positive(document.as_ptr()) } {
+        if dom_bindings::document_unload_counter(cx, document.cell()) > 0 {
             return self.early_error_result(vm, dom_exception("InvalidStateError", "Document already unloaded"));
         }
 
@@ -1164,8 +1161,8 @@ impl Navigation {
 
         // 6. If event's dispatch flag is set, then set event's canceled flag to true.
         // AD-HOC: Only when event's cancelable attribute value is true. See https://github.com/whatwg/html/pull/13321
-        if event.event().dispatched() && event.event().cancelable() {
-            event.event().set_canceled();
+        if event.event().core().dispatch() && event.event().core().cancelable() {
+            event.event().core().set_canceled();
         }
 
         // 7. Abort event given error.
@@ -1208,7 +1205,7 @@ impl Navigation {
             //    according to errorInfo.
             let error_info = extract_error_information(vm, reason);
             let event = error_info.create_error_event(vm, realm, "navigateerror", false);
-            self.event_target.dispatch_event(event.event());
+            self.event_target.dispatch_event(event);
 
             // 8. If navigation's transition is null, then return.
             let Some(transition) = self.transition.get() else {
@@ -1377,8 +1374,8 @@ impl Navigation {
                 event.finish(vm, true);
 
                 // 7. Fire an event named navigatesuccess at navigation.
-                let navigatesuccess = CppEvent::create(navigation.realm(), "navigatesuccess", false, false, false);
-                navigation.event_target.dispatch_event(&navigatesuccess);
+                let navigatesuccess = Event::create(navigation.realm(), "navigatesuccess", false, false, false);
+                navigation.event_target.dispatch_event(navigatesuccess);
 
                 // 8. If navigation's transition is not null, then resolve navigation's transition's finished promise with undefined.
                 if let Some(transition) = navigation.transition.get() {
@@ -1627,7 +1624,7 @@ impl Navigation {
             .set(false);
 
         // 27. Let dispatchResult be the result of dispatching event at navigation.
-        let dispatch_result = self.event_target.dispatch_event(event.event());
+        let dispatch_result = self.event_target.dispatch_event(event);
 
         // 28. If dispatchResult is false:
         if !dispatch_result {
@@ -2219,8 +2216,8 @@ impl Navigation {
             for index in 0..disposed_nhes.len() {
                 let disposed_nhe = disposed_nhes.get(index).expect("the index is in bounds");
                 // 1. Fire an event named dispose at disposedNHE.
-                let dispose = CppEvent::create(realm, "dispose", false, false, false);
-                disposed_nhe.event_target().dispatch_event(&dispose);
+                let dispose = Event::create(realm, "dispose", false, false, false);
+                disposed_nhe.event_target().dispatch_event(dispose);
             }
 
             // 14. Run the navigate event intercept commit handler steps given navigation, navigateEvent, and apiMethodTracker.

@@ -150,6 +150,57 @@ pub fn link_library_for_tests(environment_variable: &str, vcpkg_paths: &[&str], 
     println!("cargo::rustc-link-lib={kind}={name}");
 }
 
+// The path that the environment variable holds, unless it is unset or empty.
+pub fn non_empty_environment_path(name: &str) -> Option<PathBuf> {
+    println!("cargo::rerun-if-env-changed={name}");
+    env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from)
+}
+
+// Whether the directory holds the shared library of Ladybird's build that is named by what follows "liblagom-". On
+// Windows, that is the import library that the linker reads, which is not in the directory of the DLL.
+pub fn has_lagom_library(library_directory: &Path, library: &str) -> bool {
+    if env::var("CARGO_CFG_WINDOWS").is_ok() {
+        return library_directory.join(format!("lagom-{library}.lib")).exists();
+    }
+    ["so", "dylib"].iter().any(|extension| {
+        library_directory
+            .join(format!("liblagom-{library}.{extension}"))
+            .exists()
+    })
+}
+
+// Links the shared libraries of Ladybird's build in the directory, named by what follows "liblagom-", into the
+// binaries that cargo links for the crate.
+pub fn link_lagom_libraries(library_directory: &Path, libraries: &[&str]) {
+    // Every crate depends on the ak crate, which calls into liblagom-ak. GNU ld does not find those symbols through
+    // the libraries that need liblagom-ak themselves.
+    let ak = (!libraries.contains(&"ak")).then_some(&"ak");
+    let libraries = libraries.iter().chain(ak);
+
+    if env::var("CARGO_CFG_WINDOWS").is_ok() {
+        println!("cargo::rustc-link-search=native={}", library_directory.display());
+        for library in libraries {
+            println!("cargo::rustc-link-lib=dylib=lagom-{library}");
+        }
+        return;
+    }
+
+    // Linked with rustc-link-lib, the libraries would also be linked into the binaries of the crates that depend on
+    // this one, which have no rpath to find them.
+    let linux = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux");
+    println!("cargo::rustc-link-arg=-L{}", library_directory.display());
+    println!("cargo::rustc-link-arg=-Wl,-rpath,{}", library_directory.display());
+    if linux {
+        println!("cargo::rustc-link-arg=-Wl,--no-as-needed");
+    }
+    for library in libraries {
+        println!("cargo::rustc-link-arg=-llagom-{library}");
+    }
+    if linux {
+        println!("cargo::rustc-link-arg=-Wl,--as-needed");
+    }
+}
+
 fn place(source: &Path, destination: &Path) {
     let _ = fs::remove_file(destination);
     #[cfg(unix)]
@@ -248,6 +299,17 @@ fn reject_cell_handles_in_signatures(header: &Path) {
     }
 }
 
+/// Reruns the build script when `path`, or any file or directory below it, changes.
+pub fn rerun_if_changed_recursively(path: &Path) {
+    println!("cargo:rerun-if-changed={}", path.display());
+    let Ok(entries) = fs::read_dir(path) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        rerun_if_changed_recursively(&entry.path());
+    }
+}
+
 /// Whether a header's sources failing to parse fails the build here, or is left for rustc to report.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SyntaxErrors {
@@ -257,15 +319,21 @@ enum SyntaxErrors {
 
 /// Writes the C++ header of the crate's sources to `header` in OUT_DIR, leaving syntax errors for rustc to report.
 pub fn generate_crate_ffi_header(header: &str) -> Option<cbindgen::Bindings> {
-    println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=cbindgen.toml");
-    println!("cargo:rerun-if-changed=src");
-
     let crate_directory = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    generate_ffi_header_of_crate(&crate_directory, header)
+}
+
+/// Writes the C++ header of the sources of the crate in `crate_directory` to `header` in OUT_DIR, leaving syntax errors
+/// for rustc to report.
+pub fn generate_ffi_header_of_crate(crate_directory: &Path, header: &str) -> Option<cbindgen::Bindings> {
+    for input in ["build.rs", "cbindgen.toml", "src"] {
+        rerun_if_changed_recursively(&crate_directory.join(input));
+    }
+
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     let builder = cbindgen::Builder::new()
-        .with_config(cbindgen::Config::from_root_or_default(&crate_directory))
-        .with_crate(&crate_directory);
+        .with_config(cbindgen::Config::from_root_or_default(crate_directory))
+        .with_crate(crate_directory);
     write_ffi_header(builder, &out_dir.join(header), SyntaxErrors::LeaveToRustc)
 }
 

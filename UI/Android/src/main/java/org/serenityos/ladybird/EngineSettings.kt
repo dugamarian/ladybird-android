@@ -42,6 +42,13 @@ class EngineSettings(private val readJson: () -> String, private val sendChanges
             level = child
         }
         level.put(path.last(), value)
+        send(changes)
+    }
+
+    /** Sets one of the engine's config variables, whose names have dots in them, such as "downloads.maximum_connections_per_download". */
+    private fun setConfigVariable(name: String, value: Any) = send(JSONObject().put(CONFIG_VARIABLES, JSONObject().put(name, value)))
+
+    private fun send(changes: JSONObject) {
         recentChanges.add(SentChange(SystemClock.elapsedRealtime(), changes))
         sendChanges(changes.toString())
     }
@@ -166,6 +173,16 @@ class EngineSettings(private val readJson: () -> String, private val sendChanges
 
     fun setTabProcesses(value: String) = set("tabs.tabProcesses", value)
 
+    // --- Downloads ---
+
+    /**
+     * Over how many connections at once a large file downloads, when its server lets it. Some networks, such as VPNs that
+     * route through two servers, stall some of them, and the download pauses; it goes on over one connection.
+     */
+    val connectionsPerDownload get() = section(CONFIG_VARIABLES).optInt(MAXIMUM_CONNECTIONS_PER_DOWNLOAD, 4)
+
+    fun setConnectionsPerDownload(count: Int) = setConfigVariable(MAXIMUM_CONNECTIONS_PER_DOWNLOAD, count)
+
     // --- Site settings ---
 
     /** "allow-audio-and-video", "block-audio" or "block-audio-and-video". */
@@ -177,35 +194,38 @@ class EngineSettings(private val readJson: () -> String, private val sendChanges
         private const val RECENT_CHANGE_MILLIS = 5_000L
         private const val COOKIE_LIST = "easyListCookie"
 
+        private const val CONFIG_VARIABLES = "configVariables"
+        private const val MAXIMUM_CONNECTIONS_PER_DOWNLOAD = "downloads.maximum_connections_per_download"
+
         /** The built-in filter lists, as the engine has them: identifier, name, and whether it's for websites of a language. */
         val BUILT_IN_LISTS = listOf(
-            Triple("easyList", "EasyList (ads)", false),
-            Triple("easyPrivacy", "EasyPrivacy (trackers)", false),
-            Triple(COOKIE_LIST, "Cookie banners", false),
-            Triple("fanboyAnnoyances", "Annoyances (pop-ups, newsletters)", false),
-            Triple("fanboySocial", "Social media widgets", false),
-            Triple("adblockWarningRemoval", "Ad blocker warnings", false),
-            Triple("easyListDutch", "Dutch", true),
-            Triple("easyListGermany", "German", true),
-            Triple("listeFR", "French", true),
-            Triple("easyListSpanish", "Spanish", true),
-            Triple("easyListItaly", "Italian", true),
-            Triple("easyListPortuguese", "Portuguese", true),
-            Triple("easyListPolish", "Polish", true),
-            Triple("easyListCzechAndSlovak", "Czech and Slovak", true),
-            Triple("nordicFilters", "Nordic languages", true),
-            Triple("ruAdList", "Russian and Ukrainian", true),
-            Triple("bulgarianList", "Bulgarian", true),
-            Triple("roList", "Romanian", true),
-            Triple("latvianList", "Latvian", true),
-            Triple("easyListLithuania", "Lithuanian", true),
-            Triple("easyListHebrew", "Hebrew", true),
-            Triple("listeAR", "Arabic", true),
-            Triple("easyListChina", "Chinese", true),
-            Triple("koreanList", "Korean", true),
-            Triple("indianList", "Languages of India and Sri Lanka", true),
-            Triple("abpindo", "Indonesian and Malay", true),
-            Triple("abpvn", "Vietnamese", true),
+            Triple("easyList", R.string.filter_easylist, false),
+            Triple("easyPrivacy", R.string.filter_easyprivacy, false),
+            Triple(COOKIE_LIST, R.string.filter_cookie_banners, false),
+            Triple("fanboyAnnoyances", R.string.filter_annoyances, false),
+            Triple("fanboySocial", R.string.filter_social, false),
+            Triple("adblockWarningRemoval", R.string.filter_adblock_warnings, false),
+            Triple("easyListDutch", R.string.filter_lang_dutch, true),
+            Triple("easyListGermany", R.string.filter_lang_german, true),
+            Triple("listeFR", R.string.filter_lang_french, true),
+            Triple("easyListSpanish", R.string.filter_lang_spanish, true),
+            Triple("easyListItaly", R.string.filter_lang_italian, true),
+            Triple("easyListPortuguese", R.string.filter_lang_portuguese, true),
+            Triple("easyListPolish", R.string.filter_lang_polish, true),
+            Triple("easyListCzechAndSlovak", R.string.filter_lang_czech_slovak, true),
+            Triple("nordicFilters", R.string.filter_lang_nordic, true),
+            Triple("ruAdList", R.string.filter_lang_russian_ukrainian, true),
+            Triple("bulgarianList", R.string.filter_lang_bulgarian, true),
+            Triple("roList", R.string.filter_lang_romanian, true),
+            Triple("latvianList", R.string.filter_lang_latvian, true),
+            Triple("easyListLithuania", R.string.filter_lang_lithuanian, true),
+            Triple("easyListHebrew", R.string.filter_lang_hebrew, true),
+            Triple("listeAR", R.string.filter_lang_arabic, true),
+            Triple("easyListChina", R.string.filter_lang_chinese, true),
+            Triple("koreanList", R.string.filter_lang_korean, true),
+            Triple("indianList", R.string.filter_lang_indian, true),
+            Triple("abpindo", R.string.filter_lang_indonesian_malay, true),
+            Triple("abpvn", R.string.filter_lang_vietnamese, true),
         )
 
         private fun merge(target: JSONObject, changes: JSONObject) {

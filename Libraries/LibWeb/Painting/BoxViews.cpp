@@ -123,13 +123,6 @@ BoxModelMetrics box_model(Layout::Node const& node)
     };
 }
 
-bool has_scrollable_overflow(Layout::Node const& node)
-{
-    Layout::RustFFI::FfiOptionalOverflowData overflow;
-    Layout::RustFFI::render_state_paintable_scrollable_overflow(node.document_host(), committed_row_slot(node), &overflow);
-    return overflow.has_value && overflow.value.has_scrollable_overflow;
-}
-
 Optional<CSSPixelRect> scrollable_overflow_rect(Layout::Node const& node)
 {
     Layout::RustFFI::FfiOptionalOverflowData overflow;
@@ -206,7 +199,7 @@ CSS::RustStyleValueHandle used_value_for_grid_template(Layout::Node const& node,
     return CSS::RustStyleValueHandle { static_cast<CSS::StyleValueFFI::StyleValueData const*>(value) };
 }
 
-static CSSPixelPoint box_type_agnostic_position(Layout::Node const& node)
+static CSSPixelPoint mouse_event_origin(Layout::Node const& node)
 {
     auto row = committed_row(node);
     if (!row.has_value())
@@ -217,7 +210,7 @@ static CSSPixelPoint box_type_agnostic_position(Layout::Node const& node)
         if (result.has_value)
             return { result.x, result.y };
     }
-    return absolute_position(node);
+    return absolute_padding_box_rect(node).location();
 }
 
 static Optional<Layout::RustFFI::FfiCaretPosition> layout_caret_position(Layout::BegunRead const& read, DOM::Node const& node, size_t offset, TextAffinity affinity)
@@ -352,20 +345,7 @@ CSSPixelPoint mouse_event_offset(Layout::Node const& node, CSSPixelPoint viewpor
 {
     // The position where the event occurred, ignoring the transforms that apply to the element and its ancestors,
     // relative to the origin of the padding edge of the target node.
-    return point_to_local(node, viewport_position, Layout::RustFFI::ViewportSpace::LayoutViewport) - box_type_agnostic_position(node);
-}
-
-CSSPixelPoint presented_scroll_offset(Layout::Node const& node, CSSPixelPoint scroll_offset)
-{
-    auto const& document = node.document();
-    if (!has_committed_box(node) || !document.has_committed_viewport_box())
-        return scroll_offset;
-    Layout::ForcedReadScope read { document };
-    if (!Layout::RustFFI::render_state_translations_snap_to_device_pixels(node.document_host(), read, committed_row_slot(node)))
-        return scroll_offset;
-    auto pixel_ratio = document.page().client().device_pixels_per_css_pixel();
-    auto snap = [&](CSSPixels value) { return CSSPixels::nearest_value_for(round(value.to_double() * pixel_ratio) / pixel_ratio); };
-    return { snap(scroll_offset.x()), snap(scroll_offset.y()) };
+    return point_to_local(node, viewport_position, Layout::RustFFI::ViewportSpace::LayoutViewport) - mouse_event_origin(node);
 }
 
 Optional<String> grid_layout_json(Layout::Node const& node, UniqueNodeID container_node_id)
@@ -472,6 +452,10 @@ void repaint_after_style_change(Layout::Node const& node, CSS::RequiredInvalidat
 {
     if (invalidation.needs_repaint())
         set_needs_repaint(node, invalidation.invalidates_hit_test_display_list() ? InvalidateDisplayList::PaintCommandsAndHitTestList : InvalidateDisplayList::PaintCommands);
+    else if (invalidation.background_visibility_changed) {
+        if (auto navigable = node.document().navigable())
+            navigable->invalidate_cached_background_darkness();
+    }
     if (invalidation.repaint_propagated_text_decorations)
         invalidate_propagated_text_decoration_caches(node);
     if (invalidation.needs_stacking_context_tree_rebuild())

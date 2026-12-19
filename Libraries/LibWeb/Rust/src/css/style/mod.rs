@@ -61,7 +61,9 @@ mod dom_tree_relations;
 pub(crate) mod drag_selection;
 pub(crate) mod effect_descriptions;
 mod element_declarations;
+pub(crate) mod element_facts;
 mod element_host_facts;
+pub(crate) mod element_parts;
 mod engine;
 pub mod engine_calls;
 pub(crate) mod engine_sample;
@@ -85,8 +87,10 @@ pub(crate) mod arrival_walk;
 pub(crate) mod arrivals;
 pub(crate) mod departure_walk;
 pub mod instrumentation;
+pub(crate) mod language_inputs;
 pub(crate) mod layout_style;
 pub(crate) mod memory_report;
+pub(crate) mod non_author_sheets;
 pub mod order;
 mod ordering;
 pub(crate) mod pointer_key;
@@ -94,11 +98,15 @@ pub(crate) mod position_try;
 mod process_style;
 mod projection_writes;
 mod publication;
-mod random_bases;
+pub(crate) mod random_bases;
 pub mod reaction_application;
 mod resource_contexts;
 pub(crate) mod rule_cache;
 pub(crate) mod rule_writes;
+pub mod scope_sheets;
+pub(crate) mod shared_sheets;
+pub mod sheet_input;
+pub(crate) mod sheet_owners;
 mod style_invalidation;
 pub(crate) mod style_nodes;
 pub(crate) use style_invalidation::{SampleBounds, style_value_is_none};
@@ -116,6 +124,7 @@ pub mod input_types;
 pub mod selector;
 pub mod selector_evaluation;
 mod size_container_invalidation;
+pub(crate) mod slot_assignment;
 mod specified_value;
 
 /// Whether the host has to note what `value` reads of its element's attributes.
@@ -392,6 +401,9 @@ pub struct RetainedState {
     /// The HTML namespace when this is an HTML document, and none otherwise. Some attribute names
     /// compare their values ASCII case-insensitively on an HTML element in an HTML document.
     html_element_namespace: StyleAtomID,
+    /// The class list of the captured element of each view transition name of the document's active view transition,
+    /// which the selectors of the named view transition pseudo-elements match their classes against.
+    view_transition_classes: HashMap<StyleAtomID, SmallVec<[StyleAtomID; 2]>>,
     /// Whether the document matches id and class selectors ASCII case-insensitively, which a
     /// quirks-mode one does. Selectors are then compiled against the lowercase folding of the name,
     /// and the DOM side publishes the folding too, so `.item` and `ITEM` name one atom.

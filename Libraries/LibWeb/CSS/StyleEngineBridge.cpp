@@ -12,8 +12,6 @@
 #include <LibWeb/CSS/FontResolution.h>
 #include <LibWeb/CSS/Invalidation/FormControlInvalidator.h>
 #include <LibWeb/CSS/RustDeclarationBlock.h>
-#include <LibWeb/CSS/SelectorMatching.h>
-#include <LibWeb/CSS/SharedCompiledStyleSheet.h>
 #include <LibWeb/CSS/StyleComputer.h>
 #include <LibWeb/CSS/StyleEngineBridge.h>
 #include <LibWeb/CSS/StyleEngineInput.h>
@@ -23,6 +21,7 @@
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/Element.h>
 #include <LibWeb/DOM/ShadowRoot.h>
+#include <LibWeb/HTML/HTMLMediaElement.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/Page/Page.h>
 #include <LibWeb/Page/RenderingStats.h>
@@ -107,22 +106,6 @@ Vector<StyleNodeID> StyleEngine::take_elements_awaiting_preparation_for_style_co
         static_cast<Vector<StyleNodeID>*>(context)->append(StyleNodeID { node });
     });
     return nodes;
-}
-
-void StyleEngine::set_element_parts(StyleNodeID node, ReadonlySpan<StyleAtomID> names, ReadonlySpan<StyleNodeID> hosts)
-{
-    VERIFY(names.size() == hosts.size());
-    StyleEngineFFI::style_engine_set_element_parts(m_render_document->host(), node.value(), reinterpret_cast<u32 const*>(names.data()), reinterpret_cast<u32 const*>(hosts.data()), names.size());
-}
-
-SheetID StyleEngine::add_sheet(StyleEngineFFI::FfiCascadeOrigin origin)
-{
-    return SheetID { StyleEngineFFI::style_engine_add_sheet(m_render_document->host(), origin) };
-}
-
-void StyleEngine::finish_sheet_rules_replacement(SheetID sheet)
-{
-    StyleEngineFFI::style_engine_finish_sheet_rules_replacement(host(), sheet, StyleEngineFFI::style_engine_next_declaration_block_version(host()));
 }
 
 void StyleEngine::set_element_inline_style_properties(StyleNodeID node, Parser::ValueParserFFI::DeclarationBlock const* declarations)
@@ -217,29 +200,29 @@ bool StyleEngine::has_starting_style_rules()
     auto& document = m_style_computer->document();
     if (m_starting_style_rules_checked_generation != document.style_sheet_set_generation()) {
         m_starting_style_rules_checked_generation = document.style_sheet_set_generation();
-        m_document_has_starting_style_rules = document.style_scope().rule_cache().has_starting_style_rules();
+        m_document_has_starting_style_rules = false;
+        m_document_has_size_dependent_starting_style = false;
+        auto check_scope = [&](StyleScope const& scope) {
+            auto const* cache = scope.rule_cache();
+            m_document_has_starting_style_rules |= StyleEngineFFI::style_engine_rule_cache_has_starting_style_rules(cache);
+            m_document_has_size_dependent_starting_style |= StyleEngineFFI::style_engine_rule_cache_has_size_dependent_starting_style(cache);
+        };
+        check_scope(document.style_scope());
         document.for_each_shadow_root([&](DOM::ShadowRoot& shadow_root) {
-            m_document_has_starting_style_rules = m_document_has_starting_style_rules || shadow_root.style_scope().rule_cache().has_starting_style_rules();
+            check_scope(shadow_root.style_scope());
         });
     }
     return m_document_has_starting_style_rules;
 }
 
+bool StyleEngine::has_size_dependent_starting_style()
+{
+    return has_starting_style_rules() && m_document_has_size_dependent_starting_style;
+}
+
 StyleAtomID StyleEngine::intern_atom(Utf16FlyString const& name)
 {
     return StyleAtomID { StyleEngineFFI::document_host_intern_atom(host(), name.raw_identity()) };
-}
-
-StyleAtomID StyleEngine::intern_text_atom(Utf16View text)
-{
-    return intern_atom(Utf16FlyString::from_utf16(text).to_ascii_lowercase());
-}
-
-void StyleEngine::publish_html_element_namespace(StyleAtomID namespace_atom)
-{
-    // NB: The engine keeps the atom it was told alive, so an equal one names the same namespace.
-    if (exchange(m_html_element_namespace, namespace_atom) != namespace_atom)
-        StyleEngineFFI::style_engine_set_html_element_namespace(host(), namespace_atom);
 }
 
 StyleEngine::WithheldFeaturesNowRead StyleEngine::take_withheld_features_now_read(Layout::BegunRead const& read)
@@ -312,15 +295,66 @@ void StyleEngineFFI::web_css_request_frame_for_first_recorded_input(DOM::Node co
     request_frame_for_first_recorded_input(style_engine, style_computer);
 }
 
-namespace {
-
-#include <LibWeb/SelectorStateFactsGenerated.inc>
-
+// https://drafts.csswg.org/selectors-4/#useraction-pseudos
+static bool element_matches_hover(DOM::Element const& element)
+{
+    auto* hovered_node = element.document().hovered_node();
+    if (!hovered_node)
+        return false;
+    // NB: Match the top layer boundary used by the style engine's hover chain.
+    bool is_hovered = false;
+    for (auto const* node = hovered_node; node; node = node->flat_tree_parent()) {
+        if (!node->is_connected())
+            return false;
+        if (node == &element)
+            is_hovered = true;
+        if (node->is_document())
+            return is_hovered;
+        if (auto const* ancestor = as_if<DOM::Element>(*node); ancestor && ancestor->rendered_in_top_layer())
+            return is_hovered;
+    }
+    return false;
 }
 
-bool StyleEngineFFI::web_css_element_matches_state_fact(DOM::Node const* element, u8 fact)
+// NB: libweb_rust answers the other states, see Rust/src/css/element_states.rs.
+bool StyleEngineFFI::web_css_element_matches_state_fact(DOM::Node const* node, u8 fact)
 {
-    return SelectorMatching::element_matches_state(as<DOM::Element>(*element), pseudo_classes_by_state_fact[fact]);
+    auto const& element = as<DOM::Element>(*node);
+    switch (static_cast<FfiStateFact>(fact)) {
+    case FfiStateFact::Hover:
+        return element_matches_hover(element);
+    case FfiStateFact::LocalLink:
+        return element.matches_local_link_pseudo_class();
+    case FfiStateFact::Target:
+        return element.is_target();
+    case FfiStateFact::PictureInPicture:
+        return element.is_picture_in_picture_element();
+    case FfiStateFact::FocusVisible:
+        return element.should_indicate_focus();
+    default:
+        break;
+    }
+    auto const* media = as_if<HTML::HTMLMediaElement>(element);
+    if (!media)
+        return false;
+    switch (static_cast<FfiStateFact>(fact)) {
+    case FfiStateFact::Buffering:
+        return media->blocked();
+    case FfiStateFact::Muted:
+        return media->muted();
+    case FfiStateFact::Paused:
+        return media->paused();
+    // :playing tracks the paused attribute alone: it flips synchronously on play() and load(), and does not require a
+    // playable media resource.
+    case FfiStateFact::Playing:
+        return !media->paused();
+    case FfiStateFact::Seeking:
+        return media->seeking();
+    case FfiStateFact::Stalled:
+        return media->stalled();
+    default:
+        VERIFY_NOT_REACHED();
+    }
 }
 
 void StyleEngine::record_local_feature_delta(StyleEngineFFI::FfiLocalFeatureDelta const& delta)
@@ -339,12 +373,6 @@ void StyleEngine::record_element_attribute_change(DOM::Element const& element, b
 void StyleEngine::note_staged_first_input()
 {
     request_frame_for_staged_first_input(*this, m_style_computer, true);
-}
-
-void StyleEngine::record_state_delta(StyleEngineFFI::FfiStateDelta const& delta)
-{
-    request_frame_for_first_recorded_input(*this, m_style_computer);
-    StyleEngineFFI::style_engine_stage_state_delta(host(), &delta);
 }
 
 void StyleEngine::record_hover(Optional<StyleNodeID> target)
@@ -383,6 +411,14 @@ void StyleEngine::set_custom_highlight_observing_elements(ReadonlySpan<StyleNode
     flush_deferred_geometry_transaction_before_non_replayable_input(*this, m_style_computer);
     request_frame_for_first_recorded_input(*this, m_style_computer);
     StyleEngineFFI::style_engine_set_custom_highlight_observing_elements(host(), style_nodes, names);
+}
+
+void StyleEngine::set_view_transition_classes(StyleNodeID document_element, ReadonlySpan<StyleAtomID> names, ReadonlySpan<StyleAtomID> classes)
+{
+    VERIFY(names.size() == classes.size());
+    flush_deferred_geometry_transaction_before_non_replayable_input(*this, m_style_computer);
+    request_frame_for_first_recorded_input(*this, m_style_computer);
+    StyleEngineFFI::style_engine_set_view_transition_classes(host(), document_element, names, classes);
 }
 
 void StyleEngine::record_container_query_input_change(StyleNodeID style_node)
@@ -482,6 +518,7 @@ struct StyleSheetResourceContextCollection {
     // own, which StyleSheetState::style_resource_base_url() resolves against the document.
     String const& document_api_base_url;
     HashTable<StyleSheetState const*> collected {};
+    HashTable<u64> collected_shared_contents {};
     Vector<CollectedStyleSheetResourceContext> contexts {};
 };
 
@@ -513,8 +550,19 @@ void collect_style_sheet_resource_context(StyleSheetState& sheet, StyleSheetReso
     }
     // A sheet whose rules are compiled from a shared snapshot has those rules name the snapshot's
     // native sheet, which shares the sheet's base URL.
-    if (auto* shared = sheet.shared_compiled_style_sheet(); shared && &shared->contents() != &sheet)
-        collect_style_sheet_resource_context(shared->contents(), collection);
+    u64 identity = 0;
+    u8 const* base_url_data = nullptr;
+    size_t base_url_length = 0;
+    if (!sheet.shares_compiled_style_sheet() || !Parser::ValueParserFFI::rust_style_sheet_shared_compiled_contents(sheet.native_sheet().handle(), &identity, &base_url_data, &base_url_length, nullptr))
+        return;
+    if (collection.collected_shared_contents.set(identity) != AK::HashSetResult::InsertedNewEntry)
+        return;
+    collection.contexts.append({
+        .source_identity = identity,
+        .base_url = MUST(String::from_utf8({ base_url_data, base_url_length })),
+        .has_base_url = true,
+        .origin_clean = true,
+    });
 }
 
 Vector<CollectedStyleSheetResourceContext> collect_style_sheet_resource_contexts(DOM::Document& document, String const& document_api_base_url)
@@ -581,7 +629,7 @@ void StyleEngine::gather_computation_inputs(LentComputationInputs& lent)
     //               visits them only after one, and a document with many shadow trees pays nothing per update.
     if (m_function_rules_checked_generation != document.style_sheet_set_generation()) {
         m_function_rules_checked_generation = document.style_sheet_set_generation();
-        auto has_function_rules = [](StyleScope const& scope) { return scope.rule_cache().has_functions(); };
+        auto has_function_rules = [](StyleScope const& scope) { return StyleEngineFFI::style_engine_rule_cache_has_functions(scope.rule_cache()); };
         m_document_has_function_rules = has_function_rules(document.style_scope());
         document.for_each_shadow_root([&](DOM::ShadowRoot& shadow_root) {
             m_document_has_function_rules = m_document_has_function_rules || has_function_rules(shadow_root.style_scope());
@@ -590,9 +638,10 @@ void StyleEngine::gather_computation_inputs(LentComputationInputs& lent)
     if (m_document_has_function_rules) {
         lent.custom_functions = StyleEngineFFI::style_engine_lent_custom_functions_create();
         auto publish_scope = [&](StyleScope const& scope) {
+            auto const* parent = StyleEngineFFI::rust_style_scope_parent(&scope.node());
             StyleEngineFFI::style_engine_lent_custom_functions_add_scope(
-                lent.custom_functions, host(), scope.rule_cache().handle(), bit_cast<FlatPtr>(&scope),
-                bit_cast<FlatPtr>(scope.parent_style_scope()), scope.style_engine_tree_scope().value());
+                lent.custom_functions, host(), scope.rule_cache(), bit_cast<FlatPtr>(&scope.node()),
+                bit_cast<FlatPtr>(parent), scope.style_engine_tree_scope().value());
         };
         publish_scope(document.style_scope());
         document.for_each_shadow_root([&](DOM::ShadowRoot& shadow_root) { publish_scope(shadow_root.style_scope()); });

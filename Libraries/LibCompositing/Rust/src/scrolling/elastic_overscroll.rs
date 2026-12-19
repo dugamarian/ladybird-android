@@ -10,8 +10,8 @@
 // Deltas, stretches and the scrollport are in the same pixels. Velocities are in those pixels per second.
 
 use super::{ScrollFeel, max, min};
-use crate::time::MonotonicTime;
 use ak::math;
+use ak::time::MonotonicTime;
 use libgfx_rust::{FloatPoint, FloatSize};
 
 // On a touchpad, a pull stretches by the overscroll divided by the stiffness, and a released stretch S0 with velocity V0 is
@@ -381,7 +381,7 @@ impl ElasticOverscroll {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time::Duration;
+    use ak::time::Duration;
 
     const SCROLLPORT: FloatSize = FloatSize {
         width: 1000.0,

@@ -1,23 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The ladybird.org brand band: indigo, lit from the top right with slate. -->
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item>
-        <shape android:shape="rectangle">
-            <gradient
-                android:angle="290"
-                android:endColor="@color/brand_indigo_900"
-                android:startColor="@color/brand_indigo" />
-        </shape>
-    </item>
-    <item>
-        <shape android:shape="rectangle">
-            <gradient
-                android:centerX="1"
-                android:centerY="0"
-                android:endColor="#006D98CC"
-                android:gradientRadius="80dp"
-                android:startColor="#996D98CC"
-                android:type="radial" />
-        </shape>
-    </item>
-</layer-list>
+<!-- Flat lilac, the palest of the brand's violets. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/brand_violet_10" />
+</shape>

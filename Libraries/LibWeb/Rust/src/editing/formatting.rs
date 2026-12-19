@@ -27,8 +27,8 @@ use crate::dom::hooks;
 use crate::dom::node_class::NodeClassId;
 use crate::dom::node_ref::NodeRef;
 use crate::dom::range::{
-    RangeCell, RangeException, RelativeBoundaryPointPosition, StartOrEnd, position_of_boundary_point,
-    range_boundary_points, set_the_start_or_end,
+    RangeCell, RangeException, RelativeBoundaryPointPosition, StartOrEnd, boundary_points_set,
+    position_of_boundary_point, range_boundary_points, set_the_start_or_end,
 };
 use crate::dom::rooted_nodes::{RootedNodes, with_rooted_nodes};
 use crate::dom::strings::BorrowedString;
@@ -136,7 +136,7 @@ pub(crate) fn set_range_boundary(
     let core = unsafe { range.as_ref() }.core();
     let exception = set_the_start_or_end(main_thread, core, point.0.read(main_thread), point.1, start_or_end);
     assert!(exception == RangeException::None, "the boundary point is valid");
-    hooks::range_boundary_points_set(main_thread, range);
+    boundary_points_set(main_thread, range);
 }
 
 /// The boundary points of the range `range`.
@@ -685,18 +685,15 @@ fn wrap_steps(
         //    of node list are both inline nodes, and the last member of node list is not a br, call createElement("br")
         //    on the ownerDocument of new parent and insert the result as the first child of new parent.
         if !is_inline_node(main_thread, new_parent) {
-            let first_visible_child = new_parent
-                .children()
-                .find(|&child| is_visible_node(main_thread, child))
-                .expect("new parent has a visible child");
+            let first_visible_child = new_parent.children().find(|&child| is_visible_node(main_thread, child));
             let last_visible_member = list
                 .as_slice()
                 .iter()
                 .rev()
                 .copied()
-                .find(|&member| is_visible_node(main_thread, member))
-                .expect("the node list has a visible member");
-            if is_inline_node(main_thread, first_visible_child)
+                .find(|&member| is_visible_node(main_thread, member));
+            if let (Some(first_visible_child), Some(last_visible_member)) = (first_visible_child, last_visible_member)
+                && is_inline_node(main_thread, first_visible_child)
                 && is_inline_node(main_thread, last_visible_member)
                 && !is_br(list.last())
             {

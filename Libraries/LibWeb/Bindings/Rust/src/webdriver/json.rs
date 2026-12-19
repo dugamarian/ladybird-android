@@ -14,7 +14,7 @@ use core::ptr::NonNull;
 use ak::Span;
 use libjs_rust::api::{
     Array, EmbedderCell, EmbedderClass, EmbedderValue, Gc, MarkedVec, Object, PrimitiveString, PropertyKey, Realm,
-    Root, ShouldThrowExceptions, Trace, Utf16View, Value, Vm, call, wrappable_of,
+    Root, ShouldThrowExceptions, Trace, Utf16View, Value, Vm, call,
 };
 use libweb_rust::dom::node_class::NodeClassId;
 
@@ -26,9 +26,11 @@ use crate::bindings::environment_settings_object::CppEnvironmentSettingsObject;
 use crate::bindings::event_target::current_high_resolution_time;
 use crate::bindings::interface::{implementation_if_wrapper, with_temporary_execution_context};
 use crate::bindings::lent_string::LentUtf16FlyString;
+use crate::dom::collection::{is_html_collection, is_node_list};
 use crate::dom::custom_event::create_trusted_custom_event;
 use crate::dom::dom_token_list::DOMTokenList;
 use crate::file_api::file_list::FileList;
+use crate::html::html_all_collection::HTMLAllCollection;
 use crate::infra::json::utf16_string_of_utf8;
 
 /// The JSON value that C++ builds as this appends its parts, a WebDriver::JSONBuilder in
@@ -70,6 +72,10 @@ pub(crate) enum ErrorCode {
     JavascriptError,
     InvalidArgument,
     NoSuchHandle,
+    NoSuchFrame,
+    UnknownError,
+    UnsupportedOperation,
+    InvalidSelector,
 }
 
 /// The kinds of WebDriver::JSONNode, in Libraries/LibWeb/WebDriver/JSON.cpp.
@@ -134,7 +140,6 @@ unsafe extern "C" {
         browsing_context: *mut c_void,
         reference: Span<'_, u8>,
     ) -> *mut c_void;
-    fn web_webdriver_is_platform_collection(wrappable: *mut c_void) -> bool;
     fn web_webdriver_deserialize_web_frame_or_window(
         error: &ErrorSlot,
         reference: Span<'_, u8>,
@@ -693,8 +698,9 @@ fn is_collection(value: Gc<Object>) -> bool {
         // - instance of a supported platform collection
         || implementation_if_wrapper::<DOMTokenList>(value).is_some()
         || implementation_if_wrapper::<FileList>(value).is_some()
-        // SAFETY: The wrapper keeps its live wrappable alive.
-        || wrappable_of(&value).is_some_and(|wrappable| unsafe { web_webdriver_is_platform_collection(wrappable.as_ptr()) })
+        || implementation_if_wrapper::<HTMLAllCollection>(value).is_some()
+        || is_html_collection(value)
+        || is_node_list(value)
 }
 
 /// A JSON value that C++ lends converted to a JS value in the realm, whose objects have the prototype, given the nodes
@@ -797,7 +803,7 @@ pub(crate) unsafe fn script_arguments_from_raw(arguments: *mut c_void) -> Gc<Emb
     unsafe { Gc::from_non_null(NonNull::new(arguments.cast()).expect("C++ passes the arguments")) }
 }
 
-/// The Event of a new trusted CustomEvent of the type whose detail is the JSON deserialized JSON value that C++ lends,
+/// A new trusted CustomEvent of the type whose detail is the JSON deserialized JSON value that C++ lends,
 /// in the realm of the settings object, or null and the error in the slot.
 #[unsafe(no_mangle)]
 pub extern "C" fn web_webdriver_json_deserialize_into_custom_event(

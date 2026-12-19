@@ -29,7 +29,7 @@ pub(crate) struct PaintableVisualContextAssignment {
     pub accumulated_visual_context: ContextRef,
     pub accumulated_visual_context_for_descendants: ContextRef,
     pub has_non_invertible_css_transform: bool,
-    pub hidden_by_empty_svg_mask_or_clip: bool,
+    pub has_empty_svg_clip: bool,
     pub record: PaintableVisualContextRecord,
     pub node_handles: BoxVisualContextNodeHandles,
     /// The bounds of the SVG filter the box references, as the build gathered them, which the row takes as the
@@ -47,7 +47,7 @@ impl PaintableVisualContextAssignment {
             accumulated_visual_context: data.accumulated_visual_context,
             accumulated_visual_context_for_descendants: data.accumulated_visual_context_for_descendants,
             has_non_invertible_css_transform: data.has_flag(PaintableFlag::HasNonInvertibleCssTransform),
-            hidden_by_empty_svg_mask_or_clip: data.has_flag(PaintableFlag::HiddenByEmptySvgMaskOrClip),
+            has_empty_svg_clip: data.has_flag(PaintableFlag::HasEmptySvgClip),
             record,
             node_handles: BoxVisualContextNodeHandles::default(),
             gathered_svg_filter_bounds: None,
@@ -80,6 +80,7 @@ impl PaintableVisualContextAssignment {
             .has_flag(PaintableFlag::ScrollContainer)
             != is_scroll_container;
         let enclosing_stacking_context = self.record.stacking_context.enclosing_stacking_context;
+        let establishes_stacking_context = self.record.stacking_context.establishes_stacking_context;
         {
             let mut data = layout_arena.paintable_data_mut(self.slot);
             data.establishes_stacking_context = self.record.stacking_context.establishes_stacking_context;
@@ -92,10 +93,7 @@ impl PaintableVisualContextAssignment {
                 PaintableFlag::HasNonInvertibleCssTransform,
                 self.has_non_invertible_css_transform,
             );
-            data.set_flag(
-                PaintableFlag::HiddenByEmptySvgMaskOrClip,
-                self.hidden_by_empty_svg_mask_or_clip,
-            );
+            data.set_flag(PaintableFlag::HasEmptySvgClip, self.has_empty_svg_clip);
             data.set_flag(PaintableFlag::ScrollContainer, is_scroll_container);
         }
         layout_arena.set_paintable_visual_context_record(self.slot, self.record, self.node_handles);
@@ -104,6 +102,10 @@ impl PaintableVisualContextAssignment {
             layout_arena.note_paint_change_in_paint_subtree(self.slot, RowPaintChange::SCROLL_METADATA);
         }
         if scroll_container_flipped {
+            // NB: The plan of a stacking context's root holds its overlay phase only while it is a scroller.
+            if establishes_stacking_context {
+                layout_arena.note_paint_change(self.slot, RowPaintChange::ORDER);
+            }
             layout_arena.note_overlays_of_stacking_context_may_move(enclosing_stacking_context);
         }
         if non_invertible_transform_flipped {
@@ -300,8 +302,6 @@ pub(crate) fn build_box_visual_context_nodes<Arena: PaintableRowsRead>(
     positioned_descendants: &mut crate::cow_map::CowMap<NodeSlotId, PositionedDescendants>,
 ) -> PaintableVisualContextAssignment {
     let layout_arena = env.layout_arena;
-    let (facts, svg_filter_bounds) =
-        super::build::BoxFacts::gather(layout_arena, slot, env.pixel_ratio, env.force_dark, true);
     let position = crate::painting::style_queries::position(layout_arena, slot);
     let is_fixed = position == crate::css::css_enums::positioning::FIXED;
     let is_absolute = position == crate::css::css_enums::positioning::ABSOLUTE;
@@ -311,6 +311,14 @@ pub(crate) fn build_box_visual_context_nodes<Arena: PaintableRowsRead>(
         layout_arena,
         slot,
         inherited.enclosing_stacking_context,
+    );
+    let (facts, svg_filter_bounds) = super::build::BoxFacts::gather(
+        layout_arena,
+        slot,
+        env.pixel_ratio,
+        env.force_dark,
+        layout_arena.default_scroll_shift_anchor(slot),
+        stacking_context_facts.establishes_stacking_context,
     );
     let mut assignment = PaintableVisualContextAssignment::from_data(
         slot,
@@ -564,7 +572,10 @@ pub(crate) fn build_box_visual_context_nodes<Arena: PaintableRowsRead>(
     for mask_layer in &facts.mask_layers {
         append_shared_effect!(EffectNodeData::Mask(*mask_layer));
     }
-    assignment.hidden_by_empty_svg_mask_or_clip = facts.is_hidden_by_empty_svg_mask_or_clip();
+    assignment.has_empty_svg_clip = facts
+        .mask_layers
+        .iter()
+        .any(|layer| layer.origin == MaskLayerOrigin::SvgClip && layer.rect.is_empty());
 
     // https://drafts.fxtf.org/filter-effects-2/#backdrop-filter-operation
     // A backdrop filter is limited to the box's rounded border box in the box's own space, and a clip

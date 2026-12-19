@@ -5,14 +5,17 @@
  */
 
 use super::{ScrollAnimationKind, min};
-use crate::time::Duration;
 use ak::math;
+use ak::time::Duration;
 use libgfx_rust::FloatPoint;
 
 // During a momentum scroll, each frame moves this fraction of the distance of the frame before it.
 pub const MOMENTUM_DISTANCE_SHARE_PER_FRAME: f64 = 0.92;
 pub const MOMENTUM_FRAME_DURATION_IN_SECONDS: f64 = 0.016;
 pub const MAXIMUM_MOMENTUM_DURATION_IN_SECONDS: f64 = 5.0;
+
+// Home and End should feel just as quick on long pages as on short ones.
+const KEYBOARD_SCROLL_DURATION_IN_SECONDS: f64 = 0.15;
 
 // A smooth scroll takes a sixtieth of a second per square root of the pixels it covers along its longer axis.
 const SMOOTH_SCROLL_DURATION_DIVISOR: f64 = 60.0;
@@ -24,8 +27,8 @@ const MAXIMUM_WHEEL_SCROLL_DURATION_IN_SECONDS: f64 = 0.2;
 const WHEEL_SCROLL_DISTANCE_COVERED_AT_MAXIMUM_DURATION: f64 = 120.0;
 const WHEEL_SCROLL_DURATION_REDUCTION_PER_PIXEL: f64 = 1.0 / 3600.0;
 
-// A smooth scroll eases with cubic-bezier(0.4, 0, 0, 1), which starts quickly and takes long to settle, and a wheel step
-// with ease-in-out, cubic-bezier(0.42, 0, 0.58, 1). A retargeted scroll changes y1 so that it keeps the speed it had.
+// A smooth scroll eases with cubic-bezier(0.4, 0, 0, 1), which starts quickly and takes long to settle. Keyboard and
+// wheel steps use ease-in-out, cubic-bezier(0.42, 0, 0.58, 1). Retargeting changes y1 to preserve the current speed.
 const SMOOTH_SCROLL_CONTROL_POINTS_X: (f64, f64) = (0.4, 0.0);
 const EASE_IN_OUT_CONTROL_POINTS_X: (f64, f64) = (0.42, 0.58);
 const EASING_CONTROL_POINT_Y2: f64 = 1.0;
@@ -134,6 +137,7 @@ impl SmoothScrollAnimation {
             return Duration::zero();
         }
         let duration_in_seconds = match self.kind {
+            ScrollAnimationKind::Keyboard => KEYBOARD_SCROLL_DURATION_IN_SECONDS,
             ScrollAnimationKind::SmoothScroll => min(
                 horizontal_distance.abs().max(vertical_distance.abs()).sqrt() / SMOOTH_SCROLL_DURATION_DIVISOR,
                 MAXIMUM_SMOOTH_SCROLL_DURATION_IN_SECONDS,
@@ -153,7 +157,9 @@ impl SmoothScrollAnimation {
     fn control_points_x(&self) -> (f64, f64) {
         match self.kind {
             ScrollAnimationKind::SmoothScroll => SMOOTH_SCROLL_CONTROL_POINTS_X,
-            ScrollAnimationKind::Wheel | ScrollAnimationKind::Momentum => EASE_IN_OUT_CONTROL_POINTS_X,
+            ScrollAnimationKind::Keyboard | ScrollAnimationKind::Wheel | ScrollAnimationKind::Momentum => {
+                EASE_IN_OUT_CONTROL_POINTS_X
+            }
         }
     }
 
@@ -325,7 +331,7 @@ mod tests {
     fn check_retarget_halfway_through_scroll(kind: ScrollAnimationKind, start_y: f32, original_y: f32, new_y: f32) {
         let point = |y| FloatPoint { x: 0.0, y };
         let mut animation = SmoothScrollAnimation::new(point(start_y), point(original_y), 1.0, kind);
-        let elapsed = Duration::from_nanoseconds(animation.duration().nanoseconds() / 2);
+        let elapsed = Duration::from_nanoseconds(animation.duration().to_nanoseconds() / 2);
         let mut previous_y = animation.sample(elapsed).offset.y;
         let velocity = animation.velocity_at(elapsed).y;
         animation.retarget(point(new_y), elapsed);
@@ -334,7 +340,7 @@ mod tests {
         assert!((animation.velocity_at(elapsed).y / velocity - 1.0).abs() < 1e-6);
         const STEPS: i64 = 1000;
         for step in 1..=STEPS {
-            let since_retarget = Duration::from_nanoseconds(animation.duration().nanoseconds() * step / STEPS);
+            let since_retarget = Duration::from_nanoseconds(animation.duration().to_nanoseconds() * step / STEPS);
             let y = animation.sample(elapsed + since_retarget).offset.y;
             let range = previous_y.min(new_y)..=previous_y.max(new_y);
             assert!(range.contains(&y), "{previous_y} -> {y}");
@@ -350,6 +356,15 @@ mod tests {
 
         // A long scroll in the other direction must also stop at a fractional destination.
         check_retarget_halfway_through_scroll(ScrollAnimationKind::Wheel, 1_000_000.0, 0.0, 100.0 + 1.0 / 64.0);
+    }
+
+    #[test]
+    fn a_retargeted_keyboard_scroll_does_not_overshoot() {
+        // Press Up halfway through a scroll to the end of a long page.
+        check_retarget_halfway_through_scroll(ScrollAnimationKind::Keyboard, 0.0, 1_000_000.0, 999_900.0);
+
+        // A long scroll in the other direction must also stop at a fractional destination.
+        check_retarget_halfway_through_scroll(ScrollAnimationKind::Keyboard, 1_000_000.0, 0.0, 100.0 + 1.0 / 64.0);
     }
 
     #[test]

@@ -214,8 +214,6 @@ static_assert(to_underlying(ColorSyntax::Legacy) == 0);
 static_assert(to_underlying(ColorSyntax::Modern) == 1);
 static_assert(to_underlying(StyleValueList::Separator::Space) == 0);
 static_assert(to_underlying(StyleValueList::Separator::Comma) == 1);
-static_assert(to_underlying(TimeUnit::Ms) == 0);
-static_assert(to_underlying(TimeUnit::S) == 1);
 static_assert(to_underlying(PaintOrder::Fill) == 0);
 static_assert(to_underlying(PaintOrder::Stroke) == 1);
 static_assert(to_underlying(PaintOrder::Markers) == 2);
@@ -240,6 +238,13 @@ Optional<Utf16FlyString> ComputedValues::MiscInteractionValues::view_transition_
     if (value->tag != StyleValueFFI::StyleValueData::Tag::CustomIdent)
         return {};
     return css_string_from_rust(&value->custom_ident.custom_ident);
+}
+
+bool ComputedValues::MiscInteractionValues::view_transition_name_is_match_element() const
+{
+    auto const* value = static_cast<StyleValueFFI::StyleValueData const*>(view_transition_name.pointer);
+    VERIFY(value);
+    return value->tag == StyleValueFFI::StyleValueData::Tag::Keyword && static_cast<Keyword>(value->keyword.keyword) == Keyword::MatchElement;
 }
 
 static bool is_image(StyleValueFFI::StyleValueData const* data)
@@ -285,13 +290,27 @@ bool ComputedValues::BackgroundValues::has_background_image() const
     return false;
 }
 
-Optional<URL> ComputedValues::MaskValues::clip_path_value() const
+static Optional<URL> resource_url(void const* pointer)
 {
-    auto const* value_data = static_cast<StyleValueFFI::StyleValueData const*>(clip_path.pointer);
+    auto const* value_data = static_cast<StyleValueFFI::StyleValueData const*>(pointer);
     VERIFY(value_data);
     if (value_data->tag == StyleValueFFI::StyleValueData::Tag::Url)
         return url_from_rust_data(value_data->url._0->url, value_data->url._0->url_type, value_data->url._0->modifiers);
     return {};
+}
+
+Optional<URL> ComputedValues::MaskValues::mask_source_url() const
+{
+    auto const* value = static_cast<StyleValueFFI::StyleValueData const*>(mask_image.pointer);
+    VERIFY(value);
+    if (value->tag == StyleValueFFI::StyleValueData::Tag::ValueList && value->value_list.values.length() == 1)
+        return resource_url(value->value_list.values.pointer[0].pointer);
+    return resource_url(value);
+}
+
+Optional<URL> ComputedValues::MaskValues::clip_path_value() const
+{
+    return resource_url(clip_path.pointer);
 }
 
 ComputedValues::ComputedValues() = default;

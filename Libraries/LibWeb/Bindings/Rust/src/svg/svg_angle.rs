@@ -10,7 +10,7 @@ use ak::{Utf16FlyString, Utf16String};
 use core::cell::Cell;
 use libjs_rust::api::{Trace, Vm};
 use libweb_rust::parse_svg_angle;
-use libweb_rust::typed_om::serialize_a_number;
+use libweb_rust::typed_om::serialize_a_number_with_six_fraction_digits;
 
 use crate::bindings::interface::{Ref, Wrappable, allocate};
 use crate::bindings::world::BrandedCallContext;
@@ -23,7 +23,7 @@ const SVG_ANGLETYPE_DEG: u16 = 2;
 const SVG_ANGLETYPE_RAD: u16 = 3;
 const SVG_ANGLETYPE_GRAD: u16 = 4;
 
-/// The units of an <angle>, in the order of CSS::AngleUnit.
+/// The units of an <angle>, in the order returned by `parse_svg_angle`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AngleUnit {
     Deg,
@@ -39,7 +39,7 @@ impl AngleUnit {
             1 => Self::Grad,
             2 => Self::Rad,
             3 => Self::Turn,
-            _ => unreachable!("CSS::AngleUnit has four units"),
+            _ => unreachable!("CSS has four angle units"),
         }
     }
 
@@ -61,7 +61,6 @@ impl AngleUnit {
         }
     }
 
-    /// The ratio of a degree to this unit, as CSS::ratio_between_units(AngleUnit::Deg, unit) has it.
     fn ratio_from_degrees(self) -> f64 {
         if self == Self::Deg {
             return 1.0;
@@ -99,7 +98,7 @@ fn serialize(value: AngleValue) -> Utf16String {
     // 3. Let factor be value's numeric factor, if it is an <angle>, or value itself it is a <number>.
     // 4. Append to string an implementation specific string that, if parsed as a <number> using CSS syntax, would
     //    return the number value closest to factor, given the implementation's supported real number precision.
-    serialize_a_number(&mut string, f64::from(value.factor));
+    serialize_a_number_with_six_fraction_digits(&mut string, f64::from(value.factor));
 
     // 5. If value is an <angle>, then append to string the canonical spelling of value's unit.
     if let Some(unit) = value.unit {

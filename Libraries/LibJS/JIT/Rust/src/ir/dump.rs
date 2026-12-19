@@ -121,7 +121,6 @@ impl fmt::Display for ConditionText {
             BranchCondition::HtmlDdaObject => "HtmlDdaObject",
             BranchCondition::HoleFillableArray => "HoleFillableArray",
             BranchCondition::ArrayIterator => "ArrayIterator",
-            BranchCondition::GeneratorObject => "GeneratorObject",
             BranchCondition::ProxyObject => "ProxyObject",
             BranchCondition::PlainArrayPrototypeChain => "PlainArrayPrototypeChain",
             BranchCondition::ArrayWithRealmArrayPrototypeAndNoNamedProperties => {
@@ -145,10 +144,6 @@ impl fmt::Display for ConditionText {
             BranchCondition::ResolvedString => "ResolvedString",
             BranchCondition::Builtin(id) => return write!(f, "Builtin {id}"),
             BranchCondition::PropertyIteratorCacheValid => "PropertyIteratorCacheValid",
-            BranchCondition::BindingMutable { index } => return write!(f, "BindingMutable {index}"),
-            BranchCondition::NextBindingOfShape { name, flags } => {
-                return write!(f, "NextBindingOfShape {name:#x} {flags}");
-            }
         };
         f.write_str(name)
     }
@@ -229,17 +224,17 @@ fn write_op(f: &mut fmt::Formatter<'_>, layout: &FrameLayout, op: &Op, inputs: &
                 SuspendKind::YieldIteratorResult => " iterator-result",
                 SuspendKind::Await => " await",
             };
-            match continuation {
-                Some(pc) => inputs.after(f, format_args!("Suspend pc {pc}{kind}")),
-                None => inputs.after(f, format_args!("Suspend completed{kind}")),
-            }
+            inputs.after(f, format_args!("Suspend pc {continuation}{kind}"))
         }
         Op::BoxCell => inputs.after(f, format_args!("BoxCell")),
         Op::LoadOuterEnvironment => inputs.after(f, format_args!("LoadOuterEnvironment")),
+        Op::LoadImmutableEnvironmentBinding { index } => {
+            inputs.after(f, format_args!("LoadImmutableEnvironmentBinding {index}"))
+        }
         Op::LoadEnvironmentBinding { index } => inputs.after(f, format_args!("LoadEnvironmentBinding {index}")),
         Op::StoreEnvironmentBinding { index } => inputs.after(f, format_args!("StoreEnvironmentBinding {index}")),
-        Op::AppendEnvironmentBinding => inputs.after(f, format_args!("AppendEnvironmentBinding")),
         Op::SetLexicalEnvironment => inputs.after(f, format_args!("SetLexicalEnvironment")),
+        Op::SetLexicalAndVariableEnvironment => inputs.after(f, format_args!("SetLexicalAndVariableEnvironment")),
         Op::LeavePrivateEnvironment => inputs.after(f, format_args!("LeavePrivateEnvironment")),
         Op::KeepOwnEnvironments => inputs.after(f, format_args!("KeepOwnEnvironments")),
         Op::IsCallable => inputs.after(f, format_args!("IsCallable")),
@@ -255,6 +250,12 @@ fn write_op(f: &mut fmt::Formatter<'_>, layout: &FrameLayout, op: &Op, inputs: &
         Op::CheckElements { kind } => inputs.after(f, format_args!("CheckElements {kind:?}")),
         Op::LoadElementAt { kind } | Op::StoreElementAt { kind } => inputs.after(f, format_args!("{name} {kind:?}")),
         Op::SameValue => inputs.after(f, format_args!("SameValue")),
+        Op::StrictlyEquals { equal: true } => inputs.after(f, format_args!("StrictlyEquals")),
+        Op::StrictlyEquals { equal: false } => inputs.after(f, format_args!("StrictlyInequals")),
+        Op::StringsEqual { equal: true } => inputs.after(f, format_args!("StringsEqual")),
+        Op::StringsEqual { equal: false } => inputs.after(f, format_args!("StringsNotEqual")),
+        Op::StringEqualsValue { equal: true } => inputs.after(f, format_args!("StringEqualsValue")),
+        Op::StringEqualsValue { equal: false } => inputs.after(f, format_args!("StringNotEqualsValue")),
         Op::TaggedEquals { equal: true } => inputs.after(f, format_args!("TaggedEquals")),
         Op::TaggedEquals { equal: false } => inputs.after(f, format_args!("TaggedNotEquals")),
         Op::ToBoolean => inputs.after(f, format_args!("ToBoolean")),
@@ -356,9 +357,7 @@ fn write_op(f: &mut fmt::Formatter<'_>, layout: &FrameLayout, op: &Op, inputs: &
             kind: VirtualObjectKind::Closure { sample_slot },
             ..
         } => inputs.after(f, format_args!("VirtualObject closure {:#x}", sample_slot.0)),
-        Op::AllocateEnvironment { shape_cache, capacity } => {
-            inputs.after(f, format_args!("AllocateEnvironment {shape_cache} capacity {capacity}"))
-        }
+        Op::AllocateEnvironment { layout } => inputs.after(f, format_args!("AllocateEnvironment {layout}")),
         Op::AllocateFunction {
             executable,
             shared_function_data_index,
@@ -369,6 +368,7 @@ fn write_op(f: &mut fmt::Formatter<'_>, layout: &FrameLayout, op: &Op, inputs: &
         ),
         Op::InitializeElement { index } => inputs.after(f, format_args!("InitializeElement [{index}]")),
         Op::CheckObject => inputs.after(f, format_args!("CheckObject")),
+        Op::CheckObjectOrNull => inputs.after(f, format_args!("CheckObjectOrNull")),
         Op::CheckValue { expected, .. } => inputs.after(f, format_args!("CheckValue {expected:#x}")),
         Op::CheckClosure { shared_data } => inputs.after(f, format_args!("CheckClosure {shared_data:#x}")),
         Op::LoadFunctionEnvironment { private: true } => {
@@ -400,6 +400,10 @@ fn write_op(f: &mut fmt::Formatter<'_>, layout: &FrameLayout, op: &Op, inputs: &
         Op::LoadAccessorFunction { offset, part } => {
             inputs.after(f, format_args!("LoadAccessorFunction +{offset} {part:?}"))
         }
+        Op::LoadDirectGetter { descriptor, .. } => {
+            inputs.after(f, format_args!("LoadDirectGetter +{}", descriptor.field.offset))
+        }
+        Op::ProbeDirectIndexedGetter => inputs.after(f, format_args!("ProbeDirectIndexedGetter")),
         Op::CheckAccessorFunction { offset, part, function } => inputs.after(
             f,
             format_args!("CheckAccessorFunction +{offset} {part:?} {function:#x}"),
@@ -460,9 +464,8 @@ fn write_op(f: &mut fmt::Formatter<'_>, layout: &FrameLayout, op: &Op, inputs: &
         | Op::CheckFloat64Int32
         | Op::Uint32ShiftRight
         | Op::Uint32ToFloat64
-        | Op::StringsEqual
-        | Op::StringEqualsValue
         | Op::IntegerToString
+        | Op::CheckNoAlias
         | Op::CheckAppendableArray
         | Op::LoadElementsLength
         | Op::LoadElementsCapacity
@@ -476,8 +479,6 @@ fn write_op(f: &mut fmt::Formatter<'_>, layout: &FrameLayout, op: &Op, inputs: &
         | Op::LoadArrayIteratorIndex
         | Op::StoreArrayIteratorIndex
         | Op::FinishArrayIterator
-        | Op::LoadGeneratorCompletionType
-        | Op::LoadGeneratorCompletionValue
         | Op::LoadPropertyIteratorKeyCount
         | Op::LoadPropertyIteratorKey => inputs.after(f, format_args!("{name}")),
         Op::CheckBounds
@@ -499,6 +500,18 @@ fn write_op(f: &mut fmt::Formatter<'_>, layout: &FrameLayout, op: &Op, inputs: &
         Op::ProbeGlobalCache { cache } | Op::ProbeGlobalStore { cache } => {
             inputs.after(f, format_args!("{name} cache {cache}"))
         }
+        Op::ProbePropertyCache {
+            executable,
+            cache,
+            direct_getters,
+            ..
+        } if !direct_getters.is_empty() => inputs.after(
+            f,
+            format_args!(
+                "{name} cache e{executable}:{cache} direct getters {}",
+                direct_getters.len()
+            ),
+        ),
         Op::ProbePropertyCache { executable, cache, .. }
         | Op::ProbeKeyedCache { executable, cache }
         | Op::ProbeKeyedStore { executable, cache }

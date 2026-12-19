@@ -1044,6 +1044,12 @@ void RemoteViewAndroid::did_request_select_dropdown(u64 request_id, Vector<Web::
 {
     // The Hub tells a closed dropdown by its request, and the activity shows one dropdown at a time.
     m_select_dropdown_request_id = request_id;
+    // FIXME: Offer datalist suggestions. The dropdown is a modal dialog, which would take the keyboard from the input
+    //        while the user types, so the suggestions are dismissed for now.
+    if (!items.is_empty() && items.first().has<Web::HTML::DataListSuggestion>()) {
+        select_dropdown_closed({});
+        return;
+    }
     // Option groups are flattened into one list, where group labels become disabled entries.
     Vector<String> labels;
     Vector<jint> ids;
@@ -1069,7 +1075,8 @@ void RemoteViewAndroid::did_request_select_dropdown(u64 request_id, Vector<Web::
                 for (auto const& option : group.items)
                     add_option(option, true);
             },
-            [&](Web::HTML::SelectItemSeparator const&) {});
+            [&](Web::HTML::SelectItemSeparator const&) {},
+            [&](Web::HTML::DataListSuggestion const&) {});
     }
 
     JavaEnvironment env(global_vm);

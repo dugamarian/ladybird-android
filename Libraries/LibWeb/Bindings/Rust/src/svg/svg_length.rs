@@ -11,7 +11,7 @@ use core::ffi::c_void;
 
 use ak::{Utf16FlyString, Utf16String};
 use libjs_rust::api::{GcRefCell, Trace, Vm};
-use libweb_rust::typed_om::{DimensionType, dimension_for_unit, serialize_a_number};
+use libweb_rust::typed_om::{DimensionType, dimension_for_unit, serialize_a_number_with_six_fraction_digits};
 
 use crate::bindings::interface::{Ref, Wrappable, allocate};
 use crate::bindings::world::BrandedCallContext;
@@ -21,6 +21,7 @@ use crate::svg::svg_length_list::SVGLengthList;
 use crate::svg::svg_list::reserialize_reflected_attribute;
 
 unsafe extern "C" {
+    fn web_svg_animated_length(element: *mut c_void, name: usize) -> usize;
     fn web_svg_length_parse(text: usize, out_value: *mut LengthValue, out_serialization: *mut usize) -> u8;
     fn web_svg_length_value(
         element: *mut c_void,
@@ -104,7 +105,9 @@ impl LengthValue {
     /// Serializes exactly as the equivalent number, length or percentage style value would.
     fn serialize(self) -> Utf16String {
         let mut string = String::new();
-        serialize_a_number(&mut string, self.value);
+        // NB: The reflected attribute is parsed back into the length, so it keeps the precision of six fraction
+        //     digits.
+        serialize_a_number_with_six_fraction_digits(&mut string, self.value);
         match self.kind {
             LengthKind::Number => {}
             LengthKind::Length => string.push_str(self.unit_name()),
@@ -199,7 +202,6 @@ fn unsupported_unit_type_error() -> Exception {
 enum Source {
     // 1. reflect the base value of a reflected animatable attribute (being exposed through the baseVal member of an
     //    SVGAnimatedLength),
-    // FIXME: animVal reflects the base value as well, until we support SMIL animation.
     ReflectedAttribute {
         #[gc(untraced)]
         name: Utf16FlyString,
@@ -341,7 +343,19 @@ impl SVGLength {
                 let element = element.as_ref().expect("a reflecting length has an associated element");
 
                 // FIXME: Respect attribute namespaces
-                let Some(attribute_value) = element.get_attribute(name) else {
+                let animated = self
+                    .read_only
+                    .get()
+                    .then(|| {
+                        // SAFETY: The reflecting length keeps its element and attribute name alive for the call.
+                        unsafe { web_svg_animated_length(self.element_ptr(), name.raw_identity()) }
+                    })
+                    .filter(|&value| value != 0)
+                    .map(|value| {
+                        // SAFETY: The host transferred ownership of the serialized value.
+                        unsafe { Utf16String::from_raw_owned(value) }
+                    });
+                let Some(attribute_value) = animated.or_else(|| element.get_attribute(name)) else {
                     return InternalValue::Scalar(*default_value);
                 };
                 match parse(&attribute_value, false) {

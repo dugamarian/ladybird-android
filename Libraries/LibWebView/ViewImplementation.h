@@ -53,6 +53,7 @@
 #include <LibWebCommon/HTML/FaviconChangeCause.h>
 #include <LibWebCommon/HTML/FileFilter.h>
 #include <LibWebCommon/HTML/HistoryOperation.h>
+#include <LibWebCommon/HTML/InputMode.h>
 #include <LibWebCommon/HTML/MuteState.h>
 #include <LibWebCommon/HTML/NavigationParamsDescriptor.h>
 #include <LibWebCommon/HTML/PreparedNavigationDescriptor.h>
@@ -156,6 +157,9 @@ class WEBVIEW_API ViewImplementation
     friend class CanonicalTraversable;
 
 public:
+    // Tells the processes of the pages of the view whether speculative connections and lookups are made.
+    void network_prediction_changed();
+
     virtual ~ViewImplementation();
 
     static void for_each_view(Function<IterationDecision(ViewImplementation&)>);
@@ -213,8 +217,9 @@ public:
     bool is_extension_background_page() const { return m_is_extension_background_page; }
     // Whether the view is the popup of a WebExtension's toolbar button, which is sized to fit its content.
     bool is_extension_popup() const { return m_is_extension_popup; }
+    Optional<u64> extension_sidebar_window() const { return m_extension_sidebar_window; }
     // Whether WebDriver sees the view as a window: a view that another view owns, or a background page, it does not.
-    bool is_exposed_to_webdriver() const { return !m_owner_view_id.has_value() && !m_is_extension_background_page; }
+    bool is_exposed_to_webdriver() const { return !m_owner_view_id.has_value() && !m_is_extension_background_page && !m_extension_sidebar_window.has_value(); }
     // The view whose tab this view is part of, which is none for a view whose owner is gone or that has left its tab.
     Optional<ViewImplementation&> tab_view();
     // The owner's document that this view acts for, which limits what the view is allowed, until it leaves the tab.
@@ -243,7 +248,7 @@ public:
     void set_title(Badge<WebContentPage>, Utf16String title) { set_title(move(title)); }
     Utf16String const& title() const { return m_title; }
 
-    void set_favicon(Badge<WebContentPage>, Gfx::Bitmap const& favicon, Optional<URL::URL const&> icon_url, Web::HTML::FaviconChangeCause cause) { set_favicon(favicon, icon_url, cause); }
+    void set_favicon(Badge<WebContentPage>, Optional<Gfx::Bitmap const&> favicon, Optional<URL::URL const&> icon_url, Web::HTML::FaviconChangeCause cause) { set_favicon(favicon, icon_url, cause); }
     // The URL of the favicon, if the page has one that came from a URL.
     Optional<URL::URL> const& favicon_url() const { return m_favicon_url; }
 
@@ -303,9 +308,11 @@ public:
     // Whether a test turned on the disk cache for the navigations the UI process fetches for this view.
     bool disk_cache_enabled_for_navigations_for_testing() const { return m_disk_cache_enabled_for_navigations_for_testing; }
     void set_disk_cache_enabled_for_navigations_for_testing(bool enabled) { m_disk_cache_enabled_for_navigations_for_testing = enabled; }
-    // Whether the UI shows the view's frames in a remote layer, which the Compositor commits them into itself, rather
-    // than in backing stores the view receives.
-    void set_hosts_remote_layer(bool);
+    // The page host that the view belongs to, which shows the view's frames in its remote layer while it shows the view.
+    PageHost* page_host() const { return m_page_host; }
+    void set_page_host(Badge<PageHost>, PageHost* page_host) { m_page_host = page_host; }
+    // None for a view that has no page to display yet.
+    Optional<Web::CompositorContextId> compositor_context_id_of_display_page() const;
     // What the view shows, from the Compositor, scaled down to fit within the size given.
     void take_frame_snapshot(Function<void(Optional<Gfx::ShareableBitmap>)>);
     void update_ui_overlays();
@@ -316,17 +323,8 @@ public:
     void show_only_compositor_layers(Vector<u64> const& layer_ids);
     void show_all_compositor_layers();
     void reset_compositor_layer_raster_counts();
-    // The Compositor's remote layers went with its process, so the view asks the new one for another.
-    void recreate_remote_layer_after_compositor_reconnect(Badge<WebContentClient>);
-    static ViewImplementation* find_view_showing_remote_layer(u64 remote_layer_id);
-
-    // The UI shows a resize of the view along with the page's frame of the new size. A view without a remote layer
-    // has nothing to wait for, so it answers at once.
-    void begin_synchronized_resize(u64 token);
-    void await_synchronized_resize_frame(u64 token, Gfx::IntSize);
-    void commit_synchronized_resize(u64 token);
-    void synchronized_resize_frame_held(Badge<CompositorPresentationClient>, u64 token) { did_hold_synchronized_resize_frame(token); }
-    void synchronized_resize_committed(Badge<CompositorPresentationClient>, u64 token) { did_commit_synchronized_resize(token); }
+    // The view's page host has another remote layer, or started or stopped to show the view.
+    virtual void did_change_how_page_host_shows_view() { }
     void set_has_system_focus(bool);
 
     void load_from_browser_ui(URL::URL const&, Web::Bindings::NavigationHistoryBehavior = Web::Bindings::NavigationHistoryBehavior::Auto);
@@ -348,7 +346,7 @@ public:
     void open_url_in_new_window(URL::URL const&, IsPrivate);
     // Opens a blank tab that an extension asked for from this view: one of the application's, or a view of this view's
     // own if the application has none, as in a headless browser.
-    Optional<ViewImplementation&> open_blank_new_tab_for_extension(Web::HTML::ActivateTab);
+    Optional<ViewImplementation&> open_blank_new_tab_for_extension(Web::HTML::ActivateTab, IsPrivate);
     void load(Web::HTML::PreparedNavigationDescriptor);
     void open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor, Web::HTML::ActivateTab);
     void open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor, IsPrivate);
@@ -514,11 +512,9 @@ public:
 
     NonnullRefPtr<Core::Promise<ByteString>> selected_text();
     NonnullRefPtr<Core::Promise<Optional<String>>> selected_text_with_whitespace_collapsed();
-    NonnullRefPtr<Core::Promise<Optional<DictionaryLookup>>> selected_text_for_dictionary_lookup();
     bool look_up_selected_text_at(Gfx::IntPoint widget_position);
     void did_receive_selected_text(Badge<WebContentPage>, WebContentPage const& answering_page, u64 request_id, ByteString selection);
-    void did_receive_selected_text_for_lookup(Badge<WebContentPage>, WebContentPage const& answering_page, u64 request_id, Optional<DictionaryLookup> lookup);
-    void did_select_word_for_dictionary_lookup(Badge<WebContentPage>, u64 request_id, bool selected);
+    void did_receive_dictionary_lookup(Badge<WebContentPage>, WebContentPage const& answering_page, u64 request_id, Optional<DictionaryLookup> lookup);
     void select_all();
     void undo();
     void redo();
@@ -647,6 +643,8 @@ public:
         Utf16String text_before_cursor;
         Utf16String text_after_cursor;
         Optional<Web::DevicePixelRect> caret_rect;
+        // The kind of virtual keyboard the focused field asks for.
+        Web::HTML::InputMode input_mode { Web::HTML::InputMode::Text };
         // The type attribute's state of the focused input element, and empty for any other editable element.
         Utf16String input_type {};
     };
@@ -762,6 +760,8 @@ public:
     Function<void()> on_close;
     // The size in CSS pixels that the content of an extension's popup asks for, which nothing has checked.
     Function<void(Gfx::IntSize)> on_preferred_size_change;
+    // A document in an extension's popup paints something, or content, for the first time.
+    Function<void(Web::HTML::CrossProcessId document_id, bool is_contentful)> on_first_paint;
     Function<void(URL::URL const&)> on_link_hover;
     Function<void()> on_link_unhover;
     Function<void(Utf16String const&)> on_title_change;
@@ -861,7 +861,7 @@ public:
     Function<void(TabIndicator, bool visible)> on_tab_indicator_change;
     Function<void(Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles)> on_request_file_picker;
     Function<void(Gfx::IntPoint position, Utf16String const& message)> on_show_validation_message;
-    Function<void(u64 request_id, Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items)> on_request_select_dropdown;
+    Function<void(u64 request_id, Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> items)> on_request_select_dropdown;
     Function<void()> on_close_select_dropdown;
     Function<void(Web::KeyEvent const&)> on_finish_handling_key_event;
     Function<void(Web::MouseEvent const&, Web::EventResult)> on_finish_handling_mouse_event;
@@ -900,7 +900,7 @@ public:
     void did_request_date_picker(Badge<WebContentPage>, WebContentPage& requesting_page, Utf16String input_type, Utf16String value, Utf16String minimum, Utf16String maximum);
     void did_request_file_picker(Badge<WebContentPage>, WebContentPage& requesting_page, Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles);
     void did_close_select_dropdown(Badge<WebContentPage>, WebContentPage&);
-    void did_request_select_dropdown(Badge<WebContentPage>, WebContentPage& requesting_page, u64 page_request_id, Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items);
+    void did_request_select_dropdown(Badge<WebContentPage>, WebContentPage& requesting_page, u64 page_request_id, Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> items);
 
     // Something the UI shows about this view may have changed, like whether it can undo or show its source.
     virtual void did_change_state() { }
@@ -974,12 +974,7 @@ protected:
     virtual void insert_clipboard_item(Web::Clipboard::SystemClipboardItem);
 
     virtual void did_accept_presented_backing_store(i32, Gfx::IntRect) { }
-    // The view's remote layer was made, or made again. The ID is 0 when there is none, and frames arrive in backing
-    // stores instead.
-    virtual void did_create_remote_layer(Compositing::RemoteLayerHostHandle) { }
     virtual void did_present_frame_in_remote_layer(Gfx::IntSize, double device_pixel_ratio) { (void)device_pixel_ratio; }
-    virtual void did_hold_synchronized_resize_frame(u64 token) { (void)token; }
-    virtual void did_commit_synchronized_resize(u64 token) { (void)token; }
     // Lets the Compositor paint into a backing store again. A view whose frames something else still reads may wait
     // for that to finish first.
     virtual void release_backing_store(i32 bitmap_id);
@@ -1117,7 +1112,7 @@ protected:
     void process_next_external_url_request();
     void request_text_fragment_url(Optional<u64> generation_id);
     void request_context_menu_dictionary_lookup(Function<void(Optional<DictionaryLookup> const&)> on_complete);
-    NonnullRefPtr<Core::Promise<bool>> select_word_for_dictionary_lookup(Gfx::IntPoint widget_position);
+    NonnullRefPtr<Core::Promise<Optional<DictionaryLookup>>> request_dictionary_lookup(Optional<Web::DevicePixelPoint>);
     void reject_pending_selection_requests();
     void finish_closing_browsing_context();
 
@@ -1126,9 +1121,7 @@ protected:
     bool m_pinch_gesture_was_canceled { false };
     bool m_presents_from_cpu_memory { false };
     int m_shown_above_viewport { 0 };
-    bool m_hosts_remote_layer { false };
-    Optional<u64> m_remote_layer_id;
-    void update_remote_layer_fit();
+    PageHost* m_page_host { nullptr };
 
     // Set once an assistive technology asked for the page tree; every display page the view shows from then on gets
     // asked for its tree too.
@@ -1162,6 +1155,9 @@ protected:
     Optional<CrashState> m_crash_state;
 
     double m_zoom_level { 1.0 };
+    // The zoom of the host of the view when the view last took it. The view takes it again only once it changes, so that
+    // a change to the settings of another host does not undo a zoom that the host does not keep, as for a file page.
+    Optional<double> m_zoom_level_of_host;
     double m_device_pixel_ratio { 1.0 };
     Optional<u64> m_display_id;
     double m_maximum_frames_per_second { 60.0 };
@@ -1186,10 +1182,9 @@ protected:
 
     u64 m_next_selection_request_id { 1 };
     HashMap<u64, NonnullRefPtr<Core::Promise<ByteString>>> m_pending_selected_text_requests;
-    HashMap<u64, NonnullRefPtr<Core::Promise<Optional<DictionaryLookup>>>> m_pending_selected_text_for_lookup_requests;
+    HashMap<u64, NonnullRefPtr<Core::Promise<Optional<DictionaryLookup>>>> m_pending_dictionary_lookup_requests;
     // The page that each request for the selected text went to, the only one that may answer it.
     HashMap<u64, Web::PageId> m_selection_request_pages;
-    HashMap<u64, NonnullRefPtr<Core::Promise<bool>>> m_pending_select_word_for_dictionary_lookup_requests;
 
     void prepare_inspect_element(Gfx::IntPoint content_position);
     Optional<u64> m_inspect_element_hit_test_request_id;
@@ -1545,6 +1540,7 @@ protected:
     Optional<u64> m_owner_view_id;
     bool m_is_extension_background_page { false };
     bool m_is_extension_popup { false };
+    Optional<u64> m_extension_sidebar_window;
     bool m_accepts_input { true };
     // NB: Counted so that whether this view owns another is known without looking at every view.
     size_t m_owned_view_count { 0 };

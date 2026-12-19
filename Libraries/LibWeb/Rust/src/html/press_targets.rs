@@ -44,6 +44,10 @@ fn is_disabled_form_control(main_thread: &MainThread<'_>, node: NodeRef) -> bool
         && is_actually_disabled(main_thread, node)
 }
 
+pub(super) fn select_for_press(node: NodeRef) -> Option<NodeRef> {
+    shadow_including_inclusive_ancestors(node).find(|ancestor| ancestor.class_id() == NodeClassId::HTMLSelectElement)
+}
+
 /// Whether `node` is inside an element that is laid out as a button, which a press activates rather than selects.
 fn is_inside_button(node: NodeRef) -> bool {
     shadow_including_inclusive_ancestors(node).any(|node| {
@@ -64,7 +68,7 @@ fn is_inside_non_editable_draggable_element(main_thread: &MainThread<'_>, node: 
         .is_some_and(|draggable_element| !is_editable_or_editing_host(main_thread, draggable_element))
 }
 
-/// Whether the text at `node` has words that a dictionary lookup can select: whether `node` is outside buttons and file
+/// Whether the text at `node` has words that a dictionary lookup can find: whether `node` is outside buttons and file
 /// upload controls, which have only labels.
 fn has_words_to_look_up(node: NodeRef) -> bool {
     !shadow_including_inclusive_ancestors(node).any(|node| {

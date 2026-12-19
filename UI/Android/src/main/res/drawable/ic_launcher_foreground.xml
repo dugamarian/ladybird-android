@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The mark sits inside the adaptive icon's 66dp safe zone. -->
+<!-- Ladybird's mark in indigo, inside the adaptive icon's 66dp safe zone. The inset is a fraction (28dp of 108dp),
+     so that the mark fills the same share of the icon at whatever size a launcher or a view draws it. -->
 <inset xmlns:android="http://schemas.android.com/apk/res/android"
-    android:drawable="@drawable/ladybird_mark_on_dark"
-    android:inset="28dp" />
+    android:inset="25.926%">
+    <bitmap
+        android:src="@drawable/ladybird_mark_on_dark"
+        android:tint="@color/brand_indigo"
+        android:tintMode="src_in" />
+</inset>

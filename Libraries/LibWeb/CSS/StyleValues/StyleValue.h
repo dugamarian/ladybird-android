@@ -165,11 +165,6 @@ public:
 
     Type type() const { return m_type; }
 
-    bool is_abstract_image() const
-    {
-        return AK::first_is_one_of(type(), Type::Image, Type::ImageSet, Type::LinearGradient, Type::ConicGradient, Type::RadialGradient);
-    }
-
 #define __ENUMERATE_CSS_STYLE_VALUE_TYPE(title_case, snake_case, style_value_class_name) \
     bool is_##snake_case() const { return type() == Type::title_case; }                  \
     style_value_class_name const& as_##snake_case() const;                               \
@@ -179,11 +174,12 @@ public:
 
     // https://www.w3.org/TR/css-values-4/#common-keywords
     // https://drafts.csswg.org/css-cascade-4/#valdef-all-revert
-    bool is_css_wide_keyword() const { return is_inherit() || is_initial() || is_revert() || is_unset() || is_revert_layer(); }
+    bool is_css_wide_keyword() const { return is_inherit() || is_initial() || is_revert() || is_unset() || is_revert_layer() || is_revert_rule(); }
     bool is_inherit() const { return to_keyword() == Keyword::Inherit; }
     bool is_initial() const { return to_keyword() == Keyword::Initial; }
     bool is_revert() const { return to_keyword() == Keyword::Revert; }
     bool is_revert_layer() const { return to_keyword() == Keyword::RevertLayer; }
+    bool is_revert_rule() const { return to_keyword() == Keyword::RevertRule; }
     bool is_unset() const { return to_keyword() == Keyword::Unset; }
 
     ValueComparingNonnullRefPtr<StyleValue const> absolutized(ComputationContext const&) const;

@@ -101,6 +101,129 @@ explains how releases are made.
   without any. The browser keeps showing frames while the processes that decode video and play sound start. It used
   to stop for up to a fifth of a second for each of them.
 
+## 0.4.1 (2026-12-19)
+
+This release brings the changes of the 0.3.5.1, 0.4.0 and 0.4.0.1 prereleases.
+
+### Added
+- New tab and New incognito tab, when you long-press the app's icon.
+- A notification while incognito tabs are open. Tapping it closes them all.
+- Delete all, in the downloads.
+- The app in Dutch, Greek, German, French, Spanish, Italian, Portuguese, Polish, Russian, Hindi, Chinese (simplified)
+  and Arabic, besides English. It follows the language of the phone, or the one you choose for the app in Android's
+  settings.
+- The first time it opens after an update from an earlier version, the app says that it's called Vedalia now.
+
+### Changed
+- The app is called Vedalia, after the ladybird brought to California in the 1880s to save the citrus crop from pests.
+  It's still the Ladybird browser for Android, and updates over the versions before, keeping your tabs and settings.
+  Under its icon, and in Android's settings, it's "Vedalia · Ladybird for Android", so that searching for Ladybird
+  finds it.
+- A new icon: Ladybird's mark in indigo on flat lilac.
+- The new tab page and About show the new icon, and the new tab page's tiles are lilac. About says what Vedalia is and
+  where its name comes from, and its links open in a new tab.
+- The APK is called Vedalia-<version>-arm64-v8a.apk.
+- The Ladybird engine as of 18 December 2026, which decodes video and audio with new code.
+
+### Fixed
+- Translate page translates the page. On Android 14 and later it couldn't open Android's download of the languages it
+  needs, and it could fail to start translating once they were there.
+- The bottom corners of the page previews in the tab switcher follow the card's rounded outline (#13).
+- Licenses, in About, opened its page behind the settings.
+
+## 0.4.0.1 (2026-12-19)
+
+### Added
+- The first time it opens after an update from an earlier version, the app says that it's called Vedalia now.
+
+### Changed
+- Under its icon, and in Android's settings, the app is called "Vedalia (Ladybird for Android)".
+
+## 0.4.0 (2026-12-19)
+
+### Changed
+- The app is called Vedalia, after the ladybird brought to California in the 1880s to save the citrus crop from pests.
+  It's still the Ladybird browser for Android, and updates over the versions before, keeping your tabs and settings.
+- A new icon: Ladybird's mark in indigo on flat lilac.
+- The new tab page and About show the new icon, and the new tab page's tiles are lilac. About says what Vedalia is and
+  where its name comes from, and its links open in a new tab.
+- The APK is called Vedalia-<version>-arm64-v8a.apk.
+- The Ladybird engine as of 18 December 2026.
+
+### Fixed
+- Licenses, in About, opened its page behind the settings.
+
+## 0.3.5.1 (2026-12-18)
+
+This is a test prerelease.
+
+### Added
+- New tab and New incognito tab, when you long-press the app's icon.
+- A notification while incognito tabs are open. Tapping it closes them all.
+- Delete all, in the downloads.
+- The app in Dutch, Greek, German, French, Spanish, Italian, Portuguese, Polish, Russian, Hindi, Chinese (simplified)
+  and Arabic, besides English. It follows the language of the phone, or the one you choose for Ladybird in Android's
+  settings.
+
+### Changed
+- The Ladybird engine as of 17 December 2026, which decodes video and audio with new code.
+
+### Fixed
+- Translate page translates the page. On Android 14 and later it couldn't open Android's download of the languages it
+  needs, and it could fail to start translating once they were there.
+- The bottom corners of the page previews in the tab switcher follow the card's rounded outline (#13).
+
+## 0.3.5 (2026-12-17)
+
+This release brings the changes of the 0.3.4.1, 0.3.4.2, 0.3.4.3 and 0.3.4.4 prereleases.
+
+### Added
+- Connections per download, in the advanced settings. Large files download over up to 4 connections at once; over
+  networks that stall some of them, such as some VPNs, 1 or 2 lets a download finish rather than pause again and again.
+
+### Changed
+- Pages never run as Ladybird itself while the sandbox is on. When Android hadn't made an isolated process ready in
+  time, a page ran as the app, which could read the app's data if it broke the engine.
+- Turning the sandbox off asks first, and says what it exposes. The setting shows when a change waits for Ladybird to
+  be opened again.
+- The part of the browser that draws pages can no longer make memory both writable and executable, which would make
+  code that got into it easy to run. A graphics driver that asks for such memory fails to start WebGL instead.
+- A page that goes full screen is named on the screen, as it could draw an address bar of its own.
+- The alerts and questions of a page in a tab that isn't on screen wait until you go to the tab, rather than show over
+  another page. From a page's second one on, you can stop it from showing more.
+- The Allow buttons of a site's requests, such as for your location, ignore taps for half a second, so a page can't
+  have you tap one by accident.
+- Ladybird asks before a page downloads a second file, and before it saves a file that can install an app.
+- Incognito tabs are kept out of screenshots and screen recordings on every Android version, not only out of the
+  recent apps.
+- Other apps can no longer pass a link for one of your home screen shortcuts, which opened it outside of incognito
+  when links from other apps open in incognito.
+- The log of the engine's processes is emptied once it grows past 8 MB, as it can name the pages you visit.
+
+### Fixed
+- A download that stops by itself, as when its connections stall, says why and offers to resume, rather than stopping
+  without a word.
+- The keyboard of a field on one page no longer stays up over the next tab, such as one that another app opens. A
+  field that a page focuses by itself waits for your tap before it brings up the keyboard.
+- When the part of the browser that draws pages kept crashing, even while painting on the CPU, the browser closed. It
+  now turns WebGL off, and then keeps trying again, at most a minute apart.
+
+## 0.3.4.4 (2026-12-16)
+
+This is a test prerelease.
+
+### Added
+- Connections per download, in the advanced settings. Large files download over up to 4 connections at once; over
+  networks that stall some of them, such as some VPNs, 1 lets a download finish rather than pause again and again.
+
+## 0.3.4.3 (2026-12-15)
+
+This is a test prerelease.
+
+### Fixed
+- A download that stops by itself, as when its connections stall, says why and offers to resume, rather than stopping
+  without a word.
+
 ## 0.3.4.2 (2026-12-15)
 
 This is a test prerelease.

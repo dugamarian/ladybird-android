@@ -41,6 +41,7 @@ use std::sync::Arc;
 /// What a reader knows of a node of the layout tree that is live. Holding the row says so, so none
 /// of its reads checks again.
 pub(crate) trait PaintRow<'a>: NodeShape + Copy {
+    fn is_rendered_legend(self) -> bool;
     fn generated_for(self) -> u8;
     fn dom_paint_facts(self) -> u8;
     fn compositor_animation_frame_kinds(self) -> u8;
@@ -67,6 +68,10 @@ pub(crate) trait PaintRow<'a>: NodeShape + Copy {
         node_facts::node_is_floating(&self, self.style())
     }
 
+    fn is_flex_or_grid_item(self) -> bool {
+        self.flags() & (NodeFlag::IsFlexItem as u32 | NodeFlag::IsGridItem as u32) != 0
+    }
+
     fn is_fragmented_inline(self) -> bool {
         node_facts::node_is_fragmented_inline(&self, self.style())
     }
@@ -81,6 +86,10 @@ pub(crate) trait PaintRow<'a>: NodeShape + Copy {
 }
 
 impl<'a> PaintRow<'a> for &'a PaintNode {
+    fn is_rendered_legend(self) -> bool {
+        self.is_rendered_legend
+    }
+
     fn generated_for(self) -> u8 {
         self.generated_for
     }

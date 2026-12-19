@@ -18,6 +18,7 @@
 #include <LibIPC/Transport.h>
 #include <LibIPC/TransportHandle.h>
 #include <LibRequests/Request.h>
+#include <LibURL/Parser.h>
 #include <LibURL/Site.h>
 #include <LibWebCommon/HTML/BrowsingContext.h>
 #include <LibWebCommon/Page/InputEvent.h>
@@ -38,9 +39,11 @@
 #include <LibWebView/ExtensionActions.h>
 #include <LibWebView/ExtensionBackgroundPage.h>
 #include <LibWebView/ExtensionMenus.h>
+#include <LibWebView/ExtensionPlaces.h>
 #include <LibWebView/ExtensionPopup.h>
 #include <LibWebView/ExtensionRegistry.h>
 #include <LibWebView/ExtensionTabs.h>
+#include <LibWebView/ExtensionWebRequests.h>
 #include <LibWebView/FileSystemStore.h>
 #include <LibWebView/GamepadManager.h>
 #include <LibWebView/HSTSStore.h>
@@ -48,6 +51,7 @@
 #include <LibWebView/ImageDecoderManager.h>
 #include <LibWebView/NavigationLoader.h>
 #include <LibWebView/NotificationManager.h>
+#include <LibWebView/PageHost.h>
 #include <LibWebView/PermissionManager.h>
 #include <LibWebView/PictureInPictureManager.h>
 #include <LibWebView/RecordingNotificationBackend.h>
@@ -347,7 +351,7 @@ void WebContentClient::set_hosted_extension_uuid(String uuid)
     //     gets processes of its own.
     m_hosted_extension = Application::extension_registry().find_by_uuid(*m_hosted_extension_uuid);
     if (m_hosted_extension)
-        async_set_hosted_extension(*m_hosted_extension_uuid, m_hosted_extension->api_bootstrap_json());
+        async_set_hosted_extension(*m_hosted_extension_uuid, m_hosted_extension->api_bootstrap_json(is_private()));
 }
 
 RefPtr<Extension> WebContentClient::hosted_extension() const
@@ -777,7 +781,8 @@ void WebContentClient::replay_compositor_view_state_after_reconnect(Badge<Applic
             continue;
         auto& view = page->view();
         Application::the().update_compositor_context_scales_frames_to_fit(context_id, view.scales_frames_to_fit());
-        view.recreate_remote_layer_after_compositor_reconnect({});
+        if (auto* page_host = view.page_host())
+            page_host->view_reconnected_to_compositor({}, view);
         Application::the().update_compositor_viewport(context_id, view.viewport_size().to_type<int>(), view.device_pixel_ratio());
         Application::the().update_compositor_display_metadata(context_id, view.display_id(), view.maximum_frames_per_second(), view.high_dynamic_range_headroom());
         Application::the().update_compositor_context_visibility(context_id, view.traversable().system_visibility_state());
@@ -1084,7 +1089,7 @@ void WebContentClient::did_request_extension_change_for_testing(Web::PageId page
             answer(action == "menu-items"sv ? ExtensionMenus::items_for_testing(*view, argument) : ExtensionMenus::click_for_testing(*view, argument));
             return;
         }
-        if (action.is_one_of("window-report"sv, "window-request"sv, "window-request-done"sv)) {
+        if (action.is_one_of("window-report"sv, "window-request"sv, "window-request-done"sv, "tab-placement-hold"sv, "tab-placement-release"sv)) {
             auto view = view_id.has_value() ? ViewImplementation::find_view_by_id(*view_id) : Optional<ViewImplementation&> {};
             if (!view.has_value()) {
                 answer("The page has no view"_string);
@@ -1093,9 +1098,78 @@ void WebContentClient::did_request_extension_change_for_testing(Web::PageId page
             ExtensionTabs::play_ui_for_testing(*view, action, argument, move(answer));
             return;
         }
+        if (action.is_one_of("history-visit"sv, "history-remove"sv, "bookmarks-set"sv, "sessions-close"sv)) {
+            answer(ExtensionPlaces::play_ui_for_testing(action, argument));
+            return;
+        }
+        if (action == "restart-at-start"sv) {
+            auto result = Application::the().restart_extension_as_at_browser_start_for_testing(argument);
+            answer(result.is_error() ? result.release_error() : String {});
+            return;
+        }
+        if (action == "start-background"sv) {
+            auto result = Application::the().start_extension_background_page_for_testing(argument);
+            answer(result.is_error() ? result.release_error() : String {});
+            return;
+        }
+        if (action == "wait-held"sv) {
+            ExtensionWebRequests::when_request_held_for_testing([answer = move(answer)] { answer(String {}); });
+            return;
+        }
+        if (action == "wait-no-event"sv) {
+            auto url = URL::Parser::basic_parse(argument);
+            if (!url.has_value()) {
+                answer("Invalid URL"_string);
+                return;
+            }
+            ExtensionWebRequests::when_no_event_waits_for_testing(url.release_value(), [answer = move(answer)] { answer(String {}); });
+            return;
+        }
+        if (action == "forget-and-load"sv) {
+            auto extension = Application::the().forget_extension_and_load_again_for_testing(argument);
+            if (extension.is_error()) {
+                answer(extension.release_error());
+                return;
+            }
+            auto* background_page = extension.value()->background_page();
+            if (!background_page) {
+                answer(String {});
+                return;
+            }
+            background_page->when_loaded_for_testing([answer = move(answer)](Optional<String> error) {
+                answer(error.has_value() ? error.release_value() : String {});
+            });
+            return;
+        }
+        if (action.is_one_of("permission-allow"sv, "permission-deny"sv, "permission-hold"sv)) {
+            Application::the().answer_next_extension_permission_prompt_for_testing(argument, action.bytes_as_string_view().substring_view("permission-"sv.length()));
+            answer(String {});
+            return;
+        }
+        if (action == "uninstall-url"sv) {
+            auto extension = Application::extension_registry().find_by_id(argument);
+            answer(extension ? extension->uninstall_url().value_or({}) : "No loaded extension has the ID"_string);
+            return;
+        }
         if (action == "unload"sv) {
             auto result = Application::the().unload_extension(argument);
             answer(result.is_error() ? result.release_error() : String {});
+            return;
+        }
+        if (action.is_one_of("allow-private"sv, "deny-private"sv)) {
+            auto result = Application::the().set_extension_private_browsing_allowed(argument, action == "allow-private"sv);
+            answer(result.is_error() ? result.release_error() : String {});
+            return;
+        }
+        if (action == "beforeunload-hold"sv) {
+            answer(WebContentPage::hold_before_unload_prompts_for_testing(argument));
+            return;
+        }
+        if (action.is_one_of("beforeunload-wait"sv, "beforeunload-accept"sv, "beforeunload-refuse"sv)) {
+            Optional<bool> accepted;
+            if (action != "beforeunload-wait"sv)
+                accepted = action == "beforeunload-accept"sv;
+            WebContentPage::answer_before_unload_prompt_for_testing(argument, accepted, move(answer));
             return;
         }
         if (action == "beforeunload-prompted"sv) {
@@ -1132,6 +1206,8 @@ void WebContentClient::did_request_extension_change_for_testing(Web::PageId page
             answer(loaded.serialized());
             return;
         }
+        if (view_id.has_value())
+            ExtensionTabs::register_extension_for_testing(*view_id, extension.value()->uuid());
         background_page->when_loaded_for_testing([loaded = loaded.serialized(), answer = move(answer)](Optional<String> error) {
             answer(error.has_value() ? error.release_value() : loaded);
         });
@@ -1302,6 +1378,11 @@ void WebContentClient::storage_area_write_refused(Web::StorageAPI::StorageAreaId
     Vector<Utf16String> values;
     split_items(items, keys, values);
     async_storage_area_write_refused(area_id, move(keys), move(values));
+}
+
+void WebContentClient::storage_area_write_failed(Web::StorageAPI::StorageAreaId area_id)
+{
+    async_storage_area_write_failed(area_id);
 }
 
 void WebContentClient::storage_area_reset(Web::StorageAPI::StorageAreaId area_id, Vector<StorageItem> items)
@@ -1540,7 +1621,7 @@ void WebContentClient::request_media_server_connection()
         auto self = weak_self.strong_ref();
         if (!self || !self->is_open())
             return;
-        auto controller_slot = [weak_self]() -> RefPtr<MediaClient::Client>* {
+        auto controller_slot = [weak_self]() -> RefPtr<MediaClient::MediaServerControllerClient>* {
             auto* self = weak_self.ptr();
             return self ? &self->m_media_server_client : nullptr;
         };

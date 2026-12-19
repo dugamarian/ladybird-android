@@ -16,7 +16,7 @@ use crate::css::style_value_arc::StyleValueArc;
 use std::ffi::c_void;
 
 use crate::css::css_tokenizer::{ParserSource, ParserTokenKind, SourcePosition, TokenizerInput};
-use crate::css::parser::arbitrary_substitution::SubstitutionFunctionsPresence;
+use crate::css::parser::arbitrary_substitution::{SubstitutionFunctionsPresence, may_substitute_an_attribute_value};
 use crate::css::parser::component_value::{
     ComponentKind, ComponentSerializationMode, ComponentValue, ComponentValueList,
 };
@@ -921,23 +921,17 @@ impl RetainedString {
     pub(crate) fn is_fragment(&self) -> bool {
         !self.is_empty() && self.units().code_unit_at(0) == u16::from(b'#')
     }
-
-    fn hash(&self, hasher: &mut impl std::hash::Hasher) {
-        let units = self.units();
-        for index in 0..units.len() {
-            hasher.write_u16(units.code_unit_at(index));
-        }
-    }
 }
 
 impl PartialEq for RetainedString {
     fn eq(&self, other: &Self) -> bool {
-        if self.storage == other.storage {
-            return true;
-        }
-        let left = self.units();
-        let right = other.units();
-        left.len() == right.len() && (0..left.len()).all(|index| left.code_unit_at(index) == right.code_unit_at(index))
+        self.storage == other.storage || self.units() == other.units()
+    }
+}
+
+impl std::hash::Hash for RetainedString {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.units().hash(state);
     }
 }
 
@@ -1793,19 +1787,19 @@ pub enum StyleValueData {
     Number { value: f64 },
     /// A CSS `<integer>`.
     Integer { value: i32 },
-    /// A CSS `<angle>`. The unit is the C++ `enum class AngleUnit : u8`, opaque to Rust.
+    /// A CSS `<angle>`. The unit is its index in the corresponding list in Units.json.
     Angle { unit: u8, value: f64 },
-    /// A CSS `<flex>`. The unit is the C++ `enum class FlexUnit : u8`, opaque to Rust.
+    /// A CSS `<flex>`. The unit is its index in the corresponding list in Units.json.
     Flex { unit: u8, value: f64 },
-    /// A CSS `<frequency>`. The unit is the C++ `enum class FrequencyUnit : u8`, opaque to Rust.
+    /// A CSS `<frequency>`. The unit is its index in the corresponding list in Units.json.
     Frequency { unit: u8, value: f64 },
-    /// A CSS `<length>`. The unit is the C++ `enum class LengthUnit : u8`, opaque to Rust.
+    /// A CSS `<length>`. The unit is its index in the corresponding list in Units.json.
     Length { unit: u8, value: f64 },
     /// A CSS `<percentage>`.
     Percentage { value: f64 },
-    /// A CSS `<resolution>`. The unit is the C++ `enum class ResolutionUnit : u8`, opaque to Rust.
+    /// A CSS `<resolution>`. The unit is its index in the corresponding list in Units.json.
     Resolution { unit: u8, value: f64 },
-    /// A CSS `<time>`. The unit is the C++ `enum class TimeUnit : u8`, opaque to Rust.
+    /// A CSS `<time>`. The unit is its index in the corresponding list in Units.json.
     Time { unit: u8, value: f64 },
     /// A basic shape. Kinds: inset (0), xywh (1) and rect (2) use five retained value slots;
     /// circle (3) and ellipse (4) use two; polygon (5) uses the fill rule and points; path (6)
@@ -2362,12 +2356,12 @@ pub struct ColorSchemePayload {
 }
 
 /// What an unresolved value's text holds, found once when the value is made from the components it
-/// tokenizes to: which substitution functions it uses (bits 0-5, in the order of
-/// `SubstitutionFunctionsPresence`'s fields), whether it is a lone CSS-wide keyword (bit 6), whether
-/// it calls a tree-counting function (bit 7), whether it references a custom property by name (bit
-/// 8), whether a reference names its property by anything but a plain identifier (bit 9), and
-/// whether the engine serialized the text from tokens, so that its comments only keep tokens apart
-/// (bit 10).
+/// tokenizes to: which substitution functions it uses (bits 0-7, in the order of
+/// `SubstitutionFunctionsPresence`'s fields), whether it is a lone CSS-wide keyword (bit 8), whether
+/// it calls a tree-counting function (bit 9), whether it references a custom property by name (bit
+/// 10), whether a reference names its property by anything but a plain identifier (bit 11), whether
+/// the engine serialized the text from tokens, so that its comments only keep tokens apart (bit 12),
+/// and whether an `attr()` may substitute what its attribute's value holds (bit 13).
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct UnresolvedFacts(u16);
@@ -2375,11 +2369,12 @@ pub struct UnresolvedFacts(u16);
 const _: () = assert!(size_of::<UnresolvedFacts>() == 2);
 
 impl UnresolvedFacts {
-    const LONE_CSS_WIDE_KEYWORD: u16 = 1 << 6;
-    const CALLS_TREE_COUNTING_FUNCTION: u16 = 1 << 7;
-    const NAMES_CUSTOM_PROPERTIES: u16 = 1 << 8;
-    const HIDES_A_REFERENCE: u16 = 1 << 9;
-    const SERIALIZED_BY_THE_ENGINE: u16 = 1 << 10;
+    const LONE_CSS_WIDE_KEYWORD: u16 = 1 << 8;
+    const CALLS_TREE_COUNTING_FUNCTION: u16 = 1 << 9;
+    const NAMES_CUSTOM_PROPERTIES: u16 = 1 << 10;
+    const HIDES_A_REFERENCE: u16 = 1 << 11;
+    const SERIALIZED_BY_THE_ENGINE: u16 = 1 << 12;
+    const SUBSTITUTES_AN_ATTRIBUTE_VALUE: u16 = 1 << 13;
 
     /// The facts of a value whose text tokenizes to `values` and uses the substitution functions
     /// `presence` says, beside those of the custom properties it references.
@@ -2388,8 +2383,10 @@ impl UnresolvedFacts {
             presence.attr,
             presence.dashed_function,
             presence.env,
+            presence.ident,
             presence.if_,
             presence.inherit,
+            presence.random_item,
             presence.var,
         ]
         .iter()
@@ -2401,6 +2398,9 @@ impl UnresolvedFacts {
         }
         if crate::css::parser::value_parser::contains_tree_counting_function(values) {
             bits |= Self::CALLS_TREE_COUNTING_FUNCTION;
+        }
+        if presence.attr && may_substitute_an_attribute_value(values) {
+            bits |= Self::SUBSTITUTES_AN_ATTRIBUTE_VALUE;
         }
         Self(bits)
     }
@@ -2423,10 +2423,17 @@ impl UnresolvedFacts {
             attr: bit(0),
             dashed_function: bit(1),
             env: bit(2),
-            if_: bit(3),
-            inherit: bit(4),
-            var: bit(5),
+            ident: bit(3),
+            if_: bit(4),
+            inherit: bit(5),
+            random_item: bit(6),
+            var: bit(7),
         }
+    }
+
+    /// Whether the text may use substitution functions that the value of an attribute holds.
+    pub(crate) fn may_substitute_an_attribute_value(self) -> bool {
+        self.0 & Self::SUBSTITUTES_AN_ATTRIBUTE_VALUE != 0
     }
 
     /// Whether the text is one CSS-wide keyword, beside whitespace.
@@ -2783,16 +2790,7 @@ impl Clone for UnresolvedBox {
 
 impl PartialEq for UnresolvedBox {
     fn eq(&self, other: &Self) -> bool {
-        let same_text = match (self.source_text(), other.source_text()) {
-            (TokenizerInput::Latin1(first), TokenizerInput::Latin1(second)) => first == second,
-            (TokenizerInput::Utf16(first), TokenizerInput::Utf16(second)) => first == second,
-            // NB: Text up to U+00FF may be kept as bytes or as UTF-16, whichever it arrived as.
-            (TokenizerInput::Latin1(bytes), TokenizerInput::Utf16(units))
-            | (TokenizerInput::Utf16(units), TokenizerInput::Latin1(bytes)) => {
-                bytes.iter().copied().map(u16::from).eq(units.iter().copied())
-            }
-        };
-        same_text
+        self.source_text() == other.source_text()
             && self.facts == other.facts
             && self.contains_attr_tainted_values == other.contains_attr_tainted_values
             && self.parsed_value == other.parsed_value
@@ -3813,19 +3811,16 @@ impl StyleValueData {
                     ..
                 } = unresolved_payload;
                 let source_text = unresolved_payload.source_text();
-                let presence_attr = &unresolved_payload.presence().attr;
-                let presence_dashed_function = &unresolved_payload.presence().dashed_function;
-                let presence_env = &unresolved_payload.presence().env;
-                let presence_if = &unresolved_payload.presence().if_;
-                let presence_inherit = &unresolved_payload.presence().inherit;
-                let presence_var = &unresolved_payload.presence().var;
-                hash_string_units(hasher, source_text);
-                write_bool(hasher, *presence_attr);
-                write_bool(hasher, *presence_dashed_function);
-                write_bool(hasher, *presence_env);
-                write_bool(hasher, *presence_if);
-                write_bool(hasher, *presence_inherit);
-                write_bool(hasher, *presence_var);
+                let presence = unresolved_payload.presence();
+                source_text.hash(hasher);
+                write_bool(hasher, presence.attr);
+                write_bool(hasher, presence.dashed_function);
+                write_bool(hasher, presence.env);
+                write_bool(hasher, presence.ident);
+                write_bool(hasher, presence.if_);
+                write_bool(hasher, presence.inherit);
+                write_bool(hasher, presence.random_item);
+                write_bool(hasher, presence.var);
                 write_bool(hasher, *contains_attr_tainted_values);
             }
             StyleValueData::Url(url_payload) => {
@@ -4379,35 +4374,6 @@ mod substitution_clone_tests {
     }
 }
 
-// Both spellings of one text hash alike: each is fed as the same chunks of UTF-16 code units.
-fn hash_string_units(hasher: &mut crate::css::style::fast_hash::FastHasher, units: TokenizerInput<'_>) {
-    use std::hash::Hasher;
-    const CHUNK: usize = 64;
-    fn write_chunk(hasher: &mut crate::css::style::fast_hash::FastHasher, chunk: &[u16]) {
-        let mut bytes = [0u8; CHUNK * 2];
-        for (unit, destination) in chunk.iter().zip(bytes.as_chunks_mut::<2>().0) {
-            *destination = unit.to_ne_bytes();
-        }
-        hasher.write(&bytes[..chunk.len() * 2]);
-    }
-    match units {
-        TokenizerInput::Latin1(units) => {
-            let mut widened = [0u16; CHUNK];
-            for chunk in units.chunks(CHUNK) {
-                for (unit, destination) in chunk.iter().zip(widened.iter_mut()) {
-                    *destination = u16::from(*unit);
-                }
-                write_chunk(hasher, &widened[..chunk.len()]);
-            }
-        }
-        TokenizerInput::Utf16(units) => {
-            for chunk in units.chunks(CHUNK) {
-                write_chunk(hasher, chunk);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod equality_tests {
     use super::*;
@@ -4432,13 +4398,13 @@ mod equality_tests {
 
     #[test]
     fn text_hashes_alike_in_either_spelling() {
-        use std::hash::Hasher;
+        use std::hash::{Hash, Hasher};
         let text = "a text longer than one chunk of the hasher, so that it takes more than one write";
         let utf16: Vec<u16> = text.encode_utf16().collect();
         let mut ascii_hasher = crate::css::style::fast_hash::fast_hasher();
-        hash_string_units(&mut ascii_hasher, TokenizerInput::Latin1(text.as_bytes()));
+        TokenizerInput::Latin1(text.as_bytes()).hash(&mut ascii_hasher);
         let mut utf16_hasher = crate::css::style::fast_hash::fast_hasher();
-        hash_string_units(&mut utf16_hasher, TokenizerInput::Utf16(&utf16));
+        TokenizerInput::Utf16(&utf16).hash(&mut utf16_hasher);
         assert_eq!(ascii_hasher.finish(), utf16_hasher.finish());
     }
 
@@ -4555,18 +4521,6 @@ pub(crate) fn value_depends_on_color_scheme(value: &StyleValueData) -> bool {
     }
 }
 
-/// Whether a retained specified value may read font metrics while computing.
-pub(crate) fn value_may_depend_on_font_metrics(value: &StyleValueData) -> bool {
-    !crate::css::style_compute::value_is_computationally_independent(value)
-        .expect("font dependency requested for an unsupported value")
-}
-
-pub(crate) fn style_value_dependency_flags(value: &StyleValueData) -> u8 {
-    u8::from(value_depends_on_current_color(value))
-        | (u8::from(value_depends_on_color_scheme(value)) << 1)
-        | (u8::from(value_may_depend_on_font_metrics(value)) << 2)
-}
-
 pub(crate) fn retained_value_depends_on_current_color(value: &RetainedStyleValueData) -> bool {
-    style_value_dependency_flags(value.data()) & 1 != 0
+    value_depends_on_current_color(value.data())
 }

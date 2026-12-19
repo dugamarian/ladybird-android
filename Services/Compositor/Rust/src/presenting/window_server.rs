@@ -23,6 +23,7 @@ use libcompositing_rust::display_list::layers::{
     CompositeChild, GroupIndex, Layer, LayerContent, LayerIndex, LayerPresentation, SpaceToFrame,
     WindowServerCompositing, WindowServerPlacementsOfMedia,
 };
+use libcompositing_rust::display_list::replay::ScrollbarPart;
 use libcompositing_rust::display_list::summary::LiveContent as LiveMedia;
 use libcompositing_rust::display_list::tiles::TileCoord;
 use libcompositing_rust::display_list::window_server_placement::{
@@ -109,7 +110,7 @@ const MEDIA_ORDINAL_SHIFT_PAST_CANVAS_AND_VIDEO_IDS: u32 = 44;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WhyMediaIsReplayed {
-    ContextIsNotShownInARemoteLayer,
+    ContextBelongsToNoRemoteLayer,
     NoGpu,
     ContextIsPresentedFromCpuMemory,
     Placement(WhyWindowServerCannotShowMedia),
@@ -127,7 +128,7 @@ pub(super) enum WhyMediaIsReplayed {
 impl std::fmt::Display for WhyMediaIsReplayed {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            WhyMediaIsReplayed::ContextIsNotShownInARemoteLayer => "the context is not shown in a remote layer",
+            WhyMediaIsReplayed::ContextBelongsToNoRemoteLayer => "the context belongs to no remote layer",
             WhyMediaIsReplayed::NoGpu => "the compositor has no GPU",
             WhyMediaIsReplayed::ContextIsPresentedFromCpuMemory => "the context is presented from CPU memory",
             WhyMediaIsReplayed::Placement(rejection) => return write!(formatter, "{rejection}"),
@@ -194,8 +195,8 @@ impl ContextPresenting {
         &self,
         env: &PresentingEnvironment<'_>,
     ) -> Result<WindowServerCompositing, WhyMediaIsReplayed> {
-        if !self.shown_in_remote_layer {
-            return Err(WhyMediaIsReplayed::ContextIsNotShownInARemoteLayer);
+        if !self.belongs_to_remote_layer {
+            return Err(WhyMediaIsReplayed::ContextBelongsToNoRemoteLayer);
         }
         if !env.has_gpu {
             return Err(WhyMediaIsReplayed::NoGpu);
@@ -203,8 +204,8 @@ impl ContextPresenting {
         if self.presents_from_cpu_memory {
             return Err(WhyMediaIsReplayed::ContextIsPresentedFromCpuMemory);
         }
-        let Some(window_server) = env.window_server_showing_context() else {
-            return Err(WhyMediaIsReplayed::ContextIsNotShownInARemoteLayer);
+        let Some(window_server) = env.window_server_of_remote_layer() else {
+            return Err(WhyMediaIsReplayed::ContextBelongsToNoRemoteLayer);
         };
         let compositing = window_server.compositing();
         if !compositing.shows_tiles_of_painted_layers {
@@ -257,7 +258,7 @@ impl ContextPresenting {
             }
         };
         let Some(remote_layer) = &env.remote_layer else {
-            return Some(WhyMediaIsReplayed::ContextIsNotShownInARemoteLayer);
+            return Some(WhyMediaIsReplayed::ContextBelongsToNoRemoteLayer);
         };
         if !remote_layer.layer.can_show(placement, media) {
             return Some(WhyMediaIsReplayed::WindowServerCannotShowThePlacement);
@@ -316,10 +317,10 @@ impl ContextPresenting {
         };
         let target = presentable.painting_surface();
         raster.clear(target, Color::TRANSPARENT);
-        let save_count = raster.save(target);
-        raster.translate(target, -overlays_rect.x as f32, -overlays_rect.y as f32);
-        self.paint_overlays(env, target, frame.frame_inputs);
-        raster.restore_to_count(target, save_count);
+        let state = target
+            .target_state()
+            .translated(-overlays_rect.x as f32, -overlays_rect.y as f32);
+        target.with_target_state(state, || self.paint_overlays(env, target, frame.frame_inputs));
         self.layers.window_server.latest_compositor_overlays_surface_and_rect = Some((presentable, overlays_rect));
         // An overlay of the layers shows what the frame did, which the next frame does not repeat.
         self.layers
@@ -636,24 +637,26 @@ impl ContextPresenting {
                     return;
                 }
                 if let LayerContent::OwnSurface(_) = layer.content {
-                    if let Some((surface, rect_in_layer_space)) =
-                        self.layers.tiles.own_surface_of(&compositing.identity)
-                    {
-                        let draw = TileDraw::TileSurface {
-                            coord: TileCoord::new(0, 0),
+                    let draws = self
+                        .layers
+                        .tiles
+                        .own_surfaces_of(compositing.identity)
+                        .map(|(scrollbar_part, surface, rect_in_layer_space)| TileDraw::TileSurface {
+                            // The sublayer of a thumb is the same one in a frame that fills the gutter below it.
+                            coord: TileCoord::new(i32::from(scrollbar_part == Some(ScrollbarPart::Thumb)), 0),
                             surface,
                             every_pixel_is_opaque: false,
                             rect_in_layer_space,
                             rect_in_surface: rect_of_size(size_of(rect_in_layer_space)),
-                        };
-                        self.append_sublayers_of_tiled_layer(
-                            &mut sublayers,
-                            compositing,
-                            vec![draw],
-                            group_index,
-                            raster_moves_by_whole_pixels_only,
-                        );
-                    }
+                        })
+                        .collect();
+                    self.append_sublayers_of_tiled_layer(
+                        &mut sublayers,
+                        compositing,
+                        draws,
+                        group_index,
+                        raster_moves_by_whole_pixels_only,
+                    );
                     return;
                 }
                 let draws = self.layers.tiles.draws_reaching_into(compositing, rect_of_raster_shown);

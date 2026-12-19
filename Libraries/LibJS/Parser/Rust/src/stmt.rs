@@ -141,6 +141,7 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                 self.expect(T::LParen);
                 let test = self.parse_expression(false, false);
                 self.expect(T::RParen);
+                self.note_result_use(test, result_use::IF_TEST);
                 self.mark(tag::MARK_IF_TEST, 0);
                 self.if_start = start;
                 let consequent = self.parse_statement(Context::If, false);
@@ -193,8 +194,8 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                     self.open_scope(0);
                     let node = self.parse_function_declaration(start, false, true);
                     (self.block_mark, self.last_function_of_block) = saved_block_mark;
-                    let scope = self.close_scope();
-                    return self.ast.push(tag::IF_FUNCTION_BLOCK, if_start, node, scope);
+                    self.close_scope();
+                    return self.ast.push(tag::IF_FUNCTION_BLOCK, if_start, node, 0);
                 }
                 self.parse_function_declaration(start, false, context != Context::List)
             }
@@ -220,6 +221,7 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                 self.mark(tag::MARK_LOOP_HEAD, 0);
                 let test = self.parse_expression(false, false);
                 self.expect(T::RParen);
+                self.note_result_use(test, result_use::TEST);
                 self.mark(tag::MARK_WHILE_TEST, 0);
                 self.push_loop_label();
                 let body = self.parse_statement(Context::Single, false);
@@ -236,6 +238,7 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                 self.expect(T::LParen);
                 self.mark(tag::MARK_DO_TEST, 0);
                 let test = self.parse_expression(false, false);
+                self.note_result_use(test, result_use::TEST);
                 self.expect(T::RParen);
                 self.eat(T::Semi);
                 self.ast.push(tag::DO_WHILE, start, body, test)
@@ -282,11 +285,8 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                 self.with_depth += 1;
                 let body = self.parse_statement(Context::Single, false);
                 self.with_depth -= 1;
-                let scope = self.close_scope();
-                let extra = self.ast.extra.len() as u32;
-                self.ast.extra.push(body);
-                self.ast.extra.push(scope);
-                let statement = self.ast.push(tag::WITH, start, object, extra);
+                self.close_scope();
+                let statement = self.ast.push(tag::WITH, start, object, body);
                 self.end_subtree(subtree, statement)
             }
             T::KDebugger => {
@@ -298,9 +298,7 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                 if self.tok == T::KImport {
                     let (kind, _, _) = self.peek();
                     if kind == T::LParen || kind == T::Dot {
-                        let expression = self.parse_expression(false, false);
-                        self.semicolon();
-                        return self.ast.push(tag::EXPR_STMT, start, expression, 0);
+                        return self.parse_expression_statement(start);
                     }
                 }
                 if !top_level || !self.module {
@@ -328,9 +326,7 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                     });
                     return 0;
                 }
-                let expression = self.parse_expression(false, false);
-                self.semicolon();
-                self.ast.push(tag::EXPR_STMT, start, expression, 0)
+                self.parse_expression_statement(start)
             }
         }
     }
@@ -388,7 +384,12 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
             self.next();
             return self.parse_labeled(start, name, context);
         }
+        self.parse_expression_statement(start)
+    }
+
+    fn parse_expression_statement(&mut self, start: u32) -> u32 {
         let expression = self.parse_expression(false, false);
+        self.note_result_use(expression, result_use::STATEMENT);
         self.semicolon();
         self.ast.push(tag::EXPR_STMT, start, expression, 0)
     }
@@ -508,8 +509,8 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
         self.open_scope(0);
         let list = self.parse_block_statements();
         (self.block_mark, self.last_function_of_block) = saved_block_mark;
-        let scope = self.close_scope();
-        self.ast.push(tag::BLOCK, start, list, scope)
+        self.close_scope();
+        self.ast.push(tag::BLOCK, start, list, 0)
     }
 
     /// The statements from the `{` through the `}`.
@@ -723,9 +724,9 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
         self.open_scope(0);
         self.expect(T::LParen);
         let node = self.parse_for_head(start, await_at);
-        let scope = self.close_scope();
+        self.close_scope();
         self.labels.pop();
-        let statement = self.ast.push(tag::SCOPED, start, node, scope);
+        let statement = self.ast.push(tag::SCOPED, start, node, 0);
         self.end_subtree(subtree, statement)
     }
 
@@ -858,18 +859,21 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                 }
             }
         }
+        self.note_result_use(init, result_use::NONE);
         self.expect(T::Semi);
         let test = if self.tok == T::Semi {
             0
         } else {
             self.parse_expression(false, false)
         };
+        self.note_result_use(test, result_use::TEST);
         self.expect(T::Semi);
         let update = if self.tok == T::RParen {
             0
         } else {
             self.parse_expression(false, false)
         };
+        self.note_result_use(update, result_use::NONE);
         self.expect(T::RParen);
         let body = self.parse_statement(Context::Single, false);
         let extra = self.ast.extra.len() as u32;
@@ -913,7 +917,6 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
         let block = self.parse_block();
         let mut parameter = 0;
         let mut handler = 0;
-        let mut catch_scope = NONE;
         let catch_pos = self.tok_start;
         if self.tok == T::KCatch {
             self.next();
@@ -936,9 +939,9 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
             self.last_function_of_block = 0;
             let list = self.parse_block_statements();
             (self.block_mark, self.last_function_of_block) = saved_block_mark;
-            let body_scope = self.close_scope();
-            catch_scope = self.close_scope();
-            handler = self.ast.push(tag::BLOCK, handler_start, list, body_scope);
+            self.close_scope();
+            self.close_scope();
+            handler = self.ast.push(tag::BLOCK, handler_start, list, 0);
         }
         let finalizer = if self.tok == T::KFinally {
             self.next();
@@ -958,7 +961,6 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
         self.ast.extra.push(handler);
         self.ast.extra.push(finalizer);
         self.ast.extra.push(catch_pos);
-        self.ast.extra.push(catch_scope);
         self.ast.push(tag::TRY, start, block, extra)
     }
 
@@ -1007,13 +1009,10 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
         }
         self.expect(T::RBrace);
         (self.block_mark, self.last_function_of_block) = saved_block_mark;
-        let scope = self.close_scope();
+        self.close_scope();
         self.labels.pop();
         let list = self.finish_list(mark);
-        let extra = self.ast.extra.len() as u32;
-        self.ast.extra.push(list);
-        self.ast.extra.push(scope);
-        self.ast.push(tag::SWITCH, start, discriminant, extra)
+        self.ast.push(tag::SWITCH, start, discriminant, list)
     }
 
     // === Functions ===
@@ -1483,7 +1482,7 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
         self.expect(T::RBrace);
         self.exit_class_body();
         let list = self.finish_list(mark);
-        let scope = self.close_scope();
+        self.close_scope();
         let default_constructor_row = if had_constructor {
             NONE
         } else {
@@ -1497,7 +1496,6 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
         let extra = self.ast.extra.len() as u32;
         self.ast.extra.push(super_class);
         self.ast.extra.push(list);
-        self.ast.extra.push(scope);
         self.ast.extra.push(constructor_index);
         self.ast.extra.push(self.prev_end);
         self.ast.extra.push(default_constructor_row);
@@ -1729,14 +1727,10 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                 end = self.ast.b[inner as usize];
                 inner = self.ast.a[inner as usize];
             }
-            let extra = self.ast.extra.len() as u32;
-            self.ast.extra.push(self.last_pseudo_function_row);
-            self.ast.extra.push(NONE);
-            value = self.ast.push(tag::FIELD_INITIALIZER, end, value, extra);
+            value = self.ast.push(tag::FIELD_INITIALIZER, end, value, NONE);
         }
         self.semicolon();
         if value != 0 {
-            let extra = self.ast.b[value as usize];
             let row = self.class_function_row(
                 start,
                 self.class_start,
@@ -1744,7 +1738,7 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                 NONE,
                 self.pseudo_function_row,
             );
-            self.ast.extra[extra as usize + 1] = row;
+            self.ast.b[value as usize] = row;
         }
         let element = self.ast.push(
             if computed {
@@ -1798,7 +1792,7 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
         (self.block_mark, self.last_function_of_block) = saved_block_mark;
         let scope = *self.scopes.last().expect("the scope is still there");
         let has_eval = scope.has_eval;
-        self.last_pseudo_function_row = self.close_scope();
+        self.close_scope();
         self.summary_ordinal = saved_summary_ordinal;
         self.pseudo_function_flags = if has_eval { function_flag::CONTAINS_EVAL } else { 0 };
         self.resolve_implicit(N_DOT_THIS, id, func);
@@ -1827,10 +1821,7 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
             NONE,
             self.pseudo_function_row,
         );
-        let extra = self.ast.extra.len() as u32;
-        self.ast.extra.push(self.last_pseudo_function_row);
-        self.ast.extra.push(row);
-        self.ast.push(tag::CLASS_STATIC_BLOCK, start, list, extra)
+        self.ast.push(tag::CLASS_STATIC_BLOCK, start, list, row)
     }
 
     /// The row of the code of a class that runs as a function: the initializer of a field, a static block or a default
@@ -1889,7 +1880,6 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
             .extra
             .push(u32::from(flags & function_flag::DERIVED_CONSTRUCTOR != 0));
         self.ast.extra.push(0);
-        self.ast.extra.push(NONE);
         self.ast.extra.push(NONE);
         self.ast.extra.push(end);
         self.ast.extra.push(row);

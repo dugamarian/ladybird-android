@@ -5,8 +5,6 @@
  */
 
 #include <AK/ScopeGuard.h>
-#include <LibMediaCodecs/CodedFrame.h>
-#include <LibMediaCodecs/Codecs/H264.h>
 
 #include "FFmpegHelpers.h"
 
@@ -100,18 +98,6 @@ DecoderErrorOr<void> set_codec_initialization_data(FFmpegFunctions const& functi
     codec_initialization_data.copy_to({ parameters->extradata, codec_initialization_data.size() });
     memset(parameters->extradata + codec_initialization_data.size(), 0, AV_INPUT_BUFFER_PADDING_SIZE);
 
-#if defined(AK_OS_ANDROID)
-    // Android's decoders are configured with the size of the frames, which FFmpeg leaves to the demuxer to tell.
-    if (codec_id == CodecID::H264) {
-        if (auto parameter_sets = Codecs::H264::parse_parameter_sets_from_configuration_record(codec_initialization_data); parameter_sets.has_value() && !parameter_sets->sequence.is_empty()) {
-            if (auto sequence_parameter_set = Codecs::H264::parse_sequence_parameter_set(parameter_sets->sequence.first()); sequence_parameter_set.has_value()) {
-                parameters->width = static_cast<int>(sequence_parameter_set->width);
-                parameters->height = static_cast<int>(sequence_parameter_set->height);
-            }
-        }
-    }
-#endif
-
     if (functions.avcodec_parameters_to_context(&codec_context, parameters) < 0)
         return DecoderError::with_description(DecoderErrorCategory::Memory, "Failed to apply codec initialization data to FFmpeg codec"sv);
     return {};
@@ -126,45 +112,6 @@ DecoderErrorOr<void> add_new_extradata_to_packet(FFmpegFunctions const& function
     return {};
 }
 
-DecoderErrorOr<void> send_coded_frame(FFmpegFunctions const& functions, AVCodecContext& codec_context, AVPacket& packet, CodedFrame const& coded_frame, u64 key)
-{
-    auto coded_data = coded_frame.data();
-    VERIFY(coded_data.size() < NumericLimits<int>::max());
-
-    packet.data = const_cast<u8*>(coded_data.data());
-    packet.size = static_cast<int>(coded_data.size());
-    packet.pts = static_cast<i64>(key);
-    packet.dts = AV_NOPTS_VALUE;
-
-    ScopeGuard clear_packet_side_data { [&] { functions.av_packet_free_side_data(&packet); } };
-    auto new_codec_configuration = coded_frame.new_codec_configuration();
-    if (new_codec_configuration.has_value() && !new_codec_configuration->is_empty())
-        TRY(add_new_extradata_to_packet(functions, packet, *new_codec_configuration));
-
-    auto result = functions.avcodec_send_packet(&codec_context, &packet);
-    switch (result) {
-    case 0:
-        return {};
-    case AVERROR(EAGAIN):
-        return DecoderError::with_description(DecoderErrorCategory::TryAgain, "FFmpeg decoder cannot decode any more data until frames have been retrieved"sv);
-    case AVERROR_EOF:
-        return DecoderError::with_description(DecoderErrorCategory::EndOfStream, "FFmpeg decoder has been flushed"sv);
-    case AVERROR(EINVAL):
-        return DecoderError::with_description(DecoderErrorCategory::Invalid, "FFmpeg codec has not been opened"sv);
-    case AVERROR(ENOMEM):
-        return DecoderError::with_description(DecoderErrorCategory::Memory, "FFmpeg codec ran out of internal memory"sv);
-    default:
-        return DecoderError::with_description(DecoderErrorCategory::Corrupted, "FFmpeg codec reports that the data is corrupted"sv);
-    }
-}
-
-String ffmpeg_decoder_name(FFmpegFunctions const& functions, StringView kind, CodecID codec_id)
-{
-    if (functions.is_bundled())
-        return MUST(String::formatted("{} (FFmpeg {}, bundled)", kind, codec_id));
-    return MUST(String::formatted("{} (FFmpeg {}, system libavcodec {})", kind, codec_id, functions.avcodec_version() >> 16));
-}
-
 CodingIndependentCodePoints coding_independent_code_points_of(FFmpegFunctions const& functions, AVCodecContext& codec_context, CodingIndependentCodePoints const& container_cicp)
 {
     auto option = [&](char const* name) {
@@ -172,9 +119,9 @@ CodingIndependentCodePoints coding_independent_code_points_of(FFmpegFunctions co
         VERIFY(functions.av_opt_get_int(&codec_context, name, 0, &value) == 0);
         return value;
     };
-    auto color_primaries = static_cast<ColorPrimaries>(option("color_primaries"));
-    auto transfer_characteristics = static_cast<TransferCharacteristics>(option("color_trc"));
-    auto matrix_coefficients = static_cast<MatrixCoefficients>(option("colorspace"));
+    auto color_primaries = color_primaries_from_code_point(option("color_primaries"));
+    auto transfer_characteristics = transfer_characteristics_from_code_point(option("color_trc"));
+    auto matrix_coefficients = matrix_coefficients_from_code_point(option("colorspace"));
     auto color_range = [&] {
         switch (option("color_range")) {
         case AVColorRange::AVCOL_RANGE_MPEG:
@@ -188,6 +135,18 @@ CodingIndependentCodePoints coding_independent_code_points_of(FFmpegFunctions co
     auto cicp = container_cicp;
     cicp.adopt_specified_values({ color_primaries, transfer_characteristics, matrix_coefficients, color_range });
     return cicp;
+}
+
+u32 audio_frame_plane_count_up_to(FFmpegFunctions const& functions, AVFrame& frame, u32 maximum_plane_count)
+{
+    // av_frame_get_plane_buffer() returns null for a plane index at or past the frame's plane count.
+    auto has_plane = [&](u32 plane) { return functions.av_frame_get_plane_buffer(&frame, static_cast<int>(plane)) != nullptr; };
+    if (maximum_plane_count == 0 || has_plane(maximum_plane_count - 1))
+        return maximum_plane_count;
+    u32 plane_count = 0;
+    while (plane_count < maximum_plane_count && has_plane(plane_count))
+        plane_count++;
+    return plane_count;
 }
 
 }

@@ -22,6 +22,8 @@
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/Element.h>
 #include <LibWeb/DOM/Event.h>
+#include <LibWeb/DOM/PseudoElement.h>
+#include <LibWeb/DOM/ShadowRoot.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
 #include <LibWeb/HTML/LocalNavigable.h>
 #include <LibWeb/HTML/NavigableContainer.h>
@@ -34,7 +36,6 @@
 #include <LibWeb/Layout/NodeArena.h>
 #include <LibWeb/Layout/RenderDocument.h>
 #include <LibWeb/Namespace.h>
-#include <LibWeb/Painting/Scrolling.h>
 #include <LibWeb/SVG/SVGAnimationElement.h>
 #include <LibWeb/SVG/SVGElement.h>
 
@@ -295,15 +296,48 @@ enum class StyleUpdateScope : u8 {
 };
 void web_animation_update_style_of_element(DOM::Node*, bool has_pseudo_element, u8 pseudo_element, StyleUpdateScope);
 void web_animation_append_pending_playback_event(DOM::Document*, RustFFI::AnimationCell const*, RustFFI::PlaybackEventType, RustFFI::OptionalTimeValue current_time, RustFFI::OptionalTimeValue timeline_time, RustFFI::OptionalNumber scheduled_event_time, double time_stamp);
-void web_animation_event_set_time_stamp(DOM::Event*, double time_stamp);
 }
 
 // NB: Script observes a CSS animation or transition with the style of its owning element computed, and the play state
 //     of an animation, or the animations of a node, with the style of the node document computed.
+// https://drafts.csswg.org/css-conditional-5/#animated-containers
+// NB: Whether an element around or inside the node has a style that a size container query decides, which the size of
+//     the container decides once layout settles it.
+static bool style_around_node_depends_on_size_container_query(DOM::Node& node)
+{
+    // NB: The elements around are those the style inherits through, such as the slot a slotted element is assigned to.
+    Optional<DOM::AbstractElement> inheriting_element;
+    if (auto* element = as_if<DOM::Element>(node)) {
+        inheriting_element = DOM::AbstractElement { *element };
+    } else if (auto* shadow_root = as_if<DOM::ShadowRoot>(node)) {
+        if (shadow_root->host()->style_depends_on_size_container_query())
+            return true;
+        inheriting_element = DOM::AbstractElement { *shadow_root->host() };
+    }
+    if (inheriting_element.has_value()) {
+        for (auto ancestor = inheriting_element->element_to_inherit_style_from(); ancestor.has_value(); ancestor = ancestor->element_to_inherit_style_from()) {
+            if (ancestor->element().style_depends_on_size_container_query())
+                return true;
+        }
+    }
+    bool depends = false;
+    node.for_each_in_inclusive_subtree_of_type<DOM::Element>([&](DOM::Element const& element) {
+        if (!element.style_depends_on_size_container_query())
+            return TraversalDecision::Continue;
+        depends = true;
+        return TraversalDecision::Break;
+    });
+    return depends;
+}
+
 void web_animation_update_style_of_element(DOM::Node* node, bool has_pseudo_element, u8 pseudo_element, StyleUpdateScope scope)
 {
     if (scope == StyleUpdateScope::Document) {
-        node->document().update_style();
+        auto& document = node->document();
+        document.update_style();
+        // Styles that size container queries decide depend on the sizes of their containers, which only layout settles.
+        if (!document.layout_is_up_to_date() && style_around_node_depends_on_size_container_query(*node))
+            document.update_layout(DOM::UpdateLayoutReason::GetAnimations);
         return;
     }
     DOM::AbstractElement owning_element { as<DOM::Element>(*node), has_pseudo_element ? static_cast<CSS::PseudoElement>(pseudo_element) : Optional<CSS::PseudoElement> {} };
@@ -324,11 +358,6 @@ void web_animation_append_pending_playback_event(DOM::Document* document, RustFF
                                                                               .scheduled_event_time = scheduled_event_time,
                                                                               .time_stamp = time_stamp,
                                                                           });
-}
-
-void web_animation_event_set_time_stamp(DOM::Event* event, double time_stamp)
-{
-    event->set_time_stamp(time_stamp);
 }
 
 void AnimationRef::visit_edges(GC::Cell::Visitor& visitor) const
@@ -449,8 +478,10 @@ extern "C" {
 // Declared in Rust/src/animations/timeline_host.rs.
 RustFFI::DocumentAnimations* web_animation_document_animations(DOM::Document*);
 RustFFI::FfiDocumentClock web_animation_document_clock(DOM::Document*);
-void web_animation_find_scroll_timeline_boxes(RustFFI::FfiScrollTimelineSource const*, bool is_view, void* context, void (*measure)(void*, RustFFI::FfiScrollTimelineBoxes const*));
-DOM::Element* web_animation_scroll_timeline_source(RustFFI::FfiScrollTimelineSource const*, bool is_view);
+
+// Declared in Rust/src/animations/timeline_source.rs.
+void web_animation_update_layout_for_timeline_source(DOM::Element*, bool is_view);
+DOM::Element* web_animation_referenced_element(DOM::Element*, u8 pseudo_element);
 
 // Declared in Bindings/Rust/src/animations.
 CSS::StyleValueFFI::StyleValueData const* web_animation_absolutize_style_value(DOM::Document*, CSS::StyleValueFFI::StyleValueData const*);
@@ -473,169 +504,16 @@ RustFFI::FfiDocumentClock web_animation_document_clock(DOM::Document* document)
     };
 }
 
-// The target an anonymous scroll timeline finds its scroller from.
-static DOM::AbstractElement anonymous_target(RustFFI::FfiScrollTimelineSource const& source)
+void web_animation_update_layout_for_timeline_source(DOM::Element* target, bool is_view)
 {
-    Optional<CSS::PseudoElement> pseudo_element;
-    if (source.has_pseudo_element)
-        pseudo_element = static_cast<CSS::PseudoElement>(source.pseudo_element);
-    return DOM::AbstractElement { *static_cast<DOM::Element*>(source.target), pseudo_element };
+    target->document().update_layout(is_view ? DOM::UpdateLayoutReason::ViewTimelineSource : DOM::UpdateLayoutReason::ScrollTimelineSource);
 }
 
-// https://drafts.csswg.org/cssom-view/#dom-document-scrollingelement
-// NB: This is Document::scrolling_element(), but without updating layout, as the source of a timeline is also found
-//     while layout is updated. It reads the box and the style that the document has.
-static GC::Ptr<DOM::Element const> scrolling_element_without_layout_update(DOM::Document const& document)
+DOM::Element* web_animation_referenced_element(DOM::Element* element, u8 pseudo_element)
 {
-    // 1. If the Document is in quirks mode, follow these substeps:
-    if (document.in_quirks_mode()) {
-        // 1. If the body element exists, and it is not potentially scrollable, return the body element and abort
-        //    these steps. For this purpose, a value of overflow:clip on the the body element's parent element must be
-        //    treated as overflow:hidden.
-        // 2. Return null and abort these steps.
-        auto const* body = document.body();
-        if (!body)
-            return nullptr;
-
-        // https://drafts.csswg.org/cssom-view/#potentially-scrollable
-        auto is_potentially_scrollable = [&] {
-            // - body has an associated box.
-            if (!body->has_layout_box())
-                return false;
-
-            // - body's parent element's computed value of the overflow-x or overflow-y properties is neither visible
-            //   nor clip.
-            // NB: overflow:clip counts as overflow:hidden here, see above.
-            auto parent_reset_bits = body->parent_element()->style_reset_bits();
-            if (!parent_reset_bits.has_value())
-                return false;
-            if (CSS::overflow_x_from_reset_bits(*parent_reset_bits) == CSS::Overflow::Visible || CSS::overflow_y_from_reset_bits(*parent_reset_bits) == CSS::Overflow::Visible)
-                return false;
-
-            // - body's computed value of the overflow-x or overflow-y properties is neither visible nor clip.
-            auto reset_bits = body->style_reset_bits();
-            if (!reset_bits.has_value())
-                return false;
-            if (first_is_one_of(CSS::overflow_x_from_reset_bits(*reset_bits), CSS::Overflow::Visible, CSS::Overflow::Clip) || first_is_one_of(CSS::overflow_y_from_reset_bits(*reset_bits), CSS::Overflow::Visible, CSS::Overflow::Clip))
-                return false;
-
-            return true;
-        };
-        return is_potentially_scrollable() ? nullptr : body;
-    }
-
-    // 2. If there is a root element, return the root element and abort these steps.
-    // 3. Return null.
-    return document.document_element();
-}
-
-// https://drafts.csswg.org/scroll-animations-1/#dom-scrolltimeline-source
-static GC::Ptr<DOM::Element const> scroll_timeline_source(RustFFI::FfiScrollTimelineSource const& source)
-{
-    if (!source.is_anonymous)
-        return static_cast<DOM::Element const*>(source.element);
-    auto target = anonymous_target(source);
-
-    // NB: The scroll container that functions as the viewport's is the document's scrollingElement, which is the body
-    //     element in quirks mode.
-    switch (static_cast<CSS::Scroller>(source.scroller)) {
-    case CSS::Scroller::Root:
-        return scrolling_element_without_layout_update(target.document());
-    case CSS::Scroller::Nearest: {
-        GC::Ptr<DOM::Element const> ancestor = target.flat_tree_parent_element();
-
-        // Whether a box is a scroll container depends on its used overflow, which is visible for a body whose
-        // overflow is propagated to the viewport. The document element stands for the viewport.
-        Layout::ForcedReadScope read { target.document() };
-        while (ancestor && !ancestor->is_document_element()) {
-            auto const* layout_node = ancestor->unsafe_layout_node(read);
-            if (layout_node && layout_node->is_scroll_container())
-                break;
-            ancestor = ancestor->flat_tree_parent_element();
-        }
-
-        // NB: A target that is not in the document has no ancestors, and so no nearest scroll container.
-        if (ancestor && ancestor->is_document_element())
-            return scrolling_element_without_layout_update(target.document());
-        return ancestor;
-    }
-    case CSS::Scroller::Self:
-        return target.element();
-    }
-    VERIFY_NOT_REACHED();
-}
-
-void web_animation_find_scroll_timeline_boxes(RustFFI::FfiScrollTimelineSource const* source, bool is_view, void* context, void (*measure)(void*, RustFFI::FfiScrollTimelineBoxes const*))
-{
-    // NB: The record measures the boxes the timeline follows where the render state of the document whose viewport or
-    //     element the source propagates to lays them out.
-    RustFFI::FfiScrollTimelineBoxes boxes {
-        .host = nullptr,
-        .read = nullptr,
-        .scroller = Compositing::RustFFI::NodeSlotId_INVALID,
-        .has_scroll_node = false,
-        .scroll_node = {},
-        .scroller_style_node = 0,
-        .subject = Compositing::RustFFI::NodeSlotId_INVALID,
-        .subject_style_node = 0,
-    };
-
-    // https://drafts.csswg.org/scroll-animations-1/#scroll-notation
-    // References to the root element propagate to the document viewport (which functions as its scroll container).
-    // NB: So do references to the document's scrollingElement, which is the body element in quirks mode.
-    auto const element = scroll_timeline_source(*source);
-    Variant<GC::Ptr<DOM::Element const>, GC::Ptr<DOM::Document>> propagated_source = element;
-    if (element && (element.ptr() == element->document().document_element() || element == scrolling_element_without_layout_update(element->document())))
-        propagated_source = element->owner_document();
-    if (propagated_source.visit([](auto const& source) { return source == nullptr; }))
-        return measure(context, &boxes);
-
-    Layout::ForcedReadScope read { propagated_source.visit([](auto const& source) -> DOM::Document const& { return source->document(); }) };
-    auto const* layout_node = propagated_source.visit([&read](auto const& source) -> Layout::NodeWithStyle const* { return source->unsafe_layout_node(read); });
-    if (!layout_node)
-        return measure(context, &boxes);
-
-    boxes.host = layout_node->document_host();
-    boxes.read = read;
-    boxes.scroller = Layout::Node::slot_id(layout_node);
-    if (auto scroll_node = Painting::async_scroll_node_stable_id(*layout_node); scroll_node.has_value()) {
-        boxes.has_scroll_node = true;
-        boxes.scroll_node = { .node_id = scroll_node->node_id.value(), .kind = to_underlying(scroll_node->kind), .pseudo_element_type = scroll_node->pseudo_element_type };
-    }
-    boxes.scroller_style_node = propagated_source.visit(
-        [](GC::Ptr<DOM::Element const> const& element) { return element->style_node_id().value(); },
-        [](GC::Ptr<DOM::Document> const&) -> u32 { return 0; });
-    // NB: A view timeline follows the box of its subject besides its scroller's.
-    if (is_view) {
-        auto subject = anonymous_target(*source);
-        boxes.subject = Layout::Node::slot_id(subject.unsafe_layout_node(read));
-        // NB: A clock tick finds the subject by its style node, which a pseudo-element does not name.
-        if (!subject.pseudo_element().has_value())
-            boxes.subject_style_node = subject.element().style_node_id().value();
-    }
-    measure(context, &boxes);
-}
-
-DOM::Element* web_animation_scroll_timeline_source(RustFFI::FfiScrollTimelineSource const* source, bool is_view)
-{
-    if (is_view) {
-        // The values of subject, source, and currentTime are all computed when any of them is requested or updated.
-        auto subject = anonymous_target(*source);
-        subject.document().update_layout(DOM::UpdateLayoutReason::ViewTimelineSource);
-
-        // If the source or subject of a ViewTimeline is an element whose principal box does not exist, [...] then the
-        // ViewTimeline is inactive.
-        // INTEROP: Its source is then null, as WebKit and Blink have it.
-        for (GC::Ptr<DOM::Element const> element = &subject.element(); element; element = element->flat_tree_parent_element()) {
-            if (!element->has_style() || element->installed_style().display_is_none())
-                return nullptr;
-        }
-    } else if (source->is_anonymous && static_cast<CSS::Scroller>(source->scroller) != CSS::Scroller::Self) {
-        // The nearest scroll container is the nearest one by used overflow, which layout decides. So is whether the body
-        // element is the scrollingElement that stands for the viewport in quirks mode.
-        anonymous_target(*source).document().update_layout(DOM::UpdateLayoutReason::ScrollTimelineSource);
-    }
-    return const_cast<DOM::Element*>(scroll_timeline_source(*source).ptr());
+    auto data = element->get_pseudo_element(static_cast<CSS::PseudoElement>(pseudo_element));
+    auto const* reference = data.has_value() ? as_if<DOM::ElementReferencePseudoElement>(*data) : nullptr;
+    return reference ? reference->referenced_element().ptr() : nullptr;
 }
 
 // NB: Absolutizes a style value that script gave, as the document's values are.

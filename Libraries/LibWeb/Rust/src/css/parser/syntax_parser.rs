@@ -301,9 +301,16 @@ fn parse_single_name(values: &[ComponentValue], validate: impl Fn(&[u16]) -> boo
 }
 
 fn is_css_wide_identifier(value: &[u16]) -> bool {
-    [b"inherit".as_slice(), b"initial", b"unset", b"revert", b"revert-layer"]
-        .iter()
-        .any(|keyword| equals_ascii_case_insensitive(value, keyword))
+    [
+        b"inherit".as_slice(),
+        b"initial",
+        b"unset",
+        b"revert",
+        b"revert-layer",
+        b"revert-rule",
+    ]
+    .iter()
+    .any(|keyword| equals_ascii_case_insensitive(value, keyword))
 }
 
 fn parse_layer_name(values: &[ComponentValue], allow_blank: bool) -> Option<ParserString> {
@@ -819,12 +826,7 @@ fn unresolved_contains_arbitrary_substitution_function(value: &StyleValueData) -
     matches!(
         value,
         StyleValueData::Unresolved(unresolved)
-            if unresolved.presence().attr
-                || unresolved.presence().dashed_function
-                || unresolved.presence().env
-                || unresolved.presence().if_
-                || unresolved.presence().inherit
-                || unresolved.presence().var
+            if unresolved.presence().has_any()
     )
 }
 
@@ -944,15 +946,10 @@ fn initial_value_contains_variable_reference(values: &[ComponentValue]) -> Optio
         let nested_values = match &value.kind {
             ComponentKind::Function { name, values } => {
                 match arbitrary_substitution_function(name.as_ref()) {
-                    Some(ArbitrarySubstitutionFunction::Var) => {
-                        let (name, _) = crate::css::style_value::split_var_arguments(values)?;
-                        if name.len() < 3 {
-                            return None;
-                        }
-                        contains_reference = true;
-                    }
-                    // NB: Other substitutions retain their descriptor handling, but cannot hide a var() reference.
                     Some(function) if !arguments_are_valid(function, values) => return None,
+                    // NB: The name a var() reads can be one that ident() builds.
+                    Some(ArbitrarySubstitutionFunction::Var) => contains_reference = true,
+                    // NB: Other substitutions retain their descriptor handling, but cannot hide a var() reference.
                     Some(_) | None => {}
                 }
                 values.as_ref()
@@ -1948,6 +1945,9 @@ struct SyntaxParseBuilder<'a> {
     declaration_ranges: Vec<std::ops::Range<usize>>,
     /// Every rule that the parser ended, each after the rules in it.
     rules: Vec<ParsedRule>,
+    has_layer_or_import_rules: bool,
+    has_font_rules: bool,
+    has_counter_style_rules: bool,
     /// The indices among `rules` of the rules of the sheet, in the order of the source.
     roots: Vec<u32>,
     /// The children of the rules that the parser ended: those of each rule are together.
@@ -2079,6 +2079,9 @@ pub struct ParsedStyleSheet {
     root_declarations: Box<[u32]>,
     /// Every rule of the sheet, each after the rules in it.
     rules: Box<[ParsedRule]>,
+    pub(crate) has_layer_or_import_rules: bool,
+    pub(crate) has_font_rules: bool,
+    pub(crate) has_counter_style_rules: bool,
     /// The arena of the selector lists of the sheet's style rules.
     selectors: crate::css::selector_arena::SelectorArenaHandle,
     /// The indices among `rules` of the top-level rules, in the order of the source.
@@ -2784,6 +2787,9 @@ impl<'a> SyntaxParseBuilder<'a> {
         let mut parsed = ParsedStyleSheet {
             selectors,
             identity_count: self.identity_count,
+            has_layer_or_import_rules: self.has_layer_or_import_rules,
+            has_font_rules: self.has_font_rules,
+            has_counter_style_rules: self.has_counter_style_rules,
             source_text: SheetSourceText::empty(),
             cache_metadata: None,
             declarations_kind: self.declarations_kind,
@@ -2856,6 +2862,9 @@ impl<'a> SyntaxParseBuilder<'a> {
             native_children: Vec::new(),
             items: Vec::new(),
             identity_count: 0,
+            has_layer_or_import_rules: false,
+            has_font_rules: false,
+            has_counter_style_rules: false,
             font_feature_values: Vec::new(),
             diagnostics: Vec::new(),
             declared_namespaces,
@@ -3459,6 +3468,12 @@ impl<'a> SyntaxParseBuilder<'a> {
         self.parent.set(Some(open.outer_parent));
         let parsed = self.finish_rule(&open, first_child..self.children.len());
         let index = shared_rules::narrow_index(self.rules.len());
+        self.has_layer_or_import_rules |= matches!(parsed.rule_kind, ParsedRuleKind::Layer | ParsedRuleKind::Import);
+        self.has_font_rules |= matches!(
+            parsed.rule_kind,
+            ParsedRuleKind::FontFace | ParsedRuleKind::FontFeatureValues | ParsedRuleKind::FontPaletteValues
+        );
+        self.has_counter_style_rules |= parsed.rule_kind == ParsedRuleKind::CounterStyle;
         self.rules.push(parsed);
         if self.open_rules.is_empty() && !self.roots_are_items {
             self.append_root(&open.rule, index);

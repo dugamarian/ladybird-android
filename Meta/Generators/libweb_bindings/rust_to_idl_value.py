@@ -25,10 +25,10 @@ from Generators.libweb_bindings.rust_types import cpp_interface
 from Generators.libweb_bindings.rust_types import cpp_interface_name_constant
 from Generators.libweb_bindings.rust_types import dictionary_holds_sequence_of_cells
 from Generators.libweb_bindings.rust_types import dom_node_interface
-from Generators.libweb_bindings.rust_types import dom_range_interface
 from Generators.libweb_bindings.rust_types import holds_cells
 from Generators.libweb_bindings.rust_types import inheriting_interfaces
 from Generators.libweb_bindings.rust_types import is_callback_interface
+from Generators.libweb_bindings.rust_types import is_event_interface
 from Generators.libweb_bindings.rust_types import is_named_union
 from Generators.libweb_bindings.rust_types import is_promise_type
 from Generators.libweb_bindings.rust_types import is_record_of_cells
@@ -37,7 +37,6 @@ from Generators.libweb_bindings.rust_types import is_unnamed_union_of_cpp_interf
 from Generators.libweb_bindings.rust_types import is_window_proxy
 from Generators.libweb_bindings.rust_types import member_other_than_undefined
 from Generators.libweb_bindings.rust_types import node_class_name
-from Generators.libweb_bindings.rust_types import range_interface_name
 from Generators.libweb_bindings.rust_types import resolved_dictionary
 from Generators.libweb_bindings.rust_types import runtime_union_type
 from Generators.libweb_bindings.rust_types import rust_any_interface_path
@@ -249,11 +248,6 @@ def rust_to_idl_value(
     interface = dom_node_interface(idl_type, context)
     if interface is not None:
         return f'to_dom_node(vm, {value}, NodeClassId::{node_class_name(interface, context)}, "{interface.name}")'
-    interface = dom_range_interface(idl_type, context)
-    if interface is not None:
-        return (
-            f'to_dom_range(vm, {value}, RangeInterface::{range_interface_name(interface, context)}, "{interface.name}")'
-        )
     interface = cpp_interface(idl_type, context)
     if interface is not None:
         return f'to_cpp_interface(vm, {value}, {cpp_interface_name_constant(interface)}, "{interface.name}")'
@@ -664,6 +658,7 @@ def write_any_interface_from_js(out: TextIO, interface: Interface, context: Gene
     """The conversion of a JS value to the enum of an object of an interface that others inherit from,
     rust_any_interface_path(), whose variant is the interface of the object."""
     interface_path = rust_interface_path(interface)
+    any_interface_path = rust_any_interface_path(interface)
     arms = "".join(
         f"""                if let Some(object) = implementation_if::<{rust_interface_path(implementing)}>(value.as_object()) {{
                     return Ok(Self::{implementing.name}(object));
@@ -671,17 +666,21 @@ def write_any_interface_from_js(out: TextIO, interface: Interface, context: Gene
 """
         for implementing in [interface] + inheriting_interfaces(interface, context)
     )
+    arms += """                unreachable!("a wrapper of the interface wraps an object of it or of an interface that inherits from it");
+"""
+    if is_event_interface(interface, context):
+        arms = f"""                return Ok({any_interface_path}::of_wrapper(value.as_object()));
+"""
     out.write(
         f"""
     /// The conversion of a JS value to an object of the interface {interface.name} or of one that inherits from it,
     /// https://webidl.spec.whatwg.org/#js-interface
-    impl FromJs for {rust_any_interface_path(interface)} {{
+    impl FromJs for {any_interface_path} {{
         fn from_js(vm: &Vm, value: Value) -> ThrowCompletionOr<Self> {{
             // 1. If V implements I, then return the IDL interface type value that represents a reference to that
             //    platform object.
             if value.is_object() && is_host_instance_of(&value.as_object(), <{interface_path} as Interface>::wrapper_class()) {{
-{arms}                unreachable!("a wrapper of the interface wraps an object of it or of an interface that inherits from it");
-            }}
+{arms}            }}
             // 2. Throw a TypeError.
             vm.throw_completion(ErrorKind::TypeError, ErrorType::NotAnObjectOfType, &[&"{interface.name}"])
         }}
@@ -747,8 +746,6 @@ def write_union_from_js(out: TextIO, context: GenerationContext, union_type: IDL
                 )
                 continue
             interface = context.interfaces[interface_type.name]
-            if dom_range_interface(interface_type, context) is not None:
-                raise UnsupportedByRustBindings(f"{union_type} holds a range, which the Rust bindings do not convert")
             if dom_node_interface(interface_type, context) is not None:
                 steps.append(
                     f"""                if let Some(node) = DomNode::of_wrapper(&value.as_object(), NodeClassId::{node_class_name(interface, context)}) {{

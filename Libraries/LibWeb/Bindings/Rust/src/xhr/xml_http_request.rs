@@ -35,7 +35,7 @@ use crate::bindings::cpp_cell::CppCell;
 use crate::bindings::environment_settings_object::{
     current_settings_object, relevant_settings_object, settings_object_of_realm,
 };
-use crate::bindings::event_target::{CppEvent, CppEventTarget, EventListenerListChanged, GetTheParent};
+use crate::bindings::event_target::{CppEventTarget, EventListenerListChanged, GetTheParent};
 use crate::bindings::global_object::window_from_global_object;
 use crate::bindings::interface::{
     Inherits, Ref, Wrappable, allocate, cell_into_abi, realm_is_window, with_temporary_execution_context, wrap,
@@ -45,6 +45,7 @@ use crate::bindings::realm_data::{WrapperWorld, wrapper_world_of};
 use crate::bindings::world::{self, BrandedCallContext, StoredValue, ToWorldValue};
 use crate::bindings::{Exception, MustNotThrow as _, WebIdlResult};
 use crate::css::css_rule::wrap_cpp_cell;
+use crate::dom::event::Event;
 use crate::dom::event::EventInit;
 use crate::domurl::url_input;
 use crate::domurl::url_search_params::URLSearchParams;
@@ -80,7 +81,11 @@ unsafe extern "C" {
     );
     fn web_xhr_document_is_html_document(document: *mut c_void) -> bool;
     fn web_xhr_document_as_body(stream: *mut c_void, document: *mut c_void) -> *mut c_void;
-    fn web_xhr_create_request(settings_object: *mut c_void, request: *const RequestAbi<'_>) -> *mut c_void;
+    fn web_xhr_create_request(
+        settings_object: *mut c_void,
+        host_defined: *mut c_void,
+        request: *const RequestAbi<'_>,
+    ) -> *mut c_void;
     fn web_xhr_fetch(
         settings_object: *mut c_void,
         request: *mut c_void,
@@ -555,7 +560,7 @@ fn fire_progress_event(
         total: length as f64,
     };
     let event = ProgressEvent::create(vm, realm, &Utf16String::from_ascii(event_name.as_bytes()), event_init);
-    target.dispatch_event(event.event());
+    target.dispatch_event(event);
 }
 
 fn current_global_object_is_window(vm: &Vm) -> bool {
@@ -631,8 +636,8 @@ impl XMLHttpRequest {
     }
 
     fn fire_event(&self, event_name: &str) {
-        let event = CppEvent::create(self.realm, event_name, false, false, false);
-        self.event_target().dispatch_event(&event);
+        let event = Event::create(self.realm, event_name, false, false, false);
+        self.event_target().dispatch_event(event);
     }
 
     fn fire_progress_event(&self, vm: &Vm, event_name: &str, transmitted: u64, length: u64) {
@@ -1433,9 +1438,18 @@ impl XMLHttpRequest {
                 use_url_credentials: request_url.includes_credentials(),
             };
             let settings_object = relevant_settings_object(associated_realm.global_object());
-            // SAFETY: The settings object is live, the fields are lent for the call, and LibWeb hands over a reference
-            //         to the request.
-            unsafe { CppRequest::adopt(web_xhr_create_request(settings_object.as_ptr(), &raw const request)) }
+            let host_defined = associated_realm
+                .host_defined()
+                .expect("a realm of LibWeb has host defined data");
+            // SAFETY: The settings object and the host defined data are live, the fields are lent for the call, and
+            //         LibWeb hands over a reference to the request.
+            unsafe {
+                CppRequest::adopt(web_xhr_create_request(
+                    settings_object.as_ptr(),
+                    host_defined.as_ptr(),
+                    &raw const request,
+                ))
+            }
         };
 
         // 7. Unset this’s upload complete flag.

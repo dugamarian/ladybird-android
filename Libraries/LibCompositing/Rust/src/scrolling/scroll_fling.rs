@@ -13,8 +13,8 @@ use super::smooth_scroll_animation::{
 };
 use super::{max, min};
 use crate::easing::evaluate_cubic_bezier_easing;
-use crate::time::{Duration, MonotonicTime};
 use ak::math;
+use ak::time::{Duration, MonotonicTime};
 use libgfx_rust::FloatPoint;
 use std::collections::VecDeque;
 

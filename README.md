@@ -1,13 +1,15 @@
-# Ladybird for Android
+# Vedalia (Ladybird for Android)
 
 An unofficial Android port of [Ladybird](https://ladybird.org), the truly independent web browser that uses a novel
 engine based on web standards.
 
+*Vedalia: the ladybird brought to California in the 1880s to save the citrus crop from pests.*
+
 <p align="center">
-  <img src="UI/Android/images/demo.gif" width="190" alt="Ladybird for Android opening ladybird.org from the new tab page, scrolling it, opening a Wikipedia article in a new tab, and showing its tabs">
-  <img src="UI/Android/fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="190" alt="The new tab page of Ladybird for Android, with its indigo band, a search field and the most visited sites">
-  <img src="UI/Android/fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="190" alt="A Wikipedia article in Ladybird for Android, in dark mode">
-  <img src="UI/Android/fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="190" alt="The tab switcher of Ladybird for Android, with six tabs">
+  <img src="UI/Android/images/demo.gif" width="190" alt="Vedalia opening ladybird.org from the new tab page, scrolling it, opening a Wikipedia article in a new tab, and showing its tabs">
+  <img src="UI/Android/fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="190" alt="The new tab page of Vedalia, with its indigo band, a search field and the most visited sites">
+  <img src="UI/Android/fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="190" alt="A Wikipedia article in Vedalia, in dark mode">
+  <img src="UI/Android/fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="190" alt="The tab switcher of Vedalia, with six tabs">
 </p>
 
 > [!IMPORTANT]
@@ -17,8 +19,9 @@ engine based on web standards.
 
 ## About this project
 
-Ladybird for Android is a hobby project, made in spare time by [kleops9](https://github.com/kleops9) together with
-[Claude Code](https://claude.com/claude-code), Anthropic's AI coding assistant. There's no guarantee of support, though reports and suggestions are welcome.
+Vedalia is a hobby project, made in spare time by [kleops9](https://github.com/kleops9) together with
+[Claude Code](https://claude.com/claude-code), Anthropic's AI coding assistant. There's no guarantee of support, though
+reports and suggestions are welcome.
 
 ## Trying it
 
@@ -36,18 +39,24 @@ To get updates on your phone, use one of these. Both install the same APKs, sign
 
 The [changelog](UI/Android/CHANGELOG.md) lists what each release brings and what doesn't work yet.
 
+## Known problems
+
+- Large downloads that keep pausing over a VPN (such as ProtonVPN Secure Core): set Settings › Show advanced settings ›
+  Connections per download to 2, or 1.
+
 ## How it compares
 
 These numbers are a reference point to measure later releases against, not a verdict. They come from a Samsung Galaxy
 A15 (SM-A156B, 90 Hz screen):
-- Ladybird: a test build of the next release, with upstream Ladybird as of 2026-12-10, measured on 2026-12-10.
+- Vedalia: a test build from before the app was renamed, with upstream Ladybird as of 2026-12-10, measured on
+  2026-12-10.
 - Chrome 158 and Firefox 161, measured on 2026-12-08.
 - No ad blocking, and Cloudflare's 1.1.1.1 for DNS in every browser.
 - Every browser started with no tabs open and ran three times. The numbers are the averages.
 
 Browsing the same five pages for about three minutes each time (Wikipedia, BBC News, GitHub, The Verge, CNN):
 
-| | Ladybird | Chrome | Firefox |
+| | Vedalia | Chrome | Firefox |
 |---|---|---|---|
 | Memory (PSS of all its processes) | 1199 MB | 1219 MB | 1223 MB |
 | CPU time | 272 s | 271 s | 279 s |
@@ -55,13 +64,13 @@ Browsing the same five pages for about three minutes each time (Wikipedia, BBC N
 
 Frames per second on a test page, out of the screen's 90:
 
-| | Ladybird | Chrome | Firefox |
+| | Vedalia | Chrome | Firefox |
 |---|---|---|---|
 | 600 elements moved by JavaScript | 14 | 88 | 24 |
 | 1500 circles drawn on a canvas | 12 | 80 | 40 |
 | Scrolling a long article | 85 | 90 | 90 |
 
-Ladybird scrolls at nearly the screen's rate and uses the least battery here, with about as much memory and CPU time
+Vedalia scrolls at nearly the screen's rate and uses the least battery here, with about as much memory and CPU time
 as Chrome. Its memory changes with the number of processes it runs, between 29 and 34 here. Animation is still slow.
 
 ## What's here
@@ -69,10 +78,14 @@ as Chrome. Its memory changes with the number of processes it runs, between 29 a
 - `android`: the port, on top of the upstream engine. Releases are tagged `v0.x.y`.
 - `master`: a mirror of [upstream Ladybird](https://github.com/LadybirdBrowser/ladybird).
 
-The Android app is in [UI/Android](UI/Android), and the few changes to the engine are commits of their own on
-`android`. [Documentation/BuildInstructionsAndroid.md](Documentation/BuildInstructionsAndroid.md) explains how to build
-it, how it works, and how releases are made. Ladybird and this port are under the 2-clause BSD license, in
-[LICENSE](LICENSE).
+The Android app is in [UI/Android](UI/Android), and the few changes to the engine are commits of their own on `android`.
+[Documentation/BuildInstructionsAndroid.md](Documentation/BuildInstructionsAndroid.md) explains how to build it, how it
+works, and how releases are made. Ladybird and this port are under the 2-clause BSD license, in [LICENSE](LICENSE).
+
+As on other systems, documents from different sites run in separate renderer processes. On Android, each runs in an
+isolated process of its own, as image decoding does: Android gives it a user ID of its own, with no permissions and no
+access to the app's data, and a system-call filter confines it further. The GPU, network and media processes run as the
+app itself, inside system-call filters of their own.
 
 ---
 
@@ -95,10 +108,7 @@ We aim to build a complete, usable browser for the modern web.
 Ladybird uses a [multi-process architecture](Documentation/ProcessArchitecture.md) with a main UI process,
 WebContent renderer processes, and helper processes for tasks such as networking, image decoding, compositing and media.
 
-Documents from different sites run in separate renderer processes, each sandboxed from the rest of the system. On Android,
-each runs in an isolated process of its own, as image decoding does: Android gives it a user ID of its own, with no
-permissions and no access to the app's data, and a system-call filter confines it further. The GPU, network and media
-processes run as the app itself, inside system-call filters of their own.
+Documents from different sites run in separate renderer processes, each sandboxed from the rest of the system.
 Image decoding and network connections are done out of process, separately for each site, to be more robust against
 malicious content.
 

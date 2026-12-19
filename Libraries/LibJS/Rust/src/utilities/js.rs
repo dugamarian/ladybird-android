@@ -24,6 +24,7 @@ use libgc_api::Trace;
 
 use crate::ast::ProgramType;
 use crate::breakpoint::{Breakpoint, BreakpointID};
+use crate::bytecode::dump_options::set_dump_bytecode;
 use crate::compile::parse;
 use crate::console::{Console, ConsoleClient, ConsoleClientMethods, LogLevel, PrinterArguments};
 use crate::contrib::test262::global_object::Test262GlobalObject;
@@ -31,7 +32,6 @@ use crate::debugger::{Debugger, PauseInfo, PauseOnExceptions, PauseReason, Resum
 use crate::gc::class::{GcCell, cast_ref, define_cell};
 use crate::gc::root::{CellRoot, Root};
 use crate::hash_table::HashTable;
-use crate::interpreter::run::set_dump_bytecode;
 use crate::interpreter::vm::Vm;
 use crate::layout::cell::Gc;
 use crate::layout::object::Object;
@@ -1411,6 +1411,7 @@ define_cell!(ReplConsoleClient, Other, extends: [ConsoleClient]);
 
 static REPL_CONSOLE_CLIENT_METHODS: ConsoleClientMethods = ConsoleClientMethods {
     printer: ReplConsoleClient::printer,
+    wants_table: |_| true,
     add_css_style_to_current_message: |_, _| {},
     report_exception: |_, _, _, _, _| {},
     clear: ReplConsoleClient::clear,

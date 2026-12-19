@@ -7,6 +7,7 @@
 //! The core of a DOM node: the tree state of a node, whose layout is defined here, and which C++ embeds in DOM::Node and
 //! reads and writes in place.
 
+use crate::css::style::scope_sheets::{STYLE_SCOPE_INITIAL_FLAGS, StyleScopeField};
 use core::cell::Cell;
 use core::num::NonZeroU32;
 use core::ptr::NonNull;
@@ -15,14 +16,16 @@ use libgc_api::Trace;
 use libgc_api::capi::GCHeap;
 use libgc_api::member::write_barrier;
 
+use super::direct_getters::Field;
 use super::element_tree_positions::ElementTreePositionsField;
 use super::event_target::EventTargetMember;
 use super::id_map::IdMapField;
 use super::node_ref::NodeRef;
+use super::slots::NodeListField;
 use super::strings::FlyStringField;
+use super::strings::OptionalStringField;
 use super::strings::StringField;
 use super::trace::WrappableMember;
-use super::weak_cells::WeakCellRegistryField;
 use super::weak_cells::WeakCoreListField;
 use crate::css::style::tree::StyleNodeID;
 use crate::css::style::tree::TreeScopeID;
@@ -317,7 +320,7 @@ pub struct TextCore {
 pub const TEXT_NO_MAX_LENGTH: u32 = u32::MAX;
 
 /// Where DOM::Text::RareData keeps its TextCore, in bytes from its start, which Text.cpp asserts.
-pub const TEXT_RARE_DATA_CORE_OFFSET: usize = 88;
+pub const TEXT_RARE_DATA_CORE_OFFSET: usize = 80;
 
 impl TextCore {
     /// https://dom.spec.whatwg.org/#slotable-assigned-slot
@@ -375,6 +378,13 @@ pub struct DocumentFragmentCore {
     /// The style engine's number for the tree scope of a shadow root, or the document's where C++ has numbered none for
     /// it yet. Only a shadow root has a scope of its own.
     style_engine_tree_scope: TreeScopeField,
+}
+
+impl super::direct_getters::Fields {
+    pub const SHADOW_ROOT_HOST: Field = super::direct_getters::member(
+        core::mem::offset_of!(super::prefix::DocumentFragmentPrefix, core)
+            + core::mem::offset_of!(DocumentFragmentCore, host),
+    );
 }
 
 impl DocumentFragmentCore {
@@ -488,10 +498,36 @@ pub const DOCUMENT_EXTRA_HAD_USER_EDITS: u8 = 1 << 1;
 /// Whether the areas of the image maps of the document's images need to be published again before its next hit test,
 /// which Rust keeps.
 const DOCUMENT_EXTRA_IMAGE_MAP_AREAS_NEED_PUBLICATION: u8 = 1 << 2;
+/// Whether a scroll-state() query asked about a container of the document, which Rust keeps.
+pub const DOCUMENT_EXTRA_HAS_SCROLL_STATE_QUERY_CONTAINERS: u8 = 1 << 6;
 /// Whether the document was created by the algorithm for the appropriate template contents owner document of a document,
 /// which C++ sets as it creates it. It never changes.
 /// https://html.spec.whatwg.org/multipage/scripting.html#appropriate-template-contents-owner-document
 pub const DOCUMENT_EXTRA_CREATED_FOR_APPROPRIATE_TEMPLATE_CONTENTS: u8 = 1 << 3;
+/// Whether the registered properties of the @property rules of the document's sheets need to be collected again.
+pub const DOCUMENT_EXTRA_NEEDS_REGISTERED_PROPERTIES_CACHE_UPDATE: u8 = 1 << 4;
+/// Whether the counter style registries of the document's style scopes need to be settled again.
+pub const DOCUMENT_EXTRA_COUNTER_STYLE_SCOPES_NEED_UPDATE: u8 = 1 << 5;
+/// Whether a form or fieldset element has ever connected to the document. Its insertion steps set this
+/// before those of the controls inside it. Disconnecting the element leaves the bit set.
+pub const DOCUMENT_EXTRA_HAS_FORM_OR_FIELDSET_ELEMENT: u8 = 1 << 7;
+
+// The flags of a document's core that concern document.open(), document.write() and the loads of iframes, a bit each in
+// its open flags byte.
+/// Whether a nested document.write() went past the limit of nested writes, which suppresses further writes until the
+/// outermost one returns.
+pub const DOCUMENT_OPEN_WRITE_LIMIT_REACHED: u8 = 1 << 0;
+/// https://html.spec.whatwg.org/multipage/iframe-embed-object.html#iframe-load-in-progress
+pub const DOCUMENT_OPEN_IFRAME_LOAD_IN_PROGRESS: u8 = 1 << 1;
+/// https://html.spec.whatwg.org/multipage/iframe-embed-object.html#mute-iframe-load
+pub const DOCUMENT_OPEN_MUTE_IFRAME_LOAD: u8 = 1 << 2;
+/// Whether document.open() aborted the parser that a navigation that loads the document was to create.
+pub const DOCUMENT_OPEN_NAVIGATION_PARSER_WAS_ABORTED: u8 = 1 << 3;
+
+// The values of a document's visibility state, which C++ sets, laid out as Bindings::DocumentVisibilityState.
+// https://html.spec.whatwg.org/multipage/interaction.html#visibility-state
+pub const DOCUMENT_VISIBILITY_STATE_VISIBLE: u8 = 0;
+pub const DOCUMENT_VISIBILITY_STATE_HIDDEN: u8 = 1;
 
 // The flags of a document's core that concern its style engine, a bit each in its style flags byte, which C++ keeps but
 // where noted.
@@ -544,6 +580,7 @@ pub enum DocumentLoadingFlag {
     NavigationParserIsPending = 1 << 5,
     /// https://dom.spec.whatwg.org/#document-allow-declarative-shadow-roots
     AllowDeclarativeShadowRoots = 1 << 6,
+    XmlParserActive = 1 << 7,
 }
 
 /// https://html.spec.whatwg.org/multipage/dom.html#documentreadystate
@@ -578,11 +615,10 @@ pub struct DocumentCore {
     /// How many registered observers were appended to the registered observer lists of nodes whose node document is
     /// the document, wrapping, in what was padding before the live ranges, see mutation_observers.rs.
     registered_observer_appends: Cell<u32>,
-    /// The live ranges whose start node's node document is the document, as its DOM::WeakCellRegistry of them mirrors
-    /// them, see weak_cells.rs.
+    /// The live ranges whose start node's node document is the document, see range.rs.
     /// https://dom.spec.whatwg.org/#concept-live-range
     #[gc(untraced = "the document holds its live ranges weakly")]
-    live_ranges: WeakCellRegistryField,
+    live_ranges: WeakCoreListField,
     /// The NodeIterator objects whose root's node document is the document, see traversal.rs.
     /// https://dom.spec.whatwg.org/#nodeiterator
     #[gc(untraced = "the document holds its NodeIterators weakly")]
@@ -593,12 +629,9 @@ pub struct DocumentCore {
     /// The stamp of the last change to the children of a node whose node document is the document that added or
     /// removed an element.
     element_tree_version: Cell<u64>,
-    /// The stamps the last changes to the attributes of the elements whose node document is the document that the
-    /// filters of collections read took, one for each HTMLCollection::AttributeInvalidationType but None.
+    /// The stamps the last changes to the state of the elements whose node document is the document that the filters
+    /// of collections read took, one for each CollectionAttributeType but None.
     collection_attribute_versions: [Cell<u64>; COLLECTION_ATTRIBUTE_TYPE_COUNT],
-    /// The DOM tree version of the document that the tree positions of its elements, which sorting its animations
-    /// reads, were taken at. An attribute change moves no element, so it keeps them, see attributes.rs.
-    element_tree_positions_dom_tree_version: Cell<u64>,
     /// The version counters of the trees whose root is an element whose node document is the document, see
     /// tree_version.rs.
     element_rooted_tree_versions: TreeVersions,
@@ -627,6 +660,12 @@ pub struct DocumentCore {
     focused_area: NodeMember,
     /// https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation-starting-point
     sequential_focus_navigation_starting_point: NodeMember,
+    /// The editing host that has the focus, whose selection the user edits, see html/key_input.rs.
+    active_editing_host: NodeMember,
+    /// https://html.spec.whatwg.org/multipage/browsing-the-web.html#unload-counter
+    unload_counter: Cell<u32>,
+    /// When the cursor last restarted its blink cycle, in nanoseconds of the monotonic clock.
+    cursor_blink_cycle_start_time_ns: Cell<i64>,
     /// The tree positions of the document's elements, see element_tree_positions.rs.
     #[gc(untraced = "the positions hold no cells")]
     element_tree_positions: ElementTreePositionsField,
@@ -637,14 +676,39 @@ pub struct DocumentCore {
     readiness: Cell<DocumentReadyState>,
     /// The flags of DocumentLoadingFlag.
     loading_flags: Cell<u8>,
+    /// The flags of the style scope of the document, see css/style/scope_sheets.rs.
+    style_scope_flags: Cell<u16>,
     /// The generation of the document's parser, which changes whenever a parser is associated with the document.
     parser_generation: Cell<u64>,
     /// The HTML parser associated with the document, or null.
     parser: HtmlParserMember,
+    /// How deeply calls of document.write() on the document nest, see Bindings/Rust/src/dom/document.rs.
+    document_write_depth: Cell<u8>,
+    /// The DOCUMENT_OPEN_* flags.
+    open_flags: Cell<u8>,
+    /// The visibility state of the document, a DOCUMENT_VISIBILITY_STATE_* value.
+    /// https://html.spec.whatwg.org/multipage/interaction.html#visibility-state
+    visibility_state: Cell<u8>,
+    /// https://html.spec.whatwg.org/multipage/semantics.html#pragma-set-default-language
+    pragma_set_default_language: OptionalStringField,
+    /// The language the Content-Language header of the response the document was created from gave, which C++ sets as
+    /// it creates the document.
+    http_content_language: OptionalStringField,
+    /// The stamp of the last change to the set of style sheets of the document or of any of its shadow roots.
+    style_sheet_set_generation: Cell<u64>,
+    /// The stamp of the last change to what the style environment of the document gives the rules of its sheets.
+    style_environment_version: Cell<u64>,
+    /// The style sheets of the document, see css/style/scope_sheets.rs.
+    style_scope: StyleScopeField,
+    /// The Picture-in-Picture element of the document, which C++ sets.
+    /// https://w3c.github.io/picture-in-picture/#picture-in-picture-element
+    picture_in_picture_element: ElementMember,
+    /// The potentially named elements of the document, in tree order, see html/named_properties.rs.
+    potentially_named_elements: NodeListField,
 }
 
 /// The number of attribute types whose changes DocumentCore counts for the collections.
-pub const COLLECTION_ATTRIBUTE_TYPE_COUNT: usize = 5;
+pub const COLLECTION_ATTRIBUTE_TYPE_COUNT: usize = 6;
 
 // NB: The style flags and the count of registered observers appended take what was padding, so the core keeps its size.
 const _: () = assert!(core::mem::offset_of!(DocumentCore, window) == 4);
@@ -652,6 +716,9 @@ const _: () = assert!(
     core::mem::offset_of!(DocumentCore, registered_observer_appends) == 12
         && core::mem::offset_of!(DocumentCore, live_ranges) == 16
 );
+// NB: The unload counter, the depth of document.write() calls, the open flags and the visibility state take what was
+//     padding.
+const _: () = assert!(size_of::<DocumentCore>() == 280);
 
 impl DocumentCore {
     pub(super) const CURRENT_SCRIPT_OFFSET: usize = core::mem::offset_of!(DocumentCore, current_script);
@@ -663,18 +730,20 @@ impl DocumentCore {
     pub(super) fn new(heap: *mut GCHeap) -> Self {
         Self {
             flags: Cell::new(0),
-            extra_flags: Cell::new(0),
+            extra_flags: Cell::new(
+                DOCUMENT_EXTRA_NEEDS_REGISTERED_PROPERTIES_CACHE_UPDATE
+                    | DOCUMENT_EXTRA_COUNTER_STYLE_SCOPES_NEED_UPDATE,
+            ),
             style_flags: Cell::new(0),
             editing_flags: Cell::new(0),
             window: WindowMember(EventTargetMember::null()),
             current_script: ElementMember::new(None),
             registered_observer_appends: Cell::new(0),
-            live_ranges: WeakCellRegistryField::empty(),
+            live_ranges: WeakCoreListField::empty(),
             node_iterators: WeakCoreListField::empty(),
             node_tree_version: Cell::new(0),
             element_tree_version: Cell::new(0),
             collection_attribute_versions: Default::default(),
-            element_tree_positions_dom_tree_version: Cell::new(0),
             element_rooted_tree_versions: TreeVersions::new(),
             ids: IdMapField::empty(),
             style_engine_host: StyleEngineHostField::null(),
@@ -685,6 +754,9 @@ impl DocumentCore {
             custom_element_registry: CustomElementRegistryMember::null(),
             focused_area: NodeMember::null(),
             sequential_focus_navigation_starting_point: NodeMember::null(),
+            active_editing_host: NodeMember::null(),
+            unload_counter: Cell::new(0),
+            cursor_blink_cycle_start_time_ns: Cell::new(0),
             element_tree_positions: ElementTreePositionsField::empty(),
             throw_on_dynamic_markup_insertion_counter: Cell::new(0),
             // https://html.spec.whatwg.org/multipage/dom.html#current-document-readiness
@@ -695,9 +767,34 @@ impl DocumentCore {
             //            or Documents without a browsing context.
             readiness: Cell::new(DocumentReadyState::Complete),
             loading_flags: Cell::new(0),
+            style_scope_flags: Cell::new(STYLE_SCOPE_INITIAL_FLAGS),
             parser_generation: Cell::new(0),
             parser: HtmlParserMember::null(),
+            document_write_depth: Cell::new(0),
+            open_flags: Cell::new(0),
+            visibility_state: Cell::new(DOCUMENT_VISIBILITY_STATE_HIDDEN),
+            pragma_set_default_language: OptionalStringField::none(),
+            http_content_language: OptionalStringField::none(),
+            style_sheet_set_generation: Cell::new(0),
+            style_environment_version: Cell::new(0),
+            style_scope: StyleScopeField::new(),
+            picture_in_picture_element: ElementMember::new(None),
+            potentially_named_elements: NodeListField::new(),
         }
+    }
+
+    /// Sets the pragma-set default language of the document to `language`.
+    pub(crate) fn set_pragma_set_default_language(&self, language: ak::Utf16String) {
+        // SAFETY: The field holds a live AK::Optional<AK::Utf16String>, whose code units nothing borrows across a write.
+        drop(unsafe { self.pragma_set_default_language.replace(Some(language)) });
+    }
+
+    /// The language of a node none of whose ancestors says one: the pragma-set default language, or else the language
+    /// of the higher-level protocol, if either is set.
+    pub(crate) fn default_language(&self) -> Option<&StringField> {
+        self.pragma_set_default_language
+            .get()
+            .or_else(|| self.http_content_language.get())
     }
 
     /// The heap the document was allocated in.
@@ -710,15 +807,24 @@ impl DocumentCore {
     ///
     /// # Safety
     ///
-    /// The core must be that of a document that is being destroyed, and nothing may read the map or the NodeIterators
-    /// after.
+    /// The core must be that of a document that is being destroyed, and nothing may read the map, the live ranges or the
+    /// NodeIterators after.
     pub(super) unsafe fn release(&self, main_thread: &mut MainThread<'_>) {
+        self.style_scope.release();
         self.ids.release(main_thread);
+        self.live_ranges.release();
         self.node_iterators.release();
         self.element_tree_positions.release();
         // SAFETY: Nothing reads the editing state of a document that is being destroyed.
         unsafe { self.editing.release() };
         self.parser_end_state.set(None);
+        self.potentially_named_elements.free();
+    }
+
+    /// The potentially named elements of the document, see html/named_properties.rs.
+    #[inline(always)]
+    pub(crate) fn potentially_named_elements(&self) -> &NodeListField {
+        &self.potentially_named_elements
     }
 
     /// The cell of the selection associated with the document, whatever its browsing context.
@@ -856,6 +962,37 @@ impl DocumentCore {
         counter.set(counter.get().checked_sub(1).expect("the counter was incremented"));
     }
 
+    /// https://html.spec.whatwg.org/multipage/browsing-the-web.html#unload-counter
+    #[inline(always)]
+    pub(crate) fn unload_counter(&self) -> u32 {
+        self.unload_counter.get()
+    }
+
+    /// How deeply calls of document.write() on the document nest.
+    #[inline(always)]
+    pub(crate) fn document_write_depth(&self) -> &Cell<u8> {
+        &self.document_write_depth
+    }
+
+    /// https://html.spec.whatwg.org/multipage/interaction.html#visibility-state
+    #[inline(always)]
+    pub(crate) fn is_hidden(&self) -> bool {
+        self.visibility_state.get() == DOCUMENT_VISIBILITY_STATE_HIDDEN
+    }
+
+    /// Whether the DOCUMENT_OPEN_* flag `flag` is set.
+    #[inline(always)]
+    pub(crate) fn has_open_flag(&self, flag: u8) -> bool {
+        self.open_flags.get() & flag != 0
+    }
+
+    /// Sets the DOCUMENT_OPEN_* flag `flag` where `value` holds, and clears it otherwise.
+    #[inline(always)]
+    pub(crate) fn set_open_flag(&self, flag: u8, value: bool) {
+        let flags = self.open_flags.get();
+        self.open_flags.set(if value { flags | flag } else { flags & !flag });
+    }
+
     /// Notes whether a state override or a value override of the document is set.
     #[inline(always)]
     pub(crate) fn set_has_command_overrides(&self, has_command_overrides: bool) {
@@ -877,6 +1014,17 @@ impl DocumentCore {
             .set(self.registered_observer_appends.get().wrapping_add(1));
     }
 
+    pub(crate) fn note_style_sheet_set_change(&self) {
+        self.style_sheet_set_generation
+            .set(self.style_sheet_set_generation.get() + 1);
+    }
+
+    pub(crate) fn bump_style_environment_version(&self) {
+        self.style_environment_version
+            .set(self.style_environment_version.get() + 1);
+        crate::animations::rendering_trace::note_rendering_trace_event("style environment changed");
+    }
+
     /// Whether the document's style engine may have a deferred style change event to consume, see
     /// DOCUMENT_STYLE_MAY_HAVE_DEFERRED_STYLE_CHANGE_EVENT.
     #[inline(always)]
@@ -889,6 +1037,12 @@ impl DocumentCore {
     #[inline(always)]
     pub(super) fn has_had_pointer_boundary_target(&self) -> bool {
         self.style_flags.get() & DOCUMENT_STYLE_HAS_HAD_POINTER_BOUNDARY_TARGET != 0
+    }
+
+    /// Whether the document's top layer contains an element.
+    #[inline(always)]
+    pub(super) fn has_top_layer_elements(&self) -> bool {
+        self.style_flags.get() & DOCUMENT_STYLE_HAS_TOP_LAYER_ELEMENTS != 0
     }
 
     /// Sets whether the document's top layer contains an element, see DOCUMENT_STYLE_HAS_TOP_LAYER_ELEMENTS.
@@ -904,6 +1058,14 @@ impl DocumentCore {
 
     /// The host of the style engine that tracks the document's tree, or none while none tracks it.
     #[inline(always)]
+    pub(crate) fn style_scope(&self) -> &StyleScopeField {
+        &self.style_scope
+    }
+
+    pub(crate) fn style_scope_flags(&self) -> &Cell<u16> {
+        &self.style_scope_flags
+    }
+
     pub fn style_engine_host(&self) -> Option<&DocumentHost> {
         // SAFETY: C++ points the field at the host of the document's style engine, which lives as long as the document.
         unsafe { self.style_engine_host.0.get().as_ref() }
@@ -912,8 +1074,15 @@ impl DocumentCore {
     /// Whether an element with auto directionality has ever been connected in the document, see
     /// DOCUMENT_STYLE_HAS_ELEMENT_WITH_AUTO_DIRECTIONALITY.
     #[inline(always)]
-    pub(super) fn has_element_with_auto_directionality(&self) -> bool {
+    pub(crate) fn has_element_with_auto_directionality(&self) -> bool {
         self.style_flags.get() & DOCUMENT_STYLE_HAS_ELEMENT_WITH_AUTO_DIRECTIONALITY != 0
+    }
+
+    /// Notes that an element with auto directionality was connected in the document.
+    #[inline(always)]
+    pub(crate) fn set_has_element_with_auto_directionality(&self) {
+        self.style_flags
+            .set(self.style_flags.get() | DOCUMENT_STYLE_HAS_ELEMENT_WITH_AUTO_DIRECTIONALITY);
     }
 
     /// Whether a connecting node that waits to arrive with its parent element needs no arrival of its own recorded: the
@@ -976,6 +1145,33 @@ impl DocumentCore {
             .set(self.extra_flags.get() | DOCUMENT_EXTRA_IMAGE_MAP_AREAS_NEED_PUBLICATION);
     }
 
+    pub(crate) fn set_needs_registered_properties_cache_update(&self) {
+        self.extra_flags
+            .set(self.extra_flags.get() | DOCUMENT_EXTRA_NEEDS_REGISTERED_PROPERTIES_CACHE_UPDATE);
+    }
+
+    pub(crate) fn set_has_scroll_state_query_containers(&self, value: bool) {
+        let flags = self.extra_flags.get() & !DOCUMENT_EXTRA_HAS_SCROLL_STATE_QUERY_CONTAINERS;
+        self.extra_flags.set(match value {
+            true => flags | DOCUMENT_EXTRA_HAS_SCROLL_STATE_QUERY_CONTAINERS,
+            false => flags,
+        });
+    }
+
+    pub(crate) fn set_counter_style_scopes_need_update(&self) {
+        self.extra_flags
+            .set(self.extra_flags.get() | DOCUMENT_EXTRA_COUNTER_STYLE_SCOPES_NEED_UPDATE);
+    }
+
+    pub(super) fn has_form_or_fieldset_element(&self) -> bool {
+        self.extra_flags.get() & DOCUMENT_EXTRA_HAS_FORM_OR_FIELDSET_ELEMENT != 0
+    }
+
+    pub(crate) fn set_has_form_or_fieldset_element(&self) {
+        self.extra_flags
+            .set(self.extra_flags.get() | DOCUMENT_EXTRA_HAS_FORM_OR_FIELDSET_ELEMENT);
+    }
+
     /// Whether the document is to publish the areas of the image maps of its images again, which it then no longer is.
     #[inline(always)]
     pub(crate) fn take_image_map_areas_need_publication(&self) -> bool {
@@ -1012,6 +1208,15 @@ impl DocumentCore {
         self.current_script.set(script.map(|script| script.pointer()));
     }
 
+    /// https://w3c.github.io/picture-in-picture/#picture-in-picture-element
+    #[inline(always)]
+    pub(crate) fn picture_in_picture_element(&self) -> Option<NodeRef> {
+        // SAFETY: The document keeps its Picture-in-Picture element alive.
+        self.picture_in_picture_element
+            .get()
+            .map(|element| unsafe { NodeRef::from_pointer(element) })
+    }
+
     /// The focused area of the document, or none where its viewport is focused.
     #[inline(always)]
     pub(crate) fn focused_area(&self) -> Option<NodeRef> {
@@ -1023,6 +1228,22 @@ impl DocumentCore {
     #[inline(always)]
     pub(crate) fn set_focused_area(&self, focused_area: Option<NodeRef>) {
         self.focused_area.set(focused_area.map(NodeRef::pointer));
+    }
+
+    /// The editing host that has the focus, if any.
+    #[inline(always)]
+    pub(crate) fn active_editing_host(&self) -> Option<NodeRef> {
+        // SAFETY: The document keeps its active editing host alive.
+        unsafe { NodeRef::from_member(&self.active_editing_host) }
+    }
+
+    pub(crate) fn set_active_editing_host(&self, host: Option<NodeRef>) {
+        self.active_editing_host.set(host.map(NodeRef::pointer));
+    }
+
+    pub(crate) fn reset_cursor_blink_cycle(&self) {
+        self.cursor_blink_cycle_start_time_ns
+            .set(ak::time::MonotonicTime::now().nanoseconds());
     }
 
     /// The sequential focus navigation starting point of the document, if it has one.
@@ -1044,7 +1265,7 @@ impl DocumentCore {
     }
 
     #[inline(always)]
-    pub fn live_ranges(&self) -> &WeakCellRegistryField {
+    pub fn live_ranges(&self) -> &WeakCoreListField {
         &self.live_ranges
     }
 
@@ -1085,11 +1306,6 @@ impl DocumentCore {
     #[inline(always)]
     pub(super) fn set_collection_attribute_version(&self, attribute_type: usize, stamp: u64) {
         self.collection_attribute_versions[attribute_type].set(stamp);
-    }
-
-    #[inline(always)]
-    pub(super) fn element_tree_positions_dom_tree_version(&self) -> &Cell<u64> {
-        &self.element_tree_positions_dom_tree_version
     }
 
     #[inline(always)]
@@ -1261,8 +1477,10 @@ pub struct NodeCore {
 }
 
 impl NodeCore {
-    // The offsets of the compressed tree links in the core, which the engine follows itself for the direct getters of
-    // Node's attributes.
+    // The fields in the core that the engine reads for the direct getters of Node's attributes.
+    pub(super) const NODE_TYPE_OFFSET: usize = core::mem::offset_of!(NodeCore, node_type);
+    pub(super) const FLAGS_OFFSET: usize = core::mem::offset_of!(NodeCore, flags);
+    pub(super) const DOCUMENT_OFFSET: usize = core::mem::offset_of!(NodeCore, document);
     pub(super) const PARENT_OFFSET: usize = core::mem::offset_of!(NodeCore, parent);
     pub(super) const FIRST_CHILD_OFFSET: usize = core::mem::offset_of!(NodeCore, first_child);
     pub(super) const LAST_CHILD_OFFSET: usize = core::mem::offset_of!(NodeCore, last_child);
@@ -1530,13 +1748,6 @@ impl TreeVersions {
     #[inline(always)]
     pub(super) fn set_character_data_version(&self, version: u64) {
         self.character_data_version.set(version);
-    }
-}
-
-#[cfg(test)]
-impl NodeMember {
-    pub(crate) fn null_for_test() -> Self {
-        Self(Cell::new(0))
     }
 }
 

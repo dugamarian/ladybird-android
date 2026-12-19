@@ -7,12 +7,12 @@
 //! Synthesizes the momentum of a touchpad flick as wheel events, for platforms that send no momentum scroll events.
 
 use crate::input_event::wheel_tick_120ths_from_pixel_delta;
+use ak::time::MonotonicTime;
 use libcompositing_rust::scrolling::scroll_fling::{ScrollFling, ScrollFlingBooster, ScrollVelocityTracker};
 use libcompositing_rust::scrolling::{
     DevicePixelPoint, KeyModifier, MouseButton, MouseEvent, MouseEventType, PointerInputData, ScrollFeel,
     ScrollGesturePhase, WheelDeltaPrecision, WheelGestureMark,
 };
-use libcompositing_rust::time::MonotonicTime;
 use libgfx_rust::FloatPoint;
 
 #[derive(Default)]
@@ -192,8 +192,8 @@ impl ScrollFlingController {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ak::time::Duration;
     use libcompositing_rust::ipc_types::Web_ScrollFlick as ScrollFlick;
-    use libcompositing_rust::time::Duration;
 
     // The end of a touchscreen gesture whose finger lifted moving at the speed, which Android flings to a stop with the
     // deceleration.
@@ -257,7 +257,7 @@ mod tests {
             controller.set_feel(ScrollFeel::Touchscreen);
             assert!(controller.start_if_flicked(&end_of_flick(2000.0, 4000.0), lift));
             let mut trajectory = ScrollFling::start_as_uikit_does(FloatPoint { x: 0.0, y: 2000.0 }, lift).unwrap();
-            let at = |step: i64| tick + Duration::from_nanoseconds(interval.nanoseconds() * step);
+            let at = |step: i64| tick + Duration::from_nanoseconds(interval.to_nanoseconds() * step);
             // Android can pick the same presentation time twice or move it several refreshes ahead.
             // Each step must cover just the distance since the last presentation.
             for (frame, presentation) in [(0, 1), (1, 3), (2, 3), (3, 5), (5, 7)] {

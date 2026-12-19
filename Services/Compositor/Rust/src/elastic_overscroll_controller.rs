@@ -4,13 +4,13 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+use ak::time::MonotonicTime;
 use libcompositing_rust::scrolling::elastic_overscroll::ElasticOverscroll;
 use libcompositing_rust::scrolling::scroll_fling::ScrollVelocityTracker;
 use libcompositing_rust::scrolling::{
     AsyncScrollNode, AsyncScrollNodeStableID, AsyncScrollTree, ScrollFeel, ScrollGesturePhase, ScrollStateSnapshot,
     WheelDeltaPrecision,
 };
-use libcompositing_rust::time::MonotonicTime;
 use libgfx_rust::{FloatPoint, FloatSize};
 
 #[derive(Default)]
@@ -287,9 +287,9 @@ impl ElasticOverscrollController {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ak::time::Duration;
     use libcompositing_rust::display_list::commands::UniqueNodeId;
     use libcompositing_rust::scrolling::{AsyncScrollNodeKind, SpatialNodeIndex};
-    use libcompositing_rust::time::Duration;
     use libgfx_rust::IntRect;
 
     fn scroller(is_viewport: bool, max_scroll_offset: FloatPoint) -> AsyncScrollNode {

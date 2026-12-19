@@ -9,7 +9,6 @@
 #include <AK/WeakPtr.h>
 #include <LibGC/Function.h>
 #include <LibGC/Heap.h>
-#include <LibMedia/PlaybackDebugInfo.h>
 #include <LibWeb/CSS/CSSStyleProperties.h>
 #include <LibWeb/CSS/PropertyID.h>
 #include <LibWeb/DOM/BindingsGlue.h>
@@ -27,6 +26,7 @@
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/TimeRanges.h>
 #include <LibWeb/HTML/Window.h>
+#include <LibWeb/MediaClient/RemotePlaybackManager.h>
 #include <LibWeb/Page/Page.h>
 #include <LibWeb/PictureInPicture/PictureInPictureController.h>
 #include <LibWeb/Platform/EventLoopPlugin.h>
@@ -37,6 +37,12 @@
 #include <LibWebCommon/Clipboard/SystemClipboard.h>
 
 namespace Web::HTML {
+
+extern "C" {
+// Defined in Bindings/Rust/src/html/animation_frame_callbacks.rs.
+u32 web_html_window_request_animation_frame(Window&, GC::Function<void(double)>&);
+void web_html_window_cancel_animation_frame(Window&, u32 handle);
+}
 
 MediaControls::MediaControls(HTMLMediaElement& host, HTMLMediaElement& media_element)
     : m_host(host)
@@ -174,7 +180,7 @@ void MediaControls::remove_event_listeners()
     // host's finalizer, so the GC may already have cleared our weak pointer to it, while the window may live on and
     // would otherwise call back into us.
     if (m_request_animation_frame_id != 0 && m_animation_frame_window)
-        m_animation_frame_window->cancel_animation_frame(m_request_animation_frame_id);
+        web_html_window_cancel_animation_frame(*m_animation_frame_window, m_request_animation_frame_id);
 }
 
 // NB: Timeline and volume scrubbing share one mousemove listener slot, so a scrub that starts before the previous one
@@ -254,7 +260,7 @@ void MediaControls::set_up_event_listeners()
         self.update_timeline();
         self.update_timestamp();
         self.update_volume_and_mute_indicator();
-        self.m_playback_debug_info = {};
+        self.m_playback_debug_info = nullptr;
         self.refresh_statistics();
         return true;
     });
@@ -735,7 +741,7 @@ void MediaControls::request_timeline_update()
 
     auto& window = relevant_window(*m_host);
     m_animation_frame_window = window;
-    m_request_animation_frame_id = window.request_animation_frame(GC::create_function(GC::Heap::the(), GC::captures(make_weak_ptr()), [](WeakPtr<MediaControls>& weak_self, double) {
+    m_request_animation_frame_id = web_html_window_request_animation_frame(window, *GC::create_function(GC::Heap::the(), GC::captures(make_weak_ptr()), [](WeakPtr<MediaControls>& weak_self, double) {
         auto* self = weak_self.ptr();
         if (!self)
             return;
@@ -957,7 +963,7 @@ void MediaControls::update_statistics_visibility()
             refresh_statistics();
     } else {
         m_statistics_sections.clear();
-        m_playback_debug_info = {};
+        m_playback_debug_info = nullptr;
         if (auto content = m_dom->statistics_content)
             content->remove_all_children();
     }
@@ -969,11 +975,11 @@ void MediaControls::update_statistics_visibility()
         m_media_element->remove_playback_debug_info_listener(*this);
 }
 
-void MediaControls::playback_debug_info_reported(Media::PlaybackDebugInfo const& info)
+void MediaControls::playback_debug_info_reported(NonnullRefPtr<MediaClient::PlaybackDebugInfo> info)
 {
     if (!m_dom->statistics_panel || !m_host->is_showing_statistics() || !m_media_element)
         return;
-    m_playback_debug_info = info;
+    m_playback_debug_info = move(info);
     refresh_statistics();
 }
 
@@ -981,7 +987,7 @@ void MediaControls::refresh_statistics()
 {
     if (!m_dom->statistics_panel || !m_host->is_showing_statistics() || !m_media_element)
         return;
-    show_statistics(describe_media_statistics(*m_media_element, m_playback_debug_info));
+    show_statistics(describe_media_statistics(*m_media_element, m_playback_debug_info.ptr()));
 }
 
 bool MediaControls::is_in_statistics(GC::Ptr<DOM::Node const> node) const

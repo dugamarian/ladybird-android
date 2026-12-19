@@ -28,7 +28,6 @@
 #include <LibIPC/ConnectionFromClient.h>
 #include <LibIPC/TransportHandle.h>
 #include <LibMain/Main.h>
-#include <LibMediaClient/Client.h>
 #include <LibMediaCodecs/FFmpeg/BundledFFmpeg.h>
 #include <LibRequests/RequestClient.h>
 #include <LibURL/Parser.h>
@@ -42,9 +41,11 @@
 #include <LibWeb/HTML/WindowOrWorkerGlobalScope.h>
 #include <LibWeb/Internals/Internals.h>
 #include <LibWeb/Loader/ResourceLoader.h>
+#include <LibWeb/MediaClient/Client.h>
 #include <LibWeb/Painting/BoxViews.h>
 #include <LibWeb/Platform/EventLoopPlugin.h>
 #include <LibWeb/Platform/RemoteImageCodecPlugin.h>
+#include <LibWeb/WebAudio/AudioServerConnection.h>
 #include <LibWeb/WebRTC/WebRTCAgent.h>
 #include <LibWebCommon/WebView/Utilities.h>
 #include <Services/RendererSandbox.h>
@@ -90,6 +91,10 @@ static void crash_signal_handler(int signo)
     }
     warnln("\n\033[31;1mCRASH\033[0m: Received signal {} ({})", name, signo);
     dump_backtrace(2, 100);
+#    if defined(LADYBIRD_PGO_GENERATE)
+    // Writing the profile is not safe in a signal handler.
+    Core::Process::stop_writing_profile_counters();
+#    endif
     Core::Process::terminate_immediately((WebWorker::is_worker_thread() ? WebView::worker_thread_crash_exit_status : 128) + signo);
 }
 
@@ -347,11 +352,15 @@ NEVER_INLINE static ErrorOr<ProcessState> initialize_process(Main::Arguments arg
         [webcontent_client] { webcontent_client->async_did_release_image_decoder(); }));
 
     MediaClient::Client::set_transport_factory([webcontent_client] {
-        return webcontent_client->request_media_server_transport();
+        return webcontent_client->request_media_server_transport_handle();
     });
-    // WebAudio's output plays through the AudioServer; this process never reaches a device itself.
-    Audio::ClientConnection::set_transport_factory([webcontent_client] {
-        return webcontent_client->request_audio_server_transport();
+    // Microphones and the list of devices are reached through the AudioServer; this process never opens a device.
+    Audio::ClientConnection::set_transport_factory([webcontent_client](auto callback) {
+        callback(webcontent_client->request_audio_server_transport());
+    });
+    // Likewise for WebAudio's output, which plays through a connection of its own.
+    Web::WebAudio::set_audio_server_transport_factory([webcontent_client] {
+        return webcontent_client->request_audio_server_transport_handle();
     });
     // Likewise for cameras, which the CameraServer opens.
     Camera::ClientConnection::set_transport_factory([webcontent_client] {

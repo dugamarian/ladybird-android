@@ -121,9 +121,8 @@ impl Rgba {
         }
     }
 
-    /// Port of Gfx::Color::from_hsv(). The input ranges are the ones the C++ code VERIFYs.
-    /// Gfx::hsv_to_srgb() computes in f64 but stores through f32 components, and the result
-    /// rounds without clamping (the input ranges keep every product inside 0..=255).
+    /// Preserve the original conversion's rounding by computing in f64 and storing
+    /// the components as f32. The input ranges keep each product inside 0..=255.
     pub(crate) fn from_hsv(hue: f64, saturation: f64, value: f64) -> Self {
         debug_assert!((0.0..360.0).contains(&hue));
         debug_assert!((0.0..=1.0).contains(&saturation));
@@ -783,6 +782,17 @@ pub(crate) fn resolve_hue(style_value: &StyleValueData, input: &ColorResolutionI
 
         js_modulo(number, 360.0)
     };
+    // NB: Calculations clamp an infinite result to the range of a float, so a calculated hue at either end of that
+    //     range was infinite.
+    let normalized_calculation = |number: f64| {
+        if number >= f64::from(f32::MAX) {
+            normalized(f64::INFINITY)
+        } else if number <= f64::from(f32::MIN) {
+            normalized(f64::NEG_INFINITY)
+        } else {
+            normalized(number)
+        }
+    };
 
     match style_value {
         StyleValueData::Number { value } => Some(normalized(*value)),
@@ -804,11 +814,11 @@ pub(crate) fn resolve_hue(style_value: &StyleValueData, input: &ColorResolutionI
             let numeric_type = resolved_type.to_calc();
             if numeric_type.matches_number(resolve_as) {
                 return resolve_calculated_number_with_channels(style_value, input.channels, input.length)
-                    .map(normalized);
+                    .map(normalized_calculation);
             }
             if numeric_type.matches_dimension(BASE_TYPE_ANGLE, resolve_as) {
                 return resolve_calculated_angle_with_channels(style_value, input.channels, input.length)
-                    .map(normalized);
+                    .map(normalized_calculation);
             }
             Some(0.0)
         }

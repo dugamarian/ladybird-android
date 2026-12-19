@@ -10,16 +10,17 @@
 
 use super::arrival_walk::{self, assigned_slot_identity_of, identify_style_tree_parent_of};
 use super::arrivals;
-use super::boundary::{self, StyleChange};
+use super::boundary::StyleChange;
 use super::bridge::{FfiFeatureKind, FfiFeatureValueKind, FfiLocalFeatureDelta};
 use super::dom_inputs::{self, OldPlace};
 use super::dom_tree_relations::PreviousSiblings;
+use super::element_parts;
 use super::engine_calls::EngineWrite;
 use super::tree::StyleNodeID;
 use crate::dom::element_core::ELEMENT_INITIAL_STYLE_FEATURES_PENDING;
 use crate::dom::node::NodeCell;
 use crate::dom::node_class::NodeClassId;
-use crate::dom::node_core::CPP_NODE_CHILD_STYLE_ARRIVALS_WAIT;
+use crate::dom::node_core::{CPP_NODE_CHILD_STYLE_ARRIVALS_WAIT, NodeType};
 use crate::dom::node_ref::NodeRef;
 use crate::dom::queries::is_shadow_including_inclusive_descendant_of;
 use crate::dom::rooted_nodes::{RootedNodes, with_rooted_nodes};
@@ -34,11 +35,9 @@ unsafe extern "C" {
     /// Answers the element the hover of `document` is on or inside of, or null.
     fn web_css_hovered_element(document: &NodeCell) -> *const NodeCell;
     /// Republishes what the ancestors of `element`, which moved to another parent, decide for it and the shadow-including
-    /// descendants: its language and directionality, the adjustment facts and box kinds of SVG elements, the hints of
-    /// table cells, and its inherited input.
+    /// descendants: the adjustment facts and box kinds of SVG elements, the hints of table cells, and its inherited
+    /// input.
     fn web_css_republish_context_of_moved_subtree(element: &NodeCell);
-    /// Republishes the parts of `element` and of its shadow-including descendants, which moved to another tree.
-    fn web_css_republish_parts_of_subtree(element: &NodeCell);
 }
 
 fn is_text(node: NodeRef) -> bool {
@@ -126,15 +125,16 @@ fn record_shadow_root_disconnecting(main_thread: &MainThread<'_>, shadow_root: N
     shadow_root.set_style_node_id(None);
 }
 
-/// The nodes of a departing subtree, in shadow-including tree order: those of a list, or those of the live tree below
-/// its root.
+/// The nodes to report in a departing subtree, in shadow-including tree order. The list always includes the root,
+/// nodes with a style identity, elements whose children wait to arrive and shadow roots. See
+/// descendant_needs_removal_report() in Node.cpp.
 enum Departing<'n> {
     Listed(&'n [NodeRef]),
     Walked,
 }
 
 /// The node after `node` in shadow-including tree order among the shadow-including inclusive descendants of `root`.
-fn next_shadow_including(node: NodeRef, root: NodeRef) -> Option<NodeRef> {
+pub(super) fn next_shadow_including(node: NodeRef, root: NodeRef) -> Option<NodeRef> {
     if node.is_element()
         && let Some(shadow_root) = node.shadow_root()
     {
@@ -266,8 +266,8 @@ fn record_subtree_disconnecting(
     });
 }
 
-/// Records the departure of `root`, which leaves the tree, and its shadow-including descendants: the `count` nodes at
-/// `nodes`, in shadow-including tree order, or where `count` is zero, those of the live tree below `root`.
+/// Records the departure of `root` and its shadow-including descendants. The `count` nodes at `nodes` are the list
+/// described by `Departing`. Where `count` is zero, walk the live tree from `root` instead.
 ///
 /// # Safety
 ///
@@ -280,6 +280,15 @@ pub unsafe extern "C" fn style_engine_record_subtree_disconnecting(
 ) {
     // SAFETY: Guaranteed by the caller.
     let (mut main_thread, root) = unsafe { main_thread_and_node(root) };
+    // A text or comment node leaving connects no element to record a delta from, but it can leave its parent empty,
+    // and `:empty` is about the parent.
+    if !root.is_element()
+        && let Some(parent) = root.parent().filter(|parent| parent.is_element())
+    {
+        let counted_before = matches!(root.node_type(), NodeType::TEXT_NODE | NodeType::CDATA_SECTION_NODE)
+            && !root.read(&main_thread).data().is_empty();
+        dom_inputs::record_element_emptiness_changed(&main_thread, parent, root, counted_before, false);
+    }
     let departing = match count {
         0 => Departing::Walked,
         // SAFETY: Guaranteed by the caller.
@@ -288,8 +297,8 @@ pub unsafe extern "C" fn style_engine_record_subtree_disconnecting(
     record_subtree_disconnecting(&mut main_thread, root, PreviousSiblings::Arrived, departing);
 }
 
-/// Records the departure of the first children of `parent` that leave it, with their shadow-including descendants:
-/// the `count` nodes at `nodes`, in shadow-including tree order.
+/// Records the departure of the first children of `parent` that leave it, with their shadow-including descendants.
+/// The `count` nodes at `nodes` hold a list as described by `Departing` for each child, in order.
 ///
 /// # Safety
 ///
@@ -389,6 +398,21 @@ fn record_emptiness(element: NodeRef) {
         });
 }
 
+/// Republishes the heading level of `element`, whose heading offset moved, and of its shadow-including descendants,
+/// once it has taken its identity.
+///
+/// # Safety
+///
+/// `element` must be a live element, on its document's thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn style_engine_record_heading_levels_in_subtree(element: &NodeCell) {
+    // SAFETY: Guaranteed by the caller.
+    let (main_thread, element) = unsafe { main_thread_and_node(element) };
+    if let Some(host) = arrival_walk::identified_host(&element) {
+        record_heading_levels_in_subtree(&main_thread, host, element);
+    }
+}
+
 /// Republishes the heading level of `root`, whose ancestors' heading offsets changed, and of its shadow-including
 /// descendants.
 fn record_heading_levels_in_subtree(main_thread: &MainThread<'_>, host: &DocumentHost, root: NodeRef) {
@@ -408,8 +432,11 @@ fn record_heading_levels_in_subtree(main_thread: &MainThread<'_>, host: &Documen
             true => html_element::computed_heading_level(main_thread, node).min(255) as u8,
             false => 0,
         };
-        // SAFETY: The values are plain.
-        unsafe { boundary::set_element_heading_level(host, style_node.raw(), level) };
+        host.engine_memo()
+            .projection
+            .borrow_mut()
+            .writes()
+            .set_element_heading_level(style_node, level);
     }
 }
 
@@ -429,7 +456,7 @@ pub unsafe extern "C" fn style_engine_record_element_moved(
     old_assigned_slot: Option<&NodeCell>,
 ) {
     // SAFETY: Guaranteed by the caller.
-    let (main_thread, element) = unsafe { main_thread_and_node(element) };
+    let (mut main_thread, element) = unsafe { main_thread_and_node(element) };
     let Some(host) = arrival_walk::identified_host(&element) else {
         return;
     };
@@ -458,6 +485,9 @@ pub unsafe extern "C" fn style_engine_record_element_moved(
     record_heading_levels_in_subtree(&main_thread, host, element);
 
     if previous.parent != relations.parent {
+        // Language and directionality resolve through the parent chain, but are published facts rather than computed
+        // values. Republish them for the moved subtree from its new place.
+        super::language_inputs::invalidate_style_after_parent_change(&mut main_thread, element);
         // SAFETY: The element is live.
         unsafe { web_css_republish_context_of_moved_subtree(element.cell()) };
 
@@ -480,8 +510,8 @@ pub unsafe extern "C" fn style_engine_record_element_moved(
                     .expect("the node is an element");
                 dom_inputs::stage_element_relinked(host, read, assigned_slot, assigned_slot, Some(previous.tree_scope));
             }
-            // SAFETY: The element is live.
-            unsafe { web_css_republish_parts_of_subtree(element.cell()) };
+            // The hosts an element and those below it are exposed to as parts are those of the tree it stands in.
+            element_parts::record_parts_of_subtree_changed(&mut main_thread, element);
         }
     }
 

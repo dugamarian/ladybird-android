@@ -32,7 +32,7 @@ static Vector<Optional<ExtensionActionState>> shown_states(Extension const& exte
 {
     Vector<Optional<ExtensionActionState>> states;
     states.append(extension.action_state({}));
-    for (auto tab_id : ExtensionTabs::tab_ids()) {
+    for (auto tab_id : ExtensionTabs::tab_ids_of(extension)) {
         if (is_shown(tab_id))
             states.append(extension.action_state(tab_id));
     }
@@ -59,6 +59,97 @@ static bool shows_the_same(Vector<Optional<ExtensionActionState>> const& a, Vect
     return true;
 }
 
+ErrorOr<Optional<String>, String> handle_sidebar_request(Extension& extension, Optional<u64> current_window, bool user_activation, StringView namespace_name, StringView function_name, StringView arguments_json)
+{
+    auto side_panel = namespace_name == "sidePanel"sv;
+    if (!extension.is_loaded() || !(side_panel ? extension.has_side_panel_permission() : extension.has_sidebar_action()))
+        return MUST(String::formatted("The extension has no {} API", namespace_name));
+    auto& app = Application::the();
+    if (function_name.is_one_of("open"sv, "close"sv, "toggle"sv, "isOpen"sv)) {
+        if (side_panel) {
+            if (function_name == "open"sv && !user_activation)
+                return "`sidePanel.open()` may only be called in response to a user gesture."_string;
+            auto arguments = JsonValue::from_string(arguments_json);
+            if (arguments.is_error() || !arguments.value().is_array() || arguments.value().as_array().size() != 1 || !arguments.value().as_array().at(0).is_object())
+                return "Invalid arguments"_string;
+            auto const& options = arguments.value().as_array().at(0).as_object();
+            auto window_id = options.get_i64("windowId"sv);
+            auto tab_id = options.get_u64("tabId"sv);
+            if (options.has("windowId"sv) && !window_id.has_value())
+                return "Invalid arguments"_string;
+            if (options.has("tabId"sv) && !tab_id.has_value()) {
+                if (auto id = options.get_i64("tabId"sv); id.has_value())
+                    return MUST(String::formatted("No tab with id: {}.", *id));
+                return "Invalid arguments"_string;
+            }
+            Optional<u64> window;
+            if (window_id.has_value()) {
+                if (*window_id == -2)
+                    window = current_window;
+                else if (*window_id >= 0)
+                    window = *window_id;
+                auto active_tab = window.has_value() ? ExtensionTabs::active_tab_of(*window) : Optional<ViewImplementation&> {};
+                if (!active_tab.has_value() || !ExtensionTabs::is_tab_of(extension, *active_tab))
+                    return MUST(String::formatted("No window with id: {}.", *window_id));
+            }
+            if (tab_id.has_value()) {
+                auto tab = ViewImplementation::find_view_by_id(*tab_id);
+                auto owner = tab.has_value() && ExtensionTabs::is_tab_of(extension, *tab) ? ExtensionTabs::window_id_of(*tab) : Optional<u64> {};
+                if (!owner.has_value())
+                    return MUST(String::formatted("No tab with id: {}.", *tab_id));
+                if (window.has_value() && window != owner)
+                    return "The specified tab does not belong to the specified window."_string;
+                window = owner;
+            }
+            if (!window.has_value())
+                return "At least one of `tabId` and `windowId` must be provided"_string;
+            if (function_name == "open"sv)
+                TRY(app.open_extension_sidebar(*window, extension, tab_id));
+            else
+                TRY(app.close_extension_side_panel(*window, extension, tab_id));
+            return Optional<String> {};
+        }
+        auto window = current_window;
+        if (function_name == "isOpen"sv) {
+            auto arguments = JsonValue::from_string(arguments_json);
+            if (arguments.is_error() || !arguments.value().is_array())
+                return "Invalid arguments"_string;
+            auto const& array = arguments.value().as_array();
+            if (!array.is_empty()) {
+                if (!array.at(0).is_object())
+                    return "Invalid arguments"_string;
+                auto const& details = array.at(0).as_object();
+                if (auto id = details.get_i64("windowId"sv); id.has_value() && *id != -2) {
+                    if (*id < 0 || !ExtensionTabs::active_tab_of(*id).has_value())
+                        return MUST(String::formatted("Invalid window ID: {}", *id));
+                    window = *id;
+                }
+            }
+            return Optional<String> { window.has_value() && app.extension_sidebar_is_open(*window, extension.id()) ? "true"_string : "false"_string };
+        }
+        if (!user_activation)
+            return MUST(String::formatted("sidebarAction.{} may only be called from a user input handler", function_name));
+        if (!window.has_value())
+            return "No current window"_string;
+        if (function_name != "open"sv) {
+            auto closed = app.close_extension_sidebar(*window, extension.id());
+            if (closed || function_name == "close"sv)
+                return Optional<String> {};
+        }
+        TRY(app.open_extension_sidebar(*window, extension));
+        return Optional<String> {};
+    }
+    auto tab_ids = ExtensionTabs::tab_ids_of(extension);
+    auto answer = extension.handle_action_request(namespace_name, function_name, arguments_json, tab_ids);
+    if (answer.is_error)
+        return move(answer.value);
+    if (answer.changed) {
+        app.refresh_extension_sidebars(extension.id());
+        app.extensions_did_change();
+    }
+    return Optional<String> { move(answer.value) };
+}
+
 void handle_request(WebContentPage& page, Extension& extension, Web::HTML::CrossProcessId document_id, u64 request_id, StringView namespace_name, StringView function_name, StringView arguments_json)
 {
     // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/action/getUserSettings
@@ -69,7 +160,7 @@ void handle_request(WebContentPage& page, Extension& extension, Web::HTML::Cross
         page.async_deliver_extension_api_response(document_id, {}, request_id, {}, settings.serialized());
         return;
     }
-    auto tab_ids = ExtensionTabs::tab_ids();
+    auto tab_ids = ExtensionTabs::tab_ids_of(extension);
     auto states_before = shown_states(extension);
     auto answer = extension.handle_action_request(namespace_name, function_name, arguments_json, tab_ids);
     if (answer.is_error)
@@ -80,13 +171,6 @@ void handle_request(WebContentPage& page, Extension& extension, Web::HTML::Cross
     //     background, or the same values again, does not make the toolbars draw their buttons again.
     if (answer.changed && !shows_the_same(states_before, shown_states(extension)))
         Application::the().extensions_did_change();
-}
-
-// The user invoked the extension in the tab, with a click on its toolbar button.
-static void extension_was_invoked(Extension& extension, ViewImplementation& tab)
-{
-    extension.grant_active_tab(tab);
-    // FIXME: Let a call of permissions.request() that the click handles ask the user.
 }
 
 // The last click on the toolbar button of each extension that fired onClicked, until a document of the extension says it
@@ -138,6 +222,20 @@ static RefPtr<Extension> loaded_extension(StringView extension_id)
     return {};
 }
 
+ErrorOr<void, String> toggle_sidebar(ViewImplementation& tab, StringView extension_id)
+{
+    auto extension = loaded_extension(extension_id);
+    auto window = ExtensionTabs::window_id_of(tab);
+    if (!extension || !ExtensionTabs::is_tab_of(*extension, tab) || !window.has_value()
+        || (!extension->has_sidebar() && !(extension->has_browser_action() && extension->opens_sidebar_on_click()))
+        || !extension->sidebar_state(tab.view_id()).has_value())
+        return "The extension has no toolbar button"_string;
+    auto& app = Application::the();
+    if (app.close_extension_sidebar(*window, extension_id))
+        return {};
+    return app.open_extension_sidebar(*window, *extension);
+}
+
 ErrorOr<void, String> click(ViewImplementation& tab, StringView extension_id)
 {
     auto extension = loaded_extension(extension_id);
@@ -145,15 +243,18 @@ ErrorOr<void, String> click(ViewImplementation& tab, StringView extension_id)
         return "No extension has this ID"_string;
     if (!ExtensionTabs::is_tab(tab))
         return "Only a tab has the toolbar buttons of extensions"_string;
+    if (!extension->may_run_in(tab.is_private()))
+        return "The extension does not run in private browsing"_string;
     if (!ExtensionTabs::tab_json(*extension, tab).has_value())
         return "The tab is in no window yet"_string;
     auto state = extension->action_state(tab.view_id());
-    if (!state.has_value())
-        return "The extension has no toolbar button"_string;
+    if (!state.has_value() || state->opens_sidebar)
+        return toggle_sidebar(tab, extension_id);
     // NB: A disabled button does nothing, as a page action that is not shown for the tab does.
     if (!state->enabled)
         return {};
-    extension_was_invoked(*extension, tab);
+    extension->grant_active_tab(tab);
+    // FIXME: Let a call of permissions.request() that the click handles ask the user.
     // NB: The click granted activeTab, so the tab of the event may tell more.
     auto tab_json = ExtensionTabs::tab_json(*extension, tab);
     if (!tab_json.has_value())
@@ -167,8 +268,9 @@ ErrorOr<void, String> click(ViewImplementation& tab, StringView extension_id)
     auto event_name = MUST(String::formatted("{}.onClicked", *extension->action_namespace()));
     auto arguments = MUST(String::formatted("[{},{{\"modifiers\":[],\"button\":0}}]", *tab_json));
     ClickAwaitingListeners click { .token = Extension::allocate_event_token(), .event_name = event_name, .awaited_documents = {} };
-    WebContentPage::for_each_extension_document(*extension, IsPrivate::No, [&](WebContentPage& page, Web::HTML::CrossProcessId document_id) {
+    WebContentPage::for_each_extension_document(*extension, [&](WebContentPage& page, Web::HTML::CrossProcessId document_id) {
         click.awaited_documents.set(document_id, &page);
+        page.note_extension_click(document_id, click.token);
         page.async_deliver_extension_event(document_id, {}, click.token, event_name, arguments); }, WebContentPage::IncludeDocumentsToCommit::Yes);
     if (click.awaited_documents.is_empty()) {
         clicks_awaiting_listeners().remove(extension->id());
@@ -177,6 +279,23 @@ ErrorOr<void, String> click(ViewImplementation& tab, StringView extension_id)
         clicks_awaiting_listeners().set(extension->id(), move(click));
     }
     return {};
+}
+
+// NB: An extension that may not see the tab, as one in a private window that it does not run in, has no entry there.
+static RefPtr<Extension> extension_with_options_page_for(ViewImplementation const& tab, StringView extension_id)
+{
+    auto extension = loaded_extension(extension_id);
+    if (!extension || !extension->options_url().has_value() || !ExtensionTabs::tab_json(*extension, tab).has_value())
+        return {};
+    return extension;
+}
+
+ErrorOr<void, String> open_options_page(ViewImplementation& tab, StringView extension_id)
+{
+    auto extension = extension_with_options_page_for(tab, extension_id);
+    if (!extension)
+        return "No extension with an options page for the tab has this ID"_string;
+    return ExtensionTabs::open_options_page(*extension, tab);
 }
 
 String click_for_testing(ViewImplementation& tab, StringView extension_id)
@@ -188,7 +307,7 @@ String click_for_testing(ViewImplementation& tab, StringView extension_id)
 String state_for_testing(ViewImplementation const& tab, StringView extension_id)
 {
     auto extension = loaded_extension(extension_id);
-    auto state = extension ? extension->action_state(tab.view_id()) : Optional<ExtensionActionState> {};
+    auto state = extension ? extension->toolbar_state(tab.view_id(), !extension->has_browser_action()) : Optional<ExtensionActionState> {};
     if (!state.has_value())
         return "null"_string;
     auto color = [](Optional<Array<u8, 4>> const& rgba) -> JsonValue {
@@ -205,6 +324,7 @@ String state_for_testing(ViewImplementation const& tab, StringView extension_id)
     json.set("badgeBackgroundColor"sv, color(state->badge_background_color));
     json.set("badgeTextColor"sv, color(state->badge_text_color));
     json.set("enabled"sv, state->enabled);
+    json.set("hasOptionsPage"sv, extension_with_options_page_for(tab, extension_id) != nullptr);
     auto popup_url = extension->popup_url(tab.view_id());
     json.set("popup"sv, popup_url.is_error() ? JsonValue {} : JsonValue { popup_url.value().serialize() });
     if (state->icon_serial != 0) {
@@ -251,7 +371,7 @@ void tab_did_become_shown(u64 tab_id)
         return;
     }
     for (auto const& extension : Application::extension_registry().extensions()) {
-        if (extension->is_loaded() && extension->action_tabs().contains_slow(tab_id)) {
+        if (extension->is_loaded() && (extension->has_sidebar() || extension->opens_sidebar_on_click() || extension->action_tabs().contains_slow(tab_id))) {
             Application::the().extensions_did_change();
             return;
         }

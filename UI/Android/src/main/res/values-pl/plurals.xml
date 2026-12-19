@@ -1,0 +1,26 @@
+<resources>
+    <plurals name="open_tabs">
+        <item quantity="one">%d karta</item>
+        <item quantity="few">%d karty</item>
+        <item quantity="many">%d kart</item>
+        <item quantity="other">%d karty</item>
+    </plurals>
+    <plurals name="sites">
+        <item quantity="one">%d witryna</item>
+        <item quantity="few">%d witryny</item>
+        <item quantity="many">%d witryn</item>
+        <item quantity="other">%d witryny</item>
+    </plurals>
+    <plurals name="tabs_closed">
+        <item quantity="one">Zamknięto %d kartę</item>
+        <item quantity="few">Zamknięto %d karty</item>
+        <item quantity="many">Zamknięto %d kart</item>
+        <item quantity="other">Zamknięto %d karty</item>
+    </plurals>
+    <plurals name="incognito_tabs_open">
+        <item quantity="one">Otwarta jest %d karta incognito</item>
+        <item quantity="few">Otwarte są %d karty incognito</item>
+        <item quantity="many">Otwartych jest %d kart incognito</item>
+        <item quantity="other">Otwarte są %d karty incognito</item>
+    </plurals>
+</resources>

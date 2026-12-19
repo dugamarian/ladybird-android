@@ -16,7 +16,6 @@
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/Export.h>
 #include <LibWeb/Forward.h>
-#include <LibWeb/Internals/InternalAnimationTimeline.h>
 #include <LibWeb/Internals/InternalsBase.h>
 #include <LibWeb/Painting/Forward.h>
 #include <LibWeb/WebDriver/JSON.h>
@@ -79,7 +78,6 @@ public:
     String decoded_image_frame_size(DOM::Element&);
     void set_delay_before_decoding_images_smaller(WebIDL::UnsignedLong milliseconds);
     WebIDL::UnsignedLongLong message_port_pending_outgoing_message_count(HTML::MessagePort&);
-    bool html_collection_has_valid_cache(DOM::HTMLCollection&);
     void fail_next_message_port_transfer(HTML::MessagePort&);
     bool message_ports_are_directly_entangled(HTML::MessagePort&, HTML::MessagePort&);
     String message_port_entanglement_kind(HTML::MessagePort&);
@@ -88,7 +86,7 @@ public:
     Optional<Painting::HitTestResult> hit_test(double x, double y);
     void hit_test(double x, double y, void* context, WebDriver::JSONNodeSteps);
     void take_context_menu_request(void* context, WebDriver::JSONNodeSteps);
-    bool select_word_for_dictionary_lookup(double x, double y);
+    Optional<Utf16String> dictionary_lookup_at(double x, double y);
     void copy_context_menu_image();
     void toggle_media_context_menu_picture_in_picture();
     void set_media_context_menu_playback_rate(double);
@@ -112,6 +110,7 @@ public:
     void send_text_through_ui_process(Utf16String const&);
     void send_key_through_ui_process(Utf16String const& key_name, WebIDL::UnsignedShort modifiers);
     void grant_transient_activation();
+    void set_blocks_pop_ups(bool);
     void click_through_ui_process(double x, double y, GC::Ref<WebIDL::Promise>);
     void perform_actions(Utf16String const&, GC::Ref<WebIDL::Promise>);
     String web_element_reference(DOM::Element&);
@@ -119,10 +118,14 @@ public:
     void mouse_event_through_ui_process(Bindings::MouseEventThroughUIProcessType, double x, double y, Bindings::MouseEventThroughUIProcessOptions const&, GC::Ref<WebIDL::Promise>);
     void wheel_through_ui_process(double x, double y, double delta_x, double delta_y, bool precise, Bindings::ScrollGesturePhase, Bindings::WheelTicks const&, WebIDL::UnsignedShort modifiers, GC::Ref<WebIDL::Promise>);
     void send_key(HTML::HTMLElement&, Utf16String const&, WebIDL::UnsignedShort modifiers, WebIDL::UnsignedLong repeat_count);
+    String data_list_suggestions();
+    void choose_data_list_suggestion(WebIDL::UnsignedLong index);
     String select_picker_items();
+    GC::Ref<Geometry::DOMRect> last_select_picker_anchor();
     void choose_select_picker_item(Utf16String const& label);
     WebIDL::UnsignedLong select_picker_item_id(Utf16String const& label);
     WebIDL::UnsignedLongLong select_picker_request_id();
+    WebIDL::UnsignedLongLong speculative_request_count();
     void complete_select_picker(WebIDL::UnsignedLongLong request_id, WebIDL::UnsignedLong item_id);
     void send_key_at_position(HTML::HTMLElement&, Utf16String const& position_key_name, Utf16String const& character, WebIDL::UnsignedShort modifiers, Utf16String const& unmodified_character);
     WebIDL::ExceptionOr<void> send_text_editing_command(HTML::HTMLElement&, Utf16String const& command_name, bool extend_selection);
@@ -184,8 +187,6 @@ public:
     void set_navigator_compatibility_mode(Bindings::InternalsNavigatorCompatibilityMode);
     void load_url(Utf16String const& url);
 
-    GC::Ref<InternalAnimationTimeline> create_internal_animation_timeline();
-
     WebIDL::ExceptionOr<void> simulate_drag_start(double x, double y, Utf16String const& name, Utf16String const& contents);
     void simulate_drag_move(double x, double y);
     void simulate_drop(double x, double y);
@@ -212,7 +213,6 @@ public:
     void set_content_blocking_enabled(bool enabled);
     void begin_layout_trace(Bindings::LayoutTraceOptions const&);
     void update_layout_for_testing();
-    Utf16String take_visual_context_trace();
     void update_visual_contexts_for_testing();
     u64 describe_owners_of_visual_context_nodes();
     void begin_input_trace();
@@ -250,7 +250,6 @@ public:
 
     bool needs_repaint();
     bool needs_display_list_record();
-    bool has_animation_frame_callbacks();
 
     Utf16String dump_display_list(Bindings::DisplayListDumpOptions const&);
     Utf16String dump_display_list_changes(Bindings::DisplayListDumpOptions const&);
@@ -278,7 +277,6 @@ public:
     bool has_populated_document(HTML::HTMLIFrameElement&);
     bool canvas_has_unpresented_content(HTML::HTMLCanvasElement&);
     void crash_remote_frame_processes();
-    i32 web_content_process_id();
     Vector<String> documents_in_this_process();
     void close_tab_through_ui_process();
     void stop_loading_through_ui_process();
@@ -330,16 +328,30 @@ public:
     String extension_popup_state();
     GC::Ref<WebIDL::Promise> extension_popup_state_change(Utf16String const& state);
     GC::Ref<WebIDL::Promise> load_test_extension(Utf16String const& name);
+    GC::Ref<WebIDL::Promise> answer_next_extension_permission_prompt(Utf16String const& id, Utf16String const& answer);
     GC::Ref<WebIDL::Promise> unload_extension(Utf16String const& id);
+    GC::Ref<WebIDL::Promise> set_extension_private_browsing_allowed(Utf16String const& id, bool allowed);
+    GC::Ref<WebIDL::Promise> forget_extension_and_load_again(Utf16String const& id);
+    GC::Ref<WebIDL::Promise> extension_uninstall_url(Utf16String const& id);
+    GC::Ref<WebIDL::Promise> restart_extension_as_at_browser_start(Utf16String const& id);
+    GC::Ref<WebIDL::Promise> start_extension_background_page(Utf16String const& id);
+    GC::Ref<WebIDL::Promise> extension_request_held_at_start();
+    GC::Ref<WebIDL::Promise> no_extension_event_waits_for_request(Utf16String const& url);
+    GC::Ref<WebIDL::Promise> change_history_for_testing(Utf16String const& action, Utf16String const& json);
     GC::Ref<WebIDL::Promise> click_extension_action(Utf16String const& id);
     GC::Ref<WebIDL::Promise> extension_action_state(Utf16String const& id);
     GC::Ref<WebIDL::Promise> extension_background_page_loaded(Utf16String const& id);
     GC::Ref<WebIDL::Promise> report_window_for_testing(Utf16String const& report);
     GC::Ref<WebIDL::Promise> window_request_for_testing();
     GC::Ref<WebIDL::Promise> answer_window_request_for_testing(Utf16String const& answer);
+    GC::Ref<WebIDL::Promise> hold_tab_placement_for_testing();
+    GC::Ref<WebIDL::Promise> release_tab_placement_for_testing(Utf16String const& tab_id);
     GC::Ref<WebIDL::Promise> before_unload_prompt_requested(Utf16String const& origin);
+    GC::Ref<WebIDL::Promise> hold_before_unload_prompts(Utf16String const& origin);
+    GC::Ref<WebIDL::Promise> wait_for_before_unload_prompt(Utf16String const& origin);
+    GC::Ref<WebIDL::Promise> answer_before_unload_prompt(Utf16String const& origin, bool accept);
     GC::Ref<WebIDL::Promise> extension_menu_items_for_testing(Utf16String const& context);
-    GC::Ref<WebIDL::Promise> extension_menu_item_click_for_testing(u64 id);
+    GC::Ref<WebIDL::Promise> extension_menu_item_click_for_testing(u64 id, u32 modifiers);
     String virtual_authenticator_command_for_testing(Utf16String const& command, Utf16String const& parameters);
     void click_notification_for_testing(NotificationsAPI::Notification&);
     void click_notification_by_id_for_testing(WebIDL::UnsignedLongLong browser_notification_id);
@@ -354,23 +366,10 @@ public:
     void hold_next_frame(Utf16String const& hold);
     Utf16String last_frame_presented_by(DOM::Document&);
     String display_list_window_scroll_positions(DOM::Document&);
-    void inject_clock_tick(double frame_time_ms, Optional<double> viewport_scroll_y);
-    void inject_clock_tick_scrolling_element(double frame_time_ms, DOM::Element& scroller, double x, double y);
     void inject_hover_pointer(double x, double y, Optional<double> frame_time_ms, Optional<u64> input_event_id, u32 buttons);
-    void inject_hover_pointer_left(double frame_time_ms);
     void note_animated_content_moved_under_pointer(double frame_time_ms);
-    void inject_pointer_rests_on_moving_content(double frame_time_ms);
     u64 queue_mouse_move(double x, double y, u32 buttons);
     void move_hover_pointer(double x, double y, Optional<u64> input_event_id);
-    Utf16String clock_lane_state(DOM::Document&);
-    bool clock_lane_is_coming(DOM::Document&);
-    Utf16String presented_selection();
-    Utf16String painted_selection();
-    GC::Ptr<Geometry::DOMRect> presented_border_box(DOM::Element&);
-    GC::Ptr<Geometry::DOMPointReadOnly> presented_scroll_offset(DOM::Element&);
-    Optional<Vector<String>> presented_compositor_animations(DOM::Element&);
-    Optional<double> presented_opacity(DOM::Element&);
-    Optional<String> presented_color(DOM::Element&, Optional<Utf16String> const& pseudo_element);
     bool last_frame_keyboard_scroll_state_is_current();
     void release_held_frame();
     bool rendering_update_holds_tasks_of(DOM::Document&);
@@ -385,13 +384,9 @@ public:
     void request_full_layout_tree_update();
     JsonObject style_engine_counters();
     JsonObject style_memory_report();
-    JsonObject layout_memory_report();
     u64 style_memory_of_frames();
-    Vector<String> style_self_check();
-    void begin_style_trace();
     void begin_rendering_trace();
     String take_rendering_trace();
-    Utf16String take_style_trace();
     Utf16String style_engine_matched_rules();
     Utf16String dump_style_records(GC::Ptr<DOM::Node> root, Bindings::StyleRecordsDumpOptions const&);
     void update_style();
@@ -399,11 +394,8 @@ public:
     void set_preferred_color_scheme(Utf16String const& color_scheme);
     void set_page_focus(bool has_focus);
     void set_system_visibility_state(Utf16String const& state);
-    void set_hidden_document_timer_wake_up_interval(double milliseconds);
-    void set_hidden_document_intensive_timer_throttling(double wake_up_interval, double grace_period_once_loaded, double grace_period_while_loading);
-    size_t active_timer_count(HTML::Window&);
-    Vector<i32> active_timer_ids(HTML::Window&);
     WebIDL::UnsignedLongLong task_queue_length();
+    GC::Ptr<DOM::Node> active_favicon();
     Utf16String canvas_color_scheme();
     Vector<String> image_request_urls(DOM::Document const&) const;
     WebIDL::ExceptionOr<JsonObject> image_animation_state_for_url(Utf16String const& url);

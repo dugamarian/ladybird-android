@@ -174,6 +174,20 @@ pub struct ReplayClip {
     pub rect: FloatRect,
     pub corner_radii: CornerRadii,
     pub mode: ClipMode,
+    /// Whether a pixel that the edge crosses is covered in part. Otherwise the edge follows whole pixels.
+    pub anti_aliased: bool,
+}
+
+/// What a layer does to the colors of all that was drawn into it, before it is composited.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LayerColorFilter {
+    #[default]
+    None,
+    /// Inverts the lightness as force dark does for an image, which the layer holds the whole of.
+    ForceDarkImage,
+    /// Leaves of each pixel only its lightness, as its alpha.
+    LuminanceToAlpha,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -181,7 +195,6 @@ pub struct ReplayClip {
 pub struct ReplayLayer {
     pub opacity: f32,
     pub blend_mode: CompositingAndBlendingOperator,
-    pub can_draw_directly_for_lcd_text: bool,
     pub filter_bytes: *const u8,
     pub filter_bytes_size: usize,
     pub backdrop_filter_bytes: *const u8,
@@ -193,17 +206,49 @@ pub struct ReplayLayer {
     /// Where a blur() in the backdrop filter mirrors: the region as the clips around the box leave it, in the
     /// effect's space. None when the filter holds no such blur.
     pub backdrop_blur_edge: OptionalFloatRect,
-    /// The same for as long as the effect's filters are, which lets a painter keep what it builds from them.
+    /// The same for as long as the effect's filters are, which lets a painter keep what it builds from them. Zero
+    /// where nothing tells that, and a painter keeps nothing.
     pub filter_cache_key: u64,
     /// Bounds of everything replay draws into the layer, in the effect's space, when known.
     pub content_bounds: OptionalFloatRect,
+    pub color_filter: LayerColorFilter,
+    /// Whether a layer that masks this one is composited into it before it is popped, which takes away from all that
+    /// it holds, its backdrop included.
+    pub is_masked: bool,
+    pub draws_content_onto_canvas_below: bool,
+    /// The layer only filters one source-over image sampled without interpolation. A painter that can
+    /// apply the filter to the image directly can draw it without an intermediate surface.
+    pub filters_single_image: bool,
+    /// Where it has a color, the layer draws only the shadow of what it holds, offset and blurred in its coordinates.
+    pub shadow_color: OptionalColor,
+    pub shadow_offset: FloatPoint,
+    pub shadow_sigma: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(C)]
-pub struct ReplayMask {
-    pub rect: IntRect,
-    pub kind: MaskKind,
+impl Default for ReplayLayer {
+    fn default() -> Self {
+        Self {
+            opacity: 1.0,
+            blend_mode: CompositingAndBlendingOperator::Normal,
+            filter_bytes: std::ptr::null(),
+            filter_bytes_size: 0,
+            backdrop_filter_bytes: std::ptr::null(),
+            backdrop_filter_bytes_size: 0,
+            backdrop_region: IntRect::default(),
+            backdrop_corner_radii: CornerRadii::default(),
+            backdrop_base_color: Color::TRANSPARENT,
+            backdrop_blur_edge: OptionalFloatRect::none(),
+            filter_cache_key: 0,
+            content_bounds: OptionalFloatRect::none(),
+            color_filter: LayerColorFilter::None,
+            is_masked: false,
+            draws_content_onto_canvas_below: false,
+            filters_single_image: false,
+            shadow_color: OptionalColor::none(),
+            shadow_offset: FloatPoint::default(),
+            shadow_sigma: 0.0,
+        }
+    }
 }
 
 impl ContextRef {

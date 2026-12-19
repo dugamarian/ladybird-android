@@ -6,12 +6,25 @@ addEventListener("message", async event => {
     const [tab] = await browser.tabs.query({ url: topPattern });
     const run = (details, tabId = tab.id) => describe(browser.tabs.executeScript(tabId, details));
 
+    await new Promise(resolve => {
+        const result = browser.tabs.executeScript(tab.id, { file: "content/callback.js" }, first => {
+            browser.tabs.executeScript(tab.id, { code: "injectedValue + 1" }, second => {
+                lines.push(`callbacks: ${JSON.stringify(first)}, ${JSON.stringify(second)}`);
+                resolve();
+            });
+        });
+        lines.push(`injection return: ${typeof result}`);
+    });
+
     lines.push(`code: ${await run({ code: "document.title" })}`);
     lines.push(`all frames: ${await run({ code: "location.hostname", allFrames: true })}`);
     lines.push(`frame 0: ${await run({ code: "location.hostname", frameId: 0 })}`);
     lines.push(`no such frame: ${await run({ code: "1", frameId: 2 ** 53 })}`);
     lines.push(`not JSON: ${await run({ code: "undefined" })}`);
     lines.push(`page globals: ${await run({ code: "typeof pageGlobal" })}`);
+    lines.push(
+        `enums: ${await run({ code: "[browser.runtime.PlatformOs.LINUX, typeof browser.runtime.ContextType, typeof browser.extension.ViewType]" })}`
+    );
     // NB: The result runs script as it turns into JSON, here to navigate.
     lines.push(`result that navigates: ${await run({ code: "({ toJSON() { location.hash = 'x'; return 1; } })" })}`);
 

@@ -247,7 +247,7 @@ Optional<URL::URL> NavigableContainer::shared_attribute_processing_steps_for_ifr
     // 4. If url matches about:blank and initialInsertion is true, then perform the URL and history update steps given element's content navigable's active document and url.
     if (url_matches_about_blank(url) && initial_insertion == InitialInsertion::Yes) {
         // NB: A newly inserted element's content navigable was created in this process.
-        perform_url_and_history_update_steps(*as<LocalNavigable>(*m_content_navigable).active_document(), url);
+        perform_url_and_history_update_steps(*as<LocalNavigable>(*m_content_navigable).active_document(), url, {}, HistoryHandlingBehavior::Replace, SameDocumentNavigationKind::URLAndHistoryUpdateOfCreation);
     }
 
     // 5. Return url.
@@ -756,13 +756,15 @@ enum class NavigableContainerSteps : u8 {
     ContentDocument,
     ContentWindow,
     GetSVGDocument,
+    ContentNavigable,
+    ContentNavigableActiveWindowProxy,
 };
 
 extern "C" {
 
 WEB_API void* web_html_navigable_container_steps(DOM::Node&, NavigableContainerSteps);
 
-// Returns the document, or the WindowProxy, or null.
+// Returns the document, or the WindowProxy, or the content navigable, or null.
 void* web_html_navigable_container_steps(DOM::Node& node, NavigableContainerSteps steps)
 {
     auto& container = static_cast<NavigableContainer&>(node);
@@ -774,6 +776,10 @@ void* web_html_navigable_container_steps(DOM::Node& node, NavigableContainerStep
     }
     case NavigableContainerSteps::GetSVGDocument:
         return const_cast<DOM::Document*>(container.get_svg_document());
+    case NavigableContainerSteps::ContentNavigable:
+        return container.content_navigable().ptr();
+    case NavigableContainerSteps::ContentNavigableActiveWindowProxy:
+        return container.content_navigable()->active_window_proxy().ptr();
     }
     VERIFY_NOT_REACHED();
 }

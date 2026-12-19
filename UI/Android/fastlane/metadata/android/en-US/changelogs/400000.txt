@@ -1,0 +1,5 @@
+- The app is called Vedalia, after the ladybird that saved California's citrus in the 1880s. It's still Ladybird
+  for Android, and updates over earlier versions, keeping your tabs and settings.
+- A new icon, also on the new tab page and in About. About explains the name, and its links open in a new tab.
+- The Ladybird engine as of 18 December 2026.
+- Fixed: Licenses opened behind the settings.

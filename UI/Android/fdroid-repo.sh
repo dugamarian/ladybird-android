@@ -49,14 +49,21 @@ TAGS=$(gh release list --repo "$GITHUB_REPO" --limit "$KEEP" --exclude-drafts --
 KEPT=
 for tag in $TAGS; do
     version=${tag#v}
-    apk="Ladybird-$version-arm64-v8a.apk"
-    KEPT="$KEPT $apk"
-    [ -f "$FDROID_DIR/repo/$apk" ] && continue
-    if [ -f "$SOURCE_DIR/Build/release/$apk" ]; then
+    # The APKs are called Vedalia-<version>-arm64-v8a.apk since the app was renamed, and Ladybird-… before.
+    apk=
+    for name in "Vedalia-$version-arm64-v8a.apk" "Ladybird-$version-arm64-v8a.apk"; do
+        if [ -f "$FDROID_DIR/repo/$name" ] || [ -f "$SOURCE_DIR/Build/release/$name" ]; then
+            apk=$name
+            break
+        fi
+    done
+    if [ -z "$apk" ]; then
+        gh release download "$tag" --repo "$GITHUB_REPO" --pattern "*-$version-arm64-v8a.apk" --dir "$FDROID_DIR/repo"
+        apk=$(cd "$FDROID_DIR/repo" && ls -- *-"$version"-arm64-v8a.apk | head -1)
+    elif [ ! -f "$FDROID_DIR/repo/$apk" ]; then
         cp "$SOURCE_DIR/Build/release/$apk" "$FDROID_DIR/repo/"
-    else
-        gh release download "$tag" --repo "$GITHUB_REPO" --pattern "$apk" --dir "$FDROID_DIR/repo"
     fi
+    KEPT="$KEPT $apk"
 done
 for apk in "$FDROID_DIR"/repo/*.apk; do
     case " $KEPT " in
@@ -69,7 +76,19 @@ done
 # from metadata/<app id>/<locale>.
 mkdir -p "$FDROID_DIR/metadata"
 # fdroidserver only takes the changelogs of the versions it's told about, as the current one or as builds.
-version_code() { echo "$1" | awk -F. '{ print $1 * 1000000 + $2 * 1000 + $3 }'; }
+# The version code of a version, as build.gradle.kts makes it: major.minor.patch[.fix] gives
+# major * 100000000 + minor * 100000 + patch * 100 + fix, and versions before 0.3.3.1 had major * 1000000 + minor * 1000
+# + patch.
+version_code() {
+    echo "$1" | awk -F. '{
+        fix = NF >= 4 ? $4 : 0
+        old = $1 * 1000000 + $2 * 1000 + $3
+        if (old * 100 + fix < 300301)
+            print old
+        else
+            print $1 * 100000000 + $2 * 100000 + $3 * 100 + fix
+    }'
+}
 CURRENT=$(echo "$TAGS" | sed 's/^v//' | sort -V | tail -1)
 CURRENT_CODE=$(version_code "$CURRENT")
 cat > "$FDROID_DIR/metadata/$APP_ID.yml" <<EOF

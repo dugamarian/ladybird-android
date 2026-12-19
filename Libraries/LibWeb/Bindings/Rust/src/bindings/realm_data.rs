@@ -27,13 +27,16 @@ use crate::bindings::wrapper::WorldWrappers;
 use crate::event_timing::event_timing::WindowEventTimingStateRef;
 use crate::file_system::file_system_handle::HeldPaths;
 use crate::gamepad::navigator_gamepad::NavigatorGamepadRef;
+use crate::html::animation_frame_callbacks::AnimationFrameCallbacksRef;
 use crate::html::environments::SpecifierResolution;
 use crate::html::import_map::ImportMap;
 use crate::html::mime_type::MimeType;
 use crate::html::module_map::ModuleMap;
 use crate::html::plugin::Plugin;
+use crate::html::timers::GlobalTimersRef;
 use crate::paint_timing::paint_timing::DocumentPaintTimingStateRef;
 use crate::performance_timeline::performance_timeline::PerformanceTimelineRef;
+use crate::request_idle_callback::idle_callbacks::WindowIdleCallbacksRef;
 use crate::service_worker::service_worker::ServiceWorker;
 use crate::service_worker::service_worker_container::{ClientMessageQueue, PendingRequestRef, ServiceWorkerContainer};
 use crate::service_worker::service_worker_registration::ServiceWorkerRegistration;
@@ -115,6 +118,15 @@ pub(crate) struct RealmData {
     pub(crate) performance_observer_supported_entry_types: Cell<Option<Gc<Object>>>,
     /// https://w3c.github.io/event-timing/#sec-modifications-HTML
     pub(crate) event_timing_state: Cell<Option<WindowEventTimingStateRef>>,
+    /// What the Window of the realm keeps of requestIdleCallback(), if this is its principal realm and it was asked
+    /// for an idle callback.
+    pub(crate) idle_callbacks: Cell<Option<WindowIdleCallbacksRef>>,
+    /// The animation frame callbacks of the Window or the DedicatedWorkerGlobalScope of the realm, if this is its
+    /// relevant realm and it was asked for one.
+    pub(crate) animation_frame_callbacks: Cell<Option<AnimationFrameCallbacksRef>>,
+    /// The timers of the Window, the WorkerGlobalScope or the WorkletGlobalScope of the realm, if this is its relevant
+    /// realm and it armed one.
+    pub(crate) timers: Cell<Option<GlobalTimersRef>>,
     /// https://w3c.github.io/paint-timing/#sec-reporting-paint-timing
     pub(crate) paint_timing_state: Cell<Option<DocumentPaintTimingStateRef>>,
     /// https://w3c.github.io/gamepad/#internal-slots
@@ -280,6 +292,18 @@ pub(crate) fn wrapper_world_if_set_up(vm: &Vm, realm: Gc<Realm>) -> Option<Wrapp
     let wrapper_world = wrapper_world_of_host_defined(realm)?;
     data.wrapper_world.set(Some(wrapper_world));
     Some(wrapper_world)
+}
+
+/// Whether the running script is of a wrapper world other than the main one.
+pub(crate) fn running_script_is_of_other_world(vm: &Vm) -> bool {
+    vm.current_realm()
+        .and_then(|realm| wrapper_world_if_set_up(vm, realm))
+        .is_some_and(|world| !world.is_main_world())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn web_bindings_running_script_is_of_other_world() -> bool {
+    running_script_is_of_other_world(Vm::of_this_thread())
 }
 
 /// wrapper_world_if_set_up(), without allocating the data of the realm.

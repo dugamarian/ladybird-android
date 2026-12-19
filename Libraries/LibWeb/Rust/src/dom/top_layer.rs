@@ -31,6 +31,7 @@ use super::node_ref::NodeRef;
 use super::rare_extras::ensure_rare_extras;
 use super::rare_extras::rare_extras;
 use super::slots::NodeListField;
+use crate::css::style::element_facts;
 use crate::stage::MainThread;
 
 crate::stage::main_thread_ffi_entries!(without_host);
@@ -117,6 +118,13 @@ fn remove_from_list(list: &NodeListField, element: NodeRef) {
 }
 
 #[inline(always)]
+/// Whether `element` is rendered in the top layer.
+pub(crate) fn rendered_in_top_layer(element: NodeRef) -> bool {
+    element
+        .element_core()
+        .is_some_and(|core| core.extra_flags() & ELEMENT_EXTRA_RENDERED_IN_TOP_LAYER != 0)
+}
+
 fn has_flag(element: NodeRef, flag: u8) -> bool {
     element
         .element_core()
@@ -170,6 +178,9 @@ fn set_rendered_in_top_layer(main_thread: &mut MainThread<'_>, element: NodeRef,
         return;
     }
     set_flag(element, ELEMENT_EXTRA_RENDERED_IN_TOP_LAYER, rendered_in_top_layer);
+    // NB: The top layer is one of the few element facts the tree build reads that moves during the element's lifetime,
+    //     so the style mirror is told here rather than where the element arrives.
+    element_facts::record_element_facts(main_thread, element, element_facts::ELEMENT_FACTS_ALL);
     hooks::top_layer_step(main_thread, element, TopLayerStep::RenderedInTopLayerChanged);
 }
 

@@ -4,11 +4,13 @@
 #
 #   UI/Android/release.sh <version> [--publish | --publish-prerelease]
 #
-# 1. Checks that the tree is clean and that CHANGELOG.md has notes under "## Unreleased".
+# 1. Checks that the tree is clean, that CHANGELOG.md has notes under "## Unreleased", and that the store listing's
+#    changelog made from them stays within 400 characters (F-Droid shows 500). If it doesn't, write a shorter one in
+#    fastlane/metadata/android/en-US/changelogs/<version code>.txt and commit it: the script then takes that one.
 # 2. Updates the list of Certificate Transparency's logs (update-ct-logs.py), which expires 70 days after it's made.
-# 3. Turns those notes into the section of <version> and the store listing's changelog, sets the version in
-#    version.properties, commits all of that, and tags the commit v<version>.
-# 4. Builds the native code (build-native.sh) and a release APK, Build/release/Ladybird-<version>-arm64-v8a.apk.
+# 3. Turns those notes into the section of <version> and, without a written one, the store listing's changelog, sets
+#    the version in version.properties, commits all of that, and tags the commit v<version>.
+# 4. Builds the native code (build-native.sh) and a release APK, Build/release/Vedalia-<version>-arm64-v8a.apk.
 # 5. With --publish, pushes the commit and the tag, and makes a GitHub release with the APK and the version's notes.
 #    Then it updates the F-Droid repository (fdroid-repo.sh), if this computer has one.
 #    With --publish-prerelease, it makes a GitHub prerelease instead, which stays out of the F-Droid repository.
@@ -64,6 +66,22 @@ if [ -z "$(echo "$NOTES" | tr -d '[:space:]')" ]; then
     echo "CHANGELOG.md has no notes under \"## Unreleased\"." >&2
     exit 1
 fi
+# The store listing's changelog is plain text, and F-Droid shows 500 characters of it. It's made from the notes, unless
+# one was written for the version beforehand, and it has to stay within 400 characters, so that F-Droid shows it all.
+VERSION_CODE=$(echo "$VERSION" | awk -F. '{ print $1 * 100000000 + $2 * 100000 + $3 * 100 + $4 }')
+STORE_CHANGELOG="$SCRIPT_DIR/fastlane/metadata/android/en-US/changelogs/$VERSION_CODE.txt"
+if [ -f "$STORE_CHANGELOG" ]; then
+    STORE_NOTES=$(cat "$STORE_CHANGELOG")
+else
+    STORE_NOTES=$(echo "$NOTES" | sed -e '/^### /d' -e 's/`//g' -e 's/\[\([^]]*\)\]([^)]*)/\1/g' | cat -s |
+        sed -e '/./,$!d')
+fi
+STORE_LENGTH=$(printf '%s\n' "$STORE_NOTES" | LC_ALL=C.UTF-8 wc -m)
+if [ "$STORE_LENGTH" -gt 400 ]; then
+    echo "The store listing's changelog would be $STORE_LENGTH characters, and F-Droid shows 500 of them." >&2
+    echo "Write one of 400 at most in $STORE_CHANGELOG, and commit it." >&2
+    exit 1
+fi
 
 # Before anything else changes, as this needs the network.
 "$SCRIPT_DIR/update-ct-logs.py"
@@ -72,13 +90,10 @@ fi
 DATE=$(date +%Y-%m-%d)
 sed -i "s/^## Unreleased$/## Unreleased\n\n## $VERSION ($DATE)/" "$CHANGELOG"
 sed -i "s/^version=.*/version=$VERSION/" "$SCRIPT_DIR/version.properties"
-# The store listing's changelog is plain text, and F-Droid shows 500 characters of it.
-VERSION_CODE=$(echo "$VERSION" | awk -F. '{ print $1 * 100000000 + $2 * 100000 + $3 * 100 + $4 }')
-STORE_CHANGELOG="$SCRIPT_DIR/fastlane/metadata/android/en-US/changelogs/$VERSION_CODE.txt"
-echo "$NOTES" | sed -e '/^### /d' -e 's/`//g' -e 's/\[\([^]]*\)\]([^)]*)/\1/g' | cat -s | sed -e '/./,$!d' > "$STORE_CHANGELOG"
+printf '%s\n' "$STORE_NOTES" > "$STORE_CHANGELOG"
 git add "$CHANGELOG" "$SCRIPT_DIR/version.properties" "$STORE_CHANGELOG" "$SCRIPT_DIR/src/main/res/raw/ct_logs.cnf"
 git commit -q -m "Android: Release $VERSION"
-git tag -a "$TAG" -m "Ladybird for Android $VERSION"
+git tag -a "$TAG" -m "Vedalia (Ladybird for Android) $VERSION"
 echo "Tagged $TAG."
 
 "$SCRIPT_DIR/build-native.sh" "$ABI"
@@ -86,7 +101,7 @@ BUILD_DIR=${LADYBIRD_ANDROID_BUILD_DIR:-$SOURCE_DIR/Build/android-$ABI}
 (cd "$SCRIPT_DIR" && ./gradlew -q assembleRelease "-PladybirdNativeBuildDir=$BUILD_DIR")
 
 mkdir -p Build/release
-APK="$SOURCE_DIR/Build/release/Ladybird-$VERSION-$ABI.apk"
+APK="$SOURCE_DIR/Build/release/Vedalia-$VERSION-$ABI.apk"
 # Gradle leaves the APK in build/outputs, or in build/intermediates when Android Studio's options are passed on.
 newest_apk() { ls -t "$SCRIPT_DIR"/build/outputs/apk/release/$1 "$SCRIPT_DIR"/build/intermediates/apk/release/$1 2>/dev/null | head -1; }
 if [ -n "$LADYBIRD_KEYSTORE" ]; then
@@ -129,7 +144,7 @@ if [ "$PUBLISH" = yes ]; then
         "$NOTES" "$(basename "$APK")" "$SHA256" > Build/release/notes-$VERSION.md
     KIND=--latest
     [ "$PRERELEASE" = yes ] && KIND=--prerelease
-    gh release create "$TAG" --repo "$GITHUB_REPO" --target android --verify-tag "$KIND" --title "Ladybird for Android $VERSION" \
+    gh release create "$TAG" --repo "$GITHUB_REPO" --target android --verify-tag "$KIND" --title "Vedalia (Ladybird for Android) $VERSION" \
         --notes-file "Build/release/notes-$VERSION.md" "$APK"
     if [ "$PRERELEASE" = no ] && [ -f "${LADYBIRD_FDROID_DIR:-$HOME/.config/ladybird-android/fdroid}/config.yml" ]; then
         "$SCRIPT_DIR/fdroid-repo.sh" --publish

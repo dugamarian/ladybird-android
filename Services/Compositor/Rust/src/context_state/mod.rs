@@ -26,13 +26,14 @@ use crate::input_event::is_keyboard_scroll_key;
 use crate::keyboard_scroll_controller::{
     KeyRelease, KeyStep, KeyboardScrollController, page_step_for_scrollport_height,
 };
-use crate::overlays::{ContextOverlays, UIOverlays};
+use crate::overlays::{ContextOverlays, DragImage, UIOverlays};
 use crate::presenting::pacing::UserInputRecency;
 use crate::scroll_fling_controller::ScrollFlingController;
 use crate::scroll_snap_controller::{ScrollSnapController, SnapScrollStart, StepDecision};
 use crate::scrollbar_controller::{Drag, ScrollbarController};
 use crate::scrollers_in_use::ScrollersInUse;
 use crate::wheel_gesture_routing::{ResolvedLatch, WheelGestureIdAllocator, WheelGestureRouting};
+use ak::time::{Duration, MonotonicTime};
 use libcompositing_rust::css_pixels::CssPixels;
 use libcompositing_rust::display_list::commands::{CanvasId, EffectNodeIndex};
 use libcompositing_rust::display_list::replay::layer_filter_cache_key;
@@ -48,7 +49,6 @@ use libcompositing_rust::ipc_types::{
 use libcompositing_rust::scrolling::smooth_scroll_animation::{Sample, SmoothScrollAnimation};
 use libcompositing_rust::scrolling::wheel_gesture_identity::TouchpadGestureEnd;
 use libcompositing_rust::scrolling::*;
-use libcompositing_rust::time::{Duration, MonotonicTime};
 use libcompositing_rust::visual_context::{ClipNodeData, EffectNodeData};
 use libgfx_rust::{AffineTransform, FloatPoint, FloatSize, IntRect, IntSize, Orientation};
 use scroller_moves::{ScrollerMoveCause, VisualViewportMoveCause};
@@ -396,6 +396,15 @@ impl InputTraceRecorder {
     }
 }
 
+/// The latest drag of the pointer with the primary button held, as the mouse events from the UI tell of it.
+#[derive(Default)]
+struct PointerDrag {
+    /// The input event that pressed the button.
+    press: u64,
+    /// The latest input event that moved the pointer, and where to.
+    latest_move: Option<(u64, FloatPoint)>,
+}
+
 pub struct ContextState {
     host: Rc<Host>,
     web_content_client_id: WebContentClientId,
@@ -446,6 +455,7 @@ pub struct ContextState {
     scrollbar_paging_timer_is_armed: bool,
     pointer_in_nested_contexts: PointerInNestedContexts,
     pointer_position: Option<FloatPoint>,
+    pointer_drag: PointerDrag,
     animated_content_was_under_pointer: bool,
     reported_raster_scale_of_embedding: Option<f64>,
     scroll_fling_controller: ScrollFlingController,
@@ -555,6 +565,7 @@ impl ContextState {
             scrollbar_paging_timer_is_armed: Default::default(),
             pointer_in_nested_contexts: Default::default(),
             pointer_position: Default::default(),
+            pointer_drag: Default::default(),
             animated_content_was_under_pointer: Default::default(),
             reported_raster_scale_of_embedding: None,
             scroll_fling_controller: Default::default(),
@@ -881,6 +892,24 @@ impl ContextState {
                 frame_time_nanoseconds: frame_time.nanoseconds(),
                 frame_interval_milliseconds,
                 scroll_offsets: self.scroll_offsets(),
+            },
+        );
+    }
+
+    pub fn post_worker_display_tick(&self) {
+        self.host.post_to_render_clock_of_web_content(
+            self.web_content_client_id,
+            render_clock_client::messages::WorkerDisplayTick {
+                context_id: self.context_id,
+            },
+        );
+    }
+
+    pub fn post_worker_display_tick_refused(&self) {
+        self.host.post_to_render_clock_of_web_content(
+            self.web_content_client_id,
+            render_clock_client::messages::WorkerDisplayTickRefused {
+                context_id: self.context_id,
             },
         );
     }

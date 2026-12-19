@@ -10,7 +10,7 @@
         <style>
             .extension {
                 display: flex;
-                align-items: center;
+                align-items: flex-start;
                 gap: 12px;
                 padding: 12px 16px;
             }
@@ -21,24 +21,38 @@
 
             .extension-text {
                 flex: 1;
-                min-width: 0;
+                overflow-wrap: anywhere;
             }
 
             .extension-name {
                 font-weight: 500;
-                overflow-wrap: anywhere;
             }
 
             .extension-detail {
                 margin-top: 2px;
                 font-size: 12px;
                 color: var(--secondary-text-color);
-                overflow-wrap: anywhere;
             }
 
             #empty {
                 padding: 16px;
                 color: var(--secondary-text-color);
+            }
+
+            .extension-controls {
+                display: flex;
+                align-items: center;
+                gap: 12px;
+            }
+
+            .extension-enabled-label {
+                display: flex;
+                align-items: center;
+                gap: 6px;
+            }
+
+            .extension-private {
+                margin-top: 6px;
             }
 
             .extension-permissions {
@@ -59,11 +73,6 @@
             .extension-permissions ul {
                 margin: 0;
                 padding-left: 20px;
-                overflow-wrap: anywhere;
-            }
-
-            .hidden {
-                display: none;
             }
         </style>
     </head>
@@ -77,8 +86,8 @@
             <div id="empty" class="hidden">No extensions installed.</div>
         </div>
         <p class="description">
-            Extensions do not run in private windows. Only install extensions from files that you trust: an extension
-            may read and change the pages it has access to.
+            Extensions run in private windows only if you allow it. Only install extensions from files that you trust:
+            an extension may read and change the pages it has access to.
         </p>
 
         <template id="extension-template">
@@ -87,14 +96,28 @@
                     <div class="extension-name"></div>
                     <div class="extension-detail"></div>
                     <div class="extension-detail extension-state"></div>
+                    <div class="extension-private">
+                        <label class="extension-enabled-label">
+                            <input type="checkbox" class="extension-private-allowed" />
+                            Run in private windows
+                        </label>
+                        <div class="extension-detail">
+                            Allows the extension to see and change what you do in private windows.
+                        </div>
+                    </div>
                     <details class="extension-permissions">
                         <summary class="extension-permissions-summary">Permissions</summary>
-                        <div class="extension-permission-groups"></div>
                     </details>
                 </div>
-                <label><input type="checkbox" class="extension-enabled" /> Enabled</label>
-                <button class="secondary-button extension-options hidden">Options</button>
-                <button class="secondary-button extension-remove">Remove</button>
+                <div class="extension-controls">
+                    <label class="extension-enabled-label">
+                        <input type="checkbox" class="extension-enabled" />
+                        Enabled
+                    </label>
+                    <button class="secondary-button extension-options">Options</button>
+                    <button class="secondary-button extension-review">Review…</button>
+                    <button class="secondary-button extension-remove">Remove</button>
+                </div>
             </section>
         </template>
 
@@ -110,7 +133,7 @@
                 if (extension.removed) return "Couldn’t be removed. Try again.";
                 if (!extension.enabled && extension.loaded) return "Disabled when Ladybird restarts.";
                 if (extension.loaded && extension.updatePending) return "Updates when Ladybird restarts.";
-                if (extension.enabled && !extension.loaded) return "Not running.";
+                if (extension.enabled && !extension.loaded) return extension.loadError ?? "Not running.";
                 return "";
             }
 
@@ -123,6 +146,7 @@
                 const className = [
                     "extension-enabled",
                     "extension-options",
+                    "extension-review",
                     "extension-remove",
                     "extension-permissions-summary",
                 ].find(name => control.classList.contains(name));
@@ -150,7 +174,6 @@
             //     is set as text.
             function renderPermissions(row, extension) {
                 const details = row.querySelector(".extension-permissions");
-                const container = row.querySelector(".extension-permission-groups");
                 details.open = openPermissions.has(extension.id);
                 details.addEventListener("toggle", () => {
                     if (details.open) openPermissions.add(extension.id);
@@ -159,13 +182,13 @@
                 if (!extension.permissions) {
                     const error = document.createElement("p");
                     error.textContent = "Permissions unavailable.";
-                    container.append(error);
+                    details.append(error);
                     return;
                 }
                 if (extension.permissions.length === 0) {
                     const none = document.createElement("p");
                     none.textContent = "No permissions needed.";
-                    container.append(none);
+                    details.append(none);
                     return;
                 }
                 for (const group of extension.permissions) {
@@ -177,7 +200,7 @@
                         item.textContent = line;
                         list.append(item);
                     }
-                    container.append(heading, list);
+                    details.append(heading, list);
                 }
             }
 
@@ -190,7 +213,13 @@
                     const row = template.content.cloneNode(true).querySelector(".extension");
                     row.dataset.id = extension.id;
                     row.querySelector(".extension-name").textContent = extension.name;
-                    row.querySelector(".extension-detail").textContent = `Version ${extension.version}`;
+                    const detail = row.querySelector(".extension-detail");
+                    detail.textContent = `Version ${extension.version}`;
+                    // Old profiles may have multiple copies with the same name and version.
+                    if (extension.canReview && extension.installTime)
+                        detail.textContent += ` · Installed ${new Date(extension.installTime).toLocaleString()}`;
+                    if (extension.canReview && extension.id.endsWith("@unpacked-extension"))
+                        detail.textContent += ` · Copy ${extension.id.split("@")[0]}`;
                     row.querySelector(".extension-state").textContent = describeState(extension);
                     renderPermissions(row, extension);
 
@@ -201,9 +230,24 @@
                         ladybird.sendMessage("setEnabled", { id: extension.id, enabled: enabled.checked })
                     );
 
+                    const privateAllowed = row.querySelector(".extension-private-allowed");
+                    privateAllowed.checked = extension.privateBrowsingAllowed;
+                    // NB: An extension whose manifest keeps it out of private windows cannot be let in.
+                    privateAllowed.disabled = extension.removed || extension.privateBrowsingRefused;
+                    privateAllowed.addEventListener("change", () =>
+                        ladybird.sendMessage("setPrivateBrowsingAllowed", {
+                            id: extension.id,
+                            allowed: privateAllowed.checked,
+                        })
+                    );
+
                     const options = row.querySelector(".extension-options");
                     options.classList.toggle("hidden", !extension.hasOptions);
                     options.addEventListener("click", () => ladybird.sendMessage("openOptions", { id: extension.id }));
+
+                    const review = row.querySelector(".extension-review");
+                    review.classList.toggle("hidden", !extension.canReview);
+                    review.addEventListener("click", () => ladybird.sendMessage("review", { id: extension.id }));
 
                     const remove = row.querySelector(".extension-remove");
                     // NB: A removal that is not pending is one that failed, which the user may try again.

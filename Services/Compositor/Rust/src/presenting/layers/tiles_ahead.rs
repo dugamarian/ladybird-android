@@ -235,6 +235,7 @@ impl ContextPresenting {
                     allows_lcd_text,
                     gain_map_headroom,
                     &Default::default(),
+                    None,
                 );
             },
             None::<fn(TileCoord, RasterCause, IntRect)>,

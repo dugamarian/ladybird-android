@@ -123,7 +123,7 @@ class Tab(
     private var peakResources = 0
 
     val isNewTabPage get() = url == NEW_TAB_URL && view == null
-    val displayTitle get() = title.ifBlank { if (url == NEW_TAB_URL) "New tab" else url }
+    val displayTitle get() = title.ifBlank { if (url == NEW_TAB_URL) (host as? android.content.Context)?.getString(R.string.new_tab) ?: "New tab" else url }
 
     /**
      * Creates the WebView (and its view in the Hub) on demand. With a view ID, shows a view the Hub already made for a

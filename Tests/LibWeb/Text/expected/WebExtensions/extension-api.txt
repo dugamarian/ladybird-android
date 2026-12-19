@@ -21,10 +21,21 @@ i18n.getPreferredSystemLanguages(): ["en-US"], runtime.getVersion(): 1.0
 chrome.i18n.getAcceptLanguages(callback): true
 runtime.getPlatformInfo(): string string
 runtime.getPlatformInfo(1): Too many arguments
-runtime.getPlatformInfo(function): A function cannot be sent
+callback return: undefined
+callback: true, lastError: undefined
+failed callback: 0, lastError: Invalid tab ID: 999999999
+after callback: undefined
+invalid query: TypeError: Incorrect argument types for tabs.query.
+invalid query: TypeError: Type error for parameter queryInfo (Unexpected property "unknown") for tabs.query.
+invalid query: TypeError: Type error for parameter queryInfo (Unexpected properties: a, z) for tabs.query.
+invalid query: TypeError: Type error for parameter queryInfo (Unexpected property "openerTabId") for tabs.query.
+invalid query: TypeError: Incorrect argument types for tabs.query.
+visible tabs: true, hidden tabs: 0
+unexpected callback: TypeError
+unexpected callback: TypeError
 runtime.nothing: undefined
 runtime.getBrowserInfo(): Ladybird, Ladybird, version: true
-chrome.runtime.getBrowserInfo: undefined
+chrome.runtime.getBrowserInfo: function
 chrome callback: string, lastError: undefined
 chrome callback of a failed call: lastError: Too many arguments
 about:blank frame: string

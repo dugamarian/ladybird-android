@@ -140,13 +140,13 @@ class MediaPlayback(context: Context, private val onAction: (action: Int, seekOf
             controls.add(Notification.Action.Builder(Icon.createWithResource(context, icon), title, MediaPlaybackService.actionIntent(context, action)).build())
         }
         if (state.supports(PREVIOUS_TRACK))
-            control(android.R.drawable.ic_media_previous, "Previous", PREVIOUS_TRACK)
+            control(android.R.drawable.ic_media_previous, context.getString(R.string.media_previous), PREVIOUS_TRACK)
         if (state.playing)
-            control(android.R.drawable.ic_media_pause, "Pause", PAUSE)
+            control(android.R.drawable.ic_media_pause, context.getString(R.string.pause), PAUSE)
         else
-            control(android.R.drawable.ic_media_play, "Play", PLAY)
+            control(android.R.drawable.ic_media_play, context.getString(R.string.play), PLAY)
         if (state.supports(NEXT_TRACK))
-            control(android.R.drawable.ic_media_next, "Next", NEXT_TRACK)
+            control(android.R.drawable.ic_media_next, context.getString(R.string.media_next), NEXT_TRACK)
 
         return Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_play_circle)
@@ -189,11 +189,10 @@ class MediaPlayback(context: Context, private val onAction: (action: Int, seekOf
 
         fun createChannel(context: Context) {
             val manager = context.getSystemService(NotificationManager::class.java)
-            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-                manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Media playing", NotificationManager.IMPORTANCE_LOW).apply {
-                    setShowBadge(false)
-                })
-            }
+            // Made again each time: that renames an existing channel into the language of the phone, and keeps what the user set.
+            manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, context.getString(R.string.media_channel), NotificationManager.IMPORTANCE_LOW).apply {
+                setShowBadge(false)
+            })
         }
 
         /** The one that goes with the engine, once something has played. */

@@ -27,7 +27,7 @@ use crate::css::css_string::CssString;
 use crate::css::style::RetainedState;
 use crate::css::style::tree::StyleNodeID;
 use crate::layout::counters::{
-    Counter, CounterOwner, CountersSet, CountersSets, LIST_ITEM_COUNTER_NAME, reversed_counter_start_value,
+    Counter, CounterOwner, CountersSet, CountersSets, list_item_counter_name, reversed_counter_start_value,
     sibling_counter_is_shadowed, style_containment_scopes_out, style_has_implicit_list_item_increment,
 };
 use crate::layout::layout_node_arena::LayoutNodeArena;
@@ -253,8 +253,8 @@ struct Level {
     set: WalkSet,
     /// The counters the siblings before the next child instantiated, whose names `set` lacks.
     layer: Vec<WalkCounter>,
-    /// `set` and then `layer`: what the next child inherits, once asked for.
-    inherited: Option<WalkSet>,
+    /// The set including the siblings' counters, cached only for a nonempty layer.
+    inherited: WalkSet,
     compare: Compare,
     /// How many changes the tape had at the owner.
     changes_at_owner: u64,
@@ -269,16 +269,13 @@ struct Level {
 
 impl Level {
     fn inherited(&mut self) -> WalkSet {
-        if self.inherited.is_none() {
-            self.inherited = Some(if self.layer.is_empty() {
-                self.set.clone()
-            } else {
-                Some(Arc::new(
-                    counters_of(&self.set).iter().chain(&self.layer).cloned().collect(),
-                ))
-            });
+        if self.layer.is_empty() {
+            return self.set.clone();
         }
-        self.inherited.clone().expect("the inherited set was just made")
+        let inherited = self
+            .inherited
+            .get_or_insert_with(|| Arc::new(counters_of(&self.set).iter().chain(&self.layer).cloned().collect()));
+        Some(inherited.clone())
     }
 }
 
@@ -311,14 +308,13 @@ impl PlacedOwner {
 pub(crate) struct CounterSource(Compare);
 
 /// The counters part of the state of a walk.
-pub(crate) struct CounterWalk {
+pub(crate) struct CounterWalk<'a> {
     plan: CounterPlan,
     levels: Vec<Level>,
     /// How many changes and holes the tape has.
     changes: u64,
     /// Where the next counter's name comes from, shared by the jobs of the build.
-    ids: Arc<AtomicU32>,
-    list_item_name: CssString,
+    ids: &'a AtomicU32,
     /// Whether the walk lists owners that a build before stored a set for which it no longer needs.
     removes_stale_sets: bool,
     /// Whether any owner may hold a counter: some record may change one, or a build before stored a set. A walk that
@@ -326,14 +322,13 @@ pub(crate) struct CounterWalk {
     resolves_counters: bool,
 }
 
-impl CounterWalk {
-    pub(crate) fn new(ids: Arc<AtomicU32>, removes_stale_sets: bool, resolves_counters: bool) -> Self {
+impl<'a> CounterWalk<'a> {
+    pub(crate) fn new(ids: &'a AtomicU32, removes_stale_sets: bool, resolves_counters: bool) -> Self {
         Self {
             plan: CounterPlan::default(),
             levels: Vec::new(),
             changes: 0,
             ids,
-            list_item_name: CssString::from_utf16(&LIST_ITEM_COUNTER_NAME),
             removes_stale_sets,
             resolves_counters,
         }
@@ -491,10 +486,10 @@ impl CounterWalk {
         self.settle_kept_element(arena, engine, sets);
         let level = self.levels.last_mut().expect("an owner is placed below an owner");
         let inherited = level.inherited();
-        let parent_set = level.set.clone();
+        let parent_count = counters_of(&level.set).len();
         let mut step = OwnStep {
             walk: self,
-            parent_count: counters_of(&parent_set).len(),
+            parent_count,
             counters: None,
             inherited: &inherited,
             owner,
@@ -510,8 +505,8 @@ impl CounterWalk {
             Some(counters) => {
                 // NB: The siblings after the owner hold the counters it holds that its parent's set has no counter of
                 //     the same name of.
-                let parent_counters = counters_of(&parent_set);
-                level.layer = counters[parent_counters.len()..]
+                let parent_counters = counters_of(&level.set);
+                level.layer = counters[parent_count..]
                     .iter()
                     .filter(|counter| {
                         let parent_counters = parent_counters
@@ -527,7 +522,7 @@ impl CounterWalk {
             None => inherited,
         };
         let takes_snapshot = set.is_some()
-            && (!same_set(&set, &parent_set) || level.values_changed_before_walk || changes > level.changes_at_owner);
+            && (!same_set(&set, &level.set) || level.values_changed_before_walk || changes > level.changes_at_owner);
         let compare = if takes_snapshot {
             let snapshot = self.plan.snapshots.len() as u32;
             self.plan.snapshots.push(Snapshot {
@@ -586,7 +581,6 @@ impl CounterWalk {
         let kept = sets.retained_counters_of(engine, owner);
         let level = self.levels.last_mut().expect("a kept element is below an owner");
         let inherited = level.inherited();
-        let parent_set = level.set.clone();
         let find = |counters: &[WalkCounter], counter: &Counter| {
             counters
                 .iter()
@@ -598,7 +592,7 @@ impl CounterWalk {
         let mut layer = Vec::new();
         let mut created = Vec::new();
         for counter in kept {
-            let parent_counters = counters_of(&parent_set)
+            let parent_counters = counters_of(&level.set)
                 .iter()
                 .map(|parent_counter| (&parent_counter.name, parent_counter.creator));
             if sibling_counter_is_shadowed(
@@ -650,13 +644,13 @@ impl CounterWalk {
     }
 
     /// Starts the walk of the children of the owner just placed as `placed`.
-    pub(crate) fn enter_children(&mut self, placed: &PlacedOwner) {
+    pub(crate) fn enter_children(&mut self, placed: PlacedOwner) {
         // OPTIMIZATION: See [`Self::resolves_counters`].
         if !self.resolves_counters {
             return;
         }
         self.levels.push(Level {
-            set: placed.set.clone(),
+            set: placed.set,
             layer: Vec::new(),
             inherited: None,
             compare: placed.compare,
@@ -716,15 +710,7 @@ impl CounterWalk {
                         counters_of(&parent_set).iter().chain(&layer).cloned().collect(),
                     ))
                 };
-                let mut scan = CounterWalk {
-                    plan: CounterPlan::default(),
-                    levels: Vec::new(),
-                    changes: 0,
-                    ids: self.ids.clone(),
-                    list_item_name: self.list_item_name.clone(),
-                    removes_stale_sets: false,
-                    resolves_counters: true,
-                };
+                let mut scan = CounterWalk::new(self.ids, false, true);
                 let mut step = OwnStep {
                     walk: &mut scan,
                     parent_count: counters_of(&parent_set).len(),
@@ -765,13 +751,13 @@ impl CounterWalk {
 
 /// The own step of one owner: what its `counter-reset`, `counter-increment`, `counter-set` and list item do, in the
 /// order counter resolution does them, and what the counters its content uses instantiate.
-struct OwnStep<'w, 's> {
-    walk: &'w mut CounterWalk,
+struct OwnStep<'step, 'walk> {
+    walk: &'step mut CounterWalk<'walk>,
     /// How many of the inherited counters are those of the parent element's set.
     parent_count: usize,
     /// The owner's counters, once a step instantiated one.
     counters: Option<Vec<WalkCounter>>,
-    inherited: &'s WalkSet,
+    inherited: &'step WalkSet,
     owner: CounterOwner,
     /// Whether the step records what it changes on the tape, as the walk does and a look ahead at the steps of a run's
     /// children does not.
@@ -841,52 +827,33 @@ impl OwnStep<'_, '_> {
     }
 
     // https://drafts.csswg.org/css-lists-3/#propdef-counter-increment
-    fn increment(&mut self, name: &CssString, amount: i32) {
-        if let Some(id) = self.innermost(name.units()).map(|counter| counter.id) {
-            self.record(TapeEntry::Change {
-                id,
-                shift: ClampShift::increment(amount),
-            });
-            return;
-        }
-        // If there is not currently a counter of the given name on the element, the element instantiates
-        // a new counter of the given name with a starting value of 0 before setting or incrementing its value.
-        // https://drafts.csswg.org/css-lists-3/#valdef-counter-set-counter-name-integer
-        self.instantiate(name, false, ClampShift::increment(amount).apply(0));
-    }
-
-    /// Instantiates a new counter named `name` where the owner increments or sets it inside the sub-tree of an element
-    /// with style containment, and the innermost counter of that name comes from outside of it.
-    fn scope_to_style_containment(
+    // https://drafts.csswg.org/css-lists-3/#propdef-counter-set
+    fn change(
         &mut self,
         engine: &RetainedState,
         name: &CssString,
         boundary: &mut Option<Option<StyleNodeID>>,
+        shift: impl FnOnce(bool) -> ClampShift,
     ) {
-        let Some(creator) = self.innermost(name.units()).map(|counter| counter.creator) else {
+        // A missing counter starts at zero. Inside style containment, so does a new
+        // counter that shadows the one from outside the subtree.
+        let Some(counter) = self.innermost(name.units()) else {
+            self.instantiate(name, false, shift(false).apply(0));
             return;
         };
-        if style_containment_scopes_out(engine, self.owner, creator, boundary) {
-            self.instantiate(name, false, 0);
-            if let Some(counter) = self.counters.as_mut().and_then(|counters| counters.last_mut()) {
-                counter.scoped = true;
-            }
-        }
-    }
-
-    // https://drafts.csswg.org/css-lists-3/#propdef-counter-set
-    fn set(&mut self, name: &CssString, value: i32) {
-        if let Some(id) = self.innermost(name.units()).map(|counter| counter.id) {
+        if !style_containment_scopes_out(engine, self.owner, counter.creator, boundary) {
             self.record(TapeEntry::Change {
-                id,
-                shift: ClampShift::set(value),
+                id: counter.id,
+                shift: shift(counter.reversed),
             });
             return;
         }
-        // If there is not currently a counter of the given name on the element, the element instantiates
-        // a new counter of the given name with a starting value of 0 before setting or incrementing its value.
-        // https://drafts.csswg.org/css-lists-3/#valdef-counter-set-counter-name-integer
-        self.instantiate(name, false, value);
+        self.instantiate(name, false, shift(false).apply(0));
+        self.counters
+            .as_mut()
+            .and_then(|counters| counters.last_mut())
+            .expect("a counter was just instantiated")
+            .scoped = true;
     }
 
     // https://drafts.csswg.org/css-lists-3/#auto-numbering
@@ -913,23 +880,25 @@ impl OwnStep<'_, '_> {
 
             // 3. Counter values are incremented (counter-increment).
             for counter in style.counter_increment() {
-                self.scope_to_style_containment(engine, counter.name(), &mut containment_boundary);
-                self.increment(counter.name(), counter.integer().expect("an increment has a value"));
+                let amount = counter.integer().expect("an increment has a value");
+                self.change(engine, counter.name(), &mut containment_boundary, |_| {
+                    ClampShift::increment(amount)
+                });
             }
 
             if style_has_implicit_list_item_increment(style) {
-                let list_item_name = self.walk.list_item_name.clone();
-                self.scope_to_style_containment(engine, &list_item_name, &mut containment_boundary);
-                let reversed = self
-                    .innermost(list_item_name.units())
-                    .is_some_and(|counter| counter.reversed);
-                self.increment(&list_item_name, if reversed { -1 } else { 1 });
+                let name = list_item_counter_name();
+                self.change(engine, name, &mut containment_boundary, |reversed| {
+                    ClampShift::increment(if reversed { -1 } else { 1 })
+                });
             }
 
             // 4. Counter values are explicitly set (counter-set).
             for counter in style.counter_set() {
-                self.scope_to_style_containment(engine, counter.name(), &mut containment_boundary);
-                self.set(counter.name(), counter.integer().expect("a counter-set has a value"));
+                let amount = counter.integer().expect("a counter-set has a value");
+                self.change(engine, counter.name(), &mut containment_boundary, |_| {
+                    ClampShift::set(amount)
+                });
             }
 
             // 5. Counter values are used (counter()/counters()).

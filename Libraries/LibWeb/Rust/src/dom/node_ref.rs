@@ -254,6 +254,12 @@ impl NodeRef {
         self.node_type() == NodeType::ELEMENT_NODE
     }
 
+    /// https://dom.spec.whatwg.org/#concept-document
+    #[inline(always)]
+    pub fn is_document(self) -> bool {
+        self.node_type() == NodeType::DOCUMENT_NODE
+    }
+
     /// https://dom.spec.whatwg.org/#concept-shadow-root
     #[inline(always)]
     pub fn is_shadow_root(self) -> bool {
@@ -437,7 +443,7 @@ impl NodeRef {
         // NB: A map is a cell like a node, which a compressed pointer names alike.
         let map = decompress(NodePointer::from_compressed(compressed));
         // SAFETY: An element keeps its map alive, which embeds its core NAMED_NODE_MAP_CORE_OFFSET bytes into its cell,
-        //         which NamedNodeMap.cpp asserts.
+        //         which named_node_map.rs asserts.
         Some(unsafe {
             &*map
                 .as_ptr()

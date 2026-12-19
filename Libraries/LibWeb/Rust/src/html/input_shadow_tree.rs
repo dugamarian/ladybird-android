@@ -13,9 +13,11 @@
 //! the tree of a text input, and in an InputShadowParts at the start of its type specific state, right after its
 //! ImageProviderCore. C++ traces both.
 
+use core::ffi::c_void;
 use core::ptr::NonNull;
 
 use crate::css::property_metadata::property_id;
+use crate::css::style::element_facts::{ELEMENT_FACTS_BOX_KIND, record_element_facts};
 use crate::dom::element::as_element;
 use crate::dom::element_core::INPUT_TYPE_STATE_BUTTON;
 use crate::dom::element_core::INPUT_TYPE_STATE_CHECKBOX;
@@ -63,10 +65,11 @@ use crate::html::image_provider::shown_image_data;
 use crate::html::input;
 use crate::html::input_extras::ensure_input_extras;
 use crate::html::input_extras::input_extras;
+use crate::html::input_state::INPUT_FACT_DATA_LIST_SUGGESTIONS;
 use crate::html::input_state::INPUT_FACT_HAS_DATE_PICKER;
+use crate::html::input_state::INPUT_FACT_HAS_SELECTABLE_TEXT;
 use crate::html::input_state::INPUT_FACT_MAXLENGTH_APPLIES;
 use crate::html::input_state::INPUT_FACT_PLACEHOLDER_APPLIES;
-use crate::html::input_state::INPUT_FACT_SELECTION_APPLIES;
 use crate::html::input_state::facts;
 use crate::html::input_state::non_negative_attribute;
 use crate::html::input_state::sanitize_value;
@@ -75,6 +78,7 @@ use crate::html::input_state::value;
 use crate::html::option;
 use crate::html::presentational_hints::attribute;
 use crate::html::presentational_hints::has_attribute;
+use crate::html::text_control::INPUT_PICKER_IS_OPEN;
 use crate::html::text_control::SELECTION_DIRECTION_NONE;
 use crate::html::text_control::SelectionSource;
 use crate::html::text_control::relevant_value_length;
@@ -149,6 +153,26 @@ fn allocation_at(input: NodeRef, offset: usize) -> Option<NonNull<u8>> {
 fn text_input_parts<'a>(input: NodeRef) -> Option<&'a TextInputParts> {
     // SAFETY: The parts start their allocation, which lives as long as the element.
     allocation_at(input, HTML_INPUT_ELEMENT_TEXT_INPUT_PARTS_OFFSET).map(|parts| unsafe { parts.cast().as_ref() })
+}
+
+/// Whether `element` is the inner text element of the input that hosts its root, a user agent shadow root.
+pub(crate) fn is_inner_editor_of_text_input(element: NodeRef) -> bool {
+    let root = element.root();
+    if !root.is_shadow_root() || !root.is_user_agent_internal_shadow_root() {
+        return false;
+    }
+    let Some(input) = root
+        .host()
+        .filter(|host| host.class_id().is_a(NodeClassId::HTMLInputElement))
+    else {
+        return false;
+    };
+    inner_text_element(input) == Some(element)
+}
+
+/// The element of the shadow tree of `input` that its text is in, where it has made one.
+pub(crate) fn inner_text_element(input: NodeRef) -> Option<NodeRef> {
+    text_input_parts(input).and_then(|parts| part(&parts.inner_text_element))
 }
 
 fn ensure_text_input_parts<'a>(main_thread: &mut MainThread<'_>, input: NodeRef) -> &'a TextInputParts {
@@ -290,8 +314,22 @@ pub(crate) fn create_shadow_tree_if_needed(main_thread: &mut MainThread<'_>, inp
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlaceholderUpdate {
+    Immediate,
+    BeforeStyle,
+}
+
 /// Has the shadow tree of `input` show its value and its attributes.
 pub(crate) fn update_shadow_tree(main_thread: &mut MainThread<'_>, input: NodeRef) {
+    update_shadow_tree_with_placeholder_policy(main_thread, input, PlaceholderUpdate::Immediate);
+}
+
+fn update_shadow_tree_with_placeholder_policy(
+    main_thread: &mut MainThread<'_>,
+    input: NodeRef,
+    placeholder_update: PlaceholderUpdate,
+) {
     match type_state(input) {
         INPUT_TYPE_STATE_COLOR => update_color_well_element(main_thread, input),
         INPUT_TYPE_STATE_FILE_UPLOAD => update_file_input_shadow_tree(main_thread, input),
@@ -300,7 +338,7 @@ pub(crate) fn update_shadow_tree(main_thread: &mut MainThread<'_>, input: NodeRe
         INPUT_TYPE_STATE_BUTTON | INPUT_TYPE_STATE_RESET_BUTTON | INPUT_TYPE_STATE_SUBMIT_BUTTON => {
             update_button_input_shadow_tree(main_thread, input);
         }
-        _ => update_text_input_shadow_tree(main_thread, input),
+        _ => update_text_input_shadow_tree(main_thread, input, placeholder_update),
     }
 }
 
@@ -347,7 +385,7 @@ pub(crate) fn show_value_set_by_script(main_thread: &mut MainThread<'_>, input: 
     // NB: The relevant value is read from the text node — so, this has to come after the text node is updated.
     relevant_value_was_changed(main_thread, input);
 
-    if facts(type_state(input)) & INPUT_FACT_SELECTION_APPLIES != 0 {
+    if facts(type_state(input)) & INPUT_FACT_HAS_SELECTABLE_TEXT != 0 {
         // NB: The length truncates to the width of the offsets, as it did in C++.
         #[expect(clippy::cast_possible_truncation, reason = "the offsets are 32 bits wide")]
         let length = value.length_in_code_units() as u32;
@@ -361,7 +399,8 @@ pub(crate) fn show_value_set_by_script(main_thread: &mut MainThread<'_>, input: 
         );
     }
 
-    update_shadow_tree(main_thread, input);
+    update_shadow_tree_with_placeholder_policy(main_thread, input, PlaceholderUpdate::BeforeStyle);
+    refresh_data_list_suggestions(main_thread, input);
 }
 
 /// Has `input`, whose value the reset or clear algorithm just set, show it. `value_changed` says whether the value
@@ -413,6 +452,10 @@ fn placeholder(main_thread: &MainThread<'_>, input: NodeRef) -> ak::Utf16String 
 
 /// Shows or hides the decorations of the text input of `input`, which follow its relevant value.
 pub(crate) fn update_text_input_decorations(main_thread: &mut MainThread<'_>, input: NodeRef) {
+    update_text_decorations(main_thread, input, PlaceholderUpdate::Immediate);
+}
+
+fn update_text_decorations(main_thread: &mut MainThread<'_>, input: NodeRef, placeholder_update: PlaceholderUpdate) {
     // Whether the placeholder shows is decided by the control's value, which no attribute carries,
     // so `:placeholder-shown` moves with it and the style engine has to be told.
     hooks::input_step(
@@ -430,9 +473,46 @@ pub(crate) fn update_text_input_decorations(main_thread: &mut MainThread<'_>, in
         }
     }
 
-    let Some(placeholder_element) = text_input_parts(input).and_then(|parts| part(&parts.placeholder_element)) else {
+    let Some(placeholder) = placeholder_element(input) else {
         return;
     };
+    // Only the visibility of the shadow element can wait. The host already
+    // reflects the new value, selection and :placeholder-shown state.
+    if placeholder_update == PlaceholderUpdate::BeforeStyle
+        && can_defer_placeholder(input, placeholder)
+        && crate::css::style::arrival_walk::defer_placeholder_style(input)
+    {
+        return;
+    }
+    update_placeholder_style(main_thread, input, placeholder);
+}
+
+fn can_defer_placeholder(input: NodeRef, placeholder: NodeRef) -> bool {
+    use crate::dom::node_core::{
+        DOCUMENT_HAS_EDITING_HISTORY, DOCUMENT_HAS_MUTATION_LISTENER, DOCUMENT_OBSERVES_ATTRIBUTES,
+    };
+
+    let document = input.document_core();
+    placeholder.is_connected()
+        && !document.may_have_deferred_style_change_event()
+        && document.flags() & (DOCUMENT_HAS_EDITING_HISTORY | DOCUMENT_HAS_MUTATION_LISTENER) == 0
+        && (document.flags() & DOCUMENT_OBSERVES_ATTRIBUTES == 0
+            || !crate::dom::mutation_observers::has_observed_inclusive_ancestor(placeholder))
+}
+
+/// A type change can replace the shadow tree between a change of value and the next style update.
+pub(crate) fn placeholder_element(input: NodeRef) -> Option<NodeRef> {
+    let placeholder = part(&text_input_parts(input)?.placeholder_element)?;
+    (Some(placeholder.root()) == input.shadow_root()).then_some(placeholder)
+}
+
+pub(crate) fn prepare_placeholder_for_style(main_thread: &mut MainThread<'_>, input: NodeRef) {
+    if let Some(placeholder) = placeholder_element(input) {
+        update_placeholder_style(main_thread, input, placeholder);
+    }
+}
+
+fn update_placeholder_style(main_thread: &mut MainThread<'_>, input: NodeRef, placeholder_element: NodeRef) {
     if shows_placeholder(main_thread, input) {
         set_style(main_thread, placeholder_element, PLACEHOLDER_STYLE_WHEN_VISIBLE);
     } else {
@@ -468,8 +548,12 @@ fn update_button_input_shadow_tree(main_thread: &mut MainThread<'_>, input: Node
     }
 }
 
-fn update_text_input_shadow_tree(main_thread: &mut MainThread<'_>, input: NodeRef) {
-    update_text_input_decorations(main_thread, input);
+fn update_text_input_shadow_tree(
+    main_thread: &mut MainThread<'_>,
+    input: NodeRef,
+    placeholder_update: PlaceholderUpdate,
+) {
+    update_text_decorations(main_thread, input, placeholder_update);
     if has_date_picker(input) {
         date_time_fields::update(main_thread, input);
     }
@@ -529,7 +613,7 @@ pub(crate) fn ensure_text_node(main_thread: &mut MainThread<'_>, input: NodeRef)
     }
     let inner_text = text_input_parts(input).and_then(|parts| part(&parts.inner_text_element))?;
     // NB: An input without the node has an empty value, or a value that the steps that called this are about to show.
-    let text = create_text(main_thread, input.document(), text_control_core(&input).value());
+    let text = create_text(main_thread, input, text_control_core(&input).value());
     set_text_node(input, Some(text));
     if type_state(input) == INPUT_TYPE_STATE_PASSWORD {
         text.set_is_password_input_text(true);
@@ -548,7 +632,7 @@ fn create_button_input_shadow_tree(main_thread: &mut MainThread<'_>, input: Node
         &[("style", "display: inline-block; pointer-events: none;")],
     );
     let label = button_label(main_thread, input);
-    let text = create_text(main_thread, input.document(), label);
+    let text = create_text(main_thread, input, label);
     set_text_node(input, Some(text));
     append(main_thread, text_container, text);
     append(main_thread, shadow_root, text_container);
@@ -729,7 +813,7 @@ fn create_text_input_shadow_tree(main_thread: &mut MainThread<'_>, input: NodeRe
         );
     }
 
-    update_text_input_shadow_tree(main_thread, input);
+    update_text_input_shadow_tree(main_thread, input, PlaceholderUpdate::Immediate);
 }
 
 // OPTIMIZATION: Most text inputs have no placeholder attribute, so the element that shows the placeholder and its text
@@ -773,7 +857,7 @@ fn create_placeholder_element_if_needed(main_thread: &mut MainThread<'_>, input:
     associate(main_thread, placeholder_element, ShadowHostPseudoElement::Placeholder);
 
     let placeholder = placeholder(main_thread, input);
-    let placeholder_text_node = create_text(main_thread, input.document(), placeholder);
+    let placeholder_text_node = create_text(main_thread, input, placeholder);
     set_part(&parts.placeholder_text_node, Some(placeholder_text_node));
     append(main_thread, placeholder_element, placeholder_text_node);
 }
@@ -1026,6 +1110,21 @@ fn update_slider_ticks(main_thread: &mut MainThread<'_>, input: NodeRef) {
 pub(crate) fn suggestions_source_element_did_change(main_thread: &mut MainThread<'_>, input: NodeRef) {
     if type_state(input) == INPUT_TYPE_STATE_RANGE {
         update_slider_ticks(main_thread, input);
+    } else {
+        refresh_data_list_suggestions(main_thread, input);
+    }
+}
+
+fn refresh_data_list_suggestions(main_thread: &mut MainThread<'_>, input: NodeRef) {
+    if text_control_core(&input).has(INPUT_PICKER_IS_OPEN)
+        && facts(type_state(input)) & INPUT_FACT_DATA_LIST_SUGGESTIONS != 0
+    {
+        let step = if has_attribute(as_element(main_thread, input), "list") {
+            InputStep::ShowDataListSuggestions
+        } else {
+            InputStep::CloseDataListSuggestions
+        };
+        hooks::input_step(main_thread, input, step, false);
     }
 }
 
@@ -1062,7 +1161,7 @@ fn create_image_button_alt_text_shadow_tree(main_thread: &mut MainThread<'_>, in
     let wrapper = styled_div(main_thread, input, "display: inline; unicode-bidi: normal;");
     let parts = ensure_shadow_parts(main_thread, input);
     let alternative_text = image_button_alternative_text(main_thread, input);
-    let text = create_text(main_thread, input.document(), alternative_text);
+    let text = create_text(main_thread, input, alternative_text);
     set_part(&parts.image_button_alt_text_node, Some(text));
     append(main_thread, wrapper, text);
     append(main_thread, shadow_root, wrapper);
@@ -1081,7 +1180,7 @@ fn remove_image_button_alt_text_shadow_tree(main_thread: &mut MainThread<'_>, in
 
 fn update_image_button_alt_text_shadow_tree(main_thread: &mut MainThread<'_>, input: NodeRef) {
     // Whether an image button renders as its alternative text decides which box it asks for.
-    hooks::input_step(main_thread, input, InputStep::RecordBoxKind, false);
+    record_element_facts(main_thread, input, ELEMENT_FACTS_BOX_KIND);
 
     if input.shadow_root().is_none()
         && !hooks::input_step(main_thread, input, InputStep::InstalledStyleNeedsShadowTree, false)
@@ -1243,6 +1342,41 @@ pub unsafe extern "C" fn rust_html_input_shadow_tree_step(
             update_image_button_alt_text_shadow_tree(&mut main_thread, input);
         }
         InputShadowTreeStep::UpdateFileInputShadowTree => update_file_input_shadow_tree(&mut main_thread, input),
+    }
+    false
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rust_html_input_sanitized_prefix_length(input: &NodeCell, prefix: usize) -> usize {
+    let (mut main_thread, input) = unsafe { main_thread_and_node(input) };
+    let prefix = unsafe { ak::Utf16String::from_raw_owned(prefix) };
+    sanitize_value(&mut main_thread, input, prefix).length_in_code_units()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rust_html_input_data_list_suggestions(
+    input: &NodeCell,
+    context: *mut c_void,
+    visit: unsafe extern "C" fn(*mut c_void, usize, usize) -> bool,
+) -> bool {
+    let (main_thread, input) = unsafe { main_thread_and_node(input) };
+    let Some(list) = suggestions_source_element(&main_thread, input) else {
+        return false;
+    };
+    let mut current = list.next_in_subtree(list);
+    while let Some(node) = current {
+        current = node.next_in_subtree(list);
+        if !option::is_option(node) || option::is_disabled(&main_thread, node) {
+            continue;
+        }
+        let value = option::value(&main_thread, node);
+        if value.is_empty() {
+            continue;
+        }
+        let label = option::display_label(&main_thread, node);
+        if unsafe { visit(context, value.into_raw(), label.into_raw()) } {
+            return true;
+        }
     }
     false
 }

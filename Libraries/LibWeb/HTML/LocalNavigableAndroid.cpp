@@ -27,6 +27,14 @@ void LocalNavigable::report_whether_scrolled_to_top(bool even_if_unchanged)
     page().client().page_did_change_scrolled_to_top(scrolled_to_top);
 }
 
+void LocalNavigable::note_viewport_gesture(CSSPixelPoint previous_offset)
+{
+    if (!is_top_level_traversable())
+        return;
+    auto distance = m_address_bar_scroll_distance + (m_viewport_scroll_offset.y() - previous_offset.y());
+    m_address_bar_scroll_distance = m_reported_address_bar_visibility.value_or(true) ? max(CSSPixels {}, distance) : min(CSSPixels {}, distance);
+}
+
 enum class BarEdge {
     Top,
     Bottom,

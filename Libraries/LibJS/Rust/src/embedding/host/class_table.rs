@@ -55,6 +55,7 @@ static HOST_OBJECT_HOOKS_THAT_ARE_ALL_ORDINARY: JSHostObjectHooks = JSHostObject
     is_cacheable_for_inherited_property: None,
     error_data: None,
     get_indexed_value: None,
+    has_own_index: None,
     preserve_identity: None,
 };
 
@@ -71,10 +72,6 @@ static HOST_ARRAY_HOOKS_THAT_ARE_ALL_ORDINARY: JSHostArrayHooks = JSHostArrayHoo
 pub unsafe fn host_class_from_abi(table: *const JSHostClass) -> &'static JSHostClass {
     // SAFETY: The caller passes a table that lives as long as the process.
     unsafe { table.as_ref() }.expect("the embedder passes a host class")
-}
-
-pub fn host_class_into_abi(table: &'static JSHostClass) -> *const JSHostClass {
-    core::ptr::from_ref(table)
 }
 
 // SAFETY: A class and its hooks are constant data that lives as long as the process, which no thread writes.

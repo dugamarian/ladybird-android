@@ -3052,10 +3052,7 @@ fn field_width(ty: &Type, allow_pointer: bool) -> Option<FieldWidth> {
         | Type::Environment
         | Type::PrivateEnvironment
         | Type::DeclarativeEnvironment
-        | Type::EnvironmentShape
-        | Type::DeclarativeEnvironmentRareData
         | Type::GlobalVariableCache
-        | Type::ObjectShapeCache
         | Type::CallCache
         | Type::PropertyLookupCache
         | Type::ObjectPropertyIteratorCacheData
@@ -3064,6 +3061,7 @@ fn field_width(ty: &Type, allow_pointer: bool) -> Option<FieldWidth> {
         | Type::FunctionObject
         | Type::ECMAScriptFunctionObject
         | Type::RawNativeFunction
+        | Type::DirectGetter
         | Type::NativeFunctionTableEntry
         | Type::SharedFunctionInstanceData
         | Type::PropertyStorage
@@ -3214,7 +3212,11 @@ fn ast_statement_is_terminal(statement: &ast::Statement, signatures: &HashMap<St
     }
 }
 
-fn collect_signatures(filename: &str, program: &ast::Program) -> Result<HashMap<String, Signature>, Diagnostic> {
+fn collect_signatures(
+    filename: &str,
+    program: &ast::Program,
+    profiling: bool,
+) -> Result<HashMap<String, Signature>, Diagnostic> {
     let mut signatures = HashMap::default();
     for declaration in &program.declarations {
         let ast::Declaration::InlineFunction(declaration) = declaration else {
@@ -3245,6 +3247,9 @@ fn collect_signatures(filename: &str, program: &ast::Program) -> Result<HashMap<
             let ast::Declaration::InlineFunction(function) = declaration else {
                 continue;
             };
+            if function.profiling && !profiling {
+                continue;
+            }
             if !signatures[&function.name].terminal && ast_block_is_terminal(&function.body, &signatures) {
                 newly_terminal.push(function.name.clone());
             }
@@ -3612,14 +3617,25 @@ fn check_body(
     Ok((parameter_ids, body))
 }
 
+#[cfg(test)]
 pub(crate) fn check(filename: &str, program: &ast::Program) -> Result<Program, Diagnostic> {
-    check_with_layouts(filename, program, &[])
+    check_program(filename, program, &[], true)
 }
 
-pub(crate) fn check_with_layouts(
+#[cfg(test)]
+fn check_with_layouts(
     filename: &str,
     program: &ast::Program,
     layout_fields: &[layout::Field],
+) -> Result<Program, Diagnostic> {
+    check_program(filename, program, layout_fields, true)
+}
+
+pub(crate) fn check_program(
+    filename: &str,
+    program: &ast::Program,
+    layout_fields: &[layout::Field],
+    profiling: bool,
 ) -> Result<Program, Diagnostic> {
     let mut layouts = HashMap::default();
     let mut aggregate_strides = HashMap::default();
@@ -3658,7 +3674,7 @@ pub(crate) fn check_with_layouts(
             },
         );
     }
-    let signatures = collect_signatures(filename, program)?;
+    let signatures = collect_signatures(filename, program, profiling)?;
     let inline_function_ids = program
         .declarations
         .iter()
@@ -3685,7 +3701,16 @@ pub(crate) fn check_with_layouts(
                     ));
                 }
                 let mut ast_parameters = declaration.parameters.clone();
-                let mut ast_body = declaration.body.clone();
+                // NB: The plain interpreter leaves the bodies of @profiling functions empty.
+                let mut ast_body = if declaration.profiling && !profiling {
+                    ast::Block {
+                        statements: Vec::new(),
+                        value: None,
+                        span: declaration.body.span,
+                    }
+                } else {
+                    declaration.body.clone()
+                };
                 if let Some(return_type) = &declaration.return_type {
                     let return_value = ast_body
                         .value
@@ -4546,7 +4571,7 @@ inline fn bad(frame: in ExecutionContext) {
     #[test]
     fn accepts_boolean_literals() {
         let layouts = crate::frontend::layout::LayoutDatabase::parse(
-            "const YIELD_IS_AWAIT = 0\nfield ExecutionContext.yield_is_await bool YIELD_IS_AWAIT nullable scalar\n",
+            "const FRAME_INITIALIZED = 0\nfield ExecutionContext.frame_initialized bool FRAME_INITIALIZED nullable scalar\n",
         )
         .unwrap();
         let ast = parser::parse(
@@ -4554,8 +4579,8 @@ inline fn bad(frame: in ExecutionContext) {
             r#"
 handler Initialize(address: u64) {
     let frame: ExecutionContext = alias(address);
-    frame.yield_is_await = false;
-    frame.yield_is_await = true;
+    frame.frame_initialized = false;
+    frame.frame_initialized = true;
     dispatch_next;
 }
 "#,

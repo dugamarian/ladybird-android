@@ -25,6 +25,7 @@ use crate::css::dimension_units::{
 use crate::css::ffi_support::FfiUtf16View;
 use crate::css::parser::arbitrary_substitution::SubstitutionFunctionsPresence;
 use crate::css::parser::arbitrary_substitution::collect_arbitrary_substitution_function_presence;
+use crate::css::parser::descriptor_parser::parse_descriptor_text;
 use crate::css::parser::query_parser::{parse_supports_condition_handle, supports_query_matches};
 use crate::css::parser::syntax::{SyntaxNode, rust_parse_syntax, rust_syntax_is_universal};
 use crate::css::parser::value_parser::{
@@ -323,6 +324,13 @@ impl NumericValue {
 pub fn serialize_a_number(s: &mut String, value: f64) {
     let mut sink = TextSink::new();
     crate::css::serialize::serialize_a_number(&mut sink, value, SerializationMode::Normal);
+    s.push_str(&String::from_utf16_lossy(&sink.into_utf16()));
+}
+
+/// A number serialized with six fraction digits, for an attribute that is parsed back into the value it reflects.
+pub fn serialize_a_number_with_six_fraction_digits(s: &mut String, value: f64) {
+    let mut sink = TextSink::new();
+    crate::css::serialize::serialize_a_number_with_six_fraction_digits(&mut sink, value);
     s.push_str(&String::from_utf16_lossy(&sink.into_utf16()));
 }
 
@@ -1119,6 +1127,15 @@ impl RetainedStyleValue {
     pub fn is_computationally_independent(&self) -> bool {
         rust_style_value_is_computationally_independent(self.data())
     }
+}
+
+/// The value of the text for the descriptor of the at-rule, with no document to parse it for.
+pub fn parse_value_for_descriptor(at_rule: u8, name: &str, css_text: &ak::Utf16String) -> Option<RetainedStyleValue> {
+    if css_text.is_empty() {
+        return None;
+    }
+    let name: Vec<u16> = name.encode_utf16().collect();
+    parse_descriptor_text(at_rule, &name, &css_text.to_utf16()).map(RetainedStyleValue::from_arc)
 }
 
 /// The non-generic font families of a value of the font property, or None if it does not parse as one.

@@ -256,12 +256,27 @@ impl GridFormattingContext<'_> {
         // NB: An auto-placed item may land in any of the rows it could start in, so for track sizing it shares a
         //     baseline with the items placed in each of them and with every other auto-placed item that could start
         //     there too.
+        // NB: Items that baseline-align in their columns share their baselines the same way. Only align-self records
+        //     a last baseline, so none of them aligns by one.
+        // FIXME: Share the baselines of the items whose block flow runs against the Column axis among themselves, as
+        //        placing them does, and the baselines that depend on the size of each kind of contribution, rather
+        //        than not shimming those items.
         let baselines = if axis.is_column() {
-            Vec::new()
+            self.column_baselines_for_track_sizing()
+                .into_iter()
+                .zip(&self.items)
+                .map(|(baseline, &item)| {
+                    baseline
+                        .filter(|baseline| {
+                            baseline.min_content == baseline.max_content && self.item_column_baseline_group(item) == 0
+                        })
+                        .map(|baseline| baseline.max_content)
+                })
+                .collect()
         } else {
             self.row_first_baselines_for_track_sizing()
         };
-        let mut shared_baselines = self.shared_row_baselines(&baselines);
+        let mut shared_baselines = self.shared_baselines_in_axis(axis, &baselines);
         let last_baselines = if axis.is_column() {
             Vec::new()
         } else {
@@ -374,7 +389,12 @@ impl GridFormattingContext<'_> {
         // NB: Whether an item takes part in baseline alignment can depend on the tracks it spans, so it is checked at
         //     each start an auto-placed item could take.
         let shim_at = |item_index: usize, placed: GridItem, start: usize| {
-            if !self.item_participates_in_row_baseline_alignment(placed) {
+            let participates = if axis.is_column() {
+                self.item_participates_in_column_baseline_alignment(placed)
+            } else {
+                self.item_participates_in_row_baseline_alignment(placed)
+            };
+            if !participates {
                 return None;
             }
             if let Some(last_baseline) = last_baselines.get(item_index).copied().flatten() {
@@ -413,11 +433,7 @@ impl GridFormattingContext<'_> {
             };
             let shim = shared - row_baseline.baseline;
             if row_baseline.takes_shim && shim > CssPixels::default() {
-                contribution.minimum += shim;
-                contribution.min_content += shim;
-                contribution.limited_min_content += shim;
-                contribution.max_content += shim;
-                contribution.limited_max_content += shim;
+                contribution.add_baseline_shim(shim);
             }
         }
         result.extend(subgrid_contributions);
@@ -432,7 +448,7 @@ impl GridFormattingContext<'_> {
                     &mut contribution,
                     item,
                     axis,
-                    shim_at(item_index, item, item.row.max(0) as usize),
+                    shim_at(item_index, item, item.position(axis).max(0) as usize),
                 );
                 result.push(contribution);
                 continue;
@@ -531,6 +547,7 @@ impl GridFormattingContext<'_> {
                 max_content: CssPixels::default(),
                 limited_max_content: CssPixels::default(),
                 row_baseline: Some(row_baseline),
+                automatic_minimum_clamp: None,
             });
         }
         *self.row_baselines_of_subgrid_items.borrow_mut() = SharedRowBaselines::of(&contributions, true);
@@ -777,11 +794,12 @@ impl GridFormattingContext<'_> {
     // The first baseline set of the grid container in this axis is generated from the highest alignment baseline among
     // the grid items placed first in each track, and the last baseline set from the lowest alignment baseline among the
     // grid items placed last in each track.
-    pub(super) fn grid_lanes_baseline_of_items(
+    // NB: Gives the item whose baseline that is too, with where the baseline comes from.
+    pub(super) fn grid_lanes_baseline_item(
         &self,
         lanes: GridLanes,
         baseline_set: formatting_context::BaselineSet,
-    ) -> Option<CssPixels> {
+    ) -> Option<(CssPixels, GridItem, formatting_context::ChildBaselineSource)> {
         let grid_axis = lanes.grid_axis;
         let track_count = self.axis_tracks(grid_axis).len();
         // NB: Whether an item is first or last in its tracks depends only on placement, including dense packing
@@ -812,10 +830,11 @@ impl GridFormattingContext<'_> {
                 formatting_context::ChildBaselineSource::OwnOrSynthesized
             };
             self.baseline_of_placed_item(item, baseline_set, source)
+                .map(|baseline| (baseline, item, source))
         });
         match baseline_set {
-            formatting_context::BaselineSet::First => baselines.min(),
-            formatting_context::BaselineSet::Last => baselines.max(),
+            formatting_context::BaselineSet::First => baselines.min_by_key(|(baseline, _, _)| *baseline),
+            formatting_context::BaselineSet::Last => baselines.max_by_key(|(baseline, _, _)| *baseline),
         }
     }
 

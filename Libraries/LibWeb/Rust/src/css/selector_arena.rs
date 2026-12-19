@@ -411,6 +411,29 @@ impl<'a> SheetNamespaces<'a> {
             .find(|declared| declared[0] == prefix)
             .map(|declared| declared[1])
     }
+
+    /// The name an element matching an attribute selector carries, after any folding of the local
+    /// name. `[*|x]` uses the any-namespace name every attribute called `x` publishes. A named
+    /// prefix bound to the empty namespace tests the same unqualified name as `[x]`.
+    pub(crate) fn attribute_name(
+        self,
+        namespace_type: NamespaceType,
+        prefix: StyleAtomID,
+        local: StyleAtomID,
+    ) -> Option<StyleAtomID> {
+        let namespace = match namespace_type {
+            NamespaceType::Default | NamespaceType::None => return Some(local),
+            NamespaceType::Any => StyleAtomID::NONE,
+            NamespaceType::Named => {
+                let namespace = self.namespace_of(prefix)?;
+                if namespace.is_none() {
+                    return Some(local);
+                }
+                namespace
+            }
+        };
+        crate::css::style::process_atoms().lookup_qualified(namespace, local)
+    }
 }
 
 /// The `@namespace` declarations of a sheet, with the leases keeping the names they intern live
@@ -608,30 +631,52 @@ impl SelectorArena {
         }
     }
 
+    #[inline]
+    fn qualified_name(&self, bits: ComponentBits, data: u32) -> QualifiedName {
+        let namespace = bits.namespace();
+        match namespace {
+            NamespaceType::Named => {
+                let rare = self.qualified[data as usize];
+                QualifiedName {
+                    namespace_type: namespace,
+                    namespace: rare.prefix,
+                    name: rare.local,
+                    name_is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
+                }
+            }
+            _ => QualifiedName {
+                namespace_type: namespace,
+                namespace: StyleAtomID::NONE,
+                name: StyleAtomID(data),
+                name_is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
+            },
+        }
+    }
+
+    #[inline]
+    fn attribute_selector(&self, bits: ComponentBits, data: u32) -> AttributeSelector<'_> {
+        let rare = &self.attributes[data as usize];
+        let namespace_type = bits.namespace();
+        AttributeSelector {
+            match_type: attribute_operator(bits.pseudo() & 0b111),
+            qualified_name: QualifiedName {
+                namespace_type,
+                namespace: rare.name.prefix,
+                name: rare.name.local,
+                name_is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
+            },
+            value: self.text(rare.text),
+            value_identity: rare.value,
+            case_type: attribute_case(bits.pseudo() >> 3),
+            names_a_legacy_case_insensitive_attribute: bits.has(LEGACY_CASE_INSENSITIVE),
+        }
+    }
+
     fn decode(&self, at: usize) -> SimpleSelector<'_> {
         let Component { bits, data } = self.components[at];
-        let qualified = |namespace: NamespaceType| -> QualifiedName {
-            match namespace {
-                NamespaceType::Named => {
-                    let rare = self.qualified[data as usize];
-                    QualifiedName {
-                        namespace_type: namespace,
-                        namespace: rare.prefix,
-                        name: rare.local,
-                        name_is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
-                    }
-                }
-                _ => QualifiedName {
-                    namespace_type: namespace,
-                    namespace: StyleAtomID::NONE,
-                    name: StyleAtomID(data),
-                    name_is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
-                },
-            }
-        };
         match bits.kind() {
-            ComponentKind::Universal => SimpleSelector::Universal(qualified(bits.namespace())),
-            ComponentKind::Tag => SimpleSelector::TagName(qualified(bits.namespace())),
+            ComponentKind::Universal => SimpleSelector::Universal(self.qualified_name(bits, data)),
+            ComponentKind::Tag => SimpleSelector::TagName(self.qualified_name(bits, data)),
             ComponentKind::Id => SimpleSelector::Id(NameSelector {
                 name: StyleAtomID(data),
                 is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
@@ -640,23 +685,7 @@ impl SelectorArena {
                 name: StyleAtomID(data),
                 is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
             }),
-            ComponentKind::Attribute => {
-                let rare = &self.attributes[data as usize];
-                let namespace_type = bits.namespace();
-                SimpleSelector::Attribute(AttributeSelector {
-                    match_type: attribute_operator(bits.pseudo() & 0b111),
-                    qualified_name: QualifiedName {
-                        namespace_type,
-                        namespace: rare.name.prefix,
-                        name: rare.name.local,
-                        name_is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
-                    },
-                    value: self.text(rare.text),
-                    value_identity: rare.value,
-                    case_type: attribute_case(bits.pseudo() >> 3),
-                    names_a_legacy_case_insensitive_attribute: bits.has(LEGACY_CASE_INSENSITIVE),
-                })
-            }
+            ComponentKind::Attribute => SimpleSelector::Attribute(self.attribute_selector(bits, data)),
             ComponentKind::PseudoClass => self.decode_pseudo_class(bits, data),
             ComponentKind::PseudoElement => self.decode_pseudo_element(bits, data),
             ComponentKind::Nesting => SimpleSelector::Nesting(match bits.pseudo() {
@@ -857,6 +886,22 @@ pub struct CompoundRef<'a> {
     pub simple_selectors: SimpleSelectors<'a>,
 }
 
+impl<'a> CompoundRef<'a> {
+    /// Components are stored in matching order. Unless this is the leftmost compound, the next
+    /// selector starts just past the last simple selector we tested.
+    #[must_use]
+    #[inline]
+    pub(crate) fn left(self) -> Option<(Combinator, Selector<'a>)> {
+        (self.combinator != Combinator::None).then_some((
+            self.combinator,
+            Selector {
+                arena: self.simple_selectors.arena,
+                at: ComponentOffset(self.simple_selectors.end),
+            },
+        ))
+    }
+}
+
 /// The simple selectors of a compound, decoded from their components as they are read.
 #[derive(Clone, Copy, Debug)]
 pub struct SimpleSelectors<'a> {
@@ -921,12 +966,8 @@ impl<'a> SimpleSelectors<'a> {
             match bits.kind() {
                 ComponentKind::Id => SimpleView::Id(name()),
                 ComponentKind::Class => SimpleView::Class(name()),
-                ComponentKind::Tag if bits.namespace() != NamespaceType::Named => SimpleView::TagName(QualifiedName {
-                    namespace_type: bits.namespace(),
-                    namespace: StyleAtomID::NONE,
-                    name: StyleAtomID(data),
-                    name_is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
-                }),
+                ComponentKind::Tag => SimpleView::TagName(arena.qualified_name(bits, data)),
+                ComponentKind::Universal => SimpleView::Universal(arena.qualified_name(bits, data)),
                 ComponentKind::PseudoClass => SimpleView::PseudoClass {
                     kind: pseudo_class_from_ffi(bits.pseudo()),
                     is_search_text_filter: bits.has(SEARCH_TEXT_FILTER),
@@ -943,8 +984,9 @@ impl<'a> SimpleSelectors<'a> {
 pub(crate) enum SimpleView<'a> {
     Id(NameSelector),
     Class(NameSelector),
-    /// A type selector naming no namespace prefix.
+    /// A type selector with its namespace and local name.
     TagName(QualifiedName),
+    Universal(QualifiedName),
     /// A pseudo-class, by its kind as the component says it, which needs no decode to tell a state or a structural
     /// test taking no argument, with the component to decode for the rest.
     PseudoClass {
@@ -969,6 +1011,20 @@ pub(crate) enum IdOrClass {
 pub(crate) struct ComponentRef<'a> {
     arena: &'a SelectorArena,
     index: usize,
+}
+
+impl<'a> ComponentRef<'a> {
+    /// An attribute test, read directly from the attribute pool.
+    #[inline]
+    pub(crate) fn attribute(self) -> Option<AttributeSelector<'a>> {
+        let Component { bits, data } = self.arena.components[self.index];
+        (bits.kind() == ComponentKind::Attribute).then(|| self.arena.attribute_selector(bits, data))
+    }
+
+    #[must_use]
+    pub(crate) fn decode(self) -> SimpleSelector<'a> {
+        self.arena.decode(self.index)
+    }
 }
 
 impl<'a> SimpleSelector<'a> {
@@ -996,7 +1052,8 @@ impl<'a> SimpleView<'a> {
             Self::Id(name) => SimpleSelector::Id(name),
             Self::Class(name) => SimpleSelector::Class(name),
             Self::TagName(name) => SimpleSelector::TagName(name),
-            Self::Other(other) | Self::PseudoClass { component: other, .. } => other.arena.decode(other.index),
+            Self::Universal(name) => SimpleSelector::Universal(name),
+            Self::Other(other) | Self::PseudoClass { component: other, .. } => other.decode(),
         }
     }
 }
@@ -1071,10 +1128,7 @@ impl<'a> Selector<'a> {
     /// The `@namespace` declarations of the sheet the selector is of.
     #[must_use]
     pub(crate) fn namespaces(self) -> SheetNamespaces<'a> {
-        SheetNamespaces::new(
-            self.arena.default_namespace,
-            PoolRange::of(&self.arena.atoms, self.arena.namespace_prefixes),
-        )
+        self.arena.namespaces()
     }
 
     /// Where the first compound ends, past its last component, with that component's relation.
@@ -1086,6 +1140,7 @@ impl<'a> Selector<'a> {
 
     /// The first compound, the subject's, as the matcher reads it.
     #[must_use]
+    #[inline]
     pub(crate) fn first_compound(self) -> CompoundRef<'a> {
         let start = self.at.0 as usize;
         let (end, relation) = self.first_compound_end();
@@ -1323,12 +1378,55 @@ impl<'a> Selector<'a> {
         }
     }
 
+    /// The name the argument of the pseudo-element this selector ends in gives: the custom highlight name of a
+    /// `::highlight()`, or the view transition name of a named view transition pseudo-element.
     #[must_use]
-    pub fn target_highlight_name_text(self) -> Option<&'a [u16]> {
-        match self.target_highlight()?.value {
-            PseudoElementValue::Identifiers(names) => names.iter().next(),
-            _ => None,
+    pub fn target_name_argument_text(self) -> Option<&'a [u16]> {
+        if let Some(selector) = self.target_highlight() {
+            return match selector.value {
+                PseudoElementValue::Identifiers(names) => names.iter().next(),
+                _ => None,
+            };
         }
+        match self.target_view_transition_argument()?.0.name? {
+            TransitionNameSelector::Name(name) => Some(name),
+            TransitionNameSelector::Universal => None,
+        }
+    }
+
+    /// The argument of the named view transition pseudo-element this selector ends in, with the process style atoms of
+    /// the name and then of each class it gives.
+    fn target_view_transition_argument(self) -> Option<(TransitionNameAndClassSelector<'a>, &'a [StyleAtomID])> {
+        self.target_pseudo_element()?;
+        let SimpleSelector::PseudoElement(selector) = self.first_compound().simple_selectors.first()? else {
+            return None;
+        };
+        let PseudoElementValue::TransitionName(argument) = selector.value else {
+            return None;
+        };
+        Some((argument, selector.identifier_identities))
+    }
+
+    /// Whether the named view transition pseudo-element this selector ends in is one whose view transition name is
+    /// `name`, and whose captured element has the class list `classes`.
+    #[must_use]
+    pub fn targets_view_transition(self, name: StyleAtomID, classes: &[StyleAtomID]) -> bool {
+        let Some((argument, identities)) = self.target_view_transition_argument() else {
+            return true;
+        };
+        // https://drafts.csswg.org/css-view-transitions-1/#typedef-pt-name-selector
+        let (name_matches, selector_classes) = match argument.name {
+            Some(TransitionNameSelector::Name(_)) => match identities.split_first() {
+                Some((&identity, selector_classes)) => (identity == name, selector_classes),
+                None => (false, identities),
+            },
+            Some(TransitionNameSelector::Universal) | None => (true, identities),
+        };
+        // https://drafts.csswg.org/css-view-transitions-2/#pseudo-element-class-additions
+        // A named view transition pseudo-element selector which has one or more <custom-ident> values in its
+        // <pt-class-selector> would only match an element if the class list value in named elements for the
+        // pseudo-element's view-transition-name contains all of those values.
+        name_matches && selector_classes.iter().all(|class| classes.contains(class))
     }
 
     #[must_use]
@@ -1598,7 +1696,8 @@ pub struct PseudoElementSelector<'a> {
     pub pseudo_element: PseudoElementType,
     pub serialized_name: Option<&'a [u16]>,
     pub value: PseudoElementValue<'a>,
-    /// The process style atom of each name in `value`, when it holds identifiers.
+    /// The process style atom of each name in `value`, when it holds identifiers, or of the name and then of each class
+    /// of a named view transition pseudo-element.
     pub identifier_identities: &'a [StyleAtomID],
 }
 
@@ -2367,6 +2466,13 @@ impl Builder {
 }
 
 impl SelectorArena {
+    fn namespaces(&self) -> SheetNamespaces<'_> {
+        SheetNamespaces::new(
+            self.default_namespace,
+            PoolRange::of(&self.atoms, self.namespace_prefixes),
+        )
+    }
+
     /// Write what matching asks of each selector as a whole on its first component, once, as the arena freezes.
     fn mark_selector_facts(&mut self) {
         fn names_the_scope(selector: Selector<'_>) -> bool {
@@ -2508,6 +2614,14 @@ impl SelectorArena {
             ends.push(index_u32(end));
             start = end;
         }
+        let mut ranks = Vec::with_capacity(words);
+        let mut before = 0;
+        for &word in &starts {
+            ranks.push(before);
+            before += word.count_ones();
+        }
+        self.compound_starts = starts.into_boxed_slice();
+        self.compound_ranks = ranks.into_boxed_slice();
         let mut shapes: crate::css::style::fast_hash::FastMap<CompoundShapeKey, u32> = Default::default();
         let mut blooms = Vec::with_capacity(ends.len());
         let mut compound_shapes = Vec::with_capacity(ends.len());
@@ -2515,25 +2629,17 @@ impl SelectorArena {
         for end in ends {
             let end = end as usize;
             compound_shapes.push(self.compound_shape(start..end, &mut shapes));
-            blooms.push(self.compound_bloom(start..end));
+            blooms.push(self.compound_bloom(start..end, &blooms));
             start = end;
-        }
-        let mut ranks = Vec::with_capacity(words);
-        let mut before = 0;
-        for &word in &starts {
-            ranks.push(before);
-            before += word.count_ones();
         }
         self.compound_blooms = blooms.into_boxed_slice();
         self.compound_shapes = compound_shapes.into_boxed_slice();
-        self.compound_starts = starts.into_boxed_slice();
-        self.compound_ranks = ranks.into_boxed_slice();
     }
 
     /// The dispatch bloom bits of the ids, classes, types and attributes written in ASCII lowercase and states the
     /// compound of `components` tests: what an element has to carry to match it, which a walk up across a descendant
     /// combinator rejects ancestors on and a bucket's candidates are rejected on.
-    fn compound_bloom(&self, components: std::ops::Range<usize>) -> u64 {
+    fn compound_bloom(&self, components: std::ops::Range<usize>, earlier: &[u64]) -> u64 {
         use crate::css::style::index::{DispatchKey, dispatch_bloom_bit};
         self.components[components]
             .iter()
@@ -2547,22 +2653,63 @@ impl SelectorArena {
                 {
                     bloom | dispatch_bloom_bit(DispatchKey::TagName(StyleAtomID(component.data)))
                 }
-                // NB: An attribute written in ASCII lowercase in no namespace is carried under that name by every
-                //     element matching it, as one of the name forms of the attribute it holds.
-                ComponentKind::Attribute
-                    if component.bits.has(ASCII_LOWERCASE)
-                        && matches!(component.bits.namespace(), NamespaceType::Default | NamespaceType::None) =>
-                {
-                    let name = self.attributes[component.data as usize].name.local;
-                    bloom | dispatch_bloom_bit(DispatchKey::AttributeName(name))
+                // NB: The arena leases the qualified forms of attribute names as well as their
+                //     local names. Use the same name as the matcher.
+                ComponentKind::Attribute if component.bits.has(ASCII_LOWERCASE) => {
+                    let attribute = &self.attributes[component.data as usize];
+                    let namespace = component.bits.namespace();
+                    let Some(name) =
+                        self.namespaces()
+                            .attribute_name(namespace, attribute.name.prefix, attribute.name.local)
+                    else {
+                        return bloom;
+                    };
+                    let bloom = bloom | dispatch_bloom_bit(DispatchKey::AttributeName(name));
+                    // A value bit is recorded only under the actual name of the attribute.
+                    if namespace != NamespaceType::Any
+                        && attribute_operator(component.bits.pseudo() & 0b111) == AttributeMatchType::ExactValue
+                    {
+                        let value = crate::css::css_tokenizer::TokenizerInput::Utf16(self.text(attribute.text));
+                        return bloom | crate::css::style::index::attribute_value_bloom(name, Some(value));
+                    }
+                    bloom
+                }
+                ComponentKind::Nesting if component.bits.pseudo() == NESTING_RULE => {
+                    // A nested rule's `&` requires all the keys of its parent if that rule has a single
+                    // compound and no alternatives. Its Bloom is already available in sheet order.
+                    let start = self.rule_lists[component.data as usize].0;
+                    let last = self.components[self.compound_end(start as usize) - 1].bits;
+                    if last.relation() != Relation::Leftmost || !last.has(LAST_IN_LIST) {
+                        return bloom;
+                    }
+                    let parent = Selector {
+                        arena: self,
+                        at: ComponentOffset(start),
+                    };
+                    bloom
+                        | parent
+                            .compound_index()
+                            .and_then(|i| earlier.get(i))
+                            .copied()
+                            .unwrap_or(0)
                 }
                 ComponentKind::PseudoClass => {
-                    match crate::css::style::component_matching::state_tested_by(pseudo_class_from_ffi(
-                        component.bits.pseudo(),
-                    )) {
-                        Some(fact) => bloom | dispatch_bloom_bit(DispatchKey::State(fact)),
-                        None => bloom,
+                    let kind = pseudo_class_from_ffi(component.bits.pseudo());
+                    if let Some(fact) = crate::css::style::component_matching::state_tested_by(kind) {
+                        return bloom | dispatch_bloom_bit(DispatchKey::State(fact));
                     }
+                    // A single alternative must match this same element. Its compound was
+                    // frozen before the pseudo-class, just like the parent of a nested rule.
+                    if matches!(
+                        kind,
+                        PseudoClassType::Host | PseudoClassType::Is | PseudoClassType::Where
+                    ) && let Some(argument) = self.list_at(component.data).single()
+                        && argument.describes_its_subject()
+                        && let Some(bits) = argument.compound_index().and_then(|i| earlier.get(i))
+                    {
+                        return bloom | *bits;
+                    }
+                    bloom
                 }
                 _ => bloom,
             })

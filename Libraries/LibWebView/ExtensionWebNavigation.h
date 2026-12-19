@@ -21,6 +21,18 @@ namespace WebView::ExtensionWebNavigation {
 
 // An extension loaded, which may listen to the events of navigations.
 void extension_did_load(Extension const&);
+void extension_did_unload(Extension const&);
+void page_did_close(WebContentPage&);
+// The document stopped being the active one of its navigable, or its navigable went away.
+void document_did_go_away(Web::HTML::CrossProcessId document_id);
+
+// Whether the page that activates the new document of the navigable holds its parser start until the Hub releases it,
+// which it does once the onCommitted listeners of extensions that may inject into the document returned.
+bool hold_parser_start(Web::HTML::CrossProcessId operation_id, CanonicalNavigable const&, WebContentPage&, CanonicalDocument const&);
+// The page answered the continuation of the operation for the navigable, which made the document active, if any.
+void continuation_with_held_parser_start_did_apply(WebContentPage const&, Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id, Optional<Web::HTML::CrossProcessId> active_document_id);
+// A document of an extension answered an event, which is onCommitted for a held parser start if this returns true.
+bool did_reply_to_commit(WebContentPage&, Web::HTML::CrossProcessId document_id, u64 token);
 
 // The navigable opened the traversable, as for window.open() or a link whose target is a new tab.
 void navigation_target_did_open(CanonicalNavigable const& source, CanonicalTraversable const& target);
@@ -45,7 +57,8 @@ enum class Commit : u8 {
     // The History API, or the Navigation API, changed the URL or the state of the entry.
     URLAndHistoryUpdate,
 };
-void navigation_did_commit(CanonicalNavigable const&, URL::URL const& previous_url, Commit);
+// NB: The URL is the active document's, unless an update is told of after the fact.
+void navigation_did_commit(CanonicalNavigable const&, URL::URL const& previous_url, Commit, Optional<URL::URL const&> url = {});
 // The navigable's active document fired DOMContentLoaded.
 void active_document_did_dispatch_dom_content_loaded(CanonicalNavigable const&);
 // The navigable's active document finished loading.

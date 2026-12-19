@@ -73,7 +73,7 @@
                     "HTML::HTMLSlotElement": ["shell", "inlines"],
                     "HTML::HTMLSourceElement": ["shell", "insertion steps", "removing steps", "moving steps", "adopting steps"],
                     "HTML::HTMLSpanElement": "shell",
-                    "HTML::HTMLStyleElement": {},
+                    "HTML::HTMLStyleElement": ["shell", "insertion steps", "removing steps", "moving steps", "children changed steps", "adopting steps"],
                     "HTML::HTMLSummaryElement": ["non-IDL shell", "activation behavior"],
                     "HTML::HTMLTableCaptionElement": "shell",
                     "HTML::HTMLTableCellElement": "shell",
@@ -104,6 +104,7 @@
                     "SVG::SVGAnimationElement": {
                         "SVG::SVGAnimateElement": ["shell", "insertion steps", "removing steps", "moving steps"],
                         "SVG::SVGAnimateMotionElement": ["shell", "insertion steps", "removing steps", "moving steps"],
+                        "SVG::SVGAnimateTransformElement": ["shell", "insertion steps", "removing steps", "moving steps"],
                         "SVG::SVGSetElement": ["shell", "insertion steps", "removing steps", "moving steps"]
                     },
                     "SVG::SVGComponentTransferFunctionElement": {
@@ -155,7 +156,7 @@
                         },
                         "SVG::SVGImageElement": {},
                         "SVG::SVGMaskElement": "shell",
-                        "SVG::SVGSVGElement": {},
+                        "SVG::SVGSVGElement": ["shell", "insertion steps", "moving steps", "adopting steps", "children changed steps"],
                         "SVG::SVGSwitchElement": "shell",
                         "SVG::SVGSymbolElement": "shell",
                         "SVG::SVGTextContentElement": {
@@ -165,16 +166,16 @@
                                 "SVG::SVGTextElement": "shell"
                             }
                         },
-                        "SVG::SVGUseElement": {},
-                        "SVG::SVGViewElement": {}
+                        "SVG::SVGUseElement": ["shell", "insertion steps", "removing steps", "moving steps", "adopting steps"],
+                        "SVG::SVGViewElement": "shell"
                     },
                     "SVG::SVGMPathElement": ["shell", "insertion steps", "removing steps", "moving steps"],
                     "SVG::SVGMarkerElement": "shell",
                     "SVG::SVGMetadataElement": "shell",
-                    "SVG::SVGPatternElement": {},
+                    "SVG::SVGPatternElement": ["shell", "insertion steps", "removing steps", "moving steps"],
                     "SVG::SVGScriptElement": ["shell", "post-connection steps", "children changed steps", "adopting steps"],
                     "SVG::SVGStopElement": "shell",
-                    "SVG::SVGStyleElement": {},
+                    "SVG::SVGStyleElement": ["shell", "insertion steps", "removing steps", "moving steps", "children changed steps", "adopting steps"],
                     "SVG::SVGTitleElement": ["shell", "children changed steps"]
                 }
             }

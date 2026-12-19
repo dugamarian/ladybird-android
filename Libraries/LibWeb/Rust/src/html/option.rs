@@ -10,7 +10,7 @@
 //! dom/element_core.rs, which C++ reads inline, and its cached nearest ancestor select element in its payload, an
 //! OptionCore. The selectedness algorithms of its select element are in select.rs. The rendering of the options of a
 //! select element, its label sizer, its list box and its button, stays in C++, which the steps here reach through
-//! hooks::option_step() and hooks::select_step() where a select element has that rendering to update.
+//! hooks::option_selectedness_changed() and hooks::select_step() where a select element has that rendering to update.
 //!
 //! NB: The steps here follow the spec text from before the select element was reworked for customizable select
 //!     elements, as the C++ code did: the selectedness setting algorithm keeps the option that was selected last
@@ -24,7 +24,11 @@ use core::sync::atomic::Ordering;
 use ak::Utf16StringUnits;
 use libgc_api::Trace;
 
+use crate::css::style::bridge::FfiStateFact;
+use crate::css::style::dom_inputs::record_element_state_changed;
 use crate::dom::attributes::set_an_attribute_value;
+use crate::dom::collection::CollectionAttributeType;
+use crate::dom::collection::collection_state_changed;
 use crate::dom::element::as_element;
 use crate::dom::element_core::OPTION_DIRTINESS;
 use crate::dom::element_core::OPTION_SELECTEDNESS;
@@ -34,7 +38,6 @@ use crate::dom::element_objects::payload_class;
 use crate::dom::element_steps::ChildrenChangeKind;
 use crate::dom::hooks;
 use crate::dom::hooks::IsSubtreeRoot;
-use crate::dom::hooks::OptionStep;
 use crate::dom::node::NodeCell;
 use crate::dom::node_class::NodeClassId;
 use crate::dom::node_core::NodeMember;
@@ -131,15 +134,11 @@ pub(crate) fn selectedness(option: NodeRef) -> bool {
 /// https://html.spec.whatwg.org/multipage/form-elements.html#concept-option-selectedness
 pub(crate) fn set_selectedness(main_thread: &mut MainThread<'_>, option: NodeRef, selected: bool) {
     if selectedness(option) != selected {
-        hooks::option_step(
-            main_thread,
-            option,
-            if selected {
-                OptionStep::SelectednessChangedToTrue
-            } else {
-                OptionStep::SelectednessChangedToFalse
-            },
-        );
+        // An option's selectedness is what `:checked` tests on it, and `:unchecked` is its negation.
+        record_element_state_changed(option, FfiStateFact::Checked, selected);
+        record_element_state_changed(option, FfiStateFact::Unchecked, !selected);
+        collection_state_changed(main_thread, option, CollectionAttributeType::OptionSelectedness);
+        hooks::option_selectedness_changed(main_thread, option);
         if let Some(select) = cached_nearest_ancestor_select(option) {
             select::selected_option_count_changed(select, selected);
         }
@@ -533,6 +532,7 @@ pub(crate) fn set_member(
 
 /// Has the rendering of the select elements of `option` show its new label, where they render it.
 pub(crate) fn update_selection_label(main_thread: &mut MainThread<'_>, option: NodeRef) {
+    data_list::notify_data_list_ancestor(main_thread, option);
     // NB: The rendering holds the row of the option in the list box or the label sizer of its select element, and the
     //     button of the select element that is its first select ancestor where the option is selected. All of those
     //     are in the shadow trees of the select elements.
@@ -662,11 +662,6 @@ pub(crate) fn children_changed_steps(
     _: Option<NodeRef>,
 ) {
     update_selection_label(main_thread, option);
-
-    // NB: Without a value attribute, the text of the option is its value.
-    if !has_attribute(as_element(main_thread, option), "value") {
-        data_list::notify_data_list_ancestor(main_thread, option);
-    }
 }
 
 /// https://html.spec.whatwg.org/multipage/form-elements.html#update-an-option's-nearest-ancestor-select
@@ -772,48 +767,4 @@ pub unsafe extern "C" fn rust_html_option_set_selected(option: &NodeCell, select
     // SAFETY: Guaranteed by the caller.
     let (mut main_thread, option) = unsafe { main_thread_and_node(option) };
     set_selected(&mut main_thread, option, selected);
-}
-
-/// What C++ asks of an option element, see rust_html_option_string().
-#[expect(dead_code, reason = "C++ constructs the variants")]
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OptionString {
-    /// https://html.spec.whatwg.org/multipage/form-elements.html#dom-option-text
-    Text,
-    /// https://html.spec.whatwg.org/multipage/form-elements.html#dom-option-label
-    IdlLabel,
-}
-
-/// The string `string` of `option`, as the raw word of a reference to it, which passes to the caller.
-///
-/// # Safety
-///
-/// The element must be a live option element, and the call must be made on the main thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_html_option_string(option: &NodeCell, string: OptionString) -> usize {
-    // SAFETY: Guaranteed by the caller.
-    let (main_thread, option) = unsafe { main_thread_and_node(option) };
-    let string = match string {
-        OptionString::Text => text(&main_thread, option),
-        OptionString::IdlLabel => label(&main_thread, option),
-    };
-    string.into_raw()
-}
-
-/// Sets the text of `option` to the string whose raw word is `value`.
-/// https://html.spec.whatwg.org/multipage/form-elements.html#dom-option-text
-///
-/// # Safety
-///
-/// The element must be a live option element, `value` the raw word of a live string, and the call must be made on the
-/// main thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_html_option_set_text(option: &NodeCell, value: usize) {
-    // SAFETY: Guaranteed by the caller.
-    let (mut main_thread, option) = unsafe { main_thread_and_node(option) };
-    // SAFETY: The string is live for the call.
-    let value = unsafe { BorrowedString::from_raw(value) };
-    // SAFETY: The list lives for the call.
-    unsafe { with_rooted_node_list(|list| string_replace_all(&mut main_thread, option, value, list)) };
 }

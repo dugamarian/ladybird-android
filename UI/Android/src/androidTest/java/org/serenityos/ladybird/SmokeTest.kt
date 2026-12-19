@@ -115,7 +115,7 @@ class SmokeTest {
                 dismissDefaultBrowserPrompt()
                 fun toggleSiteFilter() {
                     onView(withId(R.id.security_icon)).perform(click())
-                    onView(withText("Hide cookie banners")).inRoot(isDialog()).perform(click())
+                    onView(withText(R.string.hide_cookie_banners)).inRoot(isDialog()).perform(click())
                     onView(withText(android.R.string.ok)).inRoot(isDialog()).perform(click())
                 }
 
@@ -347,12 +347,19 @@ class SmokeTest {
     // The bottom of the surface is behind the toolbar. Start the gesture on the page even in landscape.
     private fun swipeUp() = GeneralSwipeAction(Swipe.FAST, GeneralLocation.CENTER, GeneralLocation.TOP_CENTER, Press.FINGER)
 
-    /** Every start of the app asks to be the default browser, until it is, in a dialog that covers the page. */
+    /**
+     * Every start of the app asks to be the default browser, until it is, in a dialog that covers the page. The first
+     * start after an update from a version before the rename tells of it instead. The buttons are found by their
+     * strings, which are in the app's language.
+     */
     private fun dismissDefaultBrowserPrompt() {
-        try {
-            onView(withText("Not now")).inRoot(isDialog()).perform(click())
-        } catch (_: NoMatchingRootException) {
-        } catch (_: NoMatchingViewException) {
+        for (button in listOf(R.string.not_now, android.R.string.ok)) {
+            try {
+                onView(withText(button)).inRoot(isDialog()).perform(click())
+                return
+            } catch (_: NoMatchingRootException) {
+            } catch (_: NoMatchingViewException) {
+            }
         }
     }
 

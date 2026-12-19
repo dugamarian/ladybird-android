@@ -7,6 +7,7 @@
 #include <Hub/Application.h>
 #include <Hub/ConnectionFromUI.h>
 #include <Hub/View.h>
+#include <LibWebView/PageHost.h>
 #include <LibWebView/PageTranslation.h>
 
 namespace Hub {
@@ -110,6 +111,7 @@ View::View(InitialState initial_state)
 {
     m_device_pixel_ratio = initial_state.device_pixel_ratio;
     m_is_extension_popup = initial_state.is_extension_popup;
+    m_extension_sidebar_window = initial_state.extension_sidebar_window;
     m_maximum_frames_per_second = initial_state.maximum_frames_per_second;
     m_display_id = initial_state.display_id;
     m_high_dynamic_range_headroom = initial_state.high_dynamic_range_headroom;
@@ -121,6 +123,8 @@ View::View(InitialState initial_state)
         if (auto owner_view = find_view_by_id(*initial_state.owner_view_id); owner_view.has_value())
             set_owner_view(*owner_view);
     }
+    if (auto* page_host = initial_state.page_host_id.has_value() ? WebView::PageHost::find(*initial_state.page_host_id) : nullptr)
+        page_host->add_view(*this);
     set_page_background_color_to_system_canvas(m_websites_prefer_dark);
     take_browser_system_theme(*this, m_system_theme);
 }
@@ -141,6 +145,8 @@ View::InitialState View::initial_state_for_related_view() const
         .system_theme = m_system_theme,
         .screen_rects = m_screen_rects,
         .owner_view_id = {},
+        // A page that this one opens most often shows in the same window. The UI moves it where it does not.
+        .page_host_id = page_host() ? Optional<u64> { page_host()->id() } : Optional<u64> {},
         .websites_prefer_dark = m_websites_prefer_dark,
         .is_tab = true,
     };
@@ -237,7 +243,7 @@ void View::forward_callbacks_to_ui(bool is_tab)
     });
 
     // NB: What the view does differs on whether it has these, so a view that the UI will not answer for must not.
-    if (is_tab) {
+    if (is_tab || extension_sidebar_window().has_value()) {
         on_request_before_unload = [this](String const& source, Function<void(bool)> on_complete) {
             auto* ui = ConnectionFromUI::the();
             if (!ui) {
@@ -338,7 +344,9 @@ void View::forward_callbacks_to_ui(bool is_tab)
                 ui->async_view_request_date_picker(view_id(), arguments...);
             }
         };
+    }
 
+    if (is_tab) {
         on_new_web_view = [this](Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints hints, WebView::CanonicalTraversable& traversable) {
             auto& view = Application::the().create_view(initial_state_for_related_view(), traversable);
             if (auto* ui = ConnectionFromUI::the()) {
@@ -862,19 +870,18 @@ void View::did_accept_presented_backing_store(i32 bitmap_id, Gfx::IntRect damage
         ui->async_view_accept_presented_backing_store(view_id(), bitmap_id, damage_rect);
 }
 
-void View::did_create_remote_layer(Compositing::RemoteLayerHostHandle host_handle)
+// The UI goes on showing what it has of the view, its backing stores or the frame of the view shown before, until it
+// hears of a frame of the view shown in the remote layer.
+void View::did_change_how_page_host_shows_view()
 {
-    m_ui_hosts_remote_layer = host_handle.kind != Compositing::RemoteLayerHostKind::None;
-    m_ui_awaits_first_frame_in_remote_layer = m_ui_hosts_remote_layer;
-    if (auto* ui = ConnectionFromUI::the())
-        ui->async_view_set_remote_layer(view_id(), host_handle);
+    m_ui_awaits_first_frame_in_remote_layer = page_host() && page_host()->shows_in_remote_layer(*this);
 }
 
 // The UI shows the backing stores it was given, as when a page from another process comes to display the tab, until it
 // hears of a frame shown in the remote layer again.
 void View::did_install_backing_stores_in_ui()
 {
-    m_ui_awaits_first_frame_in_remote_layer = m_ui_hosts_remote_layer;
+    m_ui_awaits_first_frame_in_remote_layer = page_host() && page_host()->shows_in_remote_layer(*this);
 }
 
 void View::did_present_frame_in_remote_layer(Gfx::IntSize size, double device_pixel_ratio)
@@ -883,18 +890,6 @@ void View::did_present_frame_in_remote_layer(Gfx::IntSize size, double device_pi
         return;
     if (auto* ui = ConnectionFromUI::the())
         ui->async_view_did_present_frame_in_remote_layer(view_id(), size, device_pixel_ratio);
-}
-
-void View::did_hold_synchronized_resize_frame(u64 token)
-{
-    if (auto* ui = ConnectionFromUI::the())
-        ui->async_view_did_hold_synchronized_resize_frame(view_id(), token);
-}
-
-void View::did_commit_synchronized_resize(u64 token)
-{
-    if (auto* ui = ConnectionFromUI::the())
-        ui->async_view_did_commit_synchronized_resize(view_id(), token);
 }
 
 void View::prepare_page_for_navigable(WebView::WebContentPage& page)

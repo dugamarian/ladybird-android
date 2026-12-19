@@ -75,10 +75,10 @@ impl SvgResourceUsers {
                 known_user = Some(user);
                 break;
             }
-            if matches!(
-                layout_arena.node_kind_if_live(current),
-                Some(NodeKind::SVGMaskBox | NodeKind::SVGClipBox | NodeKind::SVGPatternBox)
-            ) {
+            if layout_arena
+                .node_kind_if_live(current)
+                .is_some_and(crate::layout::node_facts::kind_is_svg_resource_box)
+            {
                 outermost_resource = Some(current);
             }
             node = layout_arena.node_parent_if_live(current);
@@ -108,7 +108,10 @@ impl SvgResourceUsers {
     }
 
     fn user_of(layout_arena: &impl PaintableRowsRead, resource: NodeSlotId) -> SvgResourceUser {
-        if layout_arena.node_kind_if_live(resource) == Some(NodeKind::SVGPatternBox) {
+        if matches!(
+            layout_arena.node_kind_if_live(resource),
+            Some(NodeKind::SVGPatternBox | NodeKind::SVGMarkerBox)
+        ) {
             return SvgResourceUser::NoNode;
         }
         let mut ancestor = layout_arena.node_parent_if_live(resource);
@@ -565,6 +568,7 @@ fn box_keeps_no_node_whatever_its_geometry(layout_arena: &impl PaintableRowsRead
         || effects.backdrop_filter.operations.length != 0
         || effects.clip_is_rect
         || style_queries::clip_path_has_value(style.mask())
+        || style_queries::mask_source_is_url(style.mask())
         || style_queries::has_css_mask_image(style.mask())
         || super::node_values::may_have_clip(layout_arena, slot)
         || crate::painting::paintable_geometry::has_scrollable_overflow(layout_arena, slot)

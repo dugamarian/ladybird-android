@@ -212,6 +212,7 @@ public:
     bool is_shadow_root() const { return fast_is<ShadowRoot>(); }
 
     bool is_svg_element() const { return fast_is<SVG::SVGElement>(); }
+    bool is_svg_marker_element() const { return fast_is<SVG::SVGMarkerElement>(); }
     bool is_svg_mask_element() const { return fast_is<SVG::SVGMaskElement>(); }
     bool is_svg_script_element() const { return fast_is<SVG::SVGScriptElement>(); }
     bool is_svg_style_element() const { return fast_is<SVG::SVGStyleElement>(); }
@@ -302,7 +303,6 @@ public:
 
     // NOTE: This is intended for the JS bindings.
     bool has_child_nodes() const { return has_children(); }
-    GC::Ref<NodeList> child_nodes();
     GC::RootVector<GC::Ref<Node>> children_as_vector() const;
 
     // NB: Not pure, so that Node is not an abstract class: the node objects libweb_rust defines destroy the members of
@@ -460,8 +460,7 @@ public:
     // at once, so a read far away from the page's animations never looks at an animation.
     [[nodiscard]] u32 associated_animation_count_in_subtree() const { return m_associated_animation_count_in_subtree; }
 
-    CSS::StyleScope& style_scope();
-    CSS::StyleScope const& style_scope() const { return const_cast<Node*>(this)->style_scope(); }
+    CSS::StyleScope style_scope() const;
 
     // Whether the node is of class T, or of a class that descends from it, which its class id tells. See
     // DOM/NodeClassId.h.
@@ -507,9 +506,6 @@ public:
 
     void replace_all(GC::Ptr<Node>);
 
-    void string_replace_all(Utf16View);
-    void string_replace_all(Utf16String);
-
     bool is_uninteresting_whitespace_node() const;
 
     Utf16String debug_description() const;
@@ -548,8 +544,7 @@ public:
         return nullptr;
     }
 
-    ErrorOr<Utf16String> accessible_name(Document const&, ShouldComputeRole = ShouldComputeRole::Yes, bool* used_title = nullptr) const;
-    ErrorOr<Utf16String> accessible_description(Document const&, bool name_used_title) const;
+    ErrorOr<Utf16String> accessible_name(Document const&, ShouldComputeRole = ShouldComputeRole::Yes) const;
 
     Optional<Utf16String> locate_a_namespace(Optional<Utf16View> prefix) const;
     bool is_default_namespace(Optional<Utf16View> namespace_) const;
@@ -564,8 +559,6 @@ public:
     }
 
 protected:
-    friend class HTMLCollection;
-
     struct RareData {
         AK_ALLOC_WITH_KMALLOC;
 
@@ -587,21 +580,6 @@ protected:
 
         GC::Member<NodeList> child_nodes;
         GC::Member<HTMLCollection> children;
-
-        // The collections getElementsByTagName() returned, which it may return again for the same argument while the
-        // type of the root's node document stays the same, so that type is kept with each.
-        struct CollectionByTagName {
-            GC::Weak<HTMLCollection> collection;
-            bool for_html_document { false };
-        };
-        struct CollectionsByTagName {
-            AK_ALLOC_WITH_KMALLOC;
-
-            HashMap<Utf16FlyString, CollectionByTagName> map;
-            // The size the map grows to before the entries of collected collections are swept from it.
-            size_t sweep_size { 0 };
-        };
-        OwnPtr<CollectionsByTagName> collections_by_tag_name;
     };
 
     explicit Node(VtableProbe);
@@ -641,8 +619,6 @@ protected:
     // NB: libweb_rust keeps the directory and the slot, see Rust/src/dom/node_directory.rs.
     u32 m_node_directory_slot { 0 };
 
-    void build_accessibility_tree(AccessibilityTreeNode& parent);
-
     // The first ID token of an aria-labelledby or aria-describedby value that names an element in the document.
 
 private:
@@ -659,7 +635,7 @@ private:
     RustFFI::NodeCore const& tree_node_links() const { return m_core; }
 
     bool schedule_list_item_renumber_for_removal();
-    void report_removal_to_style_engine(Node& parent);
+    void report_removal_to_style_engine();
     void update_layout_tree_for_removal(Node& parent);
 
     void begin_move(MoveScope&, Node& old_parent, Node& old_parent_root, Node& new_parent);

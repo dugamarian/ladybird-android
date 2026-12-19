@@ -25,6 +25,7 @@ use libipc_rust::transport::{ReceivedMessage, Transport};
 use libipc_rust::wire::{ByteString, DecodeError, EndpointMessage, Utf16String};
 use libipc_rust::{Attachment, MAX_MESSAGE_ATTACHMENT_COUNT};
 use liburl_rust::{BasicParseOptions, Url};
+use libwebcommon_rust::web_extensions::match_pattern::MatchPatternSet;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
@@ -40,16 +41,17 @@ use crate::ipc_types::{
     HTTP_Cookie_IncludeCredentials, HTTP_Cookie_PartitionContext, HTTP_Header, HTTP_Proxy, HTTP_ProxyType,
     IPC_TransportHandle, RequestServer_IsPrivate, RequestServer_RequestType, RequestServer_SiteBinding,
     Requests_CacheAccessBucket, Requests_CacheSizes, Requests_ExportedRequest, Requests_NetworkError,
-    Requests_RequestTimingInfo, URL_URL, UnixDateTime, request_client, request_server, request_server_control,
+    Requests_RequestTimingInfo, URL_URL, request_client, request_server, request_server_control,
     request_server_control_client,
 };
 use crate::network_guards::{self, CausedBy, LocalNetworkGuard};
 use crate::network_usage::NetworkUsageMonitor;
 use crate::request::{
-    FetchParameters, Request, RequestRef, TransferLeaseKey, WebRequestDecision, WebRequestHints,
+    FetchParameters, Request, RequestRef, SuppliedCredentials, TransferLeaseKey, WebRequestDecision, WebRequestHints,
     WebRequestInterception, build_curl_resolve_list,
 };
 use crate::resource_substitution::ResourceSubstitutionMap;
+use crate::response_body_filter::{FilterFailure, OriginalBodyCopyBudget};
 use crate::stats_log::{self, StatsLog};
 use crate::websocket::{CookieContext, WebSocket};
 use crate::websocket_web_request::{WebSocketWebRequest, WebSocketWebRequestStep};
@@ -89,6 +91,8 @@ pub struct Options {
     pub revalidation_stall_timeout: std::time::Duration,
     /// Guesses the MIME type of a file from its name.
     pub guess_mime_type: Box<dyn Fn(&str) -> String>,
+    /// How much of the original bodies the response body filters of the process keep, shared by them.
+    pub response_body_filter_budget: OriginalBodyCopyBudget,
 }
 
 impl Options {
@@ -199,10 +203,16 @@ pub struct Server {
 
     next_cookie_request_id: Cell<u64>,
     web_request_interception: Cell<WebRequestInterception>,
+    /// The URLs of the requests whose body goes along with the start of the request, if any.
+    request_body_urls: RefCell<Option<MatchPatternSet>>,
     next_web_request_id: Cell<u64>,
     /// The requests and WebSockets that wait for what the webRequest listeners of extensions decide, by the ID that the
     /// UI process answers with.
     web_requests_awaiting_decision: RefCell<HashMap<u64, WebRequestAwaitingDecision>>,
+    /// The filters that the UI process asked for, by the ID of the decision that they come with.
+    pending_response_body_filters: RefCell<HashMap<u64, u64>>,
+    /// The requests whose response bodies the UI process filters, by filter ID.
+    response_body_filters: RefCell<HashMap<u64, Weak<RefCell<Request>>>>,
     next_response_storage_request_id: Cell<u64>,
 
     pub proxy_configuration: RefCell<ProxyConfiguration>,
@@ -221,7 +231,7 @@ pub struct Server {
     private_resolver: RefCell<Weak<Resolver>>,
 
     /// The names that the UI process is resolving for the service.
-    system_resolutions: RefCell<HashMap<u64, oneshot::Sender<Option<Vec<IpAddr>>>>>,
+    system_resolutions: RefCell<HashMap<u64, oneshot::Sender<Option<SystemResolution>>>>,
     /// Lookups that were canceled, whose answers will still arrive.
     cancelled_system_resolutions: RefCell<HashSet<u64>>,
     next_system_resolution_id: Cell<u64>,
@@ -383,8 +393,19 @@ impl Server {
         self.web_request_interception.get()
     }
 
+    /// Whether the body of a request for the URL goes along with the start of the request.
+    pub fn wants_request_body_of(&self, url: &Url) -> bool {
+        self.request_body_urls
+            .borrow()
+            .as_ref()
+            .is_some_and(|patterns| patterns.matches(url))
+    }
+
+    /// The IDs start at 1, as 0 names no decision.
     pub fn allocate_web_request_id(&self) -> u64 {
-        self.next_web_request_id.replace(self.next_web_request_id.get() + 1)
+        let id = self.next_web_request_id.get() + 1;
+        self.next_web_request_id.set(id);
+        id
     }
 
     pub fn wait_for_web_request_decision(&self, web_request_id: u64, client_id: i32, request_id: u64) {
@@ -460,6 +481,37 @@ impl Server {
             None => {}
         }
         false
+    }
+
+    pub fn register_response_body_filter(&self, filter_id: u64, request: Weak<RefCell<Request>>) {
+        self.response_body_filters.borrow_mut().insert(filter_id, request);
+    }
+
+    pub fn unregister_response_body_filter(&self, filter_id: u64) {
+        self.response_body_filters.borrow_mut().remove(&filter_id);
+    }
+
+    pub fn post_response_body_filter_failed(&self, filter_id: u64, reason: FilterFailure) {
+        self.post_to_control(request_server_control_client::messages::ResponseBodyFilterFailed {
+            filter_id,
+            reason: reason as u8,
+        });
+    }
+
+    fn response_body_filter_request(&self, filter_id: u64) -> Option<RequestRef> {
+        self.response_body_filters
+            .borrow()
+            .get(&filter_id)
+            .and_then(Weak::upgrade)
+    }
+
+    /// The UI process is gone, so the rest of each filtered body goes to its client unchanged.
+    fn disconnect_response_body_filters(&self) {
+        self.pending_response_body_filters.borrow_mut().clear();
+        let requests: Vec<_> = self.response_body_filters.borrow().values().cloned().collect();
+        for request in requests.iter().filter_map(Weak::upgrade) {
+            request.borrow_mut().disconnect_response_body_filter();
+        }
     }
 
     fn control_did_misbehave(&self, message: &str) {
@@ -757,8 +809,13 @@ impl Server {
                         })
                         .collect()
                 });
+                // NB: A host name is at most 253 characters long.
+                let canonical_name = resolved
+                    .canonical_name
+                    .and_then(|name| String::from_utf8(name.0).ok())
+                    .filter(|name| !name.is_empty() && name.len() <= 253);
                 // NB: The receiver is gone if the resolver was dropped in the meantime.
-                let _ = resolution.send(addresses);
+                let _ = resolution.send(addresses.map(|addresses| (addresses, canonical_name)));
             }
             Message::LookedUpKnownHstsHost(looked_up) => {
                 let Some(client) = self.clients.borrow().get(&looked_up.client_id).cloned() else {
@@ -779,11 +836,11 @@ impl Server {
             }
             Message::RemoveCacheEntriesAccessedSince(message) => {
                 if let Some(disk_cache) = &self.options.disk_cache {
-                    disk_cache.remove_entries_accessed_since(message.since.0);
+                    disk_cache.remove_entries_accessed_since(message.since);
                 }
                 self.alternative_services
                     .borrow_mut()
-                    .remove_entries_received_since(message.since.0);
+                    .remove_entries_received_since(message.since);
                 self.post_to_control(request_server_control_client::messages::RemovedCacheEntries {
                     clear_cache_request_id: message.clear_cache_request_id,
                 });
@@ -795,6 +852,65 @@ impl Server {
                     headers_received: message.headers_received,
                     finished: message.finished,
                 });
+                // NB: A list that does not parse matches nothing, so that no body is copied that nothing asked for.
+                let patterns: Vec<&str> = message
+                    .request_body_url_patterns
+                    .iter()
+                    .filter_map(|pattern| pattern.as_str().ok())
+                    .collect();
+                *self.request_body_urls.borrow_mut() = (!patterns.is_empty())
+                    .then(|| MatchPatternSet::parse(patterns).ok())
+                    .flatten();
+            }
+            Message::FilterResponseBody(message) => {
+                let is_in_use = self.response_body_filters.borrow().contains_key(&message.filter_id)
+                    || self
+                        .pending_response_body_filters
+                        .borrow()
+                        .values()
+                        .any(|filter_id| *filter_id == message.filter_id);
+                if is_in_use
+                    || !self
+                        .web_requests_awaiting_decision
+                        .borrow()
+                        .contains_key(&message.web_request_id)
+                    || self
+                        .pending_response_body_filters
+                        .borrow()
+                        .contains_key(&message.web_request_id)
+                {
+                    self.control_did_misbehave("Unexpected response body filter");
+                    return;
+                }
+                self.pending_response_body_filters
+                    .borrow_mut()
+                    .insert(message.web_request_id, message.filter_id);
+            }
+            // NB: Messages for a filter that already ended are dropped, as the UI process may not have learned of its
+            //     end yet.
+            Message::WriteFilteredResponseBody(message) => {
+                if let Some(request) = self.response_body_filter_request(message.filter_id) {
+                    request.borrow_mut().write_filtered_response_body(&message.data);
+                }
+            }
+            Message::AcknowledgeResponseBodyFilterData(message) => {
+                if let Some(request) = self.response_body_filter_request(message.filter_id)
+                    && !request
+                        .borrow_mut()
+                        .acknowledge_response_body_filter_data(message.byte_count as usize)
+                {
+                    self.control_did_misbehave("Unexpected response body filter acknowledgement");
+                }
+            }
+            Message::CloseResponseBodyFilter(message) => {
+                if let Some(request) = self.response_body_filter_request(message.filter_id) {
+                    request.borrow_mut().close_response_body_filter();
+                }
+            }
+            Message::DisconnectResponseBodyFilter(message) => {
+                if let Some(request) = self.response_body_filter_request(message.filter_id) {
+                    request.borrow_mut().disconnect_response_body_filter();
+                }
             }
             Message::DecidedWebRequest(decided) => {
                 let Some(awaiting) = self
@@ -805,12 +921,22 @@ impl Server {
                     self.control_did_misbehave("Unexpected webRequest decision");
                     return;
                 };
+                let response_body_filter_id = self
+                    .pending_response_body_filters
+                    .borrow_mut()
+                    .remove(&decided.web_request_id);
                 let decision = WebRequestDecision {
                     web_request_id: decided.web_request_id,
                     cancel: decided.cancel,
                     redirect_url: decided.redirect_url,
+                    response_body: decided.response_body,
+                    response_content_type: decided.response_content_type.0,
                     headers: decided.replaces_headers.then_some(decided.headers),
                     extension_request_id: decided.extension_request_id,
+                    response_body_filter_id,
+                    supplied_credentials: decided
+                        .supplied_username
+                        .and_then(|username| SuppliedCredentials::new(username.0, decided.supplied_password.0)),
                 };
                 // NB: The request or WebSocket may have stopped while it waited.
                 match awaiting {
@@ -822,12 +948,17 @@ impl Server {
                             .and_then(|client| client.requests.borrow().get(&request_id).cloned());
                         if let Some(request) = request {
                             request.borrow_mut().notify_web_request_decided(decision);
+                        } else if let Some(filter_id) = response_body_filter_id {
+                            self.post_response_body_filter_failed(filter_id, FilterFailure::Failed);
                         }
                     }
                     WebRequestAwaitingDecision::WebSocket {
                         client_id,
                         websocket_id,
                     } => {
+                        if let Some(filter_id) = response_body_filter_id {
+                            self.post_response_body_filter_failed(filter_id, FilterFailure::Failed);
+                        }
                         let client = self.clients.borrow().get(&client_id).cloned();
                         if let Some(client) = client {
                             client.websocket_web_request_decided(self, websocket_id, decision);
@@ -845,7 +976,7 @@ impl Server {
                     .options
                     .disk_cache
                     .as_ref()
-                    .map(|disk_cache| disk_cache.estimate_cache_size_accessed_since(message.since.0))
+                    .map(|disk_cache| disk_cache.estimate_cache_size_accessed_since(message.since))
                     .unwrap_or_default();
                 self.post_to_control(request_server_control_client::messages::EstimatedCacheSize {
                     cache_size_estimation_id: message.cache_size_estimation_id,
@@ -860,14 +991,14 @@ impl Server {
                     .options
                     .disk_cache
                     .as_ref()
-                    .map(|disk_cache| disk_cache.access_profile(message.granularity.0))
+                    .map(|disk_cache| disk_cache.access_profile(message.granularity))
                     .unwrap_or_default();
                 self.post_to_control(request_server_control_client::messages::RetrievedCacheAccessProfile {
                     access_profile_request_id: message.access_profile_request_id,
                     buckets: buckets
                         .into_iter()
                         .map(|bucket| Requests_CacheAccessBucket {
-                            last_access_time: UnixDateTime(bucket.last_access_time),
+                            last_access_time: bucket.last_access_time,
                             size: bucket.size,
                         })
                         .collect(),
@@ -875,7 +1006,7 @@ impl Server {
             }
             Message::RemoveCacheEntriesAccessedBefore(message) => {
                 if let Some(disk_cache) = &self.options.disk_cache {
-                    disk_cache.remove_entries_accessed_before(message.before.0);
+                    disk_cache.remove_entries_accessed_before(message.before);
                 }
             }
             Message::SetPerformanceMonitorEnabled(message) => self.set_performance_monitor_enabled(message.enabled),
@@ -989,10 +1120,15 @@ impl Server {
                 self.keep_request(&client, request.request_id, connect_request);
             }
             Message::ResolveHost(request) => {
-                let options = self.lookup_options();
+                let options = LookupOptions {
+                    cache_only: request.cache_only,
+                    bypass_cache: request.bypass_cache,
+                    ..self.lookup_options()
+                };
                 // Whatever connects to the host would bypass a proxy, and a proxy that resolves names would never see
-                // this lookup, so nothing is looked up while one is configured.
-                let is_proxied = !self.proxy_configuration.borrow().is_empty();
+                // this lookup, so nothing is looked up while one is configured. A lookup in the cache only sends
+                // nothing, so it is answered then too.
+                let is_proxied = !self.proxy_configuration.borrow().is_empty() && !options.cache_only;
                 // NB: The task holds the client weakly, so that a slow lookup does not keep a disconnected client and
                 //     its multi handles alive.
                 let (client, resolver) = (Rc::downgrade(&client), client.resolver.clone());
@@ -1000,13 +1136,17 @@ impl Server {
                     let host = String::from_utf8(request.host.0)
                         .ok()
                         .filter(|host| !is_proxied && !host.is_empty() && host.len() <= 253);
-                    let addresses = match host {
-                        Some(host) => resolver
-                            .lookup(&host, options)
-                            .await
-                            .map(|result| result.addresses())
-                            .unwrap_or_default(),
-                        None => Vec::new(),
+                    // NB: The canonical name is the one that the aliases of the host lead to, or the host itself.
+                    let (addresses, canonical_name) = match host {
+                        Some(host) => match resolver.lookup(&host, options).await {
+                            Ok(result) => {
+                                let name = result.canonical_name().to_string();
+                                let name = name.strip_suffix('.').unwrap_or(&name).to_owned();
+                                (result.addresses(), name)
+                            }
+                            Err(_) => (Vec::new(), host),
+                        },
+                        None => (Vec::new(), String::new()),
                     };
                     let Some(client) = client.upgrade() else {
                         return;
@@ -1017,6 +1157,7 @@ impl Server {
                             .into_iter()
                             .map(|address| ByteString(address.to_string().into_bytes()))
                             .collect(),
+                        canonical_name: ByteString(canonical_name.into_bytes()),
                     });
                 });
             }
@@ -1217,6 +1358,7 @@ impl Server {
                         .web_request_document_namespace_id
                         .zip(connect.web_request_document_local_id),
                     chain_id: 0,
+                    allows_http_authentication: false,
                 },
                 connect.url,
                 connect.originating_page_id,
@@ -1362,6 +1504,7 @@ impl Server {
                         .web_request_document_namespace_id
                         .zip(request.web_request_document_local_id),
                     chain_id: request.web_request_chain_id,
+                    allows_http_authentication: request.allows_http_authentication,
                 }),
             },
         );
@@ -1586,12 +1729,12 @@ impl Server {
     }
 
     /// Asks the UI process to look a name up with the system resolver. Returns the ID of the lookup and a receiver for
-    /// its addresses (`None` if the lookup failed), or `None` if the UI process is gone.
+    /// its addresses and canonical name (`None` if the lookup failed), or `None` if the UI process is gone.
     pub fn resolve_with_system_resolver(
         &self,
         host: &str,
         ipv6: bool,
-    ) -> Option<(u64, oneshot::Receiver<Option<Vec<IpAddr>>>)> {
+    ) -> Option<(u64, oneshot::Receiver<Option<SystemResolution>>)> {
         let resolution_id = self
             .next_system_resolution_id
             .replace(self.next_system_resolution_id.get() + 1);
@@ -1616,6 +1759,10 @@ impl Server {
         }
     }
 }
+
+/// The addresses that the system resolver found for a name, and the canonical name that the aliases of the name lead
+/// to, if it told it.
+pub type SystemResolution = (Vec<IpAddr>, Option<String>);
 
 /// Waits until the system asks the process to quit.
 #[cfg(unix)]
@@ -1673,8 +1820,11 @@ pub async fn run(control: Transport, options: Options) {
         event_loop_watch: Rc::default(),
         next_cookie_request_id: Cell::new(0),
         web_request_interception: Cell::new(WebRequestInterception::default()),
+        request_body_urls: RefCell::new(None),
         next_web_request_id: Cell::new(0),
         web_requests_awaiting_decision: RefCell::new(HashMap::new()),
+        pending_response_body_filters: RefCell::default(),
+        response_body_filters: RefCell::default(),
         next_response_storage_request_id: Cell::new(0),
         proxy_configuration: RefCell::default(),
         proxy_resolve_entries: RefCell::default(),
@@ -1753,6 +1903,7 @@ pub async fn run(control: Transport, options: Options) {
             if arrival.is_over {
                 taken_messages.remove(&None);
                 server.is_control_open.set(false);
+                server.disconnect_response_body_filters();
                 server.set_performance_monitor_enabled(false);
                 // Lookups that are still waiting on the UI process will never be answered.
                 server.system_resolutions.borrow_mut().clear();

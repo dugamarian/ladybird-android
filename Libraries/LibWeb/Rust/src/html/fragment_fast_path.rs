@@ -6,7 +6,7 @@
 
 //! The nodes of the fragment fast path, which the scanner in the parser crate wrote down the operations for.
 
-use core::cell::RefCell;
+use core::cell::OnceCell;
 use core::ffi::c_void;
 use core::ptr::NonNull;
 
@@ -17,34 +17,39 @@ use libweb_html_tokenizer::code_units::RustFfiHtmlUtf16View;
 use libweb_html_tokenizer::fragment::RustFfiHtmlFragmentOperationKind;
 use libweb_html_tokenizer::fragment::ScannedFragment;
 
+use crate::dom::attributes::RepeatedAttributes;
 use crate::dom::attributes::append_attributes_to_new_element;
 use crate::dom::attributes::release_qualified_name;
 use crate::dom::element_factory::ElementRegistry;
-use crate::dom::element_factory::create_an_element;
 use crate::dom::element_factory::create_an_uncustomized_html_element;
 use crate::dom::element_factory::create_element_in_html_namespace;
 use crate::dom::element_interface::html_element_interface;
+use crate::dom::insert::insert;
 use crate::dom::insert::parser_insert;
 use crate::dom::links::append_new_child_for_parser;
 use crate::dom::links::append_new_text_for_parser;
+use crate::dom::links::finish_element_for_parser;
 use crate::dom::node::NodeCell;
 use crate::dom::node_class::NodeClassId;
+use crate::dom::node_core::DOCUMENT_HAS_MUTATION_LISTENER;
 use crate::dom::node_core::DOCUMENT_IS_HTML_DOCUMENT;
 use crate::dom::node_objects::create_document_fragment;
 use crate::dom::node_objects::create_text;
 use crate::dom::node_ref::NodeRef;
 use crate::dom::qualified_name;
 use crate::dom::qualified_name::QualifiedNameImpl;
+use crate::dom::remove::DescendantRemoval;
 use crate::dom::replace::replace_all_with_nodes;
 use crate::dom::rooted_nodes::RootedNodes;
 use crate::dom::rooted_nodes::with_rooted_nodes;
 use crate::dom::strings::FlyStringField;
 use crate::dom::strings::units_contain_ascii;
-use crate::html::form_controls::is_resettable;
+use crate::html::form_controls::is_resettable_html_element_class;
 use crate::html::form_controls::run_reset_algorithm_of_new_element;
-use crate::html::form_owner::is_form_associated_element;
 use crate::html::parser::insert_node_for_parser;
 use crate::html::parser::utf16_view_from_ffi;
+use crate::html::text_control::INPUT_PARSER_IS_APPENDING_ATTRIBUTES;
+use crate::html::text_control::text_control_core;
 use crate::html::the_end::run_the_end_without_an_html_parser;
 use crate::namespace;
 use crate::stage::MainThread;
@@ -56,7 +61,6 @@ unsafe extern "C" {
     fn web_html_fragment_fast_path_shared_element_data_cache(document: &NodeCell) -> *mut c_void;
     /// Sets the encoding of `document` to UTF-8, its source to `source`, and its mode to "quirks".
     fn web_html_fragment_fast_path_begin_document(document: &NodeCell, source: RustFfiHtmlUtf16View);
-    fn web_html_fragment_fast_path_set_parser_is_appending_attributes(input: &NodeCell, is_appending: bool);
 }
 
 /// The interned string with the code units of `input` in `start..start + length`, which are lowercase ASCII letters,
@@ -72,6 +76,10 @@ fn name_in(input: Utf16View<'_>, start: u32, length: u32) -> ak::Utf16FlyString 
 }
 
 fn names_are_equal(input: Utf16View<'_>, first: (u32, u32), second: (u32, u32)) -> bool {
+    // The scanner points repeated names at their first occurrence when it can.
+    if first == second {
+        return true;
+    }
     let range = |(start, length): (u32, u32)| start as usize..(start + length) as usize;
     match input {
         Utf16View::Latin1(units) => units[range(first)] == units[range(second)],
@@ -85,11 +93,9 @@ const NEWLINE_THEN_SPACES_TABLE_SIZE: usize = 64;
 // OPTIMIZATION: Markup indents tags with a newline followed by spaces, so many Text nodes hold such a run. Like Blink,
 //               share one string for each length of these runs instead of allocating one for every Text node.
 //               The strings are kept for the thread, so that each parse shares those the parses before it made.
-struct NewlineThenSpacesStrings([Option<Utf16String>; NEWLINE_THEN_SPACES_TABLE_SIZE]);
-
 thread_local! {
-    static NEWLINE_THEN_SPACES_STRINGS: RefCell<NewlineThenSpacesStrings> =
-        const { RefCell::new(NewlineThenSpacesStrings([const { None }; NEWLINE_THEN_SPACES_TABLE_SIZE])) };
+    static NEWLINE_THEN_SPACES_STRINGS: [OnceCell<Utf16String>; NEWLINE_THEN_SPACES_TABLE_SIZE] =
+        const { [const { OnceCell::new() }; NEWLINE_THEN_SPACES_TABLE_SIZE] };
 }
 
 /// The length of `text` where it is a run of a newline followed by spaces whose string newline_then_spaces_string()
@@ -109,17 +115,20 @@ pub(crate) fn newline_then_spaces_length(text: Utf16View<'_>) -> Option<usize> {
 }
 
 /// The string of a newline followed by spaces, `length` code units in all.
+#[inline]
 pub(crate) fn newline_then_spaces_string(length: usize) -> Utf16String {
+    #[cold]
+    fn make_indent(length: usize) -> Utf16String {
+        const INDENT: [u8; NEWLINE_THEN_SPACES_TABLE_SIZE] = {
+            let mut bytes = [b' '; NEWLINE_THEN_SPACES_TABLE_SIZE];
+            bytes[0] = b'\n';
+            bytes
+        };
+        Utf16String::from_ascii(&INDENT[..length])
+    }
+
     assert!(length > 1 && length < NEWLINE_THEN_SPACES_TABLE_SIZE);
-    NEWLINE_THEN_SPACES_STRINGS.with_borrow_mut(|strings| {
-        strings.0[length]
-            .get_or_insert_with(|| {
-                let mut bytes = [b' '; NEWLINE_THEN_SPACES_TABLE_SIZE];
-                bytes[0] = b'\n';
-                Utf16String::from_ascii(&bytes[..length])
-            })
-            .clone()
-    })
+    NEWLINE_THEN_SPACES_STRINGS.with(|strings| strings[length].get_or_init(|| make_indent(length)).clone())
 }
 
 // The longest string of one byte code units that is stored in place, see AK::Detail::MAX_SHORT_STRING_BYTE_COUNT.
@@ -191,11 +200,11 @@ fn make_string(input: Utf16View<'_>, start: u32, length: u32, is_ascii: bool) ->
 }
 
 /// What making the elements of a tag name of the fragment takes.
-#[derive(Clone, Copy)]
 struct TagInterface {
     qualified_name: NonNull<QualifiedNameImpl>,
-    /// The element interface for the name, or none for a name that can have a custom element definition.
-    interface: Option<NodeClassId>,
+    interface: NodeClassId,
+    resettable: bool,
+    repeated_attributes: Option<RepeatedAttributes>,
 }
 
 /// An attribute name that is found once for the markup.
@@ -209,29 +218,27 @@ struct KnownAttributeName {
 const MAX_KNOWN_ATTRIBUTE_NAMES: usize = 16;
 
 /// Builds the nodes of `fragment`, scanned from `input`, with the node document `document` and the custom element
-/// registry `registry`, and pushes each node without a parent to `top_level_nodes`.
+/// registry `registry`. The top-level nodes are collected in `top_level_nodes` or appended to the
+/// detached `initial_parent` that `top_level_nodes` already holds.
 fn build(
     main_thread: &mut MainThread<'_>,
     fragment: &ScannedFragment,
     input: Utf16View<'_>,
     document: NodeRef,
     registry: ElementRegistry,
+    initial_parent: Option<NodeRef>,
     top_level_nodes: &mut RootedNodes<'_>,
 ) {
     // OPTIMIZATION: Elements with the same attributes share one attribute list, which the document keeps for them.
     // SAFETY: The document is live, and this runs on the main thread.
     let shared_lists = unsafe { web_html_fragment_fast_path_shared_element_data_cache(document.cell()) };
 
-    // OPTIMIZATION: Each parent is an element made here, which takes any child and is not connected, and each node is
-    //               new and has no parent or children yet, so the node is linked without checking those, and without
-    //               the steps of linking it that can do nothing for a tree no one has seen. Inserting the top-level
-    //               nodes runs the insertion steps for every node.
-    // NB: Each parent was appended to a top-level node that the list keeps alive, or to one of its descendants.
-    let mut parents: Vec<NodeRef> = Vec::with_capacity(32);
-    let mut append = |parents: &[NodeRef], node: NodeRef| match parents.last() {
-        None => top_level_nodes.push(node),
-        Some(&parent) => append_new_child_for_parser(parent, node),
-    };
+    // OPTIMIZATION: The nodes and their parents are new and detached. Link them without the checks or
+    //               insertion steps that can do nothing for a tree no one has seen. Inserting the roots
+    //               runs the insertion steps for every node.
+    // NB: The list keeps every open element alive, directly or through an ancestor. The parent links
+    //     we set as we go are also the stack of open elements.
+    let mut parent = initial_parent;
 
     let mut recent_long_strings = RecentLongStrings::default();
     let mut find_or_make_string = |start: u32, length: u32, is_ascii: bool| match input {
@@ -250,159 +257,162 @@ fn build(
     let mut attribute_names: Vec<*mut QualifiedNameImpl> = Vec::new();
     let mut attribute_values: Vec<usize> = Vec::new();
 
-    let tag_names = fragment.tag_names();
-    // OPTIMIZATION: Markup repeats a few tag names, so the element interface for each one is found once. The scanner
-    //               numbers the tag names of the fragment, and an element is made from the interface with the number of
-    //               its tag name.
-    let mut tag_interfaces: Vec<Option<TagInterface>> = vec![None; tag_names.len()];
+    // Every tag name on the tape belongs to an element we will make, and the scanner
+    // numbers them in order of appearance. Resolve them in that order once.
+    let mut tag_interfaces = Vec::with_capacity(fragment.tag_names().len());
+    for &tag_name in fragment.tag_names() {
+        // NB: The name is held until the nodes are built.
+        // SAFETY: The scanner gives the raw word of a live interned string.
+        let qualified_name =
+            unsafe { qualified_name::ensure(main_thread, tag_name, 0, namespace::HTML.raw_identity()) };
+        // SAFETY: The name is held.
+        let local_name = unsafe { qualified_name.as_ref() }.local_name();
+        // The scanner only accepts built-in tags without an is attribute. No custom element
+        // definition can apply, so the interface alone tells whether to run the reset algorithm.
+        assert!(!units_contain_ascii(local_name.units(), b'-'));
+        let interface = html_element_interface(local_name);
+        tag_interfaces.push(TagInterface {
+            qualified_name,
+            interface,
+            resettable: is_resettable_html_element_class(interface),
+            repeated_attributes: None,
+        });
+    }
     let attributes = fragment.attributes();
     for operation in fragment.operations() {
+        let mut close_count = usize::from(operation.close_count);
         match operation.kind {
-            RustFfiHtmlFragmentOperationKind::OpenElement | RustFfiHtmlFragmentOperationKind::AppendVoidElement => {
-                let tag_slot = usize::from(operation.tag_slot);
-                let tag_interface = match tag_interfaces[tag_slot] {
-                    Some(tag_interface) => tag_interface,
-                    None => {
-                        // NB: The name is held until the nodes are built.
-                        // SAFETY: The scanner gives the raw word of a live interned string.
-                        let qualified_name = unsafe {
-                            qualified_name::ensure(main_thread, tag_names[tag_slot], 0, namespace::HTML.raw_identity())
-                        };
-                        // SAFETY: The name is held.
-                        let local_name = unsafe { qualified_name.as_ref() }.local_name();
-                        // NB: The scanner takes no custom element names, which all hold a hyphen. One that it took
-                        //     regardless would get its definition looked up.
-                        let interface = (!units_contain_ascii(local_name.units(), b'-'))
-                            .then(|| html_element_interface(local_name));
-                        *tag_interfaces[tag_slot].insert(TagInterface {
-                            qualified_name,
-                            interface,
-                        })
-                    }
-                };
+            RustFfiHtmlFragmentOperationKind::AppendElement { tag_slot, is_void } => {
+                let tag_interface = &mut tag_interfaces[usize::from(tag_slot)];
                 // SAFETY: The name is held.
                 let name = unsafe { tag_interface.qualified_name.as_ref() };
-                let element = match tag_interface.interface {
-                    Some(interface) => {
-                        create_an_uncustomized_html_element(main_thread, document, interface, name, registry)
-                    }
-                    None => create_an_element(main_thread, document, name, None, false, registry),
-                };
+                let element =
+                    create_an_uncustomized_html_element(main_thread, document, tag_interface.interface, name, registry);
                 if operation.length > 0 {
                     // OPTIMIZATION: An input element leaves the steps for its checked and value attributes to the reset
                     //               algorithm, which runs below. The scanner only takes the Text and Checkbox states.
-                    let is_input = element.class_id() == NodeClassId::HTMLInputElement;
+                    let is_input = tag_interface.interface == NodeClassId::HTMLInputElement;
                     if is_input {
-                        // SAFETY: The element is live.
-                        unsafe {
-                            web_html_fragment_fast_path_set_parser_is_appending_attributes(element.cell(), true);
-                        }
+                        text_control_core(&element).set(INPUT_PARSER_IS_APPENDING_ATTRIBUTES, true);
                     }
-                    attribute_names.clear();
-                    attribute_values.clear();
-                    let start = operation.start as usize;
-                    for attribute in &attributes[start..start + operation.length as usize] {
-                        let value = find_or_make_string(
-                            attribute.value_start,
-                            attribute.value_length,
-                            attribute.value_is_ascii,
-                        );
-                        let name = (attribute.name_start, attribute.name_length);
-                        let known = known_attribute_names
-                            .iter()
-                            .find(|known| match attribute.known_name {
-                                0 => known.known_name == 0 && names_are_equal(input, known.name, name),
-                                known_name => known.known_name == known_name,
-                            })
-                            .map(|known| known.qualified_name);
-                        let qualified_name = match known {
-                            Some(qualified_name) => qualified_name,
-                            None => {
-                                let local_name = match attribute.known_name {
-                                    0 => name_in(input, attribute.name_start, attribute.name_length),
-                                    // SAFETY: The scanner gives the raw word of a live interned string.
-                                    known_name => unsafe { ak::Utf16FlyString::from_raw_borrowed(known_name) },
-                                };
-                                // SAFETY: The interned string is live for the call.
-                                let qualified_name =
-                                    unsafe { qualified_name::ensure(main_thread, local_name.raw_identity(), 0, 0) };
-                                if known_attribute_names.len() < MAX_KNOWN_ATTRIBUTE_NAMES {
-                                    known_attribute_names.push(KnownAttributeName {
-                                        known_name: attribute.known_name,
-                                        name,
-                                        qualified_name,
-                                    });
-                                } else {
-                                    uncached_attribute_names.push(qualified_name);
+                    // OPTIMIZATION: The scanner only reuses a nonempty run on the tape for identical attributes.
+                    //               If we kept the shared list for that run, skip making the names and values again.
+                    if !tag_interface
+                        .repeated_attributes
+                        .as_ref()
+                        .is_some_and(|run| run.try_adopt(main_thread, element, operation.start))
+                    {
+                        attribute_names.clear();
+                        attribute_values.clear();
+                        let start = operation.start as usize;
+                        for attribute in &attributes[start..start + operation.length as usize] {
+                            let value = find_or_make_string(
+                                attribute.value_start,
+                                attribute.value_length,
+                                attribute.value_is_ascii,
+                            );
+                            let name = (attribute.name_start, attribute.name_length);
+                            let known = known_attribute_names
+                                .iter()
+                                .find(|known| match attribute.known_name {
+                                    0 => known.known_name == 0 && names_are_equal(input, known.name, name),
+                                    known_name => known.known_name == known_name,
+                                })
+                                .map(|known| known.qualified_name);
+                            let qualified_name = match known {
+                                Some(qualified_name) => qualified_name,
+                                None => {
+                                    let local_name = match attribute.known_name {
+                                        0 => name_in(input, attribute.name_start, attribute.name_length),
+                                        // SAFETY: The scanner gives the raw word of a live interned string.
+                                        known_name => unsafe { ak::Utf16FlyString::from_raw_borrowed(known_name) },
+                                    };
+                                    // SAFETY: The interned string is live for the call.
+                                    let qualified_name =
+                                        unsafe { qualified_name::ensure(main_thread, local_name.raw_identity(), 0, 0) };
+                                    if known_attribute_names.len() < MAX_KNOWN_ATTRIBUTE_NAMES {
+                                        known_attribute_names.push(KnownAttributeName {
+                                            known_name: attribute.known_name,
+                                            name,
+                                            qualified_name,
+                                        });
+                                    } else {
+                                        uncached_attribute_names.push(qualified_name);
+                                    }
+                                    qualified_name
                                 }
-                                qualified_name
-                            }
-                        };
-                        attribute_names.push(qualified_name.as_ptr());
-                        attribute_values.push(value.into_raw());
-                    }
-                    // OPTIMIZATION: The element is new and has no parent yet, and no script runs until it is inserted,
-                    //               so the steps for the change that can do nothing for it are left out. All of its
-                    //               attributes are appended in one call, which makes its list with room for them at
-                    //               once.
-                    // SAFETY: The element is new, the names are held for the call, and each value is a reference
-                    //         that passes to the call. The document keeps the lists, which nothing else borrows.
-                    unsafe {
-                        append_attributes_to_new_element(
-                            main_thread,
-                            element,
-                            &attribute_names,
-                            &attribute_values,
-                            shared_lists,
-                        );
-                    }
-                    // NB: The element holds references of its own to the names.
-                    for name in uncached_attribute_names.drain(..) {
-                        release_qualified_name(main_thread, name);
+                            };
+                            attribute_names.push(qualified_name.as_ptr());
+                            attribute_values.push(value.into_raw());
+                        }
+                        // OPTIMIZATION: The element is new and has no parent yet, and no script runs until it is inserted,
+                        //               so the steps for the change that can do nothing for it are left out. All of its
+                        //               attributes are appended in one call, which makes its list with room for them at
+                        //               once.
+                        // SAFETY: The element is new, the names are held for the call, and each value is a reference
+                        //         that passes to the call. The document keeps the lists, which nothing else borrows.
+                        unsafe {
+                            append_attributes_to_new_element(
+                                main_thread,
+                                element,
+                                &attribute_names,
+                                &attribute_values,
+                                shared_lists,
+                                operation.start,
+                                &mut tag_interface.repeated_attributes,
+                            );
+                        }
+                        // NB: The element holds references of its own to the names.
+                        for name in uncached_attribute_names.drain(..) {
+                            release_qualified_name(main_thread, name);
+                        }
                     }
                     if is_input {
-                        // SAFETY: The element is live.
-                        unsafe {
-                            web_html_fragment_fast_path_set_parser_is_appending_attributes(element.cell(), false);
-                        }
+                        text_control_core(&element).set(INPUT_PARSER_IS_APPENDING_ATTRIBUTES, false);
                     }
                 }
                 // OPTIMIZATION: The element is new, not connected and not styled, so the reset skips the steps that can
                 //               do nothing for it.
-                if is_form_associated_element(element) && is_resettable(element) {
+                if tag_interface.resettable {
                     run_reset_algorithm_of_new_element(main_thread, element);
                 }
-                append(&parents, element);
-                if operation.kind == RustFfiHtmlFragmentOperationKind::OpenElement {
-                    parents.push(element);
+                match parent {
+                    None => top_level_nodes.push(element),
+                    Some(parent) => append_new_child_for_parser(parent, element),
                 }
+                parent = Some(element);
+                close_count += usize::from(is_void);
             }
-            RustFfiHtmlFragmentOperationKind::CloseElement => {
-                parents.pop();
-            }
-            RustFfiHtmlFragmentOperationKind::AppendText => {
+            RustFfiHtmlFragmentOperationKind::AppendText {
+                is_ascii,
+                is_newline_then_spaces,
+            } => {
                 // NB: The scanner marks a run of a newline followed by spaces, so the text is not compared with one here.
-                let data = if operation.is_newline_then_spaces
+                let data = if is_newline_then_spaces
                     && operation.length > 1
                     && (operation.length as usize) < NEWLINE_THEN_SPACES_TABLE_SIZE
                 {
                     newline_then_spaces_string(operation.length as usize)
                 } else {
-                    find_or_make_string(operation.start, operation.length, operation.is_ascii)
+                    find_or_make_string(operation.start, operation.length, is_ascii)
                 };
                 // OPTIMIZATION: Text in an element is made and appended to it in one step.
-                match parents.last() {
-                    None => {
-                        let text = create_text(main_thread, document, data);
-                        append(&parents, text);
-                    }
-                    Some(&parent) => append_new_text_for_parser(main_thread, parent, data),
+                match parent {
+                    None => top_level_nodes.push(create_text(main_thread, document, data)),
+                    Some(parent) => append_new_text_for_parser(main_thread, parent, data),
                 }
             }
         }
+        for _ in 0..close_count {
+            parent = finish_element_for_parser(parent.expect("the scanner matched every end tag"));
+        }
     }
-    for tag_interface in tag_interfaces.into_iter().flatten() {
+    debug_assert!(parent == initial_parent);
+    for tag_interface in tag_interfaces {
         release_qualified_name(main_thread, tag_interface.qualified_name);
+        if let Some(run) = tag_interface.repeated_attributes {
+            run.release(main_thread);
+        }
     }
     for known in known_attribute_names {
         release_qualified_name(main_thread, known.qualified_name);
@@ -456,7 +466,7 @@ fn try_parse_into_detached_nodes(
     };
     let document = context.document();
     let registry = ElementRegistry::look_up(document, context);
-    build(main_thread, &fragment, input, document, registry, top_level_nodes);
+    build(main_thread, &fragment, input, document, registry, None, top_level_nodes);
     true
 }
 
@@ -490,7 +500,7 @@ pub(crate) fn try_replace_all_with_parsed_html(
         if !try_parse_into_detached_nodes(main_thread, element, markup, nodes) {
             return false;
         }
-        replace_all_with_nodes(main_thread, element, nodes);
+        replace_all_with_nodes(main_thread, element, nodes, DescendantRemoval::RunSteps);
         true
     })
 }
@@ -511,12 +521,17 @@ fn try_parse_document(main_thread: &mut MainThread<'_>, document: NodeRef, input
     // OPTIMIZATION: Markup without a doctype whose content is in the fragment fast path's subset of in-body markup,
     //               such as a template given to DOMParser, gets the same document as from the tree builder: the
     //               document is in quirks mode, leading whitespace is dropped, and an html element holds an empty head
-    //               and a body with the content. Like innerHTML's fast path, the nodes below each top-level node of the
-    //               content are linked without the insertion steps, which inserting that node into the body then runs
-    //               for its whole subtree. No parser is created, so the input is not copied into a tokenizer that
-    //               would keep it for as long as the document keeps its parser.
+    //               and a body with the content. Build the whole body from the scanner's tape while detached, then
+    //               connect it once. Inserting the body runs the insertion steps of all those nodes in tree order.
+    //               No parser is created, so the input is not copied into a tokenizer that would keep it for as
+    //               long as the document keeps its parser.
     //               Nothing can observe the difference, since no script runs while the document is parsed.
     if document.first_child().is_some() || document.document_core().flags() & DOCUMENT_IS_HTML_DOCUMENT == 0 {
+        return false;
+    }
+
+    // NB: Keep individual insertion records for DevTools, translation and accessibility.
+    if document.document_core().flags() & DOCUMENT_HAS_MUTATION_LISTENER != 0 {
         return false;
     }
 
@@ -539,16 +554,17 @@ fn try_parse_document(main_thread: &mut MainThread<'_>, document: NodeRef, input
     };
     let html = insert_html_element(main_thread, document, "html");
     insert_html_element(main_thread, html, "head");
-    let body = insert_html_element(main_thread, html, "body");
+    let body = create_element_in_html_namespace(main_thread, document, &ak::Utf16FlyString::from_utf8("body"));
     assert!(can_parse_in_context(body));
 
-    // NB: The content is parsed in the context of the body.
+    // NB: The scanner accepts no scripts or custom elements that could see the body being built.
     let registry = ElementRegistry::look_up(document, body);
-    with_rooted_nodes(main_thread, |main_thread, body_children| {
-        build(main_thread, &fragment, content, document, registry, body_children);
-        for &child in body_children.as_slice() {
-            insert_node_for_parser(main_thread, body, child, None);
-        }
+    with_rooted_nodes(main_thread, |main_thread, nodes| {
+        nodes.push(body);
+        build(main_thread, &fragment, content, document, registry, Some(body), nodes);
+        // OPTIMIZATION: Use the DOM insertion path to share the checks for the whole connecting
+        //               subtree. The html element needs no parser-specific handling of its children.
+        insert(main_thread, body, &[body], html, None, false);
     });
 
     run_the_end_without_an_html_parser(document.cell());

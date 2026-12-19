@@ -55,7 +55,7 @@ public:
     // that extensions do not see. web_request_document_url: the URL of the document that the request is for, if any.
     // web_request_document_namespace_id and web_request_document_local_id: the ID of the document that asks, if any.
     // web_request_chain_id: the random ID that the request keeps across its redirects, or 0.
-    RefPtr<Request> start_request(ByteString const& method, URL::URL const&, HTTP::Cookie::SameSiteContext, Optional<HTTP::HeaderList const&> request_headers = {}, ReadonlyBytes request_body = {}, HTTP::CacheMode = HTTP::CacheMode::Default, HTTP::Cookie::IncludeCredentials = HTTP::Cookie::IncludeCredentials::Yes, TransferLease = TransferLease::No, Optional<u32> address_selection_hint = {}, CacheMissNotification = CacheMissNotification::No, u64 originating_page_id = 0, Optional<HTTP::NetworkIsolationKey> = {}, StringView web_request_type = {}, Optional<URL::URL> web_request_document_url = {}, Optional<u64> web_request_document_namespace_id = {}, Optional<u64> web_request_document_local_id = {}, u64 web_request_chain_id = 0);
+    RefPtr<Request> start_request(ByteString const& method, URL::URL const&, HTTP::Cookie::SameSiteContext, Optional<HTTP::HeaderList const&> request_headers = {}, ReadonlyBytes request_body = {}, HTTP::CacheMode = HTTP::CacheMode::Default, HTTP::Cookie::IncludeCredentials = HTTP::Cookie::IncludeCredentials::Yes, TransferLease = TransferLease::No, Optional<u32> address_selection_hint = {}, CacheMissNotification = CacheMissNotification::No, u64 originating_page_id = 0, Optional<HTTP::NetworkIsolationKey> = {}, StringView web_request_type = {}, Optional<URL::URL> web_request_document_url = {}, Optional<u64> web_request_document_namespace_id = {}, Optional<u64> web_request_document_local_id = {}, u64 web_request_chain_id = 0, bool allows_http_authentication = false);
     RefPtr<Request> adopt_request(int source_client_id, u64 source_request_id, TransferLease = TransferLease::No, Optional<int> owner_client_id = {});
 
     // Moves a response between RequestServers. The request leaves this client on export; the imported one is a new
@@ -67,7 +67,15 @@ public:
     void release_request_transfer_lease(RequestTransferLeaseKey);
     void ensure_connection(URL::URL const&, RequestServer::CacheLevel);
     // Calls back with no addresses when the lookup fails or a proxy is configured.
-    void resolve_host(ByteString const& host, Function<void(Vector<ByteString>)> on_resolved);
+    // Looks up the addresses of the host, and the name that its aliases lead to, which is the host itself without any.
+    enum class HostCacheUse : u8 {
+        Normal,
+        // Answers only from what the resolver remembers.
+        Only,
+        // Looks up again past what the resolver remembers.
+        Bypass,
+    };
+    void resolve_host(ByteString const& host, HostCacheUse, Function<void(Vector<ByteString> addresses, ByteString canonical_name)> on_resolved);
     // Answers each host lookup that waits for an answer with no addresses, as for a client that is being replaced.
     void fail_host_lookups();
     void look_up_known_hsts_host(String const& host, Function<void(bool is_known)> on_answer);
@@ -90,7 +98,7 @@ private:
     virtual void request_finished(u64 request_id, u64, RequestTimingInfo, Optional<NetworkError>) override;
     virtual void headers_became_available(u64 request_id, URL::URL, Vector<HTTP::Header>, Optional<u32>, Optional<String>, CacheState, ByteString http_version) override;
     virtual void request_transferred(u64 request_id) override;
-    virtual void host_resolved(u64 lookup_id, Vector<ByteString> addresses) override;
+    virtual void host_resolved(u64 lookup_id, Vector<ByteString> addresses, ByteString canonical_name) override;
     virtual void looked_up_known_hsts_host(u64 lookup_id, bool is_known) override;
 
     virtual void websocket_connected(u64 websocket_id) override;
@@ -109,7 +117,7 @@ private:
     HashMap<u64, NonnullRefPtr<WebSocket>> m_websockets;
     u64 m_next_websocket_id { 0 };
 
-    HashMap<u64, Function<void(Vector<ByteString>)>> m_host_lookups;
+    HashMap<u64, Function<void(Vector<ByteString>, ByteString)>> m_host_lookups;
     u64 m_next_host_lookup_id { 0 };
 
     HashMap<u64, Function<void(bool)>> m_known_hsts_host_lookups;

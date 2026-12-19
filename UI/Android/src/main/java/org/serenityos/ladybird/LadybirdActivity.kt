@@ -55,6 +55,8 @@ import android.text.Spanned
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.text.format.DateUtils
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -166,11 +168,11 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             val entry = downloads.entryFor(id) ?: return
             val status = downloads.status(entry) ?: return
             if (status.state == Downloads.State.Done) {
-                snackbar("Downloaded ${entry.fileName}", Snackbar.LENGTH_LONG)
-                    .setAction("Open") { openDownload(entry) }
+                snackbar(getString(R.string.download_done, entry.fileName), Snackbar.LENGTH_LONG)
+                    .setAction(getString(R.string.action_open)) { openDownload(entry) }
                     .show()
             } else if (status.state == Downloads.State.Failed) {
-                snackbar("Couldn't download ${entry.fileName}", Snackbar.LENGTH_LONG)
+                snackbar(getString(R.string.download_failed, entry.fileName), Snackbar.LENGTH_LONG)
                     .setAction(R.string.downloads) { showDownloads() }
                     .show()
             }
@@ -190,7 +192,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         if (!initNativeCode(
                 applicationInfo.nativeLibraryDir, resourceDir, filesDir.absolutePath, cacheDir.absolutePath,
                 hubDownloads.absolutePath, File(filesDir, "cacert.pem").absolutePath, "Ladybird", timerService, isNight)) {
-            Toast.makeText(this, "Ladybird couldn't start its browser process", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, getString(R.string.start_failed), Toast.LENGTH_LONG).show()
             finish()
             return
         }
@@ -239,6 +241,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         // The shortcut that opened the app may be an old one, made before shortcuts carried the secret.
         acceptsShortcutWithoutToken = !store.shortcutsHaveToken
         addTokenToShortcuts()
+        IncognitoTabs.addShortcuts(this)
         // A new activity for the same task still has the intent of the first one, whose page is among the tabs.
         if (sharedSiteNotifications?.handleClick(intent) != true && (savedInstanceState == null || tabs.isEmpty()))
             openUrlFromIntent(intent)
@@ -247,6 +250,19 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             createTab(null, activate = true)
 
         reportDefaultBrowserStatus()
+        // Someone who updates from a version before the rename is told once that the app is called Vedalia now, in place
+        // of the question to be the default browser at that start. A new install isn't. Neither covers an installed site
+        // that the user opened, nor a page that another app opened in a custom tab.
+        if (!store.toldOfRename) {
+            val installed = packageManager.getPackageInfo(packageName, 0)
+            if (installed.firstInstallTime == installed.lastUpdateTime) {
+                store.toldOfRename = true
+            } else if (!askedToBeDefaultBrowser && activeTab?.webApp == null && activeTab?.customTab == null) {
+                store.toldOfRename = true
+                askedToBeDefaultBrowser = true
+                tellOfRename()
+            }
+        }
         // Every start of the app asks to be the default browser, until it is, but not each time Android rebuilds the
         // activity, nor over an installed site that the user opened, nor over a page that another app opened in a custom tab.
         if (!askedToBeDefaultBrowser && activeTab?.webApp == null && activeTab?.customTab == null) {
@@ -270,6 +286,9 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             tab.customTab = null
             saveTabs()
         }
+        // A new tab from the app's shortcuts also leaves a custom tab among the browser's tabs.
+        if (intent.action in NEW_TAB_ACTIONS)
+            activeTab?.takeIf { it.customTab != null }?.let { it.customTab = null }
         openUrlFromIntent(intent)
     }
 
@@ -279,6 +298,10 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
      * would show the browser's own files.
      */
     private fun openUrlFromIntent(intent: Intent?) {
+        if (intent?.action in NEW_TAB_ACTIONS) {
+            openEmptyTab(incognito = intent?.action == IncognitoTabs.ACTION_NEW_INCOGNITO_TAB)
+            return
+        }
         if (intent?.action == Intent.ACTION_SEND) {
             val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: return
             urlForSharedText(text)?.let { openInNewTab(it, incognito = store.openExternalLinksInIncognito) }
@@ -379,6 +402,13 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             hideTabSwitcher()
     }
 
+    /** Opens a new tab for the user to type in, as the app's shortcuts do. */
+    private fun openEmptyTab(incognito: Boolean) {
+        hideTabSwitcherIfShown()
+        createTab(null, activate = true, incognito = incognito)
+        binding.urlField.requestFocus()
+    }
+
     private fun openInNewTab(url: String, incognito: Boolean = false) {
         val tab = createTab(null, activate = true, incognito = incognito)
         tab.load(this, url)
@@ -462,8 +492,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         unregisterReceiver(downloadReceiver)
         menuPopup?.dismiss()
         cancelToolbarAnimation()
-        for ((screen, _) in openScreens.asReversed().toList())
-            screen.dismiss()
+        closeScreens()
         // Pages wait for the answers to these.
         for (dialog in pageDialogs.keys.toList())
             dialog.dismiss()
@@ -483,6 +512,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 tab.close()
             if (hadIncognitoTabs)
                 forgetIncognito()
+            IncognitoTabs.showNotification(this, 0)
         }
         tabs.clear()
         if (current === this)
@@ -917,10 +947,10 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 val fps = if (view != null && view === frameRateView) count - frameRateLastCount else 0L
                 frameRateView = view
                 frameRateLastCount = count
-                lines += "$fps fps · ${if (store.cpuPainting) "CPU" else "GPU"}"
+                lines += "$fps fps · ${if (store.cpuPainting) getString(R.string.cpu) else "GPU"}"
             }
             if (showsCompositorLayers)
-                lines += view?.compositorLayers?.ifEmpty { null } ?: "Waiting for the compositor's layers…"
+                lines += view?.compositorLayers?.ifEmpty { null } ?: getString(R.string.compositor_layers_pending)
             binding.frameRate.text = lines.joinToString("\n")
             binding.frameRate.postDelayed(this, 1000)
         }
@@ -1135,11 +1165,11 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             if (looksLikeUrl)
                 items.add(SuggestionItem(trimmed, "", R.drawable.ic_public, trimmed))
             else
-                items.add(SuggestionItem(trimmed, "${store.searchEngine} Search", R.drawable.ic_search, trimmed))
+                items.add(SuggestionItem(trimmed, getString(R.string.search_with, store.searchEngine), R.drawable.ic_search, trimmed))
             for (s in store.suggestions(trimmed, 6))
                 items.add(SuggestionItem(s.title.ifBlank { s.url }, BrowserStore.stripScheme(s.url), if (s.isBookmark) R.drawable.ic_star else R.drawable.ic_history, s.url))
             if (looksLikeUrl)
-                items.add(SuggestionItem(trimmed, "${store.searchEngine} Search", R.drawable.ic_search, "search:$trimmed"))
+                items.add(SuggestionItem(trimmed, getString(R.string.search_with, store.searchEngine), R.drawable.ic_search, "search:$trimmed"))
         } else if (activeTab?.isIncognito != true) {
             // With nothing typed yet, offer recent pages (but don't put history on screen in incognito).
             for (h in store.history.take(8))
@@ -1688,6 +1718,63 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val normal = tabs.count { !it.isIncognito }
         binding.tabSwitcher.switcherSegmentNormal.text = resources.getQuantityString(R.plurals.open_tabs, normal, normal)
         binding.tabSwitcher.switcherIncognitoCount.text = tabs.count { it.isIncognito }.toString()
+        updateIncognitoNotification()
+    }
+
+    /** How many incognito tabs the notification counts: -1 until this activity first showed it or took it away. */
+    private var notifiedIncognitoTabs = -1
+
+    /** Shows the notification that closes the incognito tabs while there are any, as Chrome does. */
+    private fun updateIncognitoNotification() {
+        val count = tabs.count { it.isIncognito }
+        if (count == notifiedIncognitoTabs)
+            return
+        if (count > 0 && notifiedIncognitoTabs <= 0)
+            askToPostIncognitoNotification()
+        notifiedIncognitoTabs = count
+        IncognitoTabs.showNotification(this, count)
+    }
+
+    /** Asks Android, once, to let the app post notifications, the first time an incognito tab opens without that. */
+    private fun askToPostIncognitoNotification() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || store.askedToNotifyOfIncognitoTabs)
+            return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+            return
+        store.askedToNotifyOfIncognitoTabs = true
+        withAndroidPermission(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) { granted ->
+            if (granted) {
+                notifiedIncognitoTabs = -1
+                updateIncognitoNotification()
+            }
+        }
+    }
+
+    /** Closes every incognito tab, for the notification, and shows a normal tab in place of an incognito one. */
+    private fun closeIncognitoTabs() {
+        if (tabs.none { it.isIncognito }) {
+            updateIncognitoNotification()
+            return
+        }
+        val wasIncognito = activeTab?.isIncognito == true
+        if (fullscreenTab?.isIncognito == true)
+            exitFullscreen(byUser = true)
+        val next = if (wasIncognito) tabs.filter { !it.isIncognito && it.webApp == null && it.customTab == null }.maxByOrNull { it.lastActive } else null
+        if (wasIncognito) {
+            hideFindBar()
+            // What the user was typing into the address bar was incognito too.
+            stopEditingUrl()
+        }
+        closeAllTabs(incognito = true)
+        if (binding.tabSwitcher.root.isVisible && switcherShowsIncognito)
+            setSwitcherMode(false)
+        if (wasIncognito) {
+            activeTab = null
+            if (next != null)
+                activateTab(next)
+            else if (!binding.tabSwitcher.root.isVisible)
+                createTab(null, activate = true)
+        }
     }
 
     private fun updateToolbar() {
@@ -2135,24 +2222,24 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         }
         val isImage = kind == WebViewImplementation.CONTEXT_MENU_IMAGE
         if (tab.isIncognito) {
-            item(R.drawable.ic_incognito, if (isImage) "Open image in incognito tab" else "Open in incognito tab") { openInBackground(tab, url) }
+            item(R.drawable.ic_incognito, if (isImage) getString(R.string.ctx_open_image_incognito) else getString(R.string.ctx_open_incognito)) { openInBackground(tab, url) }
         } else {
-            item(R.drawable.ic_open_in_new, if (isImage) "Open image in new tab" else "Open in new tab") { openInBackground(tab, url) }
-            item(R.drawable.ic_incognito, "Open in incognito tab") {
+            item(R.drawable.ic_open_in_new, if (isImage) getString(R.string.ctx_open_image_new_tab) else getString(R.string.ctx_open_new_tab)) { openInBackground(tab, url) }
+            item(R.drawable.ic_incognito, getString(R.string.ctx_open_incognito)) {
                 createTab(url, activate = true, incognito = true)
             }
         }
-        item(R.drawable.ic_download, if (isImage) "Download image" else "Download link") {
+        item(R.drawable.ic_download, if (isImage) getString(R.string.ctx_download_image) else getString(R.string.ctx_download_link)) {
             downloadFromTab(tab, url, "", "", byUser = true)
         }
         // The image's pixels, which the page reads when they're asked for: no download, and it works for images that
         // only the page could fetch.
         if (isImage && hasImage)
-            item(R.drawable.ic_content_copy, "Copy image") { copyImage(tab) }
-        item(R.drawable.ic_content_copy, if (isImage) "Copy image address" else "Copy link address") { copyToClipboard(url) }
+            item(R.drawable.ic_content_copy, getString(R.string.ctx_copy_image)) { copyImage(tab) }
+        item(R.drawable.ic_content_copy, if (isImage) getString(R.string.ctx_copy_image_address) else getString(R.string.ctx_copy_link_address)) { copyToClipboard(url) }
         if (isImage && hasImage)
-            item(R.drawable.ic_share, "Share image") { shareImage(tab) }
-        item(R.drawable.ic_share, if (isImage) "Share image link" else "Share link") { shareUrl(url, null) }
+            item(R.drawable.ic_share, getString(R.string.ctx_share_image)) { shareImage(tab) }
+        item(R.drawable.ic_share, if (isImage) getString(R.string.ctx_share_image_link) else getString(R.string.ctx_share_link)) { shareUrl(url, null) }
         sheet.setContentView(content)
         sheet.show()
     }
@@ -2183,8 +2270,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     private fun openInBackground(opener: Tab, url: String) {
         val tab = createTab(url, activate = false, opener = opener)
-        snackbar(if (tab.isIncognito) "Incognito tab opened in background" else "Tab opened in background", Snackbar.LENGTH_LONG)
-            .setAction("Switch") { activateTab(tab) }
+        snackbar(if (tab.isIncognito) getString(R.string.opened_incognito_background) else getString(R.string.opened_background), Snackbar.LENGTH_LONG)
+            .setAction(getString(R.string.action_switch)) { activateTab(tab) }
             .show()
     }
 
@@ -2252,7 +2339,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     /** From a page's second dialog on, a box that stops it from showing more, as a page could show them without end. */
     private fun stopDialogsBox(tab: Tab): CheckBox? =
-        if (tab.pageDialogCount > 1) CheckBox(this).apply { text = "Don't let this page show more dialogs" } else null
+        if (tab.pageDialogCount > 1) CheckBox(this).apply { text = getString(R.string.block_more_dialogs) } else null
 
     private fun stopDialogsIfChecked(tab: Tab, box: CheckBox?) {
         if (box?.isChecked == true)
@@ -2294,7 +2381,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         binding.root.postDelayed({ buttons.forEach { it.isEnabled = true } }, DIALOG_BUTTON_DELAY_MS)
     }
 
-    private fun dialogTitle(tab: Tab) = "${BrowserStore.hostOf(tab.url)} says"
+    private fun dialogTitle(tab: Tab) = getString(R.string.page_dialog_title, BrowserStore.hostOf(tab.url))
 
     override fun onTabSelectDropdown(tab: Tab, labels: Array<String>, ids: IntArray, enabled: BooleanArray, selectedIndex: Int) {
         var chosen = -1
@@ -2342,7 +2429,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         } catch (e: ActivityNotFoundException) {
             pendingFilePickerTab = null
             tab.view?.impl?.filePickerClosed(emptyArray(), IntArray(0))
-            Toast.makeText(this, "No app can pick files", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.no_file_picker), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -2379,7 +2466,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 else
                     impl.filePickerClosed(names.toTypedArray(), fds.toIntArray())
                 if (fds.size < uris.size)
-                    Toast.makeText(this, "Couldn't open a file", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, getString(R.string.file_open_failed), Toast.LENGTH_SHORT).show()
             }
         }.start()
     }
@@ -2455,7 +2542,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 })
             }
             addView(grid)
-            for ((index, channel) in listOf("Red", "Green", "Blue").withIndex()) {
+            for ((index, channel) in listOf(getString(R.string.color_red), getString(R.string.color_green), getString(R.string.color_blue)).withIndex()) {
                 val slider = SeekBar(context).apply {
                     max = 255
                     contentDescription = channel
@@ -2551,10 +2638,10 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             dialog.datePicker.maxDate = last.atStartOfDay(zone).toInstant().toEpochMilli()
         }
         when (type) {
-            "month" -> dialog.setTitle("Pick a day in the month")
-            "week" -> dialog.setTitle("Pick a day in the week")
+            "month" -> dialog.setTitle(getString(R.string.pick_day_in_month))
+            "week" -> dialog.setTitle(getString(R.string.pick_day_in_week))
         }
-        dialog.setButton(DialogInterface.BUTTON_NEUTRAL, "Clear") { _, _ -> picked = "" }
+        dialog.setButton(DialogInterface.BUTTON_NEUTRAL, getString(R.string.clear)) { _, _ -> picked = "" }
         dialog.showForPage({ done(picked) }) { showDatePicker(type, value, minimum, maximum, done) }
     }
 
@@ -2568,7 +2655,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         var picked: String? = null
         val dialog = TimePickerDialog(this, { _, h, m -> picked = String.format(java.util.Locale.ROOT, "%02d:%02d", h, m) + seconds },
             hour ?: now.hour, minute ?: now.minute, android.text.format.DateFormat.is24HourFormat(this))
-        dialog.setButton(DialogInterface.BUTTON_NEUTRAL, "Clear") { _, _ -> picked = "" }
+        dialog.setButton(DialogInterface.BUTTON_NEUTRAL, getString(R.string.clear)) { _, _ -> picked = "" }
         dialog.showForPage({ done(picked) }) { showTimePicker(value, done) }
     }
 
@@ -2577,10 +2664,10 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     /** What a site asks to use, in the words of the prompts. */
     private fun permissionWords(permission: Int) = when (permission) {
-        WebViewImplementation.PERMISSION_CAMERA -> "camera"
-        WebViewImplementation.PERMISSION_MICROPHONE -> "microphone"
-        WebViewImplementation.PERMISSION_NOTIFICATIONS -> "notifications"
-        else -> "location"
+        WebViewImplementation.PERMISSION_CAMERA -> getString(R.string.permission_word_camera)
+        WebViewImplementation.PERMISSION_MICROPHONE -> getString(R.string.permission_word_microphone)
+        WebViewImplementation.PERMISSION_NOTIFICATIONS -> getString(R.string.permission_word_notifications)
+        else -> getString(R.string.permission_word_location)
     }
 
     /**
@@ -2595,27 +2682,27 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     override fun onTabPermissionRequest(tab: Tab, answerId: Long, permission: Int, origin: String, systemDenied: Boolean) {
-        val site = if (origin == "file") "This file" else Uri.parse(origin).host ?: origin
+        val site = if (origin == "file") getString(R.string.this_file) else Uri.parse(origin).host ?: origin
         val words = permissionWords(permission)
         var outcome = WebViewImplementation.PROMPT_DISMISSED
         val builder = menuDialog()
         if (systemDenied) {
-            builder.setTitle("${words.replaceFirstChar { it.uppercase() }} is off for Ladybird")
-                .setMessage("Android doesn't let Ladybird use your $words, so $site can't have it. You can allow it in Android's settings for Ladybird.")
-                .setPositiveButton("Settings") { _, _ -> openAppSettings() }
+            builder.setTitle(getString(R.string.permission_off_title, words.replaceFirstChar { it.uppercase() }))
+                .setMessage(getString(R.string.permission_off_message, words, site))
+                .setPositiveButton(getString(R.string.settings)) { _, _ -> openAppSettings() }
                 .setNegativeButton(android.R.string.ok, null)
         } else {
             val title = when (permission) {
-                WebViewImplementation.PERMISSION_NOTIFICATIONS -> "Let $site send you notifications?"
-                WebViewImplementation.PERMISSION_GEOLOCATION -> "Let $site know your location?"
-                else -> "Let $site use your $words?"
+                WebViewImplementation.PERMISSION_NOTIFICATIONS -> getString(R.string.permission_ask_notifications, site)
+                WebViewImplementation.PERMISSION_GEOLOCATION -> getString(R.string.permission_ask_location, site)
+                else -> getString(R.string.permission_ask_use, site, words)
             }
             builder.setTitle(title)
-                .setPositiveButton("Allow") { _, _ -> outcome = WebViewImplementation.PROMPT_ALLOW_ALWAYS }
-                .setNegativeButton("Block") { _, _ -> outcome = WebViewImplementation.PROMPT_BLOCK }
+                .setPositiveButton(getString(R.string.allow)) { _, _ -> outcome = WebViewImplementation.PROMPT_ALLOW_ALWAYS }
+                .setNegativeButton(getString(R.string.block)) { _, _ -> outcome = WebViewImplementation.PROMPT_BLOCK }
             // A notification comes when the site isn't open, so allowing it only for now would make no sense.
             if (permission != WebViewImplementation.PERMISSION_NOTIFICATIONS)
-                builder.setNeutralButton("Only this time") { _, _ -> outcome = WebViewImplementation.PROMPT_ALLOW_ONCE }
+                builder.setNeutralButton(getString(R.string.only_this_time)) { _, _ -> outcome = WebViewImplementation.PROMPT_ALLOW_ONCE }
         }
         lateinit var dialog: Dialog
         dialog = builder.create().showForPage({
@@ -2629,7 +2716,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             // Allowing the site would get it nothing if Android doesn't let the app have the feature either.
             withAndroidPermission(androidPermissionsToAskFirst(permission)) { granted ->
                 if (!granted)
-                    Toast.makeText(applicationContext, "Ladybird isn't allowed to use your $words", Toast.LENGTH_LONG).show()
+                    Toast.makeText(applicationContext, getString(R.string.permission_denied_toast, words), Toast.LENGTH_LONG).show()
                 tab.view?.impl?.answerPermissionRequest(answerId, if (granted) outcome else WebViewImplementation.PROMPT_DISMISSED)
             }
         }) { onTabPermissionRequest(tab, answerId, permission, origin, systemDenied) }
@@ -2658,12 +2745,22 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             nativeDefaultBrowserStatusChanged(defaultBrowserStatus())
     }
 
+    /** Tells that Ladybird for Android is called Vedalia now, with its new icon. */
+    private fun tellOfRename() {
+        menuDialog()
+            .setIcon(R.mipmap.ic_launcher)
+            .setTitle(getString(R.string.rename_note_title))
+            .setMessage(getString(R.string.rename_note_text))
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
     private fun askToBeDefaultBrowser() {
         menuDialog()
-            .setTitle("Make Ladybird your default browser?")
-            .setMessage("Links that you open in other apps will open in Ladybird.")
-            .setPositiveButton("Set as default") { _, _ -> becomeDefaultBrowser { } }
-            .setNegativeButton("Not now", null)
+            .setTitle(getString(R.string.default_browser_title))
+            .setMessage(getString(R.string.default_browser_message))
+            .setPositiveButton(getString(R.string.set_as_default)) { _, _ -> becomeDefaultBrowser { } }
+            .setNegativeButton(getString(R.string.not_now), null)
             .show()
     }
 
@@ -2760,16 +2857,16 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val site = tab?.let { BrowserStore.hostOf(it.url) }
         if (tab != null && !byUser && !tab.allowsPageDownloads && tab.pageDownloadCount > 0) {
             if (tab.blocksPageDownloads) {
-                snackbar("Blocked a download of $site", Snackbar.LENGTH_LONG).show()
+                snackbar(getString(R.string.download_blocked, site), Snackbar.LENGTH_LONG).show()
                 refuse()
                 return
             }
             var allowed = false
             val dialog = menuDialog()
-                .setTitle("Let $site download several files?")
-                .setMessage("It wants to download $fileName too.")
-                .setPositiveButton("Allow") { _, _ -> allowed = true }
-                .setNegativeButton("Block", null)
+                .setTitle(getString(R.string.multiple_downloads_title, site))
+                .setMessage(getString(R.string.multiple_downloads_message, fileName))
+                .setPositiveButton(getString(R.string.allow)) { _, _ -> allowed = true }
+                .setNegativeButton(getString(R.string.block), null)
                 .create()
             dialog.setOnDismissListener {
                 if (allowed) {
@@ -2789,9 +2886,9 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         if (Downloads.installsApp(fileName, mimeType)) {
             var accepted = false
             val dialog = menuDialog()
-                .setTitle("Download $fileName?")
-                .setMessage("This file can install an app on your phone. Only install apps from sources you trust.")
-                .setPositiveButton("Download") { _, _ -> accepted = true }
+                .setTitle(getString(R.string.download_apk_title, fileName))
+                .setMessage(getString(R.string.download_apk_message))
+                .setPositiveButton(getString(R.string.download)) { _, _ -> accepted = true }
                 .setNegativeButton(android.R.string.cancel, null)
                 .create()
             dialog.setOnDismissListener { if (accepted) keep() else refuse() }
@@ -2808,22 +2905,22 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val userAgent = WebViewImplementation.userAgent(!store.desktopSiteByDefault)
         try {
             val entry = downloads.start(downloadUrl(tab, url), contentDisposition, mimeType, cookies, userAgent, referrer, tab.isIncognito)
-            snackbar("Downloading ${entry.fileName}", Snackbar.LENGTH_LONG)
+            snackbar(getString(R.string.downloading_file, entry.fileName), Snackbar.LENGTH_LONG)
                 .setAction(R.string.downloads) { showDownloads() }
                 .show()
         } catch (e: Exception) {
-            snackbar("Couldn't download: ${e.message ?: url}", Snackbar.LENGTH_LONG).show()
+            snackbar(getString(R.string.download_error, e.message ?: url), Snackbar.LENGTH_LONG).show()
         }
     }
 
     private fun openDownload(entry: Downloads.Entry) {
         if (!downloads.open(entry))
-            Toast.makeText(this, "No app can open ${entry.fileName}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.no_app_opens_file, entry.fileName), Toast.LENGTH_SHORT).show()
     }
 
     private fun showDownloads() {
         downloads.prune()
-        showListScreen(getString(R.string.downloads), null, "No downloads yet.\nLong-press a link and choose “Download link”, or open a file.", {
+        showListScreen(getString(R.string.downloads), getString(R.string.delete_all), getString(R.string.downloads_empty), {
             downloads.entries.map { entry ->
                 val status = downloads.status(entry)
                 val (subtitle, progress) = when (status?.state) {
@@ -2831,11 +2928,11 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                         val size = if (status != null && status.totalBytes > 0) "${Downloads.formatBytes(status.totalBytes)} · " else ""
                         Pair("$size${hostOrData(entry.url)} · ${DateUtils.getRelativeTimeSpanString(entry.started)}", null)
                     }
-                    Downloads.State.Failed -> Pair("Failed · ${hostOrData(entry.url)}", null)
-                    Downloads.State.Paused -> Pair("Paused · ${Downloads.formatBytes(status.bytesSoFar)}", progressOf(status))
-                    Downloads.State.Pending -> Pair("Waiting…", -1f)
+                    Downloads.State.Failed -> Pair(getString(R.string.download_state_failed, hostOrData(entry.url)), null)
+                    Downloads.State.Paused -> Pair(getString(R.string.download_state_paused, Downloads.formatBytes(status.bytesSoFar)), progressOf(status))
+                    Downloads.State.Pending -> Pair(getString(R.string.download_state_waiting), -1f)
                     Downloads.State.Running -> Pair(
-                        if (status.totalBytes > 0) "${Downloads.formatBytes(status.bytesSoFar)} of ${Downloads.formatBytes(status.totalBytes)}"
+                        if (status.totalBytes > 0) getString(R.string.download_progress, Downloads.formatBytes(status.bytesSoFar), Downloads.formatBytes(status.totalBytes))
                         else Downloads.formatBytes(status.bytesSoFar),
                         progressOf(status),
                     )
@@ -2847,15 +2944,31 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                     icon = if (entry.mimeType.startsWith("image/")) R.drawable.ic_image else R.drawable.ic_file,
                     progress = progress,
                     onOpen = { if (status?.state == Downloads.State.Done || status == null) openDownload(entry) },
-                    removeConfirmation = "Delete ${entry.fileName}?",
+                    removeConfirmation = getString(R.string.delete_file_title, entry.fileName),
                 ) { downloads.delete(entry) }
             }
-        }, null, liveRefresh = true)
+        }, { refresh -> confirmDeleteAllDownloads(refresh) }, liveRefresh = true)
+    }
+
+    /** Deletes every download in the list, files and all, once the user confirms. */
+    private fun confirmDeleteAllDownloads(onDeleted: () -> Unit) {
+        val count = downloads.entries.size
+        if (count == 0)
+            return
+        menuDialog()
+            .setTitle(if (count == 1) getString(R.string.delete_one_download) else getString(R.string.delete_all_downloads, count))
+            .setMessage(getString(R.string.delete_all_downloads_message))
+            .setPositiveButton(getString(R.string.delete_all)) { _, _ ->
+                downloads.deleteAll()
+                onDeleted()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun progressOf(status: Downloads.Status) = if (status.totalBytes > 0) status.bytesSoFar.toFloat() / status.totalBytes else -1f
 
-    private fun hostOrData(url: String) = if (url.startsWith("data:")) "Saved from page" else BrowserStore.hostOf(url)
+    private fun hostOrData(url: String) = if (url.startsWith("data:")) getString(R.string.saved_from_page) else BrowserStore.hostOf(url)
 
     // --- Tab switcher ---
 
@@ -3230,7 +3343,17 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             val favicon: ImageView = view.findViewById(R.id.card_favicon)
             val title: TextView = view.findViewById(R.id.card_title)
             val close: ImageButton = view.findViewById(R.id.card_close)
-            val thumbnail: ImageView = view.findViewById(R.id.card_thumbnail)
+            val thumbnail: ImageView = view.findViewById<ImageView>(R.id.card_thumbnail).apply {
+                // The card is clipped to its own 12dp corners, but the picture sits 2dp inside it, so its square corners
+                // would cover the curve of the card's outline. Round its bottom corners to match: 12dp less those 2dp.
+                outlineProvider = object : android.view.ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: android.graphics.Outline) {
+                        val radius = 10 * view.resources.displayMetrics.density
+                        outline.setRoundRect(0, -radius.toInt(), view.width, view.height, radius)
+                    }
+                }
+                clipToOutline = true
+            }
         }
 
         inner class GroupHolder(view: View) : RecyclerView.ViewHolder(view) {
@@ -3398,7 +3521,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         content.findViewById<ImageButton>(R.id.menu_bookmark).setImageResource(if (store.isBookmarked(tab.url)) R.drawable.ic_star else R.drawable.ic_star_border)
         iconButton(R.id.menu_bookmark, bookmarkable) {
             val added = store.toggleBookmark(tab.url, tab.title)
-            snackbar(if (added) "Bookmarked" else "Bookmark removed", Snackbar.LENGTH_SHORT).show()
+            snackbar(if (added) getString(R.string.bookmarked) else getString(R.string.bookmark_removed), Snackbar.LENGTH_SHORT).show()
         }
         iconButton(R.id.menu_info, hasPage) { showPageInfo() }
         iconButton(R.id.menu_reload, hasPage) { tab.view?.impl?.reload() }
@@ -3563,11 +3686,11 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             val settings = engineSettings
             if (origin != null && (settings.contentBlockingEnabled || settings.hideCookieBanners)) {
                 val title = when {
-                    !settings.contentBlockingEnabled -> "Hide cookie banners"
-                    settings.hideCookieBanners -> "Block ads, trackers and cookie banners"
-                    else -> "Block ads and trackers"
+                    !settings.contentBlockingEnabled -> getString(R.string.hide_cookie_banners)
+                    settings.hideCookieBanners -> getString(R.string.block_ads_trackers_cookies)
+                    else -> getString(R.string.block_ads_trackers)
                 }
-                toggle(R.drawable.ic_shield, title, "On this site", host !in settings.allowedSites) { block ->
+                toggle(R.drawable.ic_shield, title, getString(R.string.on_this_site), host !in settings.allowedSites) { block ->
                     val allowed = engineSettings.allowedSites
                     settings.setAllowedSites(if (block) allowed - host else allowed + host)
                     tab.view?.impl?.reload()
@@ -3588,8 +3711,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             .setIcon(if (secure) R.drawable.ic_lock else R.drawable.ic_info)
             .setTitle(host)
             .setMessage(
-                if (secure) "The connection is secure. What you send this site, such as passwords or card numbers, stays private."
-                else "The connection isn't secure. Don't enter passwords or card numbers on this site."
+                if (secure) getString(R.string.connection_secure)
+                else getString(R.string.connection_not_secure)
             )
             .setView(rows)
             .setPositiveButton(android.R.string.ok, null)
@@ -3629,13 +3752,13 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         pendingImageAction = null
         val uri = sharedImageUri(png)
         if (uri == null) {
-            Toast.makeText(this, "Couldn't get the image", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.image_failed), Toast.LENGTH_SHORT).show()
             return
         }
         when (action) {
             ImageAction.Copy -> {
                 getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newUri(contentResolver, "Image", uri))
-                Toast.makeText(this, "Image copied", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.image_copied), Toast.LENGTH_SHORT).show()
             }
             ImageAction.Share -> shareImageUri(uri)
         }
@@ -3672,7 +3795,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     private fun copyToClipboard(text: String) {
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("URL", text))
-        Toast.makeText(this, "Link copied", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, getString(R.string.link_copied), Toast.LENGTH_SHORT).show()
     }
 
     // --- Settings ---
@@ -3704,121 +3827,126 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         openSettingsPage(getString(R.string.settings), reopen = { showSettings(showsAdvancedSettings) }) {
             val settings = engineSettings
 
-            header("General")
-            link(R.drawable.ic_search, "Search engine", store.searchEngine) { chooseSearchEngine() }
-            link(R.drawable.ic_contrast, "Theme", themeName(store.theme)) { chooseTheme() }
-            toggle(R.drawable.ic_keyboard_arrow_up, "Keep address bar visible", "Keep the page height steady while scrolling", store.keepAddressBarVisible) {
+            header(getString(R.string.settings_general))
+            link(R.drawable.ic_search, getString(R.string.search_engine), store.searchEngine) { chooseSearchEngine() }
+            link(R.drawable.ic_contrast, getString(R.string.theme), themeName(store.theme)) { chooseTheme() }
+            toggle(R.drawable.ic_keyboard_arrow_up, getString(R.string.keep_address_bar_visible), getString(R.string.keep_address_bar_summary), store.keepAddressBarVisible) {
                 store.keepAddressBarVisible = it
                 updateToolbarVisibility(animate = true)
             }
-            link(R.drawable.ic_play_circle, "Autoplay", autoplayName(settings.autoplayPolicy)) { chooseAutoplay() }
-            toggle(R.drawable.ic_incognito, "Open links from other apps in incognito", checked = store.openExternalLinksInIncognito) {
+            link(R.drawable.ic_play_circle, getString(R.string.autoplay), autoplayName(settings.autoplayPolicy)) { chooseAutoplay() }
+            toggle(R.drawable.ic_incognito, getString(R.string.external_links_incognito), checked = store.openExternalLinksInIncognito) {
                 store.openExternalLinksInIncognito = it
             }
-            toggle(R.drawable.ic_close, "Close tabs on exit", "Start without the tabs of the last time", store.closeTabsOnExit) {
+            toggle(R.drawable.ic_close, getString(R.string.close_tabs_on_exit), getString(R.string.close_tabs_on_exit_summary), store.closeTabsOnExit) {
                 store.closeTabsOnExit = it
                 saveTabs()
             }
 
-            header("Privacy and security")
-            toggle(R.drawable.ic_privacy, "Hide cookie banners",
-                "Hide common notices without accepting cookies. Turn off and reload if a site stops working.", settings.hideCookieBanners) {
+            header(getString(R.string.settings_privacy))
+            toggle(R.drawable.ic_privacy, getString(R.string.hide_cookie_banners),
+                getString(R.string.hide_cookie_banners_summary), settings.hideCookieBanners) {
                 settings.setHideCookieBanners(it)
                 if (it)
                     settings.downloadFilterLists()
                 refreshSettingsPages()
             }
-            toggle(R.drawable.ic_shield, "Block ads and trackers", null, settings.contentBlockingEnabled) {
+            toggle(R.drawable.ic_shield, getString(R.string.block_ads_trackers), null, settings.contentBlockingEnabled) {
                 settings.setContentBlockingEnabled(it)
                 refreshSettingsPages()
             }
             val filterSummary = when {
-                settings.contentBlockingEnabled -> "${enabledFilterListCount(settings)} on · updated daily"
-                settings.hideCookieBanners -> "Using built-in rules for cookie banners"
-                else -> "Choose lists and site exceptions"
+                settings.contentBlockingEnabled -> getString(R.string.filter_lists_summary, enabledFilterListCount(settings))
+                settings.hideCookieBanners -> getString(R.string.filter_lists_builtin_cookies)
+                else -> getString(R.string.filter_lists_choose)
             }
-            link(R.drawable.ic_list, "Filter lists", filterSummary) { showFilterLists() }
-            toggle(R.drawable.ic_lock, "Use secure connections first", "Use HTTPS, and ask before going on without it", store.httpsFirst) {
+            link(R.drawable.ic_list, getString(R.string.filter_lists), filterSummary) { showFilterLists() }
+            toggle(R.drawable.ic_lock, getString(R.string.https_first), getString(R.string.https_first_summary), store.httpsFirst) {
                 store.httpsFirst = it
                 nativeSetUpgradesToHttps(it)
             }
-            toggle(R.drawable.ic_privacy, "Global Privacy Control", "Tell websites not to sell or share your data", settings.globalPrivacyControl) {
+            toggle(R.drawable.ic_privacy, getString(R.string.gpc), getString(R.string.gpc_summary), settings.globalPrivacyControl) {
                 settings.setGlobalPrivacyControl(it)
             }
             val dns = settings.dnsServer
-            link(R.drawable.ic_dns, "DNS server", dns?.let { dnsServerName(it) } ?: "System DNS") { chooseDnsServer() }
+            link(R.drawable.ic_dns, getString(R.string.dns_server), dns?.let { dnsServerName(it) } ?: getString(R.string.system_dns)) { chooseDnsServer() }
             if (dns != null) {
-                toggle(null, "Check DNSSEC signatures", checked = dns.dnssec) {
+                toggle(null, getString(R.string.dnssec), checked = dns.dnssec) {
                     settings.setDnsServer(dns.copy(dnssec = it))
                 }
             }
             val permittedSites = sitePermissionDecisions().map { it.origin }.distinct().size
-            link(R.drawable.ic_public, "Site permissions", if (permittedSites == 0) "Camera, microphone, location, notifications" else resources.getQuantityString(R.plurals.sites, permittedSites, permittedSites)) {
+            link(R.drawable.ic_public, getString(R.string.site_permissions), if (permittedSites == 0) getString(R.string.site_permissions_summary) else resources.getQuantityString(R.plurals.sites, permittedSites, permittedSites)) {
                 showSitePermissions()
             }
-            link(R.drawable.ic_delete, "Clear browsing data", "History, cookies and site data, cached files") { showClearBrowsingData() }
+            link(R.drawable.ic_delete, getString(R.string.clear_browsing_data), getString(R.string.clear_browsing_data_summary)) { showClearBrowsingData() }
 
-            header("Advanced")
+            header(getString(R.string.settings_advanced))
             if (!showsAdvancedSettings) {
-                link(R.drawable.ic_keyboard_arrow_down, "Show advanced settings", "Sandbox, home network, certificates, new code, tabs") {
+                link(R.drawable.ic_keyboard_arrow_down, getString(R.string.show_advanced), getString(R.string.show_advanced_summary)) {
                     showsAdvancedSettings = true
                     refreshSettingsPages()
                 }
             } else {
                 val sandboxSummary = when {
-                    store.sandbox != engineIsSandboxed -> "${if (store.sandbox) "On" else "Off"} once Ladybird is closed and opened again"
-                    store.sandbox -> "Keep pages from your data on this phone"
-                    else -> "Off: a page that breaks the engine can read your data"
+                    store.sandbox != engineIsSandboxed -> getString(if (store.sandbox) R.string.sandbox_pending_on else R.string.sandbox_pending_off)
+                    store.sandbox -> getString(R.string.sandbox_summary_on)
+                    else -> getString(R.string.sandbox_summary_off)
                 }
-                toggle(R.drawable.ic_shield, "Sandbox", sandboxSummary, store.sandbox) { setSandbox(it) }
-                toggle(R.drawable.ic_home, "Protect your home network", "Keep websites from devices on your network", store.guardLocalNetwork) {
+                toggle(R.drawable.ic_shield, getString(R.string.sandbox), sandboxSummary, store.sandbox) { setSandbox(it) }
+                toggle(R.drawable.ic_home, getString(R.string.guard_local_network), getString(R.string.guard_local_network_summary), store.guardLocalNetwork) {
                     store.guardLocalNetwork = it
                 }
-                toggle(R.drawable.ic_check_circle, "Require public certificates", "Refuse certificates missing from public logs", store.certificateTransparency) {
+                toggle(R.drawable.ic_check_circle, getString(R.string.require_ct), getString(R.string.require_ct_summary), store.certificateTransparency) {
                     store.certificateTransparency = it
                 }
-                toggle(R.drawable.ic_code, "Block new code in pages", "Makes JavaScript and WebAssembly slower", store.forbidNewCode) { store.forbidNewCode = it }
+                toggle(R.drawable.ic_code, getString(R.string.forbid_new_code), getString(R.string.forbid_new_code_summary), store.forbidNewCode) { store.forbidNewCode = it }
                 if (nativeSupportsMemoryTagging()) {
-                    toggle(R.drawable.ic_memory, "Memory tagging (experimental)", "Closes pages that misuse memory", store.memoryTagging) {
+                    toggle(R.drawable.ic_memory, getString(R.string.memory_tagging), getString(R.string.memory_tagging_summary), store.memoryTagging) {
                         store.memoryTagging = it
                     }
                 }
-                note("Changes to these take effect when the app is closed and opened again.")
-                link(R.drawable.ic_tab, "Unload tabs you haven't looked at", "${unloadTabsName(settings.unloadTabsAfterMinutes)}. A tab reloads when you return to it.") {
-                    chooseSetting("Unload tabs you haven't looked at", arrayOf("Never", "After 30 minutes", "After 1 hour", "After 2 hours", "After 4 hours", "After 8 hours"),
+                note(getString(R.string.advanced_restart_note))
+                link(R.drawable.ic_tab, getString(R.string.unload_tabs), getString(R.string.unload_tabs_summary, unloadTabsName(settings.unloadTabsAfterMinutes))) {
+                    chooseSetting(getString(R.string.unload_tabs), arrayOf(getString(R.string.never), getString(R.string.after_30_minutes), getString(R.string.after_1_hour), getString(R.string.after_2_hours), getString(R.string.after_4_hours), getString(R.string.after_8_hours)),
                         listOf(0, 30, 60, 120, 240, 480), settings.unloadTabsAfterMinutes) { settings.setUnloadTabsAfterMinutes(it) }
+                }
+                val connections = settings.connectionsPerDownload
+                link(R.drawable.ic_download, getString(R.string.connections_per_download),
+                    getString(R.string.connections_per_download_summary, connections)) {
+                    chooseSetting(getString(R.string.connections_per_download), arrayOf("1", "2", "4"), listOf(1, 2, 4), connections) { settings.setConnectionsPerDownload(it) }
                 }
             }
 
             if (store.developerTools) {
-                header("Developer tools")
-                val processes = mapOf("perTab" to "Never", "perOrigin" to "Same subdomain", "perSite" to "Same site")
-                link(R.drawable.ic_memory, "Let tabs share a process", "${processes[settings.tabProcesses] ?: settings.tabProcesses}. Shared processes use less memory, but crash together.") {
-                    chooseSetting("Let tabs share a process", processes.values.toTypedArray(), processes.keys.toList(), settings.tabProcesses) { settings.setTabProcesses(it) }
+                header(getString(R.string.developer_tools))
+                val processes = mapOf("perTab" to getString(R.string.never), "perOrigin" to getString(R.string.same_subdomain), "perSite" to getString(R.string.same_site))
+                link(R.drawable.ic_memory, getString(R.string.tab_processes), getString(R.string.tab_processes_summary, processes[settings.tabProcesses] ?: settings.tabProcesses)) {
+                    chooseSetting(getString(R.string.tab_processes), processes.values.toTypedArray(), processes.keys.toList(), settings.tabProcesses) { settings.setTabProcesses(it) }
                 }
-                link(R.drawable.ic_speed, "Rendering", if (store.cpuPainting) "CPU" else "GPU (Vulkan)") { chooseRenderer() }
-                toggle(R.drawable.ic_code, "WebGL", "Lets pages draw with the GPU. Takes effect when the app is opened again.", store.webgl) {
+                link(R.drawable.ic_speed, getString(R.string.rendering), if (store.cpuPainting) getString(R.string.cpu) else getString(R.string.gpu_vulkan)) { chooseRenderer() }
+                toggle(R.drawable.ic_code, getString(R.string.webgl), getString(R.string.webgl_summary), store.webgl) {
                     store.webgl = it
                 }
-                toggle(R.drawable.ic_speed, "Show frame rate", checked = store.showFrameRate) {
+                toggle(R.drawable.ic_speed, getString(R.string.show_frame_rate), checked = store.showFrameRate) {
                     store.showFrameRate = it
                     updateFrameRateOverlay()
                 }
-                toggle(R.drawable.ic_list, "Show compositor layers", "Outlines the layers, and flashes what each frame draws again",
+                toggle(R.drawable.ic_list, getString(R.string.show_compositor_layers), getString(R.string.show_compositor_layers_summary),
                     store.showCompositorLayers) {
                     store.showCompositorLayers = it
                     applyCompositorLayersOverlay()
                 }
-                link(R.drawable.ic_close, "Hide developer tools") {
+                link(R.drawable.ic_close, getString(R.string.hide_developer_tools)) {
                     store.developerTools = false
                     applyCompositorLayersOverlay()
                     refreshSettingsPages()
                 }
             }
 
-            header("About")
-            link(R.drawable.ic_info, "About Ladybird", "Who makes it, and the licenses") { showAbout() }
-            link(null, "Version", "${BuildConfig.VERSION_NAME} (alpha)") { countVersionTap() }
+            header(getString(R.string.settings_about))
+            link(R.drawable.ic_info, getString(R.string.about_ladybird), getString(R.string.about_ladybird_summary)) { showAbout() }
+            link(null, getString(R.string.version), getString(R.string.version_alpha, BuildConfig.VERSION_NAME)) { countVersionTap() }
         }
     }
 
@@ -3832,7 +3960,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             versionToast = Toast.makeText(this, text, Toast.LENGTH_SHORT).also { it.show() }
         }
         if (store.developerTools) {
-            say("The developer tools are on")
+            say(getString(R.string.developer_tools_on))
             return
         }
         versionTaps++
@@ -3841,17 +3969,17 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 store.developerTools = true
                 if (showsCompositorLayers)
                     applyCompositorLayersOverlay()
-                say("The developer tools are on")
+                say(getString(R.string.developer_tools_on))
                 refreshSettingsPages()
             }
-            versionTaps >= 2 -> say("${5 - versionTaps} more taps for the developer tools")
+            versionTaps >= 2 -> say(getString(R.string.developer_tools_taps, 5 - versionTaps))
         }
     }
 
     private fun themeName(theme: Int) = when (theme) {
-        WebViewImplementation.COLOR_SCHEME_DARK -> "Dark"
-        WebViewImplementation.COLOR_SCHEME_LIGHT -> "Light"
-        else -> "System default"
+        WebViewImplementation.COLOR_SCHEME_DARK -> getString(R.string.theme_dark)
+        WebViewImplementation.COLOR_SCHEME_LIGHT -> getString(R.string.theme_light)
+        else -> getString(R.string.theme_system)
     }
 
     /** Asks which of [labels] a setting should be, and gives [onPick] the matching one of [values]. */
@@ -3869,7 +3997,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     private fun chooseAutoplay() {
         val settings = engineSettings
-        chooseSetting("Autoplay", arrayOf("Allow audio and video", "Allow only muted video", "Block audio and video"),
+        chooseSetting(getString(R.string.autoplay), arrayOf(getString(R.string.autoplay_allow), getString(R.string.autoplay_muted), getString(R.string.autoplay_block)),
             listOf("allow-audio-and-video", "block-audio", "block-audio-and-video"), settings.autoplayPolicy) { settings.setAutoplayPolicy(it) }
     }
 
@@ -3886,54 +4014,56 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private fun enabledFilterListCount(settings: EngineSettings) =
         settings.builtInLists.count { it.value } + settings.subscriptions.count { it.enabled }
 
-    private fun dnsServerName(dns: EngineSettings.DnsServer) = DNS_PRESETS.firstOrNull { it.second == dns.copy(dnssec = false) }?.first
-        ?: "${dns.server}${if (dns.overTls) " (encrypted)" else ""}"
+    private fun dnsServerName(dns: EngineSettings.DnsServer) = DNS_PRESETS.firstOrNull { it.second == dns.copy(dnssec = false) }?.let { dnsPresetName(it) }
+        ?: if (dns.overTls) getString(R.string.dns_encrypted, dns.server) else dns.server
+
+    private fun dnsPresetName(preset: Pair<String, EngineSettings.DnsServer>) = getString(R.string.dns_preset, preset.first, preset.second.server)
 
     private fun unloadTabsName(minutes: Int) = when {
-        minutes <= 0 -> "Keep background tabs loaded"
-        minutes < 60 -> "Unload background tabs after $minutes minutes"
-        minutes == 60 -> "Unload background tabs after 1 hour"
-        minutes % 60 == 0 -> "Unload background tabs after ${minutes / 60} hours"
-        else -> "Unload background tabs after $minutes minutes"
+        minutes <= 0 -> getString(R.string.unload_never)
+        minutes < 60 -> getString(R.string.unload_after_minutes, minutes)
+        minutes == 60 -> getString(R.string.unload_after_1_hour)
+        minutes % 60 == 0 -> getString(R.string.unload_after_hours, minutes / 60)
+        else -> getString(R.string.unload_after_minutes, minutes)
     }
 
     private fun autoplayName(policy: String) = when (policy) {
-        "allow-audio-and-video" -> "Allowed"
-        "block-audio-and-video" -> "Blocked"
-        else -> "Muted only"
+        "allow-audio-and-video" -> getString(R.string.allowed)
+        "block-audio-and-video" -> getString(R.string.blocked)
+        else -> getString(R.string.muted_only)
     }
 
     // --- Filter lists ---
 
     private fun showFilterLists() {
-        openSettingsPage("Filter lists", reopen = { showFilterLists() }) {
+        openSettingsPage(getString(R.string.filter_lists), reopen = { showFilterLists() }) {
             val settings = engineSettings
-            header("Lists")
+            header(getString(R.string.lists))
             for ((identifier, name, isLanguage) in EngineSettings.BUILT_IN_LISTS) {
-                toggle(null, if (isLanguage) "Websites in $name" else name, checked = settings.builtInLists[identifier] == true) { on ->
+                toggle(null, getString(name).let { if (isLanguage) getString(R.string.websites_in, it) else it }, checked = settings.builtInLists[identifier] == true) { on ->
                     settings.setBuiltInList(identifier, on)
                     if (on)
                         settings.downloadFilterLists()
                 }
             }
-            note("Lists download and update daily when ad and tracker blocking is on. Cookie banners also use built-in rules.")
+            note(getString(R.string.filter_lists_note))
 
-            header("Your own lists")
+            header(getString(R.string.own_lists))
             for (subscription in settings.subscriptions) {
-                link(R.drawable.ic_list, subscription.url, if (subscription.enabled) "On" else "Off") { changeSubscription(subscription) }
+                link(R.drawable.ic_list, subscription.url, if (subscription.enabled) getString(R.string.on) else getString(R.string.off)) { changeSubscription(subscription) }
             }
-            link(R.drawable.ic_add, "Subscribe to a list…") { subscribeToFilterList() }
+            link(R.drawable.ic_add, getString(R.string.subscribe_list)) { subscribeToFilterList() }
 
-            header("Your own rules")
+            header(getString(R.string.own_rules))
             val rules = settings.customFilters.lines().count { it.isNotBlank() }
-            link(R.drawable.ic_code, "Your own filter rules", if (rules == 0) "None" else "$rules rules") { editCustomFilters() }
+            link(R.drawable.ic_code, getString(R.string.own_filter_rules), if (rules == 0) getString(R.string.none) else getString(R.string.rules_count, rules)) { editCustomFilters() }
 
-            header("Sites where nothing is blocked")
+            header(getString(R.string.sites_unblocked))
             val allowed = settings.allowedSites
             if (allowed.isEmpty())
-                note("None. To stop blocking on a site, tap the icon by its address.")
+                note(getString(R.string.sites_unblocked_empty))
             for (site in allowed) {
-                link(R.drawable.ic_public, site, "Tap to block on it again") {
+                link(R.drawable.ic_public, site, getString(R.string.tap_to_block_again)) {
                     settings.setAllowedSites(engineSettings.allowedSites - site)
                     refreshSettingsPages()
                 }
@@ -3943,11 +4073,11 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     private fun subscribeToFilterList() {
         val settings = engineSettings
-        promptForText("Subscribe to a filter list", "Address of the list (https://…)", "") { url ->
+        promptForText(getString(R.string.subscribe_filter_list), getString(R.string.filter_list_address), "") { url ->
             val trimmed = url.trim()
             val subscriptions = settings.subscriptions
             if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) {
-                Toast.makeText(this, "The address must start with https://", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, getString(R.string.filter_list_https), Toast.LENGTH_LONG).show()
             } else if (subscriptions.none { it.url == trimmed }) {
                 val identifier = "android-" + Integer.toHexString(trimmed.hashCode()).trimStart('-')
                 settings.setSubscriptions(subscriptions + EngineSettings.Subscription(identifier, trimmed, true))
@@ -3961,7 +4091,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val settings = engineSettings
         menuDialog()
             .setTitle(subscription.url)
-            .setItems(arrayOf(if (subscription.enabled) "Turn off" else "Turn on", "Remove")) { _, action ->
+            .setItems(arrayOf(if (subscription.enabled) getString(R.string.turn_off) else getString(R.string.turn_on), getString(R.string.remove))) { _, action ->
                 val subscriptions = settings.subscriptions
                 settings.setSubscriptions(
                     if (action == 0) subscriptions.map { if (it.identifier == subscription.identifier) it.copy(enabled = !it.enabled) else it }
@@ -3979,7 +4109,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val settings = engineSettings
         val field = EditText(this).apply {
             setText(settings.customFilters)
-            hint = "One rule per line, as in Adblock Plus lists,\nsuch as ||ads.example.com^ or example.com##.banner"
+            hint = getString(R.string.filter_rules_hint)
             minLines = 6
             gravity = Gravity.TOP or Gravity.START
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -3991,9 +4121,9 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             addView(field)
         }
         menuDialog()
-            .setTitle("Your own filter rules")
+            .setTitle(getString(R.string.own_filter_rules))
             .setView(container)
-            .setPositiveButton("Save") { _, _ ->
+            .setPositiveButton(getString(R.string.save)) { _, _ ->
                 settings.setCustomFilters(field.text.toString().trimEnd())
                 refreshSettingsPages()
             }
@@ -4004,19 +4134,19 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private fun chooseDnsServer() {
         val settings = engineSettings
         val current = settings.dnsServer
-        val labels = (listOf("System DNS") + DNS_PRESETS.map { it.first } + listOf("Custom server…")).toTypedArray()
+        val labels = (listOf(getString(R.string.system_dns)) + DNS_PRESETS.map { dnsPresetName(it) } + listOf(getString(R.string.custom_dns))).toTypedArray()
         val selected = when {
             current == null -> 0
             else -> DNS_PRESETS.indexOfFirst { it.second == current.copy(dnssec = false) }.let { if (it >= 0) it + 1 else labels.size - 1 }
         }
         menuDialog()
-            .setTitle("DNS server")
+            .setTitle(getString(R.string.dns_server))
             .setSingleChoiceItems(labels, selected) { dialog, which ->
                 dialog.dismiss()
                 when (which) {
                     0 -> settings.setDnsServer(null)
                     labels.size - 1 -> {
-                        promptForText("Custom DNS server", "Address, such as 1.1.1.1 or 1.1.1.1:853", current?.let { "${it.server}:${it.port}" } ?: "") { text ->
+                        promptForText(getString(R.string.custom_dns_title), getString(R.string.custom_dns_hint), current?.let { "${it.server}:${it.port}" } ?: "") { text ->
                             val server = text.trim().substringBeforeLast(':').ifEmpty { text.trim() }
                             val port = text.trim().substringAfterLast(':', "").toIntOrNull()
                             if (server.isNotEmpty()) {
@@ -4051,10 +4181,10 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private val permissionNames = listOf("camera", "microphone", "geolocation", "notifications")
 
     private fun permissionLabel(permission: String) = when (permission) {
-        "camera" -> "Camera"
-        "microphone" -> "Microphone"
-        "geolocation" -> "Location"
-        "notifications" -> "Notifications"
+        "camera" -> getString(R.string.permission_camera)
+        "microphone" -> getString(R.string.permission_microphone)
+        "geolocation" -> getString(R.string.permission_location)
+        "notifications" -> getString(R.string.permission_notifications)
         else -> permission
     }
 
@@ -4067,10 +4197,10 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     private fun decisionLabel(decision: String) = when (decision) {
-        "allow" -> "Allowed"
-        "allow-once" -> "Allowed this time"
-        "block" -> "Blocked"
-        else -> "Ask every time"
+        "allow" -> getString(R.string.allowed)
+        "allow-once" -> getString(R.string.allowed_this_time)
+        "block" -> getString(R.string.blocked)
+        else -> getString(R.string.ask_every_time)
     }
 
     /** A site's origin as the user knows it: without the scheme, unless that's all it has. */
@@ -4086,7 +4216,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     private fun showSitePermissions() {
-        openSettingsPage("Site permissions", "Sites that you allow or block the camera, microphone, location or notifications for show here.", { showSitePermissions() }) {
+        openSettingsPage(getString(R.string.site_permissions), getString(R.string.site_permissions_empty), { showSitePermissions() }) {
             val bySite = sitePermissionDecisions().groupBy { it.origin }.toSortedMap(compareBy { siteName(it) })
             for ((origin, decisions) in bySite) {
                 header(siteName(origin))
@@ -4099,7 +4229,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     private fun chooseSitePermission(origin: String, permission: String, current: String) {
-        chooseSetting("${permissionLabel(permission)} on ${siteName(origin)}", arrayOf("Allow", "Block", "Ask every time"), listOf("allow", "block", ""), current) {
+        chooseSetting(getString(R.string.permission_on_site, permissionLabel(permission), siteName(origin)), arrayOf(getString(R.string.allow), getString(R.string.block), getString(R.string.ask_every_time)), listOf("allow", "block", ""), current) {
             nativeSetSitePermissionDecision(origin, permission, it)
         }
     }
@@ -4128,7 +4258,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             applyFullscreenChrome(true)
             // Without the toolbar, a page could draw one of its own with any address; say whose page fills the screen. A
             // toast, which Android draws over everything, as a snackbar doesn't show over the page in full screen.
-            Toast.makeText(this, "${BrowserStore.hostOf(tab.url)} is full screen. Go back to leave.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, getString(R.string.fullscreen_message, BrowserStore.hostOf(tab.url)), Toast.LENGTH_LONG).show()
         }
         // The page lays itself out for the screen once the window has its new size.
         binding.root.post { tab.view?.impl?.takeIf { it.isInitialized && tab === fullscreenTab }?.setIsFullscreen(true) }
@@ -4181,7 +4311,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         if (state != null) {
             val action = if (state.playing) MediaPlayback.PAUSE else MediaPlayback.PLAY
             val icon = if (state.playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
-            val title = if (state.playing) "Pause" else "Play"
+            val title = if (state.playing) getString(R.string.pause) else getString(R.string.play)
             builder.setActions(listOf(RemoteAction(Icon.createWithResource(this, icon), title, title, MediaPlaybackService.actionIntent(this, action))))
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -4202,7 +4332,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private fun openReaderView(tab: Tab) {
         tab.requestPageContent { content ->
             if (content == null || content.html.isEmpty() || !BrowserStore.isRecordable(content.url)) {
-                snackbar("This page can't be shown in reader view", Snackbar.LENGTH_LONG).show()
+                snackbar(getString(R.string.reader_unavailable), Snackbar.LENGTH_LONG).show()
                 return@requestPageContent
             }
             if (isDestroyed)
@@ -4223,7 +4353,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private fun addToHomeScreen(tab: Tab) {
         val shortcuts = getSystemService(android.content.pm.ShortcutManager::class.java)
         if (shortcuts?.isRequestPinShortcutSupported != true) {
-            snackbar("Your home screen doesn't take shortcuts", Snackbar.LENGTH_LONG).show()
+            snackbar(getString(R.string.no_shortcuts), Snackbar.LENGTH_LONG).show()
             return
         }
         tab.requestPageContent { content ->
@@ -4250,7 +4380,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private fun installWebApp(app: WebApp, icon: Bitmap, shortcuts: android.content.pm.ShortcutManager) {
         val field = EditText(this).apply {
             setText(app.shortName)
-            hint = "Name"
+            hint = getString(R.string.name)
             isSingleLine = true
         }
         val content = LinearLayout(this).apply {
@@ -4271,7 +4401,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             .setTitle(R.string.install_app)
             .setMessage(BrowserStore.hostOf(app.startUrl))
             .setView(content)
-            .setPositiveButton("Install") { _, _ ->
+            .setPositiveButton(getString(R.string.install)) { _, _ ->
                 val label = field.text.toString().trim().ifBlank { app.shortName }
                 val installed = app.copy(name = if (label == app.shortName) app.name else label, shortName = label)
                 webApps.add(installed, icon)
@@ -4305,7 +4435,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private fun addPageShortcut(tab: Tab, shortcuts: android.content.pm.ShortcutManager) {
         val url = tab.url
         val icon = Icon.createWithAdaptiveBitmap(shortcutBitmap(tab))
-        promptForText(getString(R.string.add_to_home_screen), "Name", tab.title.ifBlank { BrowserStore.hostOf(url) }) { name ->
+        promptForText(getString(R.string.add_to_home_screen), getString(R.string.name), tab.title.ifBlank { BrowserStore.hostOf(url) }) { name ->
             val intent = Intent(this, LadybirdActivity::class.java)
                 .setAction(Intent.ACTION_VIEW)
                 .setData(android.net.Uri.parse(url))
@@ -4357,7 +4487,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val impl = tab.view?.impl?.takeIf { it.isInitialized } ?: return
         val id = nextScreenshotRequest++
         screenshotRequests[id] = tab
-        snackbar("Preparing the page…", Snackbar.LENGTH_SHORT).show()
+        snackbar(getString(R.string.print_preparing), Snackbar.LENGTH_SHORT).show()
         impl.takeFullScreenshot(id)
     }
 
@@ -4373,7 +4503,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         if (requested == null || file == null || !file.exists()) {
             file?.delete()
             if (requested != null)
-                snackbar("Couldn't prepare the page for printing", Snackbar.LENGTH_LONG).show()
+                snackbar(getString(R.string.print_failed), Snackbar.LENGTH_LONG).show()
             return
         }
         val name = tab.title.ifBlank { BrowserStore.hostOf(tab.url) }
@@ -4381,14 +4511,14 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         // No print job where Android can't show its print dialog, such as when its Print Spooler is turned off.
         if (runCatching { printManager.print(name, PagePrintAdapter(this, file, name), null) }.getOrNull() == null) {
             file.delete()
-            snackbar("Android's printing is turned off. Turn on Print Spooler in Settings › Apps.", Snackbar.LENGTH_LONG).show()
+            snackbar(getString(R.string.print_off), Snackbar.LENGTH_LONG).show()
         }
     }
 
     // --- Clearing browsing data ---
 
     private fun showClearBrowsingData(onCleared: () -> Unit = {}) {
-        val ranges = listOf("Last hour" to 3_600_000L, "Last 24 hours" to 86_400_000L, "Last 7 days" to 604_800_000L, "All time" to 0L)
+        val ranges = listOf(getString(R.string.range_hour) to 3_600_000L, getString(R.string.range_day) to 86_400_000L, getString(R.string.range_week) to 604_800_000L, getString(R.string.range_all) to 0L)
         var range = ranges.lastIndex
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -4396,12 +4526,12 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         }
         val rangeRow = layoutInflater.inflate(R.layout.item_settings, content, false)
         rangeRow.findViewById<ImageView>(R.id.settings_item_icon).setImageResource(R.drawable.ic_history)
-        rangeRow.findViewById<TextView>(R.id.settings_item_title).text = "Time range"
+        rangeRow.findViewById<TextView>(R.id.settings_item_title).text = getString(R.string.time_range)
         val rangeSummary = rangeRow.findViewById<TextView>(R.id.settings_item_summary)
         rangeSummary.text = ranges[range].first
         rangeRow.setOnClickListener {
             menuDialog()
-                .setTitle("Time range")
+                .setTitle(getString(R.string.time_range))
                 .setSingleChoiceItems(ranges.map { it.first }.toTypedArray(), range) { dialog, which ->
                     dialog.dismiss()
                     range = which
@@ -4418,13 +4548,13 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { marginStart = dp(12) }
             content.addView(this)
         }
-        val history = option("Browsing history")
-        val siteData = option("Cookies and site data, which signs you out of most sites")
-        val cache = option("Cached images and files")
+        val history = option(getString(R.string.browsing_history))
+        val siteData = option(getString(R.string.cookies_site_data))
+        val cache = option(getString(R.string.cached_files))
         menuDialog()
-            .setTitle("Clear browsing data")
+            .setTitle(getString(R.string.clear_browsing_data))
             .setView(content)
-            .setPositiveButton("Clear") { _, _ ->
+            .setPositiveButton(getString(R.string.clear)) { _, _ ->
                 val span = ranges[range].second
                 val since = if (span == 0L) 0L else System.currentTimeMillis() - span
                 if (history.isChecked) {
@@ -4434,7 +4564,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 }
                 if (history.isChecked || siteData.isChecked || cache.isChecked) {
                     nativeClearBrowsingData(since, history.isChecked, cache.isChecked, siteData.isChecked)
-                    snackbar("Browsing data cleared", Snackbar.LENGTH_SHORT).show()
+                    snackbar(getString(R.string.browsing_data_cleared), Snackbar.LENGTH_SHORT).show()
                     onCleared()
                 }
             }
@@ -4467,10 +4597,24 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(24), dp(28), dp(24), dp(8))
         }
+        // The app's own icon and name, as on the launcher and the new tab page.
         content.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ladybird_logo_full)
-            adjustViewBounds = true
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36))
+            setImageResource(R.mipmap.ic_launcher)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
+        })
+        content.addView(TextView(this).apply {
+            text = getString(R.string.app_name)
+            setTextAppearance(R.style.TextAppearance_Ladybird_Emphasis)
+            textSize = 22f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, 0)
+        })
+        content.addView(TextView(this).apply {
+            text = getString(R.string.app_name_subtitle)
+            setTextAppearance(R.style.TextAppearance_Ladybird_Muted)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(2), 0, 0)
         })
         content.addView(TextView(this).apply {
             text = getString(R.string.tagline)
@@ -4480,25 +4624,40 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             setPadding(0, dp(14), 0, 0)
         })
         content.addView(TextView(this).apply {
-            text = "Version ${BuildConfig.VERSION_NAME} (alpha)"
+            text = getString(R.string.about_version, BuildConfig.VERSION_NAME)
             setTextAppearance(R.style.TextAppearance_Ladybird_Emphasis)
             gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, 0)
         })
+        var dialog: DialogInterface? = null
+        // The text ends with the two sites, the same in every language: each opens in a new tab.
+        val text = SpannableStringBuilder(getString(R.string.about_text))
+        for (site in listOf("ladybird.org", "github.com/kleops9/ladybird-android")) {
+            val start = text.lastIndexOf(site)
+            if (start < 0)
+                continue
+            text.setSpan(object : ClickableSpan() {
+                override fun onClick(widget: View) {
+                    dialog?.dismiss()
+                    closeScreens()
+                    openInNewTab("https://$site")
+                }
+            }, start, start + site.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
         content.addView(TextView(this).apply {
-            text = "Using a novel engine based on web standards, with no code borrowed from other browsers.\n\n" +
-                "This is an unofficial Android port, made outside the Ladybird project, which doesn't support it.\n\n" +
-                "Ladybird for Android is a hobby project, made in spare time by kleops9 together with Claude Code, " +
-                "Anthropic's AI coding assistant. There's no guarantee of support, though reports and suggestions are " +
-                "welcome.\n\n" +
-                "ladybird.org · github.com/kleops9/ladybird-android"
+            this.text = text
             setTextAppearance(R.style.TextAppearance_Ladybird_Body)
+            setLinkTextColor(getColor(R.color.accent))
+            movementMethod = LinkMovementMethod.getInstance()
             gravity = Gravity.CENTER
             setPadding(0, dp(16), 0, 0)
         })
-        menuDialog()
-            .setView(content)
-            .setNeutralButton("Licenses") { _, _ -> openInNewTab("about:licenses") }
+        dialog = menuDialog()
+            .setView(android.widget.ScrollView(this).apply { addView(content) })
+            .setNeutralButton(getString(R.string.licenses)) { _, _ ->
+                closeScreens()
+                openInNewTab("about:licenses")
+            }
             .setPositiveButton(android.R.string.ok, null)
             .show()
     }
@@ -4511,24 +4670,19 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             return
         }
         menuDialog()
-            .setTitle("Turn off the sandbox?")
-            .setMessage(
-                "Pages would run as Ladybird itself. A page that breaks the engine could then read your cookies, saved " +
-                    "passwords and history, and use the permissions that you gave Ladybird, such as the camera.\n\n" +
-                    "Turn it off only to find out whether it keeps a page from working, and turn it on again afterwards. " +
-                    "It takes effect once Ladybird is closed and opened again."
-            )
+            .setTitle(getString(R.string.sandbox_off_title))
+            .setMessage(R.string.sandbox_off_message)
             .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton("Turn off") { _, _ -> store.sandbox = false }
+            .setPositiveButton(getString(R.string.turn_off)) { _, _ -> store.sandbox = false }
             // The switch shows the setting again, whether it was turned off or not.
             .setOnDismissListener { refreshSettingsPages() }
             .show()
     }
 
     private fun chooseRenderer() {
-        val labels = arrayOf("GPU (Vulkan)", "CPU")
+        val labels = arrayOf(getString(R.string.gpu_vulkan), getString(R.string.cpu))
         menuDialog()
-            .setTitle("Rendering")
+            .setTitle(getString(R.string.rendering))
             .setSingleChoiceItems(labels, if (store.cpuPainting) 1 else 0) { dialog, which ->
                 dialog.dismiss()
                 val cpu = which == 1
@@ -4536,20 +4690,20 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                     return@setSingleChoiceItems
                 store.cpuPainting = cpu
                 refreshSettingsPages()
-                snackbar("Pages render on the ${if (cpu) "CPU" else "GPU"} once the app is closed and opened again", Snackbar.LENGTH_LONG).show()
+                snackbar(getString(if (cpu) R.string.render_cpu_pending else R.string.render_gpu_pending), Snackbar.LENGTH_LONG).show()
             }
             .showAsScreen { chooseRenderer() }
     }
 
     private fun chooseSearchEngine() {
         val names = WebViewImplementation.searchEngineNames()
-        chooseSetting("Search engine", names, names.toList(), store.searchEngine) { store.searchEngine = it }
+        chooseSetting(getString(R.string.search_engine), names, names.toList(), store.searchEngine) { store.searchEngine = it }
     }
 
     private fun chooseTheme() {
-        val labels = arrayOf("System default", "Light", "Dark")
+        val labels = arrayOf(getString(R.string.theme_system), getString(R.string.theme_light), getString(R.string.theme_dark))
         val values = listOf(WebViewImplementation.COLOR_SCHEME_AUTO, WebViewImplementation.COLOR_SCHEME_LIGHT, WebViewImplementation.COLOR_SCHEME_DARK)
-        chooseSetting("Theme", labels, values, store.theme) {
+        chooseSetting(getString(R.string.theme), labels, values, store.theme) {
             if (store.theme != it) {
                 store.theme = it
                 applyNightMode()
@@ -4575,7 +4729,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     )
 
     private fun showHistory() {
-        showListScreen(getString(R.string.history), "Clear data", "Your history is empty", {
+        showListScreen(getString(R.string.history), getString(R.string.clear_data), getString(R.string.history_empty), {
             store.history.map { h ->
                 ListEntry(h.title.ifBlank { h.url }, h.url,
                     "${BrowserStore.hostOf(h.url)} · ${DateUtils.getRelativeTimeSpanString(h.lastVisit)}") { store.removeHistory(h) }
@@ -4584,7 +4738,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     private fun showBookmarks() {
-        showListScreen(getString(R.string.bookmarks), null, "No bookmarks yet. Tap ☆ in the menu to bookmark a page.", {
+        showListScreen(getString(R.string.bookmarks), null, getString(R.string.bookmarks_empty), {
             store.bookmarks.map { b -> ListEntry(b.title.ifBlank { b.url }, b.url, BrowserStore.stripScheme(b.url)) { store.removeBookmark(b) } }
         }, null)
     }
@@ -4658,8 +4812,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                     if (confirmation != null) {
                         menuDialog()
                             .setTitle(confirmation)
-                            .setMessage("The file will be removed from your device.")
-                            .setPositiveButton("Delete") { _, _ ->
+                            .setMessage(getString(R.string.file_will_be_removed))
+                            .setPositiveButton(getString(R.string.delete)) { _, _ ->
                                 e.onRemove()
                                 refresh()
                             }
@@ -4717,6 +4871,12 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private val openScreens = mutableListOf<Pair<Dialog, () -> Unit>>()
 
     private fun MaterialAlertDialogBuilder.showAsScreen(reopen: () -> Unit) = keepScreenOpen(show(), reopen)
+
+    /** Closes the settings and other screens over the tabs, the last opened first. */
+    private fun closeScreens() {
+        for ((screen, _) in openScreens.asReversed().toList())
+            screen.dismiss()
+    }
 
     /** Has [reopen] show [dialog] again when the colors or text sizes it was made with change. */
     private fun keepScreenOpen(dialog: Dialog, reopen: () -> Unit, onClosed: (() -> Unit)? = null) {
@@ -4788,13 +4948,18 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         return clip.getItemAt(0).coerceToText(this)?.toString() ?: ""
     }
 
-    /** status is a WebView::FileDownloader::DownloadStatus: 0 in progress, 1 paused, 2 completed, 3 canceled, 4 failed. */
-    private fun onDownloadChanged(id: Long, url: String, destination: String, status: Int, downloaded: Long, total: Long, isPrivate: Boolean) {
+    /**
+     * status is a WebView::FileDownloader::DownloadStatus: 0 in progress, 1 paused, 2 completed, 3 canceled, 4 failed.
+     * error says why a download failed, or why the engine paused one by itself, such as when its connections stalled.
+     */
+    private fun onDownloadChanged(id: Long, url: String, destination: String, status: Int, downloaded: Long, total: Long, isPrivate: Boolean, error: String?) {
+        if (status != 1)
+            hubDownloadsPausedByError.remove(id)
         if (!hubDownloadsAnnounced.contains(id) && status == 0) {
             hubDownloadsAnnounced.add(id)
             // The Hub doesn't say which page started the download: take it for the one on screen.
             activeTab?.let { hubDownloadTabs[id] = it }
-            snackbar("Downloading ${File(destination).name}", Snackbar.LENGTH_SHORT).show()
+            snackbar(getString(R.string.downloading_file_hub, File(destination).name), Snackbar.LENGTH_SHORT).show()
         }
         when (status) {
             2 -> {
@@ -4805,19 +4970,28 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 askBeforeDownload(tab, file.name, "", byUser = false, refuse = { file.delete() }) {
                     try {
                         val entry = downloads.importFile(file, url, isPrivate)
-                        snackbar("Downloaded ${entry.fileName}", Snackbar.LENGTH_LONG)
-                            .setAction("Open") { openDownload(entry) }
+                        snackbar(getString(R.string.download_done, entry.fileName), Snackbar.LENGTH_LONG)
+                            .setAction(getString(R.string.action_open)) { openDownload(entry) }
                             .show()
                     } catch (e: Exception) {
-                        snackbar("Couldn't save ${file.name}: ${e.message}", Snackbar.LENGTH_LONG).show()
+                        snackbar(getString(R.string.save_failed, file.name, e.message), Snackbar.LENGTH_LONG).show()
                     }
                 }
+            }
+            // A download the engine paused by itself has an error; one paused on request has none.
+            // Its file is incomplete until it resumes: even its size is the final one from the start, as the parts
+            // of a large download are written where they belong in it as they arrive.
+            1 -> if (error != null && hubDownloadsPausedByError.add(id)) {
+                Snackbar.make(binding.content, getString(R.string.download_paused, File(destination).name, error), PAUSED_DOWNLOAD_MESSAGE_MS)
+                    .setAction(getString(R.string.resume)) { nativeResumeDownload(id) }
+                    .apply { view.findViewById<TextView>(com.google.android.material.R.id.snackbar_text).maxLines = 4 }
+                    .show()
             }
             3, 4 -> {
                 hubDownloadsAnnounced.remove(id)
                 hubDownloadTabs.remove(id)
                 if (status == 4)
-                    snackbar("Couldn't download ${File(destination).name}", Snackbar.LENGTH_LONG).show()
+                    snackbar(getString(R.string.download_failed_hub, File(destination).name), Snackbar.LENGTH_LONG).show()
             }
         }
     }
@@ -4846,6 +5020,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     private val hubDownloadsAnnounced = mutableSetOf<Long>()
+    /** The downloads that the engine paused by itself and that we told the user of, until they go on or end. */
+    private val hubDownloadsPausedByError = mutableSetOf<Long>()
     /** The tab on screen when each download of the Hub started, whose page is taken for the one that started it. */
     private val hubDownloadTabs = mutableMapOf<Long, Tab>()
 
@@ -4938,21 +5114,21 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val builder = menuDialog()
         val isAccountChoice = kind == PASSKEY_ACCOUNT || kind == PASSKEY_ACCOUNT_OR_SECURITY_KEY || kind == PASSKEY_ACCOUNT_FOR_FORM_CONTROL
         if (isAccountChoice && options.isEmpty()) {
-            builder.setTitle("No passkey for $rpId")
-                .setMessage("Ladybird has no passkey for this site on this device.")
+            builder.setTitle(getString(R.string.no_passkey, rpId))
+                .setMessage(getString(R.string.no_passkey_message))
                 .setPositiveButton(android.R.string.ok, null)
         } else {
             val title = when (kind) {
-                PASSKEY_AUTHENTICATOR -> "Create a passkey for $rpId"
-                PASSKEY_OTHER_WAYS_TO_SIGN_IN, PASSKEY_OTHER_WAYS_TO_CREATE -> "Ladybird couldn't confirm it's you"
-                else -> "Sign in to $rpId with a passkey"
+                PASSKEY_AUTHENTICATOR -> getString(R.string.create_passkey, rpId)
+                PASSKEY_OTHER_WAYS_TO_SIGN_IN, PASSKEY_OTHER_WAYS_TO_CREATE -> getString(R.string.passkey_not_confirmed)
+                else -> getString(R.string.sign_in_passkey, rpId)
             }
             builder.setTitle(title)
                 .setItems(options) { dialog, which ->
                     chosen = which
                     dialog.dismiss()
                 }
-                .setNegativeButton(if (kind == PASSKEY_ACCOUNT_FOR_FORM_CONTROL) "Type instead" else getString(android.R.string.cancel), null)
+                .setNegativeButton(if (kind == PASSKEY_ACCOUNT_FOR_FORM_CONTROL) getString(R.string.type_instead) else getString(android.R.string.cancel), null)
         }
         lateinit var dialog: Dialog
         dialog = builder.create().showForPage({
@@ -5041,16 +5217,16 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 return
             }
             menuDialog()
-                .setTitle("Download ${languageName(target.language)}?")
-                .setMessage(if (target.downloading) "Android is downloading what it needs to translate this page. Try again once it's done." else "Android needs to download the languages to translate this page on the phone. Nothing you read is sent anywhere.")
-                .setPositiveButton(if (target.downloading) "Open settings" else "Download") { _, _ ->
+                .setTitle(getString(R.string.translate_download_title, languageName(target.language)))
+                .setMessage(if (target.downloading) getString(R.string.translate_downloading) else getString(R.string.translate_needs_download))
+                .setPositiveButton(if (target.downloading) getString(R.string.open_settings) else getString(R.string.download)) { _, _ ->
                     if (target.downloading) onTranslatorOpenSettings() else impl.downloadTranslationLanguages(target.language)
                 }
                 .setNegativeButton(android.R.string.cancel, null)
                 .show()
         }
         when (targets.size) {
-            0 -> snackbar("Android can't translate this page's language", Snackbar.LENGTH_LONG).show()
+            0 -> snackbar(getString(R.string.translate_unsupported), Snackbar.LENGTH_LONG).show()
             1 -> translate(targets[0])
             else -> menuDialog()
                 .setTitle(R.string.translate_page)
@@ -5073,7 +5249,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         }
         val handler = nextExternalUrlHandler++
         externalUrlHandlers[handler] = resolution.intent
-        nativeExternalUrlHandlerResolved(requestId, handler, resolution.applicationName ?: "another app")
+        nativeExternalUrlHandlerResolved(requestId, handler, resolution.applicationName ?: getString(R.string.another_app))
     }
 
     private fun onLaunchExternalUrl(handler: Long, requestId: Long, url: String) {
@@ -5096,29 +5272,29 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             return
         }
         if (ExternalApps.intentFor(this, url) != null)
-            snackbar("No app on this phone opens this link", Snackbar.LENGTH_LONG).show()
+            snackbar(getString(R.string.no_app_for_link), Snackbar.LENGTH_LONG).show()
     }
 
     private fun onConfirmExternalUrl(viewId: Long, answerId: Long, url: String, initiator: String, applicationName: String, isPrivate: Boolean) {
         val site = Uri.parse(initiator).host?.takeIf { it.isNotEmpty() }
         val app = applicationName
         var accepted = false
+        val link = when (val scheme = Uri.parse(url).scheme?.lowercase()) {
+            null -> getString(R.string.external_a_link)
+            "intent" -> getString(R.string.external_an_app_link)
+            else -> getString(if (scheme.first() in "aeiou") R.string.external_an_scheme_link else R.string.external_a_scheme_link, scheme)
+        }
         val message = buildString {
-            append(if (site != null) "$site wants to open " else "Open ")
-            append(when (val scheme = Uri.parse(url).scheme?.lowercase()) {
-                null -> "a link"
-                "intent" -> "an app link"
-                else -> (if (scheme.first() in "aeiou") "an " else "a ") + "$scheme: link"
-            })
-            append(" in $app.")
+            append(if (site != null) getString(R.string.external_site_wants_to_open, site, link, app)
+                else getString(R.string.external_open, link, app).replaceFirstChar { it.uppercase() })
             if (isPrivate)
-                append(" The app will see it outside of incognito.")
+                append(" ").append(getString(R.string.external_outside_incognito))
         }
         lateinit var dialog: Dialog
         dialog = menuDialog()
-            .setTitle(if (app == "another app") "Open in another app?" else "Open in $app?")
+            .setTitle(if (app == getString(R.string.another_app)) getString(R.string.open_in_other_app_title) else getString(R.string.open_in_app_title, app))
             .setMessage(message)
-            .setPositiveButton("Open") { _, _ -> accepted = true }
+            .setPositiveButton(getString(R.string.action_open)) { _, _ -> accepted = true }
             .setNegativeButton(android.R.string.cancel, null)
             .create()
             .showForPage({ nativeAnswerView(viewId, answerId, accepted) }) {
@@ -5160,6 +5336,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private external fun nativeSetUpgradesToHttps(upgrades: Boolean)
     private external fun nativeSetShowsCompositorLayers(shows: Boolean)
     private external fun nativeResumePausedMedia()
+    private external fun nativeResumeDownload(id: Long)
     private external fun nativeGeolocationAuthorizationChanged(authorization: Int)
     private external fun nativeCaptureAuthorizationChanged(device: Int, authorization: Int)
     private external fun nativeDefaultBrowserStatusChanged(status: Int)
@@ -5182,6 +5359,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         private const val VIEW_GROUP = 1
         /** How long closing tabs can be undone for, as in Chrome. */
         private const val UNDO_CLOSE_DURATION_MS = 5000
+        /** Long enough to read why a download paused and tap Resume. */
+        private const val PAUSED_DOWNLOAD_MESSAGE_MS = 15000
 
         // Used to load the 'ladybird' library on application startup.
         init {
@@ -5200,6 +5379,15 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         /** The activity on screen. It's cleared when that is destroyed. */
         @SuppressLint("StaticFieldLeak")
         private var current: LadybirdActivity? = null
+
+        /** Closes the incognito tabs for their notification. False without the activity, whose tabs they'd be. */
+        fun closeIncognitoTabsFromNotification(): Boolean {
+            val activity = current?.takeIf { it.nativeStarted } ?: return false
+            activity.closeIncognitoTabs()
+            return true
+        }
+
+        private val NEW_TAB_ACTIONS = setOf(IncognitoTabs.ACTION_NEW_TAB, IncognitoTabs.ACTION_NEW_INCOGNITO_TAB)
         @SuppressLint("StaticFieldLeak") // It only holds the application's context.
         private var sharedGeolocation: Geolocation? = null
         @SuppressLint("StaticFieldLeak") // It only holds the application's context.
@@ -5297,9 +5485,9 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
         /** Public DNS resolvers that answer over TLS, by the addresses their certificates name. */
         private val DNS_PRESETS = listOf(
-            "Cloudflare (1.1.1.1, encrypted)" to EngineSettings.DnsServer("1.1.1.1", 853, overTls = true, dnssec = false),
-            "Quad9 (9.9.9.9, encrypted)" to EngineSettings.DnsServer("9.9.9.9", 853, overTls = true, dnssec = false),
-            "Google (8.8.8.8, encrypted)" to EngineSettings.DnsServer("8.8.8.8", 853, overTls = true, dnssec = false),
+            "Cloudflare" to EngineSettings.DnsServer("1.1.1.1", 853, overTls = true, dnssec = false),
+            "Quad9" to EngineSettings.DnsServer("9.9.9.9", 853, overTls = true, dnssec = false),
+            "Google" to EngineSettings.DnsServer("8.8.8.8", 853, overTls = true, dnssec = false),
         )
     }
 }

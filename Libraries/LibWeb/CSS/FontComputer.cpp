@@ -470,10 +470,17 @@ void FontComputer::clear_computed_font_cache(Utf16FlyString const& family_name)
     Vector<Utf16FlyString> family_names;
     family_names.append(family_name);
     bump_environment_generation();
-    m_font_cascade_memo->forget_matching(m_environment_generation, [&](auto const& key, auto const&) {
+    Vector<Gfx::FontCascadeList const*> invalidated_font_lists;
+    m_font_cascade_memo->forget_matching(m_environment_generation, [&](auto const& key, [[maybe_unused]] auto const& font_list) {
+#ifdef AK_OS_MACOS
+        if (generic_font_uses_feature_values_for_family(key, family_name)) {
+            invalidated_font_lists.append(font_list.ptr());
+            return true;
+        }
+#endif
         return computed_font_families_reference_any_family(key.font_families, family_names);
     });
-    record_font_input_changes(family_names, {});
+    record_font_input_changes(family_names, invalidated_font_lists);
 }
 
 void FontComputer::invalidate_changed_font_cascades(Vector<Utf16FlyString> const& family_names)
@@ -883,8 +890,8 @@ void FontComputer::load_fonts_from_sheet(StyleSheetState& sheet)
         if (rule.type() == RustRule::Type::FontFace) {
             auto descriptors = rule.descriptors();
             auto should_be_css_connected = effective_font_rules.contains(rule.identity())
-                && descriptors.descriptor(DescriptorNameAndID::from_id(DescriptorID::FontFamily))
-                && descriptors.descriptor(DescriptorNameAndID::from_id(DescriptorID::Src));
+                && descriptors.descriptor(DescriptorID::FontFamily)
+                && descriptors.descriptor(DescriptorID::Src);
             auto connected_font_face = sheet.css_connected_font_face(rule.identity());
             if (!should_be_css_connected) {
                 if (connected_font_face)

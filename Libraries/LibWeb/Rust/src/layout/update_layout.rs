@@ -244,9 +244,9 @@ pub struct FfiLayoutUpdateDocumentFacts {
     pub suppresses_viewport_scrolling: bool,
     pub viewport_inline_size_raw: i32,
     pub viewport_block_size_raw: i32,
-    /// Whether a full layout measures the max-content inline size of the document's content, as for a page that is as
-    /// big as its content.
-    pub measures_max_content_inline_size: bool,
+    /// Whether layout measures the inline size of the document's content, as for a page that is as big as its content.
+    /// Only a full layout does, so every layout of such a document is one.
+    pub measures_content_inline_size: bool,
     /// The document's style node, which a layout tree build walks from.
     pub document_style_node: u32,
     /// The document holds list owners whose item counters went stale without changing what they
@@ -320,8 +320,29 @@ impl FfiLayoutUpdateHostCallbacks {
         )
     }
 
-    fn after_layout_commit(&self, _: &MainThread, read: &BegunRead, layout_tree_changed: bool) {
+    fn after_layout_commit(&self, _: &MainThread, host: &DocumentHost, read: &BegunRead, layout_tree_changed: bool) {
+        // The round that committed the layout prepared it for rendering, but for the visual contexts, which update next.
+        host.paint_preparation().visual_contexts_need_update.set(true);
+        // The host knows without asking right after the round that committed it.
+        let collects_boxes_with_auto_content_visibility = layout_tree_changed
+            && match host.known_arena_facts() {
+                Some(facts) => facts.may_have_auto_content_visibility,
+                None => read_arena(host, read, (), |arena, ()| arena.may_have_auto_content_visibility()),
+            };
+        super::layout_changes::queue(host, LayoutChange::InvalidateSearchableText);
         (self.after_layout_commit)(self.context, read, layout_tree_changed);
+        if collects_boxes_with_auto_content_visibility {
+            let boxes = read_arena(host, read, (), |arena, ()| {
+                let mut boxes = Vec::new();
+                crate::painting::content_visibility::for_each_box_with_auto_content_visibility(
+                    &arena.paintable_rows(),
+                    arena.bound_viewport_row(),
+                    |slot| boxes.push(slot),
+                );
+                boxes
+            });
+            *host.host_tables().boxes_with_auto_content_visibility.borrow_mut() = boxes;
+        }
     }
 
     fn evaluate_pending_container_queries(&self, _: &MainThread, read: &BegunRead) {
@@ -991,6 +1012,7 @@ impl LayoutRoundJob {
         };
         let arena = state.arena();
         if self.layout == RoundLayout::PartialIfPlanned
+            && !facts.measures_content_inline_size
             && arena.partial_relayout_may_be_attempted(
                 arena.layout_root(),
                 arena.partial_relayout_boundary_roots.roots(),
@@ -1059,7 +1081,7 @@ impl LayoutRoundJob {
             layout_root,
             stage,
             facts.should_collect_devtools_layout_data,
-            facts.measures_max_content_inline_size,
+            facts.measures_content_inline_size,
         );
         answer.commits.push(commit);
         answer
@@ -1289,9 +1311,9 @@ fn take_flown_layout_in(main_thread: &MainThread, document_host: &DocumentHost, 
     }
     match answer.end {
         LayoutRoundEnd::Built { .. } | LayoutRoundEnd::NeedsDocumentStyle => return false,
-        LayoutRoundEnd::PartialLayout => host.after_layout_commit(main_thread, read, rebuilds_tree),
+        LayoutRoundEnd::PartialLayout => host.after_layout_commit(main_thread, document_host, read, rebuilds_tree),
         LayoutRoundEnd::FullLayout => {
-            host.after_layout_commit(main_thread, read, true);
+            host.after_layout_commit(main_thread, document_host, read, true);
             host.evaluate_pending_container_queries(main_thread, read);
         }
     }
@@ -1307,10 +1329,6 @@ fn update_layout(
     inputs: &FfiLayoutUpdateInputs,
 ) {
     let host = layout_update_host(document_host);
-    assert!(
-        document_host.host_tables().update_layout_running.get(),
-        "the layout update runs between document_host_begin_update_layout and its end"
-    );
 
     // Size-query dependencies point from a descendant to an ancestor query container. They are
     // therefore acyclic, and a coherent style/layout pass can settle at least one more level of
@@ -1417,7 +1435,7 @@ fn update_layout(
             Some(LayoutRoundEnd::NeedsDocumentStyle) => unreachable!("a round that needs the style runs again with it"),
             Some(LayoutRoundEnd::PartialLayout) => {
                 // A round that built the tree changed it, whichever of its jobs ran the build.
-                host.after_layout_commit(main_thread, read, rebuilds_tree);
+                host.after_layout_commit(main_thread, document_host, read, rebuilds_tree);
                 let leaves_style = !inspection_round_pending && host.needs_style_update_after_layout(main_thread, read);
                 let leaves_layout = !inspection_round_pending
                     && !leaves_style
@@ -1432,7 +1450,7 @@ fn update_layout(
             Some(LayoutRoundEnd::FullLayout) => {}
         }
 
-        host.after_layout_commit(main_thread, read, true);
+        host.after_layout_commit(main_thread, document_host, read, true);
 
         host.evaluate_pending_container_queries(main_thread, read);
 
@@ -1482,18 +1500,6 @@ pub unsafe extern "C" fn document_host_set_layout_update_host_callbacks(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn document_host_begin_update_layout(host: &DocumentHost) {
-    let running = &host.host_tables().update_layout_running;
-    assert!(!running.replace(true), "a layout update is already running");
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn document_host_end_update_layout(host: &DocumentHost) {
-    let running = &host.host_tables().update_layout_running;
-    assert!(running.replace(false), "no layout update is running");
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn document_host_update_layout_is_running(host: &DocumentHost) -> bool {
     host.host_tables().update_layout_running.get()
 }
@@ -1513,7 +1519,7 @@ mod tests {
             suppresses_viewport_scrolling: false,
             viewport_inline_size_raw: 0,
             viewport_block_size_raw: 0,
-            measures_max_content_inline_size: false,
+            measures_content_inline_size: false,
             document_style_node: 0,
             has_stale_list_item_counters: false,
         }

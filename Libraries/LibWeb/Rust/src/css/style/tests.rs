@@ -174,6 +174,7 @@ fn wrapping_existing_children_recomputes_depth_from_the_arriving_parent() {
     engine.record_tree_delta(nodes[2], None, Some(relations(Some(raw[0]), Some(raw[1]), None)));
     engine.record_tree_delta(nodes[3], None, Some(relations(Some(raw[1]), None, None)));
     discard_transaction(&mut engine);
+    engine.tree.take_depth_recompute_visits();
 
     let mut wrapper_raw = [0_u32; 1];
     engine.allocate_style_nodes(&mut wrapper_raw);
@@ -191,6 +192,8 @@ fn wrapping_existing_children_recomputes_depth_from_the_arriving_parent() {
     engine.record_tree_delta(wrapper, None, Some(relations(Some(raw[0]), None, None)));
     engine.settle_tree_at_barrier();
 
+    assert_eq!(engine.tree.take_depth_recompute_visits(), 4);
+    assert_eq!(engine.retained.deepest_element_depth(), 3);
     assert_eq!(engine.element_depth(wrapper), 1);
     assert_eq!(engine.element_depth(nodes[1]), 2);
     assert_eq!(engine.element_depth(nodes[2]), 2);
@@ -610,11 +613,8 @@ fn a_departed_node_routes_from_retained_facts_without_being_published() {
     );
     engine.record_tree_delta(nodes[3], Some(relations(Some(nodes[2].raw()), None, None)), None);
 
-    let mut published = Vec::new();
-    engine.run_style_update(nodes[0], |reactions| {
-        published.extend(reactions.iter().map(|reaction| reaction.style_node));
-    });
-    assert!(!published.contains(&nodes[3].raw()));
+    let rows = engine.run_style_update(nodes[0]);
+    assert!(!rows.iter().any(|row| row.style_node == nodes[3].raw()));
 }
 
 #[test]
@@ -640,11 +640,8 @@ fn a_shadow_root_routes_without_being_published_as_a_style_output() {
         },
     );
 
-    let mut published = Vec::new();
-    engine.run_style_update(host, |reactions| {
-        published.extend(reactions.iter().map(|reaction| reaction.style_node));
-    });
-    assert!(!published.contains(&shadow_root.raw()));
+    let rows = engine.run_style_update(host);
+    assert!(!rows.iter().any(|row| row.style_node == shadow_root.raw()));
 }
 
 #[test]
@@ -1612,18 +1609,10 @@ fn shadow_text_line_break_language_follows_host_mutation() {
     engine.allocate_text_style_nodes(&mut raw_text);
     let [direct, wrapped, light, under_document, detached] = raw_text.map(|raw| StyleNodeID::from_raw(raw).unwrap());
     engine.link_style_nodes_in_dom_order(&[
-        direct.raw(),
-        shadow_root.raw(),
-        0,
-        wrapped.raw(),
-        wrapper.raw(),
-        0,
-        light.raw(),
-        host.raw(),
-        0,
-        under_document.raw(),
-        document.raw(),
-        0,
+        [direct.raw(), shadow_root.raw(), 0],
+        [wrapped.raw(), wrapper.raw(), 0],
+        [light.raw(), host.raw(), 0],
+        [under_document.raw(), document.raw(), 0],
     ]);
     let german = engine.intern_atom(0x13393);
     engine.set_element_language_text(german, &"de".encode_utf16().collect::<Vec<_>>());

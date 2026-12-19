@@ -13,7 +13,7 @@
 #include <LibGfx/DrmRenderNode.h>
 #include <LibGfx/GpuDeviceIdentity.h>
 #include <LibIPC/TransportHandle.h>
-#include <LibMediaClient/Client.h>
+#include <LibMediaClient/MediaServerControllerClient.h>
 #include <LibRequests/RequestClient.h>
 #include <LibRequests/RequestControlClient.h>
 #include <LibWebCommon/HTML/CrossProcessId.h>
@@ -73,7 +73,7 @@ using HelperConnectionCallback = Function<void(ErrorOr<IPC::TransportHandle>)>;
 
 WEBVIEW_API ErrorOr<NonnullRefPtr<WebView::WebContentClient>> launch_web_content_process(BrowsingSession&, Web::PageId initial_page_id, Web::HTML::CrossProcessId root_navigable_id);
 
-WEBVIEW_API ErrorOr<NonnullRefPtr<MediaClient::Client>> launch_media_server_process(u64 owner_child_id, IsPrivate);
+WEBVIEW_API ErrorOr<NonnullRefPtr<MediaClient::MediaServerControllerClient>> launch_media_server_process(u64 owner_child_id, IsPrivate);
 WEBVIEW_API ErrorOr<NonnullRefPtr<AudioServerControlClient>> launch_audio_server_process(u64 owner_child_id, IsPrivate);
 WEBVIEW_API ErrorOr<NonnullRefPtr<VideoDecoderServerControlClient>> launch_video_decoder_server_process(u64 owner_child_id, IsPrivate, Optional<Gfx::GpuDeviceIdentity> const&, Optional<Gfx::DrmRenderNode>);
 WEBVIEW_API void shut_down_video_decoder_servers();
@@ -126,7 +126,7 @@ struct MediaServerClientConnection {
     IPC::TransportHandle handle;
     int client_id { -1 };
 };
-using MediaServerControllerSlot = Function<RefPtr<MediaClient::Client>*()>;
+using MediaServerControllerSlot = Function<RefPtr<MediaClient::MediaServerControllerClient>*()>;
 WEBVIEW_API void connect_new_media_server_client(MediaServerControllerSlot, u64 owner_child_id, IsPrivate, Function<void(HelperConnectionCallback)> connect_audio_server, Function<void(ErrorOr<MediaServerClientConnection>)> on_connected);
 
 }

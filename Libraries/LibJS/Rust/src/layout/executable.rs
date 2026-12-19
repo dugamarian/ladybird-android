@@ -6,7 +6,7 @@
 
 use core::cell::Cell;
 
-use super::buffer::{BlockSlice, InterpreterBuffer};
+use super::buffer::BlockSlice;
 use super::cell::{CellHeaderTail, Gc};
 use super::feedback::ExecutableFeedbackHead;
 use super::property_lookup_cache::{EnvironmentCoordinate, GlobalVariableCache, PropertyLookupCache};
@@ -55,13 +55,13 @@ pub struct ExecutableHead {
 
 const _: () = assert!(size_of::<ExecutableHead>() == 120);
 
-/// The final shape of an object literal and the named storage offset of each property in source order.
-/// The VM's sweep callback clears the shape when it dies or moves.
-#[repr(C)]
-pub struct ObjectShapeCache {
-    pub shape: Cell<Option<Gc<Shape>>>,
-    pub property_offsets: InterpreterBuffer<u32>,
-}
+/// The first value of a name table index field that is not an index itself. From there up to
+/// `bytecode::operand::NO_NAME_INDEX`, the field holds how many bytes back from it the index is, in the
+/// WideNameIndices right before the instruction.
+pub const WIDE_NAME_INDEX_MARK: u16 = 0xff00;
+
+/// The final shape of an object literal. The VM's sweep callback clears it when it dies or moves.
+pub type ObjectShapeCache = Cell<Option<Gc<Shape>>>;
 
 /// The bits of `CallCache::callee` while the cache is empty: a reserved tag that no value has.
 pub const CALL_CACHE_EMPTY_CALLEE: u64 = super::feedback::value_feedback::EMPTY_VALUE_BUCKET;

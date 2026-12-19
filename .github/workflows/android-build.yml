@@ -31,6 +31,7 @@ jobs:
       github.repository == 'dugamarian/ladybird-android'
       || (github.repository == 'kleops9/ladybird-android' && github.ref != 'refs/heads/android')
       || (github.repository == 'kleops9/ladybird-android' && github.event_name == 'workflow_dispatch')
+      || github.repository == 'kleops9/vedalia'
     runs-on: ubuntu-24.04
     # The first build, with nothing cached, takes hours on the runner's 4 cores.
     timeout-minutes: 330
@@ -124,7 +125,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: Ladybird-debug-${{ env.ABI }}-${{ github.sha }}
+          name: Vedalia-debug-${{ env.ABI }}-${{ github.sha }}
           path: UI/Android/build/outputs/apk/debug/Ladybird-debug.apk
           retention-days: 7
           # An APK is a zip already.

@@ -17,7 +17,7 @@ pub(super) fn emit_binary_op(generator: &mut Generator<'_>, op: BinaryOp, dst: O
     macro_rules! arithmetic {
         ($instruction:ident) => {{
             let arith_feedback = generator.next_arith_feedback();
-            generator.put(op::$instruction {
+            generator.put_with_destination(op::$instruction {
                 arith_feedback,
                 dst,
                 lhs,
@@ -45,7 +45,7 @@ pub(super) fn emit_binary_op(generator: &mut Generator<'_>, op: BinaryOp, dst: O
         // OPTIMIZATION: x | 0 and x >> 0 both convert x to Int32.
         BinaryOp::BitwiseOr | BinaryOp::RightShift if generator.context.constants.is_positive_zero(rhs) => {
             let arith_feedback = generator.next_arith_feedback();
-            generator.put(op::ToInt32 {
+            generator.put_with_destination(op::ToInt32 {
                 arith_feedback,
                 dst,
                 value: lhs,
@@ -56,8 +56,8 @@ pub(super) fn emit_binary_op(generator: &mut Generator<'_>, op: BinaryOp, dst: O
         BinaryOp::LeftShift => arithmetic!(LeftShift),
         BinaryOp::RightShift => arithmetic!(RightShift),
         BinaryOp::UnsignedRightShift => arithmetic!(UnsignedRightShift),
-        BinaryOp::In => generator.put(op::In { dst, lhs, rhs }),
-        BinaryOp::InstanceOf => generator.put(op::InstanceOf { dst, lhs, rhs }),
+        BinaryOp::In => generator.put_with_destination(op::In { dst, lhs, rhs }),
+        BinaryOp::InstanceOf => generator.put_with_destination(op::InstanceOf { dst, lhs, rhs }),
     }
 }
 

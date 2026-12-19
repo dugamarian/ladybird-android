@@ -106,7 +106,7 @@ class Geolocation(context: Context, private val callbacks: Callbacks) {
             positions.forEach { requestPosition(it) }
             watching.forEach { startWatch(it) }
         } else {
-            (positions + watching).forEach { callbacks.onError(it, ERROR_PERMISSION_DENIED, "Ladybird isn't allowed to use the location") }
+            (positions + watching).forEach { callbacks.onError(it, ERROR_PERMISSION_DENIED, "Vedalia isn't allowed to use the location") }
         }
     }
 

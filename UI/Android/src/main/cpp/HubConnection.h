@@ -116,7 +116,7 @@ private:
     virtual void view_request_alert(u64, Utf16String) override;
     virtual void view_request_confirm(u64, Utf16String) override;
     virtual void view_request_prompt(u64, Utf16String, Utf16String) override;
-    virtual void view_request_select_dropdown(u64, u64, Gfx::IntPoint, i32, Vector<Web::HTML::SelectItem>) override;
+    virtual void view_request_select_dropdown(u64, u64, Gfx::IntRect, float, Vector<Web::HTML::SelectItem>) override;
     virtual void view_request_file_picker(u64, Web::HTML::FileFilter, Web::HTML::AllowMultipleFiles) override;
     virtual void view_request_color_picker(u64, Color) override;
     virtual void view_request_date_picker(u64, Utf16String, Utf16String, Utf16String, Utf16String) override;

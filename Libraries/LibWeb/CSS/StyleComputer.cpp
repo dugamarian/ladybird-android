@@ -43,7 +43,6 @@
 #include <LibWeb/CSS/Parser/Parser.h>
 #include <LibWeb/CSS/Parser/SyntaxParsing.h>
 #include <LibWeb/CSS/PropertyNameAndID.h>
-#include <LibWeb/CSS/SelectorMatching.h>
 #include <LibWeb/CSS/StyleComputeFFI.h>
 #include <LibWeb/CSS/StyleComputer.h>
 #include <LibWeb/CSS/StyleEngineInput.h>
@@ -139,7 +138,7 @@ Parser::ValueParserFFI::FfiMediaEnvironment const* StyleComputer::ensure_media_e
     //     defensive path rather than one the engine relies on.
     if (m_style_update_depth == 0 || !m_style_update_media_environment.has_value()) {
         m_style_update_media_environment.emplace(m_document);
-        m_style_update_ffi_media_environment = m_style_update_media_environment->ffi_environment();
+        m_style_update_ffi_media_environment = m_style_update_media_environment->ffi_environment(nullptr);
     }
     return &*m_style_update_ffi_media_environment;
 }
@@ -242,16 +241,7 @@ void StyleComputer::visit_edges(Visitor& visitor)
     visitor.visit(m_document);
     m_style_engine.visit_edges(visitor);
     StyleEngineFFI::style_engine_visit_style_nodes(m_style_engine.host(), &visitor);
-    // NB: Source sheets are weak references; their owners trace them.
-    visitor.ignore(m_style_engine_sheet_sources);
-    for (auto const& entry : m_non_author_style_sheets)
-        visitor.visit(entry.sheet);
-    for (auto const& entry : m_constructed_sheet_ids)
-        visitor.visit(entry.key);
-    for (auto const& entry : m_shared_compiled_style_sheets) {
-        if (entry.value)
-            entry.value->contents().visit_edges(visitor);
-    }
+    StyleEngineFFI::style_engine_visit_constructed_sheets(m_style_engine.host(), &visitor);
 }
 
 static u64 first_pass_transition_baseline_key(StyleNodeID style_node, u8 pseudo_kind)
@@ -268,6 +258,12 @@ void StyleComputer::record_transition_stabilization_baseline(DOM::AbstractElemen
 
     // Few epochs record a baseline, so only one that does asks for or releases them.
     m_transition_baselines_recorded = true;
+
+    // A transition needs its baseline before the end of the first pass. Index the targets we deferred so we
+    // can look it up. A deferred target held no style before any record the map has since kept for it.
+    for (auto key : m_first_pass_targets_without_style)
+        m_first_pass_transition_baselines.set(key, InstalledStyle {});
+    m_first_pass_targets_without_style.clear();
 
     // The first record named for a target is its baseline, so a record kept from the first pass takes precedence.
     auto const kept = m_first_pass_transition_baselines.take(first_pass_transition_baseline_key(style_node_id, pseudo_kind));
@@ -289,11 +285,25 @@ void StyleComputer::record_transition_baseline_for_later_passes(DOM::AbstractEle
     auto const style_node = abstract_element.element().style_node_id();
     if (style_node == 0 || !document().is_in_style_stabilization_epoch())
         return;
-    m_first_pass_transition_baselines.ensure(first_pass_transition_baseline_key(style_node, pseudo_element_to_ffi(abstract_element.pseudo_element())), [&] { return before_change_style; });
+    auto const key = first_pass_transition_baseline_key(style_node, pseudo_element_to_ffi(abstract_element.pseudo_element()));
+    // A new target has no before-change style. Keep just its key until another pass or a transition actually
+    // needs a baseline. A key on this list must precede any style we keep for the same target in the map.
+    if (!before_change_style) {
+        if (!m_first_pass_transition_baselines.contains(key))
+            m_first_pass_targets_without_style.append(key);
+        return;
+    }
+    m_first_pass_transition_baselines.ensure(key, [&] { return before_change_style; });
 }
 
 void StyleComputer::record_first_pass_transition_baselines() const
 {
+    // The first baseline wins. Send the deferred keys ahead of the map in case both name a target.
+    if (!m_first_pass_targets_without_style.is_empty()) {
+        StyleEngineFFI::style_engine_record_empty_transition_baselines(m_style_engine.host(), m_first_pass_targets_without_style.span());
+        m_transition_baselines_recorded = true;
+        m_first_pass_targets_without_style.clear();
+    }
     for (auto const& [key, before_change_style] : m_first_pass_transition_baselines)
         StyleEngineFFI::style_engine_record_transition_baseline(m_style_engine.host(), StyleNodeID { static_cast<u32>(key >> 8) }, static_cast<u8>(key), before_change_style.record_pointer());
     if (!m_first_pass_transition_baselines.is_empty())
@@ -303,6 +313,7 @@ void StyleComputer::record_first_pass_transition_baselines() const
 
 void StyleComputer::commit_transition_stabilization_epoch()
 {
+    m_first_pass_targets_without_style.clear();
     m_first_pass_transition_baselines.clear();
     Animations::RustFFI::animations_document_animations_commit_provisional_transitions(&document().document_animations(), Animations::in_execution_context_of_animation, nullptr, Animations::web_animation_perform_host_effect);
     if (exchange(m_transition_baselines_recorded, false))
@@ -331,14 +342,6 @@ Optional<Utf16String> StyleComputer::user_agent_style_sheet_source(Utf16View nam
     if (name == utf16_view(u"SVG/Default.css"))
         return Utf16String::from_utf8(svg_stylesheet_source);
     return {};
-}
-
-static RefPtr<CustomPropertyData const> inheritable_custom_property_data(Layout::BegunRead const& read, DOM::AbstractElement abstract_element)
-{
-    auto data = abstract_element.custom_property_data();
-    if (!data)
-        return nullptr;
-    return data->inheritable(read, abstract_element.document());
 }
 
 // What one element's animation sample hands the style engine, which lives until the sample is finished.
@@ -450,8 +453,6 @@ NonnullOwnPtr<StyleComputer::AnimationSample> StyleComputer::begin_animation_sam
         base_custom_property_data = base_custom_property_data->parent();
     auto inheritance_parent = abstract_element.element_to_inherit_style_from();
     inheritance_custom_property_data = inheritance_parent.has_value() ? inheritance_parent->custom_property_data() : nullptr;
-    bool const element_declares_own_custom_properties = base_custom_property_data
-        && !(inheritance_parent.has_value() && inheritable_custom_property_data(read, *inheritance_parent).ptr() == base_custom_property_data.ptr());
 
     // The document's side of the environment keyframes compute in; the engine fills in the element's.
     auto& document_supported_color_scheme_codes = sample->document_supported_color_scheme_codes;
@@ -500,7 +501,6 @@ NonnullOwnPtr<StyleComputer::AnimationSample> StyleComputer::begin_animation_sam
         .custom_property_store = custom_property_data ? custom_property_data->rust_store() : nullptr,
         .base_custom_property_store = base_custom_property_data ? base_custom_property_data->rust_store() : nullptr,
         .inheritance_custom_property_store = inheritance_custom_property_data ? inheritance_custom_property_data->rust_store() : nullptr,
-        .element_declares_own_custom_properties = element_declares_own_custom_properties,
         .custom_property_environments = {
             custom_property_data ? custom_property_data->identity() : 0,
             inheritance_custom_property_data ? inheritance_custom_property_data->identity() : 0,
@@ -733,7 +733,7 @@ static void collect_aspect_ratio_from_dimension_values(Vector<PresentationalHint
 // keep the frame from jumping; publishing that is the same animation overlay publication an animation sample performs,
 // on the same element, over the same base, and the step samples the transitions over the installed record as such a
 // sample does: the box-type transformation of the values they take adjusts the composition, and the base stays current.
-RequiredInvalidationAfterStyleChange StyleComputer::run_transition_step_for_installed_record(Layout::BegunRead const& read, DOM::AbstractElement abstract_element, InstalledStyle const& before_change_style) const
+Optional<StyleComputer::SampledAnimationOverlay> StyleComputer::sample_transition_step_for_installed_record(Layout::BegunRead const& read, DOM::AbstractElement abstract_element, InstalledStyle const& before_change_style) const
 {
     auto const installed_style = abstract_element.installed_style();
     if (!installed_style)
@@ -822,9 +822,13 @@ RequiredInvalidationAfterStyleChange StyleComputer::run_transition_step_for_inst
     } else if (!ComputedValuesFFI::rust_animation_working_set_animates(working_set.ptr())) {
         return {};
     }
-    SampledAnimationOverlay const overlay { abstract_element, working_set.ptr() };
-    StyleEngineFFI::FfiAnimationOverlayPublication publication;
-    publish_sampled_animation_overlays(read, { &overlay, 1 }, { &publication, 1 });
+    return SampledAnimationOverlay { abstract_element, move(working_set) };
+}
+
+RequiredInvalidationAfterStyleChange StyleComputer::install_transition_sample(Layout::BegunRead const& read, DOM::AbstractElement target, StyleEngineFFI::FfiAnimationOverlayPublication const& publication)
+{
+    auto& element = target.element();
+    auto pseudo_element = target.pseudo_element();
     element.refresh_computed_style(read, pseudo_element, InstalledStyle::adopt(publication.record));
     if (auto* layout_node = pseudo_element.has_value() ? element.pseudo_element_unsafe_layout_node(read, *pseudo_element) : element.unsafe_layout_node(read))
         layout_node->apply_animated_style(element.style_record_identity(pseudo_element), publication.invalidation);
@@ -965,9 +969,6 @@ InstalledStyle StyleComputer::starting_style(Layout::BegunRead const& read, DOM:
     if (!m_style_engine.has_starting_style_rules())
         return {};
 
-    // FIXME: Size container queries inside @starting-style read the containers as the last layout sized them. Where
-    //        this update resizes a container, a later pass of the epoch should start the transitions again from the
-    //        starting style the new size gives.
     auto const node = abstract_element.element().style_node_id();
     if (auto pseudo_element = abstract_element.pseudo_element(); pseudo_element.has_value()) {
         auto demanded = StyleEngine::demanded_pseudo_element(*pseudo_element);
@@ -994,22 +995,18 @@ bool StyleComputer::has_animations_to_compose(DOM::AbstractElement abstract_elem
     return element.has_associated_animations() || has_provisional_transition_states(abstract_element);
 }
 
-void StyleComputer::register_style_engine_sheet_source(StyleSheetState const& sheet)
-{
-    auto identity = Parser::ValueParserFFI::rust_style_sheet_identity(sheet.native_sheet().handle());
-    m_style_engine_sheet_sources.set(identity, sheet.make_weak_ptr<StyleSheetState const>());
-}
-
 Optional<StyleEngineRuleTarget> StyleComputer::style_engine_rule_target(Layout::BegunRead const& read, StyleEngineRuleID rule_id) const
 {
     StyleEngineFFI::FfiNativeRuleTarget target {};
     if (!StyleEngineFFI::style_engine_native_rule_target(m_style_engine.host(), &read, rule_id.value(), &target))
         return {};
     RustDeclarationBlockSnapshot declaration { static_cast<Parser::ValueParserFFI::DeclarationBlockHeader const*>(target.declarations) };
-    auto source = m_style_engine_sheet_sources.get(target.source_identity);
-    if (!source.has_value())
-        return {};
-    RefPtr<StyleSheetState const> source_sheet = *source;
+    RefPtr<StyleSheetState const> source_sheet;
+    // NB: The contents of a shared compiled sheet are no sheet of the document, so only one of these names the source.
+    if (target.shared_rules)
+        source_sheet = StyleSheetState::create(RustRuleList { static_cast<Parser::ValueParserFFI::NativeRuleList const*>(target.shared_rules) }, m_document, RustMediaList {}, {});
+    else
+        source_sheet = static_cast<StyleSheetState const*>(StyleEngineFFI::style_engine_sheet_source(m_style_engine.host(), target.source_identity));
     if (!source_sheet)
         return {};
     auto layer_name = Utf16FlyString::from_utf16({ reinterpret_cast<char16_t const*>(target.layer_name), target.layer_name_length });
@@ -1027,21 +1024,6 @@ Optional<StyleEngineRuleTarget> StyleComputer::style_engine_rule_target(Layout::
 StyleEngineRuleID StyleComputer::style_engine_rule_id_for(Layout::BegunRead const& read, RustRule const& rule) const
 {
     return StyleEngineRuleID { StyleEngineFFI::style_engine_native_rule_id(m_style_engine.render_document().host(), &read, rule.identity()) };
-}
-
-SheetID StyleComputer::style_engine_sheet_id_for(StyleSheetState const& sheet) const
-{
-    if (sheet.constructed())
-        return m_constructed_sheet_ids.get(&sheet).value_or(0);
-    return sheet.style_engine_sheet_id();
-}
-
-void StyleComputer::set_style_engine_sheet_id_for(StyleSheetState& sheet, SheetID sheet_id)
-{
-    if (sheet.constructed())
-        m_constructed_sheet_ids.set(&sheet, sheet_id);
-    else
-        sheet.set_style_engine_sheet_id(sheet_id);
 }
 
 Vector<PresentationalHint> StyleComputer::collect_presentational_hint_properties(DOM::AbstractElement abstract_element)
@@ -1241,7 +1223,7 @@ void StyleComputer::publish_sampled_animation_overlays(Layout::BegunRead const& 
             .style_node = element.style_node_id().value(),
             .pseudo_kind = pseudo_element_to_ffi(abstract_element.pseudo_element()),
             .style_record = abstract_element.style_record_identity().value(),
-            .working_set = working_set,
+            .working_set = working_set.ptr(),
             .is_document_element = !abstract_element.pseudo_element().has_value() && element.is_document_element(),
             .custom_property_environment = custom_property_data ? custom_property_data->identity() : 0,
             .custom_property_store = custom_property_data ? custom_property_data->rust_store() : nullptr,
@@ -1295,9 +1277,9 @@ StyleRecordID StyleComputer::install_computed_style_inputs(Layout::BegunRead con
     return const_cast<StyleComputer&>(*this).style_engine().install_host_style_record(read, payloads, payload_source.inherited_set_values(), payload_source.reset_bits(), custom_property_environment ? custom_property_environment->identity() : 0, counter_style_environment_identity, base.record().get(), custom_property_environment ? custom_property_environment->rust_store() : nullptr);
 }
 
-RefPtr<ComputedValues const> StyleComputer::engine_transient_pseudo_element_style(Layout::BegunRead const& read, DOM::Element const& element, StyleEngine::DemandedPseudoElement pseudo_element, StyleAtomID highlight_name)
+RefPtr<ComputedValues const> StyleComputer::engine_transient_pseudo_element_style(Layout::BegunRead const& read, DOM::Element const& element, StyleEngine::DemandedPseudoElement pseudo_element, StyleAtomID name_argument)
 {
-    auto answer = StyleEngineFFI::style_engine_answer_pseudo_element_record_demand(m_style_engine.host(), &read, element.style_node_id().value(), to_underlying(StyleEngine::PseudoElementRecordDemand::ReadOnly), to_underlying(pseudo_element), highlight_name.value());
+    auto answer = StyleEngineFFI::style_engine_answer_pseudo_element_record_demand(m_style_engine.host(), &read, element.style_node_id().value(), to_underlying(StyleEngine::PseudoElementRecordDemand::ReadOnly), to_underlying(pseudo_element), name_argument.value());
     InstalledStyle const style { answer.record.host_record };
     if (!style)
         return {};

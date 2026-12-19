@@ -54,19 +54,19 @@
 
     <!-- The new tab page: the site's brand band at the top, then the page with subtle cards for the tiles -->
     <color name="ntp_hero_bottom">@color/brand_indigo_900</color>
-    <color name="ntp_hero_light">#4D6D98CC</color>
+    <color name="ntp_hero_light">#4D8A64E5</color>
     <color name="ntp_bg">@color/page_bg</color>
     <color name="ntp_search">@color/page_bg</color>
     <color name="ntp_search_border">@android:color/transparent</color>
     <color name="ntp_tagline">@color/brand_violet_10</color>
-    <color name="ntp_card">@color/subtle_bg</color>
-    <color name="ntp_card_border">@color/border_light</color>
+    <color name="ntp_card">#FFF3EEFF</color>
+    <color name="ntp_card_border">@color/brand_violet_10</color>
     <color name="ntp_label">@color/text_primary</color>
     <!-- The tiles' letters, picked by the site's host from the brand's colors; white type passes on each -->
     <color name="tile_1">@color/brand_indigo</color>
     <color name="tile_2">#FF6A39DB</color>
     <color name="tile_3">#FF3C28A1</color>
-    <color name="tile_4">#FF3D6BA3</color>
+    <color name="tile_4">#FF5E3BB8</color>
     <color name="tile_5">#FF7A52D6</color>
     <color name="tile_6">#FF4B4796</color>
 

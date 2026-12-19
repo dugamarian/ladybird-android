@@ -1,0 +1,22 @@
+<resources>
+    <plurals name="open_tabs">
+        <item quantity="one">%d guia</item>
+        <item quantity="many">%d de guias</item>
+        <item quantity="other">%d guias</item>
+    </plurals>
+    <plurals name="sites">
+        <item quantity="one">%d site</item>
+        <item quantity="many">%d de sites</item>
+        <item quantity="other">%d sites</item>
+    </plurals>
+    <plurals name="tabs_closed">
+        <item quantity="one">%d guia fechada</item>
+        <item quantity="many">%d de guias fechadas</item>
+        <item quantity="other">%d guias fechadas</item>
+    </plurals>
+    <plurals name="incognito_tabs_open">
+        <item quantity="one">%d guia anônima aberta</item>
+        <item quantity="many">%d de guias anônimas abertas</item>
+        <item quantity="other">%d guias anônimas abertas</item>
+    </plurals>
+</resources>

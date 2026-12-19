@@ -119,6 +119,19 @@ class BrowserStore(context: Context) {
         get() = prefs.getString("shortcutToken", null)
             ?: java.util.UUID.randomUUID().toString().also { prefs.edit().putString("shortcutToken", it).commit() }
 
+    /** Whether the app asked to post notifications, for the one that closes the incognito tabs. Asked only once. */
+    var askedToNotifyOfIncognitoTabs: Boolean
+        get() = prefs.getBoolean("askedToNotifyOfIncognitoTabs", false)
+        set(value) = prefs.edit().putBoolean("askedToNotifyOfIncognitoTabs", value).apply()
+
+    /**
+     * Whether the app no longer needs to tell that it's called Vedalia now: it told once, to someone who updated from a
+     * version before, or it was installed afresh.
+     */
+    var toldOfRename: Boolean
+        get() = prefs.getBoolean("toldOfRename", false)
+        set(value) = prefs.edit().putBoolean("toldOfRename", value).apply()
+
     /** Whether the shortcuts made before they carried [shortcutToken] have it now. */
     var shortcutsHaveToken: Boolean
         get() = prefs.getBoolean("shortcutsHaveToken", false)

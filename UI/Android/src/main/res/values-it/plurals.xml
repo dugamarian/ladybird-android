@@ -1,0 +1,22 @@
+<resources>
+    <plurals name="open_tabs">
+        <item quantity="one">%d scheda</item>
+        <item quantity="many">%d di schede</item>
+        <item quantity="other">%d schede</item>
+    </plurals>
+    <plurals name="sites">
+        <item quantity="one">%d sito</item>
+        <item quantity="many">%d di siti</item>
+        <item quantity="other">%d siti</item>
+    </plurals>
+    <plurals name="tabs_closed">
+        <item quantity="one">%d scheda chiusa</item>
+        <item quantity="many">%d di schede chiuse</item>
+        <item quantity="other">%d schede chiuse</item>
+    </plurals>
+    <plurals name="incognito_tabs_open">
+        <item quantity="one">%d scheda in incognito aperta</item>
+        <item quantity="many">%d di schede in incognito aperte</item>
+        <item quantity="other">%d schede in incognito aperte</item>
+    </plurals>
+</resources>

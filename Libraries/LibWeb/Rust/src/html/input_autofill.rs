@@ -7,6 +7,7 @@
 //! A password manager filling an input element, which counts as the user changing its value.
 
 use crate::dom::node::NodeCell;
+use crate::editing::history::forget_steps_for;
 use crate::html::input_interaction::UserInputValue;
 use crate::html::input_interaction::commit_pending_changes;
 use crate::html::input_interaction::user_interaction_did_change_input_value;
@@ -15,6 +16,19 @@ use crate::html::text_control::set_value_was_last_changed_by_user_edit;
 use crate::html::text_control::text_control_core;
 
 crate::stage::main_thread_ffi_entries!(without_host);
+
+/// Forgets the undo history of `input`, an input element, which a password manager is about to fill.
+///
+/// # Safety
+///
+/// The element must be a live input element, and the call must be made on the main thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rust_html_input_will_autofill(input: &NodeCell) {
+    // SAFETY: Guaranteed by the caller.
+    let (mut main_thread, input) = unsafe { main_thread_and_node(input) };
+    // INTEROP: Browsers forget the undo history of a text control that they fill.
+    forget_steps_for(&mut main_thread, input);
+}
 
 /// Fires the events of a value that a password manager filled into `input`, an input element, once the value is set.
 ///

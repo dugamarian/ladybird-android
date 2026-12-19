@@ -25,7 +25,7 @@ namespace WebView::ExtensionContentScripts {
 // NB: An about:blank or about:srcdoc frame inherits its origin from its parent, if the origin is the same, and a parent
 //     that is such a frame itself inherited it from its own parent.
 // FIXME: Match a top-level about:blank document against the URL of the document that it inherits its origin from.
-static Optional<URL::URL> principal_url_of(CanonicalNavigable const& navigable, URL::Origin const& origin)
+Optional<URL::URL> principal_url_of(CanonicalNavigable const& navigable, URL::Origin const& origin)
 {
     if (origin.is_opaque())
         return {};
@@ -37,11 +37,12 @@ static Optional<URL::URL> principal_url_of(CanonicalNavigable const& navigable, 
     return {};
 }
 
-// Whether the extensions may put anything into the document that the page hosts. Nothing goes into the documents of
-// private sessions, or into an error page or the PDF viewer, which are the browser's own.
-static bool may_put_content_into(WebContentPage const& page, CanonicalDocument const& document)
+// Whether the extension may put anything into the document that the page hosts. Nothing goes into the documents of
+// private sessions, unless the extension runs in them, or into an error page or the PDF viewer, which are the browser's
+// own.
+static bool may_put_content_into(Extension const& extension, WebContentPage const& page, CanonicalDocument const& document)
 {
-    return page.client().is_private() == IsPrivate::No && !document.is_the_browsers_own();
+    return extension.may_run_in(page.client().is_private()) && !document.is_the_browsers_own();
 }
 
 void add_to_population(WebContentPage& page, CanonicalDocument* populated_document, Web::HTML::NavigationPopulation& population)
@@ -49,7 +50,7 @@ void add_to_population(WebContentPage& page, CanonicalDocument* populated_docume
     if (!population.document.has_value() || !populated_document || populated_document->id() != population.document->initialization.document_id)
         return;
     auto& document = *population.document;
-    if (!may_put_content_into(page, *populated_document))
+    if (populated_document->is_the_browsers_own())
         return;
     auto const& extensions = Application::extension_registry().extensions();
     if (extensions.is_empty())
@@ -62,7 +63,9 @@ void add_to_population(WebContentPage& page, CanonicalDocument* populated_docume
     auto principal_url = principal_url_of(*navigable, initialization.origin);
     HashTable<u64> extensions_with_content_scripts;
     for (auto const& extension : extensions) {
-        if (auto scripts = extension->content_scripts_of_document(initialization.creation_url, principal_url, !navigable->parent()); scripts.has_value()) {
+        if (!may_put_content_into(*extension, page, *populated_document))
+            continue;
+        if (auto scripts = extension->content_scripts_of_document(initialization.creation_url, principal_url, !navigable->parent(), page.client().is_private()); scripts.has_value()) {
             initialization.content_scripts.append(scripts.release_value());
             extensions_with_content_scripts.set(extension->load_serial());
         }
@@ -98,7 +101,7 @@ bool run_in(Extension const& extension, WebContentPage const& page, CanonicalNav
 
 bool run_in(Extension const& extension, WebContentPage const& page, CanonicalNavigable const& navigable, CanonicalDocument const& document)
 {
-    if (!may_put_content_into(page, document))
+    if (!may_put_content_into(extension, page, document))
         return false;
     if (auto injected = injected_documents().get(document.id()); injected.has_value() && injected->contains(extension.load_serial()))
         return true;
@@ -113,11 +116,11 @@ bool run_in(Extension const& extension, WebContentPage const& page, CanonicalNav
     return extension.content_scripts_run_in_document(document.creation_url(), principal_url_of(navigable, document.origin()), !navigable.parent());
 }
 
-// Calls the callback for each navigable with an active document that a page of a process that is not private hosts.
+// Calls the callback for each navigable with an active document that a page hosts.
 static void for_each_hosted_navigable(Function<void(WebContentPage&, CanonicalNavigable const&)> const& callback)
 {
     WebContentClient::for_each_client([&](WebContentClient& client) {
-        if (!client.is_open() || client.is_private() == IsPrivate::Yes)
+        if (!client.is_open())
             return IterationDecision::Continue;
         client.for_each_page([&](WebContentPage& page) {
             // NB: A page that is not open never answers, and one that closed has no traversable.
@@ -169,6 +172,8 @@ struct PendingInjection {
     Vector<Result> results;
     // The message of what the scripts threw first.
     Optional<String> first_error;
+    // The length of the JSON of the results that the Hub holds, in bytes.
+    size_t results_length { 0 };
     // Whether a document did the injection, rather than go away before it.
     bool was_done { false };
 };
@@ -255,7 +260,7 @@ void inject(WebContentPage& requester_page, Extension const& extension, Web::HTM
         if (!is_named && !action.all_frames)
             return;
         auto const& document = navigable.active_document();
-        auto may_inject = may_put_content_into(page, document) && extension.may_inject_into(document.creation_url(), principal_url_of(navigable, document.origin()), action.match_about_blank, tab_id);
+        auto may_inject = may_put_content_into(extension, page, document) && extension.may_inject_into(document.creation_url(), principal_url_of(navigable, document.origin()), action.match_about_blank, tab_id);
         if (is_named) {
             found_frame_ids.set(navigable.extension_frame_id());
             may_inject_into_named_frames &= may_inject;
@@ -293,6 +298,19 @@ void inject(WebContentPage& requester_page, Extension const& extension, Web::HTM
     // NB: The top-level frame comes first, as the frames of a page come before those of another.
     quick_sort(targets, [](auto const& a, auto const& b) { return !a.navigable->parent() && b.navigable->parent(); });
 
+    // NB: An injection waits for its documents for as long as they take to reach its time, so the Hub holds a bounded
+    //     number of them for each extension.
+    static constexpr size_t max_pending_injections_per_extension = 1024;
+    size_t pending_injections_of_extension = 0;
+    for (auto const& [token, pending] : pending_injections()) {
+        if (pending.extension_load_serial == extension.load_serial())
+            ++pending_injections_of_extension;
+    }
+    if (pending_injections_of_extension >= max_pending_injections_per_extension) {
+        reject("Too many injections are pending"_string);
+        return;
+    }
+
     auto is_script = action.kind == ExtensionTabsAction::Kind::ExecuteScript;
     Web::WebExtensions::ContentInjection injection {
         .kind = is_script                                         ? Web::WebExtensions::ContentInjectionKind::Script
@@ -300,7 +318,7 @@ void inject(WebContentPage& requester_page, Extension const& extension, Web::HTM
                                                                   : Web::WebExtensions::ContentInjectionKind::RemoveStyleSheet,
         .extension_uuid = extension.uuid(),
         .extension_load_serial = extension.load_serial(),
-        .api_bootstrap_json = extension.api_bootstrap_json(),
+        .api_bootstrap_json = extension.api_bootstrap_json(tab->is_private()),
         .files = action.files,
         .run_at = action.run_at,
         .is_user_style_sheet = action.is_user_style_sheet,
@@ -329,6 +347,7 @@ void inject(WebContentPage& requester_page, Extension const& extension, Web::HTM
         .awaited_documents = {},
         .results = {},
         .first_error = {},
+        .results_length = 0,
         .was_done = false,
     };
     pending.results.ensure_capacity(targets.size());
@@ -344,6 +363,10 @@ void inject(WebContentPage& requester_page, Extension const& extension, Web::HTM
 
 // The longest message of a throw that the Hub takes from a document.
 static constexpr size_t max_error_message_length = 64 * KiB;
+
+// The most bytes of JSON of the results of one injection that the Hub holds, over all its documents, as each document
+// may send a result of up to that length.
+static constexpr size_t max_results_length = 64 * MiB;
 
 // NB: The process may be compromised, so the Hub takes the answer only of a document it awaits, from its page, once,
 //     and only a result that is valid JSON of a bounded length, or a message of a bounded length.
@@ -365,10 +388,17 @@ void did_inject(WebContentPage& page, Web::HTML::CrossProcessId document_id, u64
             injection.first_error = message;
         injection.results[index].error = move(message);
     } else if (injection.is_script && result.has_value()) {
-        if (!Extension::message_response_error(*result).has_value())
+        if (result->bytes().size() > max_results_length - injection.results_length) {
+            auto message = "The results are too long"_string;
+            if (!injection.first_error.has_value())
+                injection.first_error = message;
+            injection.results[index].error = move(message);
+        } else if (!Extension::message_response_error(*result).has_value()) {
+            injection.results_length += result->bytes().size();
             injection.results[index].json = move(result);
-        else
+        } else {
             injection.results[index].json = "null"_string;
+        }
     }
     if (!injection.awaited_documents.is_empty())
         return;

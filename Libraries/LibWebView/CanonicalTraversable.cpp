@@ -1312,8 +1312,25 @@ RefPtr<WebContentPage> CanonicalTraversable::page_hosting(CanonicalNavigable con
     return {};
 }
 
+bool CanonicalTraversable::is_checking_if_unloading_is_canceled() const
+{
+    if (!m_pending_beforeunload_checks.is_empty())
+        return true;
+    // NB: A navigation runs the part of its population page after the Hub's part is over.
+    return for_each_in_inclusive_subtree([](CanonicalNavigable const& navigable) {
+        auto navigation_id = navigable.ongoing_navigation_id();
+        auto navigation = navigation_id.has_value() ? navigable.navigation_with_id(*navigation_id) : nullptr;
+        if (navigation && navigation->state.has<CanonicalNavigation::CheckingIfUnloadingIsCanceled>())
+            return IterationDecision::Break;
+        return IterationDecision::Continue;
+    }) == IterationDecision::Break;
+}
+
 void CanonicalTraversable::did_lose_page(WebContentPage& page, WebContentProcessLost process_lost)
 {
+    // NB: A dialog goes away with the page that opened it.
+    if (m_dialog_page == &page)
+        m_dialog_page = nullptr;
     if (auto view = this->view(); view.has_value())
         view->did_lose_page({}, page, process_lost);
 }
@@ -1602,13 +1619,15 @@ void CanonicalTraversable::send_changing_navigable_continuation_task(HistoryOper
     VERIFY(changing_navigable.continuation.has_value());
     auto endpoint = changing_job_endpoint(changing_navigable);
     auto continuation = *changing_navigable.continuation;
+    changing_navigable.hold_parser_start = changing_navigable.populated_document && ExtensionWebNavigation::hold_parser_start(operation.operation_id, changing_navigable.navigable(), *endpoint, *changing_navigable.populated_document);
     endpoint->owe_reply({ OwedReply::Kind::ContinuationApplied, operation.operation_id, changing_navigable.id });
     endpoint->async_apply_changing_navigable_continuation(
         operation.operation_id, changing_navigable.id, changing_navigable.target_entry->identity(),
         continuation.history_object_length_and_index.script_history_length,
         continuation.history_object_length_and_index.script_history_index,
         move(continuation.entries_for_navigation_api),
-        changing_navigable.history_entry_updates);
+        changing_navigable.history_entry_updates,
+        changing_navigable.hold_parser_start);
 }
 
 // https://html.spec.whatwg.org/multipage/document-lifecycle.html#unload-a-document-and-its-descendants
@@ -1636,13 +1655,15 @@ void CanonicalTraversable::send_displayed_document_unload_task(HistoryOperation&
     }
 
     auto continuation = *changing_navigable.continuation;
+    changing_navigable.hold_parser_start = changing_navigable.populated_document && ExtensionWebNavigation::hold_parser_start(operation.operation_id, changing_navigable.navigable(), *endpoint, *changing_navigable.populated_document);
     endpoint->owe_reply({ OwedReply::Kind::ContinuationApplied, operation.operation_id, changing_navigable.id });
     endpoint->async_unload_displayed_document_and_apply_changing_navigable_continuation(
         operation.operation_id, changing_navigable.id, changing_navigable.target_entry->identity(),
         continuation.history_object_length_and_index.script_history_length,
         continuation.history_object_length_and_index.script_history_index,
         move(continuation.entries_for_navigation_api),
-        changing_navigable.history_entry_updates);
+        changing_navigable.history_entry_updates,
+        changing_navigable.hold_parser_start);
 }
 
 // https://html.spec.whatwg.org/multipage/browsing-the-web.html#deactivate-a-document-for-a-cross-document-navigation
@@ -2483,10 +2504,16 @@ void CanonicalTraversable::finalize_a_same_document_navigation(HistoryOperation&
     auto previous_url = target_navigable->active_document_url();
     target_navigable->set_active_session_history_entry(target_entry);
     target_navigable->send_replicated_state();
-    // NB: window.open() updates the URL of the initial about:blank document of the window it makes, before extensions
-    //     are told of that document's load, which tells of it as a navigation.
-    auto const& document = target_navigable->active_document();
-    if (!document.is_initial_about_blank() || document.extensions_were_told_of_completion()) {
+    // NB: Extensions hear nothing of an initial about:blank document before they are told of its load, which tells of it
+    //     as a navigation. The update that is part of its creation is part of that load, which a process can only hide.
+    //     Other updates before it, as of history.replaceState() or document.open(), are told of right after it, unless
+    //     extensions heard of the navigable already from a navigation that it started, as a new window's first one.
+    auto& document = target_navigable->active_document();
+    auto is_update_of_creation = request.kind == Web::SameDocumentNavigationKind::URLAndHistoryUpdateOfCreation;
+    if (document.is_initial_about_blank() && !document.extensions_were_told_of_completion() && (is_update_of_creation || !target_navigable->ongoing_navigation_id().has_value())) {
+        if (!is_update_of_creation)
+            document.keep_url_update_before_completion({ target_navigable->active_document_url(), request.kind == Web::SameDocumentNavigationKind::Fragment });
+    } else if (!is_update_of_creation) {
         ExtensionWebNavigation::navigation_did_commit(*target_navigable, previous_url,
             request.kind == Web::SameDocumentNavigationKind::Fragment ? ExtensionWebNavigation::Commit::Fragment : ExtensionWebNavigation::Commit::URLAndHistoryUpdate);
     }
@@ -2648,6 +2675,11 @@ void CanonicalTraversable::finalize_a_cross_document_navigation(HistoryOperation
     // NB: The document populated for historyEntry waits in its document state until historyEntry is activated.
     auto document = history_entry->document_state->populated_document;
     if (!document) {
+        // NB: A navigation that ends without a document, as one to a 204 response does, ends with an error for
+        //     extensions, as other browsers do, under the URL that it was redirected to.
+        auto loader = navigation->loader();
+        auto response_url = loader ? loader->response_url() : Optional<URL::URL> {};
+        ExtensionWebNavigation::navigation_did_fail(*navigable, response_url.value_or(history_entry->url));
         navigable->did_cancel_navigation(parameters.navigation_id);
         finish_history_operation(operation.operation_id);
         return;
@@ -3016,6 +3048,8 @@ void CanonicalTraversable::did_receive_changing_navigable_continuation_applied(W
             did_activate_history_entry(*operation, *changing_navigable, source_page, activated_navigable_state.release_value());
         else if (document)
             navigable.abandon_populated_document(changing_navigable->target_entry->document_state, *document);
+        if (changing_navigable->hold_parser_start)
+            ExtensionWebNavigation::continuation_with_held_parser_start_did_apply(source_page, operation_id, navigable_id, navigable.active_document().id());
         if (previous_entry_persisted_state.has_value())
             update_session_history_entry_persisted_state(navigable, *previous_entry_persisted_state);
         // A replacement document's creation operation also applies a top-level continuation, but it runs before
@@ -3026,6 +3060,9 @@ void CanonicalTraversable::did_receive_changing_navigable_continuation_applied(W
                 view->did_apply_top_level_history_traversal_step(operation_id);
         }
         operation->algorithm->process_changing_navigable_continuations();
+    } else {
+        // NB: The page applied the continuation all the same, and may hold the parser start of its document.
+        ExtensionWebNavigation::continuation_with_held_parser_start_did_apply(source_page, operation_id, navigable_id, {});
     }
 
     run_webdriver_commands_waiting_for_a_document();

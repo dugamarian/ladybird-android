@@ -9,7 +9,7 @@
 use core::cell::{Cell, OnceCell, RefCell};
 use core::ffi::c_void;
 use core::ops::ControlFlow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use ak::Zone;
 use libgc_api::Trace;
@@ -261,31 +261,19 @@ fn entry_at(memory: &ExecutableMemory, offset: u32) -> JitEntry {
 }
 
 impl JitCode {
-    /// Code in `memory` with its entry point at `entry_offset`, and with `tables`, which have `layout`.
+    /// Code in `memory` with its entry point at the start, and with `tables`, which have `layout`.
     pub fn new(
         memory: ExecutableMemory,
-        entry_offset: u32,
         tables: DataMemory,
         layout: Layout,
         embedded_cells: Vec<Gc<CellHeader>>,
         mut snapshot_executables: Vec<SnapshotExecutable>,
         defer_gc: &DeferGc<'_>,
     ) -> Self {
-        let entry = entry_at(&memory, entry_offset);
+        let entry = entry_at(&memory, 0);
         let addresses: Vec<u64> = embedded_cells.iter().map(|cell| cell.as_ptr() as u64).collect();
-        let (embedded_cells, function_cells) = split_function_cells(embedded_cells, defer_gc);
-        let index = |index: usize| u32::try_from(index).expect("code embeds fewer than 4 G cells");
-        let mut slots = HashMap::with_capacity(embedded_cells.len() + function_cells.len());
-        for (position, cell) in embedded_cells.iter().enumerate() {
-            slots
-                .entry(cell.as_ptr() as u64)
-                .or_insert(CellSlot::Embedded(index(position)));
-        }
-        for (position, &(_, cell)) in function_cells.iter().enumerate() {
-            slots
-                .entry(cell.as_ptr() as u64)
-                .or_insert(CellSlot::Function(index(position)));
-        }
+        let mut slots = addresses.iter().map(|&address| (address, None)).collect();
+        let (embedded_cells, function_cells) = split_function_cells(embedded_cells, &mut slots, defer_gc);
         // NB: Inlining a particular function embeds it. For calls guarded by shared
         //     code, exits recover the actual closure from the frame. Drop samples
         //     that no call needs so the snapshot does not retain their environments.
@@ -299,7 +287,7 @@ impl JitCode {
         let relocated_cells = addresses
             .into_iter()
             .map(|address| {
-                let slot = *slots.get(&address).expect("the code keeps every cell it embeds");
+                let slot = slots[&address].expect("the code keeps every cell it embeds");
                 RelocatedCell {
                     held: Cell::new(address),
                     slot,
@@ -632,9 +620,11 @@ type FunctionCells = Vec<(Gc<CellHeader>, Gc<CellHeader>)>;
 /// `JitCode::function_cells`), returning the other embedded cells and those cells, with their functions.
 fn split_function_cells(
     mut embedded_cells: Vec<Gc<CellHeader>>,
+    slots: &mut HashMap<u64, Option<CellSlot>>,
     _defer_gc: &DeferGc<'_>,
 ) -> (Vec<Gc<CellHeader>>, FunctionCells) {
-    let embedded: HashSet<usize> = embedded_cells.iter().map(|cell| cell.as_ptr().addr()).collect();
+    // The relocation table initially names exactly the embedded cells, with no slots assigned.
+    // Finish testing membership before adding environments that the code does not embed directly.
     let mut function_cells = Vec::new();
     for function in embedded_cells
         .iter()
@@ -650,13 +640,30 @@ fn split_function_cells(
         ]
         .into_iter()
         .flatten()
-        .filter(|cell| embedded.contains(&cell.as_ptr().addr()));
+        .filter(|cell| slots.contains_key(&(cell.as_ptr() as u64)));
         for cell in environment.into_iter().chain(embedded_code) {
             function_cells.push((function.upcast(), cell));
         }
     }
-    let function_owned: HashSet<usize> = function_cells.iter().map(|&(_, cell)| cell.as_ptr().addr()).collect();
-    embedded_cells.retain(|cell| !function_owned.contains(&cell.as_ptr().addr()));
+    let index = |index: usize| u32::try_from(index).expect("code embeds fewer than 4 G cells");
+    for (position, &(_, cell)) in function_cells.iter().enumerate() {
+        slots
+            .entry(cell.as_ptr() as u64)
+            .or_default()
+            .get_or_insert(CellSlot::Function(index(position)));
+    }
+    let mut retained = 0;
+    embedded_cells.retain(|cell| {
+        let slot = slots
+            .get_mut(&(cell.as_ptr() as u64))
+            .expect("every embedded cell has an entry");
+        if matches!(slot, Some(CellSlot::Function(_))) {
+            return false;
+        }
+        slot.get_or_insert(CellSlot::Embedded(index(retained)));
+        retained += 1;
+        true
+    });
     (embedded_cells, function_cells)
 }
 
@@ -789,9 +796,10 @@ pub struct ExecutableJitState {
     /// Why the discarded code is discarded, if for a reason that says nothing about the code, which does not count as
     /// a discard.
     uncounted_discard: Cell<Option<UncountedDiscard>>,
-    /// The loads and stores of bindings of the environments of the executable's closure (see `jit::snapshot`). The
-    /// bytecode never changes, so snapshots find them once.
-    pub(crate) captured_binding_accesses: OnceCell<CapturedBindingAccesses>,
+    /// The bytecode never changes, so snapshots find the loads of captured bindings once.
+    pub(crate) captured_binding_loads: OnceCell<Box<[(EnvironmentCoordinate, u32)]>>,
+    /// The same, for the imports of a module.
+    pub(crate) import_loads: OnceCell<ImportLoads>,
     /// How the executable finds the hint of its function and what it learns for it, unless the "no-hints" option is given (see
     /// `jit::hints`).
     pub(crate) hint: OnceCell<Box<super::hints::ExecutableHint>>,
@@ -810,14 +818,13 @@ unsafe impl Trace for ExecutableJitState {
     }
 }
 
-/// The loads and stores of bindings of the environments of an executable's closure, which are none if its code may
-/// change its lexical environment.
+/// The imports that an executable reads, each once.
 #[derive(Default)]
-pub(crate) struct CapturedBindingAccesses {
-    /// The coordinate and pc of each load of a binding.
-    pub loads: Box<[(EnvironmentCoordinate, u32)]>,
-    /// The coordinate of each store to a binding of a lexical environment.
-    pub stores: Box<[EnvironmentCoordinate]>,
+pub(crate) struct ImportLoads {
+    /// The import indices that its GetImport instructions read.
+    pub(crate) imports: Vec<u32>,
+    /// The import index and the property key index of the GetById instructions that read a property of an import.
+    pub(crate) members: Vec<(u32, u32)>,
 }
 
 /// After this many exits, JIT code is discarded so that the executable can be recompiled with what the exits taught

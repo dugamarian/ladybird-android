@@ -60,7 +60,7 @@ pub use visual_context_tree::{
 
 use crate::animation_timing::time_value::{max, min};
 
-pub const USER_SCROLL_SETTLE_DELAY: crate::time::Duration = crate::time::Duration::from_milliseconds(500);
+pub const USER_SCROLL_SETTLE_DELAY: ak::time::Duration = ak::time::Duration::from_milliseconds(500);
 
 /// How a scroller stretches past its edges and springs back from there, and how a flick that the platform measured slows
 /// down.

@@ -114,6 +114,9 @@ include_directories(${CMAKE_BINARY_DIR}/Services)
 include(lagom_install)
 
 include(rust_crate)
+if (LINUX AND HAS_FONTCONFIG AND ENABLE_GUI_TARGETS)
+    include(noto_emoji)
+endif()
 include(licenses)
 include(targets)
 
@@ -143,10 +146,10 @@ if (ENABLE_GUI_TARGETS)
     add_subdirectory(UI)
 
     if (ANDROID AND LADYBIRD_ANDROID_FRAME_TRACING)
-        foreach (target IN ITEMS hubservice LibWeb compositorservice ladybird)
+        foreach (target IN ITEMS Hub LibWeb compositorservice ladybird)
             target_compile_definitions(${target} PRIVATE LADYBIRD_ANDROID_FRAME_TRACING)
         endforeach()
-        target_link_libraries(hubservice PRIVATE android)
+        target_link_libraries(Hub PRIVATE android)
         target_link_libraries(LibWeb PRIVATE android)
     endif()
 

@@ -24,6 +24,8 @@ use super::event::EVENT_PHASE_BUBBLING;
 use super::event::EVENT_PHASE_CAPTURING;
 use super::event::EVENT_PHASE_NONE;
 use super::event::EventCell;
+use super::event::EventCore;
+use super::event::EventKind;
 use super::event::EventPathItem;
 use super::event::EventRef;
 use super::event::RawEventRef;
@@ -78,24 +80,6 @@ const DISPATCH_PATH_ENDS_BELOW_DISABLED_FORM_CONTROL: u8 = 1 << 2;
 /// Whether the event is a trusted PointerEvent, whose coalesced events have its target.
 const DISPATCH_IS_TRUSTED_POINTER_EVENT: u8 = 1 << 3;
 
-/// Which of the interfaces that the dispatch treats apart an event implements, as only the class of the event tells.
-#[repr(u8)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum EventKind {
-    /// Neither MouseEvent nor PointerEvent.
-    Other,
-    /// MouseEvent, and not PointerEvent.
-    MouseEvent,
-    /// PointerEvent, which inherits from MouseEvent.
-    PointerEvent,
-}
-
-impl EventKind {
-    fn is_mouse_event(self) -> bool {
-        self != EventKind::Other
-    }
-}
-
 /// The type of an event that is being dispatched, as dispatching it works it out first.
 #[derive(Clone, Copy)]
 pub(crate) struct EventTypes {
@@ -134,8 +118,6 @@ pub struct EventHooks {
     pub listener_is_of_world_of_event: unsafe extern "C" fn(event: RawEventRef, listener: RawEventListenerRef) -> bool,
     /// See [`event_listener_list_changed`].
     pub event_listener_list_changed: unsafe extern "C" fn(target: RawEventTargetRef, steps: u8),
-    /// See [`set_event_type`].
-    pub set_event_type: unsafe extern "C" fn(event: RawEventRef, event_type: usize),
     /// See [`get_the_parent_of_object`].
     pub get_the_parent:
         unsafe extern "C" fn(target: RawEventTargetRef, event: RawEventRef) -> RawNullableEventTargetRef,
@@ -143,8 +125,10 @@ pub struct EventHooks {
     pub has_activation_behavior: unsafe extern "C" fn(target: RawEventTargetRef) -> bool,
     /// See [`is_disabled_form_control`].
     pub is_disabled_form_control: unsafe extern "C" fn(target: RawEventTargetRef) -> bool,
-    /// See [`set_touch_target_list`].
-    pub set_touch_target_list: unsafe extern "C" fn(event: RawEventRef, touch_targets: ak::Span<'_, EventTargetMember>),
+    /// Whether the event is a PointerEvent whose pointerType is "mouse".
+    pub is_mouse_pointer_event: unsafe extern "C" fn(event: RawEventRef) -> bool,
+    /// Retargets the touch lists of the event against its currentTarget, if it is a TouchEvent.
+    pub retarget_touch_lists: unsafe extern "C" fn(event: RawEventRef),
     /// See [`set_target_of_coalesced_events`].
     pub set_target_of_coalesced_events: unsafe extern "C" fn(event: RawEventRef),
     /// See [`run_activation_behavior`].
@@ -361,6 +345,21 @@ pub(crate) fn fire_an_event(main_thread: &mut MainThread<'_>, target: NodeRef, e
     // 8. Return result.
 }
 
+/// Fires an event whose type is the interned string whose raw word is `event_type`, with the EVENT_INIT_* bits `init`,
+/// at `target`, which is `document` or is in it.
+pub(crate) fn fire_an_event_at(
+    main_thread: &mut MainThread<'_>,
+    document: NodeRef,
+    target: EventTargetRef,
+    event_type: usize,
+    init: u8,
+) {
+    // NB: The event stays on the stack while listeners run, which keeps it alive.
+    // SAFETY: The document is live, the caller keeps the type alive, and C++ returns a live event.
+    let event = unsafe { (hooks(main_thread).create_event)(document, event_type, init) };
+    dispatch_event_at(main_thread, event, target);
+}
+
 /// Fires a focus event of the type `event_type` at `node` or at its relevant global object, as `at` says, with
 /// `related_target` as its relatedTarget, the WindowProxy of that relevant global object as its view, and the composed
 /// flag set. https://html.spec.whatwg.org/multipage/interaction.html#fire-a-focus-event
@@ -437,7 +436,6 @@ fn dispatch_event_at(main_thread: &mut MainThread<'_>, event: EventRef, target: 
         event,
         target,
         target,
-        || EventKind::Other,
         &mut legacy_output_did_listeners_throw,
     )
 }
@@ -576,12 +574,12 @@ pub(super) fn window_of_document(
     unsafe { (hooks(main_thread).window_of_document)(document, which) }.into()
 }
 
-/// Sets `event`'s type attribute value to the interned string whose raw word is `event_type`, which C++ keeps.
-///
-/// Runs no script.
-fn set_event_type(main_thread: &mut MainThread<'_>, event: EventRef, event_type: usize) {
-    // SAFETY: The callback is called on the main thread with a live event and a live interned string.
-    unsafe { (hooks(main_thread).set_event_type)(event, event_type) };
+/// Sets `event`'s type attribute value to the interned string whose raw word is `event_type`.
+fn set_event_type(event: EventRef, event_type: usize) {
+    // SAFETY: The caller keeps the interned string alive.
+    event
+        .core()
+        .set_type(unsafe { ak::Utf16FlyString::from_raw_borrowed(event_type) });
 }
 
 /// The "get the parent" of `target`, an object that is no node, given `event`, which C++ answers for an object whose
@@ -616,13 +614,23 @@ fn is_disabled_form_control(main_thread: &mut MainThread<'_>, target: EventTarge
     unsafe { (hooks(main_thread).is_disabled_form_control)(target) }
 }
 
+pub(crate) fn is_mouse_pointer_event(main_thread: &mut MainThread<'_>, event: EventRef) -> bool {
+    unsafe { (hooks(main_thread).is_mouse_pointer_event)(event) }
+}
+
 /// Sets `event`'s touch target list to `touch_targets`, and has a TouchEvent's touch lists follow it.
 /// https://dom.spec.whatwg.org/#event-touch-target-list
 ///
 /// Allocates. Runs no script, and leaves the tree as it is.
 fn set_touch_target_list(main_thread: &mut MainThread<'_>, event: EventRef, touch_targets: &[EventTargetMember]) {
-    // SAFETY: The callback is called on the main thread with a live event, and targets the event's path keeps alive.
-    unsafe { (hooks(main_thread).set_touch_target_list)(event, ak::Span::new(touch_targets)) }
+    event.core().touch_target_list().set(
+        touch_targets
+            .iter()
+            // SAFETY: The event's path keeps the touch targets alive.
+            .map(|touch_target| unsafe { EventTargetRef::from_member(touch_target) }),
+    );
+    // SAFETY: The callback is called on the main thread with a live event.
+    unsafe { (hooks(main_thread).retarget_touch_lists)(event) }
 }
 
 /// Gives the coalesced events of `event`, a trusted PointerEvent, its target.
@@ -850,22 +858,40 @@ struct PathFacts {
     type_is_load: bool,
 }
 
+/// Dispatch also needs to know when a parent is reached through slot assignment.
+#[derive(Clone, Copy, PartialEq)]
+enum EventParent {
+    AssignedSlot(NodeRef),
+    Other(EventTargetRef),
+}
+
+impl EventParent {
+    fn target(self) -> EventTargetRef {
+        match self {
+            Self::AssignedSlot(slot) => slot.into(),
+            Self::Other(target) => target,
+        }
+    }
+}
+
 /// https://dom.spec.whatwg.org/#get-the-parent
 ///
 /// `first_invocation_target` is the invocation target of the first item of the event's path.
+// Let the listener check walk the path without materializing the kind of parent at each step.
+#[inline(always)]
 fn get_the_parent(
     main_thread: &mut MainThread<'_>,
     event: EventRef,
     facts: PathFacts,
     target: EventTargetRef,
     first_invocation_target: EventTargetRef,
-) -> Option<EventTargetRef> {
+) -> Option<EventParent> {
     let Some(node) = target.as_node() else {
         // NB: Only an object whose class has a "get the parent" of its own can answer anything but null.
         if target.core().flags() & EVENT_TARGET_HAS_GET_THE_PARENT == 0 {
             return None;
         }
-        return get_the_parent_of_object(main_thread, target, event);
+        return get_the_parent_of_object(main_thread, target, event).map(EventParent::Other);
     };
 
     if node.node_type() == NodeType::DOCUMENT_NODE {
@@ -875,7 +901,7 @@ fn get_the_parent(
         if facts.type_is_load {
             return None;
         }
-        return node.window();
+        return node.window().map(EventParent::Other);
     }
 
     if node.is_shadow_root() {
@@ -889,12 +915,15 @@ fn get_the_parent(
         {
             return None;
         }
-        return node.host().map(EventTargetRef::from);
+        return node.host().map(|host| EventParent::Other(host.into()));
     }
 
     // A node's get the parent algorithm, given an event, returns the node's assigned slot, if node is assigned;
     // otherwise node's parent.
-    node.assigned_slot().or_else(|| node.parent()).map(EventTargetRef::from)
+    if let Some(slot) = node.assigned_slot() {
+        return Some(EventParent::AssignedSlot(slot));
+    }
+    node.parent().map(|parent| EventParent::Other(parent.into()))
 }
 
 /// Whether `root`, the root of a tree, is a shadow-including inclusive ancestor of `node`.
@@ -918,7 +947,7 @@ fn root_is_shadow_including_inclusive_ancestor_of(root: NodeRef, node: NodeRef) 
 }
 
 /// https://dom.spec.whatwg.org/#retarget
-fn retarget(a: Option<EventTargetRef>, b: Option<EventTargetRef>) -> Option<EventTargetRef> {
+pub(super) fn retarget(a: Option<EventTargetRef>, b: Option<EventTargetRef>) -> Option<EventTargetRef> {
     let mut a = a?;
     // To retarget an object A against an object B, repeat these steps until they return an object:
     loop {
@@ -1038,35 +1067,22 @@ pub(crate) fn dispatch(
         type_is_load: flags & DISPATCH_TYPE_IS_LOAD != 0,
     };
     let is_trusted = event.core().is_trusted();
-    // NB: C++ replaces the event's touch target list as listeners run, so it is read only before any of them does.
-    let touch_target_list = event.touch_target_list();
-    let had_touch_targets = touch_target_list.len() != 0;
+    let had_touch_targets = event.core().touch_target_list().len() != 0;
     let is_activation_event = flags & DISPATCH_IS_ACTIVATION_EVENT != 0;
     let path_ends_below_disabled_form_control = flags & DISPATCH_PATH_ENDS_BELOW_DISABLED_FORM_CONTROL != 0;
 
-    // OPTIMIZATION: Only dispatch events if there is at least one listener on the node or its ancestors. Activation
-    //               events are always dispatched. This saves us from going through the path building and dispatch
-    //               phases for events that will be dropped on the floor anyway.
-    let mut should_dispatch = is_activation_event;
-    if !should_dispatch {
-        match target.as_node() {
-            None => should_dispatch = true,
-            Some(node) => {
-                should_dispatch = has_listener_on_event_path(main_thread, event, facts, target, types.bits);
-
-                // NB: The script that dispatched an untrusted event can read the target that dispatch leaves on it.
-                //     For a node outside any shadow tree, with no related target or touch targets, that's
-                //     targetOverride itself, so set it, and skip the dispatch. Anywhere else, retargeting decides
-                //     what's left, so dispatch.
-                if !should_dispatch && !is_trusted {
-                    if node.root().is_shadow_root() || event_related_target.is_some() || had_touch_targets {
-                        should_dispatch = true;
-                    } else {
-                        event.core().set_target(Some(target_override));
-                    }
-                }
-            }
-        }
+    // OPTIMIZATION: A node with no listeners on its event path can skip dispatch unless we need to run
+    //               activation behavior or work out which targets script can see afterwards.
+    let mut should_dispatch = is_activation_event
+        || target.as_node().is_none_or(|node| {
+            let needs_retargeting =
+                !is_trusted && (had_touch_targets || event_related_target.is_some() || node.root().is_shadow_root());
+            needs_retargeting || has_listener_on_event_path(main_thread, event, facts, target, types.bits)
+        });
+    if !should_dispatch && !is_trusted {
+        // NB: Script can still read the target of an event it dispatched. Outside a shadow tree and with no
+        //     related target or touch targets, dispatch would leave targetOverride on the event.
+        event.core().set_target(Some(target_override));
     }
 
     // AD-HOC: The spec only has a disabled form control prevent the click events queued on the user interaction task
@@ -1085,13 +1101,14 @@ pub(crate) fn dispatch(
         // 1. Let touchTargets be a new list.
         // 2. For each touchTarget of event's touch target list, append the result of retargeting touchTarget against
         //    target to touchTargets.
-        // SAFETY: The list is live and unchanged until a listener runs, after the last use of this view of it.
-        let touch_target_list = unsafe { &*touch_target_list };
+        // SAFETY: The list is unchanged until a listener runs, after the last use of this view of it.
+        let touch_target_list = unsafe { event.core().touch_target_list().as_slice() };
         event.core().path().begin(touch_target_list.len());
         let touch_targets_against = |against: EventTargetRef| {
             touch_target_list
                 .iter()
-                .map(move |&touch_target| retarget(touch_target, Some(against)))
+                // SAFETY: The event keeps its touch targets alive.
+                .map(move |touch_target| retarget(unsafe { EventTargetRef::from_member(touch_target) }, Some(against)))
         };
 
         // 3. Append to an event path with event, target, targetOverride, relatedTarget, touchTargets, and false.
@@ -1104,6 +1121,8 @@ pub(crate) fn dispatch(
             false,
         );
         let first_invocation_target = target;
+        // Remember the last item with a shadow-adjusted target for clearTargets and the first capture.
+        let mut target_item_index = 0;
 
         // 4. Let isActivationEvent be true, if event is a MouseEvent object and event's type attribute is "click";
         //    otherwise false.
@@ -1116,44 +1135,27 @@ pub(crate) fn dispatch(
         }
 
         // 6. Let slottable be target, if target is a slottable and is assigned, and null otherwise.
-        let mut slottable = target.as_node().is_some_and(|node| node.assigned_slot().is_some());
-
         // 7. Let slotInClosedTree be false.
-        let mut slot_in_closed_tree = false;
-
         // 8. Let parent be the result of invoking target's get the parent with event.
+        // NB: Get the parent already checks for an assigned slot. Keep that information for steps 9.1 and 9.2.
         let mut parent = get_the_parent(main_thread, event, facts, target, first_invocation_target);
 
         // 9. While parent is non-null:
-        while let Some(current_parent) = parent {
+        while let Some(event_parent) = parent {
+            let current_parent = event_parent.target();
             if path_ends_below_disabled_form_control && target_is_disabled_form_control(main_thread, current_parent) {
                 break;
             }
 
             // 1. If slottable is non-null:
-            if slottable {
-                // 1. Assert: parent is a slot.
-                // NB: An assigned slottable's get the parent is its assigned slot.
-
-                // 2. Set slottable to null.
-                slottable = false;
-
-                // 3. If parent's root is a shadow root whose mode is "closed", then set slotInClosedTree to true.
-                if current_parent
-                    .as_node()
-                    .is_some_and(|slot| slot.root().is_closed_shadow_root())
-                {
-                    slot_in_closed_tree = true;
-                }
-            }
+            //    1. Assert: parent is a slot.
+            //    2. Set slottable to null.
+            //    3. If parent's root is a shadow root whose mode is "closed", then set slotInClosedTree to true.
+            let slot_in_closed_tree =
+                matches!(event_parent, EventParent::AssignedSlot(slot) if slot.root().is_closed_shadow_root());
 
             // 2. If parent is a slottable and is assigned, then set slottable to parent.
-            if current_parent
-                .as_node()
-                .is_some_and(|node| node.assigned_slot().is_some())
-            {
-                slottable = true;
-            }
+            // NB: Done by get_the_parent in step 9.
 
             // 3. Let relatedTarget be the result of retargeting event's relatedTarget against parent.
             related_target = retarget(event_related_target, Some(current_parent));
@@ -1199,7 +1201,7 @@ pub(crate) fn dispatch(
             }
             // 7. Otherwise, if parent is relatedTarget, then set parent to null.
             else if related_target == Some(current_parent) {
-                parent = None;
+                break;
             }
             // 8. Otherwise:
             else {
@@ -1218,6 +1220,7 @@ pub(crate) fn dispatch(
 
                 // 3. Append to an event path with event, parent, target, relatedTarget, touchTargets, and
                 //    slotInClosedTree.
+                target_item_index = event.core().path().items().len();
                 append_to_an_event_path(
                     event,
                     current_parent,
@@ -1229,12 +1232,10 @@ pub(crate) fn dispatch(
             }
 
             // 9. If parent is non-null, then set parent to the result of invoking parent's get the parent with event.
-            if let Some(current_parent) = parent {
-                parent = get_the_parent(main_thread, event, facts, current_parent, first_invocation_target);
-            }
+            parent = get_the_parent(main_thread, event, facts, current_parent, first_invocation_target);
 
             // 10. Set slotInClosedTree to false.
-            slot_in_closed_tree = false;
+            // NB: Computed afresh on each iteration.
         }
 
         // 10. Let clearTargetsItem be the last event path item in event's path whose shadow-adjusted target is
@@ -1243,19 +1244,13 @@ pub(crate) fn dispatch(
         //     in clearTargetsItem's touch target list is a node whose root is a shadow root: set clearTargets to true.
         {
             let path = event.core().path();
-            let (clear_targets_index, clear_targets_item) = path
-                .items()
-                .iter()
-                .enumerate()
-                .rev()
-                .find(|(_, item)| item.has_shadow_adjusted_target())
-                .expect("the first event path item has a shadow-adjusted target");
+            let clear_targets_item = &path.items()[target_item_index];
             // SAFETY: The event's path keeps the targets of its items alive.
             unsafe {
                 clear_targets = is_node_in_shadow_tree(clear_targets_item.shadow_adjusted_target())
                     || is_node_in_shadow_tree(clear_targets_item.related_target())
                     || path
-                        .touch_targets(clear_targets_index)
+                        .touch_targets(target_item_index)
                         .iter()
                         .any(|touch_target| is_node_in_shadow_tree(EventTargetRef::from_member(touch_target)));
             }
@@ -1274,13 +1269,26 @@ pub(crate) fn dispatch(
         // NB: The target item of an item is the last item at or before it whose shadow-adjusted target is non-null,
         //     which is never after the target item of a later item, so the loops find each by looking at every item
         //     at most once.
+        // OPTIMIZATION: An invocation that runs no listener only updates the event's state. The next invocation
+        //               sets it all again, and the target always gets a bubbling invocation, even for an event
+        //               that doesn't bubble. Leave touch and trusted pointer events to invoke(), since they can
+        //               also retarget touches and coalesced events.
+        let can_skip_empty_captures = !had_touch_targets && flags & DISPATCH_IS_TRUSTED_POINTER_EVENT == 0;
         let mut item_index = event.core().path().items().len();
-        let mut target_item_index: Option<usize> = None;
         while item_index > 0 {
             item_index -= 1;
             let Some(item) = event.core().path().item(item_index) else {
                 break;
             };
+            if can_skip_empty_captures {
+                // NB: An earlier listener may have added a capturing listener, so check each target as we reach it.
+                // SAFETY: The event's path keeps the targets of its items alive.
+                let invocation_target = unsafe { item.invocation_target() };
+                if !invocation_target.core().may_have_listeners(types.bits, true) {
+                    continue;
+                }
+            }
+
             // 1. If item's shadow-adjusted target is non-null, then set event's eventPhase attribute to AT_TARGET.
             // 2. Otherwise, set event's eventPhase attribute to CAPTURING_PHASE.
             event.core().set_event_phase(match item.has_shadow_adjusted_target() {
@@ -1289,18 +1297,18 @@ pub(crate) fn dispatch(
             });
 
             // 3. Invoke with item, event, "capturing", and legacyOutputDidListenersThrowFlag if given.
-            if target_item_index.is_none_or(|index| index > item_index) {
+            if target_item_index > item_index {
                 let items = event.core().path().items();
                 target_item_index = (0..=item_index)
                     .rev()
-                    .find(|&index| items[index].has_shadow_adjusted_target());
+                    .find(|&index| items[index].has_shadow_adjusted_target())
+                    .expect("the first event path item has a shadow-adjusted target");
             }
-            let target_item = target_item_index.expect("the first event path item has a shadow-adjusted target");
             invoke(
                 main_thread,
                 event,
                 item_index,
-                target_item,
+                target_item_index,
                 InvocationPhase::Capturing,
                 types,
                 flags,
@@ -1451,7 +1459,7 @@ fn has_listener_on_event_path(
         if current.core().may_have_any_listeners(type_bits) {
             return true;
         }
-        ancestor = get_the_parent(main_thread, event, facts, current, target);
+        ancestor = get_the_parent(main_thread, event, facts, current, target).map(EventParent::target);
     }
     false
 }
@@ -1560,7 +1568,7 @@ fn invoke(
                 if types.legacy_event_type == 0 {
                     return;
                 }
-                set_event_type(main_thread, event, types.legacy_event_type);
+                set_event_type(event, types.legacy_event_type);
 
                 // 3. Inner invoke with event, listeners, phase, invocationTargetInShadowTree, and
                 //    legacyOutputDidListenersThrowFlag if given.
@@ -1576,7 +1584,7 @@ fn invoke(
                 );
 
                 // 4. Set event's type attribute value to originalEventType.
-                set_event_type(main_thread, event, original_event_type);
+                set_event_type(event, original_event_type);
             }
         },
     );
@@ -1677,7 +1685,7 @@ pub(crate) const RESET: usize = ak::utf16_short_string_raw("reset").expect("rese
 /// The raw word of the interned string "invalid", which is short.
 pub(crate) const INVALID: usize = ak::utf16_short_string_raw("invalid").expect("invalid is a short string");
 /// The raw word of the interned string "scroll", which is short.
-const SCROLL: usize = ak::utf16_short_string_raw("scroll").expect("scroll is a short string");
+pub(crate) const SCROLL: usize = ak::utf16_short_string_raw("scroll").expect("scroll is a short string");
 
 /// The types of the events that are considered for Event Timing, in the order the spec lists them.
 /// https://w3c.github.io/event-timing/#considered-for-event-timing
@@ -1772,15 +1780,13 @@ fn legacy_event_type(main_thread: &mut MainThread<'_>, event_type: usize) -> usi
 }
 
 /// Dispatches `event` to `target`, with `target_override` as targetOverride, and returns false if the event's canceled
-/// flag is set, and true otherwise. `kind` tells which interfaces the event implements, which only the class of the
-/// event knows, and which only the steps for some types of events ask.
+/// flag is set, and true otherwise.
 /// https://dom.spec.whatwg.org/#concept-event-dispatch
 pub(crate) fn dispatch_event(
     main_thread: &mut MainThread<'_>,
     event: EventRef,
     target: EventTargetRef,
     target_override: EventTargetRef,
-    kind: impl FnOnce() -> EventKind,
     legacy_output_did_listeners_throw: &mut bool,
 ) -> DispatchOutcome {
     let event_type = event.type_raw();
@@ -1825,24 +1831,19 @@ pub(crate) fn dispatch_event(
     }
 
     let mut flags = 0;
-    // NB: Only some types of events ask for the kind, which the caller may have to work out.
-    let mut kind_of_event = Some(kind);
-    let mut known_kind = None;
-    let mut kind =
-        move || *known_kind.get_or_insert_with(|| (kind_of_event.take().expect("the kind is worked out once"))());
     // 4. Let isActivationEvent be true, if event is a MouseEvent object and event's type attribute is "click";
     //    otherwise false.
-    if event_type == CLICK && kind().is_mouse_event() {
+    if event_type == CLICK && event.is_mouse_event() {
         flags |= DISPATCH_IS_ACTIVATION_EVENT;
     }
     if event_type == LOAD {
         flags |= DISPATCH_TYPE_IS_LOAD;
     }
-    if is_trusted && kind().is_mouse_event() {
+    if is_trusted && event.is_mouse_event() {
         if event_type == CLICK || event_type_is_one_of(event_type, &["mousedown", "mouseup", "dblclick"]) {
             flags |= DISPATCH_PATH_ENDS_BELOW_DISABLED_FORM_CONTROL;
         }
-        if kind() == EventKind::PointerEvent {
+        if event.core().kind() == EventKind::PointerEvent {
             flags |= DISPATCH_IS_TRUSTED_POINTER_EVENT;
         }
     }
@@ -1897,14 +1898,12 @@ pub(crate) fn dispatch_event(
 }
 
 /// Dispatches `event`, whose isTrusted attribute is false, to `target`, as dispatching does without the legacy target
-/// override flag, and returns false if the event's canceled flag is set, and true otherwise. `is_mouse_event` tells
-/// whether the event is a MouseEvent object, which the bindings know, and which only an event whose type is click asks.
+/// override flag, and returns false if the event's canceled flag is set, and true otherwise.
 /// https://dom.spec.whatwg.org/#concept-event-dispatch
 pub(crate) fn dispatch_untrusted_event(
     main_thread: &mut MainThread<'_>,
     event: EventRef,
     target: EventTargetRef,
-    is_mouse_event: impl FnOnce() -> bool,
 ) -> bool {
     debug_assert!(!event.is_trusted());
     let event_type = event.type_raw();
@@ -1915,7 +1914,7 @@ pub(crate) fn dispatch_untrusted_event(
     let mut flags = 0;
     // 4. Let isActivationEvent be true, if event is a MouseEvent object and event's type attribute is "click";
     //    otherwise false.
-    if event_type == CLICK && is_mouse_event() {
+    if event_type == CLICK && event.is_mouse_event() {
         flags |= DISPATCH_IS_ACTIVATION_EVENT;
     }
     if event_type == LOAD {
@@ -1956,7 +1955,6 @@ pub unsafe extern "C" fn rust_dom_dispatch(
     event: &EventCell,
     target: &EventTargetCell,
     target_override: &EventTargetCell,
-    kind: EventKind,
     legacy_output_did_listeners_throw: &mut bool,
 ) -> bool {
     // SAFETY: Guaranteed by the caller.
@@ -1974,7 +1972,6 @@ pub unsafe extern "C" fn rust_dom_dispatch(
         event,
         target,
         target_override,
-        || kind,
         legacy_output_did_listeners_throw,
     )
     .not_canceled
@@ -1989,7 +1986,7 @@ enum ComposedPathPosition {
 
 /// The composed path of `event`, whose targets the event keeps alive for as long as it is not dispatched anew.
 /// https://dom.spec.whatwg.org/#dom-event-composedpath
-pub(crate) fn event_composed_path(event: EventRef) -> VecDeque<EventTargetRef> {
+pub(crate) fn event_composed_path(event: &EventCore) -> VecDeque<EventTargetRef> {
     // 1. Let composedPath be an empty list.
     let mut composed_path = VecDeque::new();
     let mut add = |target: EventTargetRef, position: ComposedPathPosition| match position {
@@ -1997,10 +1994,10 @@ pub(crate) fn event_composed_path(event: EventRef) -> VecDeque<EventTargetRef> {
         ComposedPathPosition::Append => composed_path.push_back(target),
     };
     // SAFETY: The event is alive, which keeps the targets of its path alive.
-    let invocation_target = |index: usize| unsafe { event.core().path().items()[index].invocation_target() };
+    let invocation_target = |index: usize| unsafe { event.path().items()[index].invocation_target() };
 
     // 2. Let path be this’s path.
-    let path_size = event.core().path().items().len();
+    let path_size = event.path().items().len();
 
     // 3. If path is empty, then return composedPath.
     if path_size == 0 {
@@ -2011,7 +2008,7 @@ pub(crate) fn event_composed_path(event: EventRef) -> VecDeque<EventTargetRef> {
     // 5. Assert: currentTarget is an EventTarget object.
     // NB: If path is not empty, then the event is being dispatched and will have a currentTarget.
     // SAFETY: The event is alive, which keeps its currentTarget alive.
-    let current_target = unsafe { event.core().current_target() }.expect("an event with a path has a currentTarget");
+    let current_target = unsafe { event.current_target() }.expect("an event with a path has a currentTarget");
 
     // 6. Append currentTarget to composedPath.
     add(current_target, ComposedPathPosition::Append);
@@ -2027,7 +2024,7 @@ pub(crate) fn event_composed_path(event: EventRef) -> VecDeque<EventTargetRef> {
     // 10. While index is greater than or equal to 0:
     for index in (0..path_size).rev() {
         let (root_of_closed_tree, slot_in_closed_tree) = {
-            let item = &event.core().path().items()[index];
+            let item = &event.path().items()[index];
             (item.root_of_closed_tree(), item.slot_in_closed_tree())
         };
 
@@ -2058,7 +2055,7 @@ pub(crate) fn event_composed_path(event: EventRef) -> VecDeque<EventTargetRef> {
     // 13. While index is greater than or equal to 0:
     for index in (0..current_target_index).rev() {
         let (root_of_closed_tree, slot_in_closed_tree) = {
-            let item = &event.core().path().items()[index];
+            let item = &event.path().items()[index];
             (item.root_of_closed_tree(), item.slot_in_closed_tree())
         };
 
@@ -2095,7 +2092,7 @@ pub(crate) fn event_composed_path(event: EventRef) -> VecDeque<EventTargetRef> {
     // 16. While index is less than path’s size:
     for index in current_target_index + 1..path_size {
         let (root_of_closed_tree, slot_in_closed_tree) = {
-            let item = &event.core().path().items()[index];
+            let item = &event.path().items()[index];
             (item.root_of_closed_tree(), item.slot_in_closed_tree())
         };
 
@@ -2155,7 +2152,8 @@ pub unsafe extern "C" fn rust_dom_get_the_parent(
         composed: event.core().composed(),
         type_is_load,
     };
-    get_the_parent(&mut main_thread, event, facts, target, origin).map_or(core::ptr::null(), EventTargetRef::as_ptr)
+    get_the_parent(&mut main_thread, event, facts, target, origin)
+        .map_or(core::ptr::null(), |parent| parent.target().as_ptr())
 }
 
 /// The result of retargeting `a` against `b`, either of which may be null, for C++.
@@ -2179,10 +2177,8 @@ pub unsafe extern "C" fn rust_dom_retarget(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dom::event::EventCore;
     use crate::dom::test_tree;
 
-    /// An event's cell, with its core where DOM::Event has it.
     #[repr(C, align(8))]
     struct TestEvent {
         header: [u8; crate::dom::event::EVENT_CORE_OFFSET],
@@ -2192,7 +2188,14 @@ mod tests {
     fn test_event(composed: bool) -> Box<TestEvent> {
         Box::new(TestEvent {
             header: [0; crate::dom::event::EVENT_CORE_OFFSET],
-            core: EventCore::for_test(true, composed),
+            core: EventCore::new(
+                EventKind::Other,
+                ak::Utf16FlyString::from_utf8(""),
+                true,
+                false,
+                composed,
+                0.0,
+            ),
         })
     }
 
@@ -2266,6 +2269,7 @@ mod tests {
         test_tree::set_assigned_slot(child, slot);
 
         let event = test_event(false);
+        let assigned = EventParent::AssignedSlot(slot.into());
         let (host, text, child, shadow_root, slot) = (
             target(host),
             target(text),
@@ -2275,17 +2279,17 @@ mod tests {
         );
         let mut main_thread = main_thread;
         let event = event_ref(&event, &main_thread);
-        assert!(get_the_parent(&mut main_thread, event, FACTS, text, text) == Some(slot));
-        assert!(get_the_parent(&mut main_thread, event, FACTS, child, child) == Some(slot));
-        assert!(get_the_parent(&mut main_thread, event, FACTS, slot, text) == Some(shadow_root));
+        assert!(get_the_parent(&mut main_thread, event, FACTS, text, text) == Some(assigned));
+        assert!(get_the_parent(&mut main_thread, event, FACTS, child, child) == Some(assigned));
+        assert!(get_the_parent(&mut main_thread, event, FACTS, slot, text) == Some(EventParent::Other(shadow_root)));
         // A shadow root is the end of the path of an event that is not composed and was dispatched inside it.
         assert!(get_the_parent(&mut main_thread, event, FACTS, shadow_root, slot).is_none());
-        assert!(get_the_parent(&mut main_thread, event, FACTS, shadow_root, text) == Some(host));
+        assert!(get_the_parent(&mut main_thread, event, FACTS, shadow_root, text) == Some(EventParent::Other(host)));
         let composed = PathFacts {
             composed: true,
             ..FACTS
         };
-        assert!(get_the_parent(&mut main_thread, event, composed, shadow_root, slot) == Some(host));
+        assert!(get_the_parent(&mut main_thread, event, composed, shadow_root, slot) == Some(EventParent::Other(host)));
     }
 
     #[test]
