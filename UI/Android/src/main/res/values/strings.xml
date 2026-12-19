@@ -397,4 +397,16 @@
     <string name="filter_lists_choose">Choose lists and site exceptions</string>
     <string name="show_compositor_layers">Show compositor layers</string>
     <string name="show_compositor_layers_summary">Outlines the layers, and flashes what each frame draws again</string>
+    <string name="favorites">Favorites</string>
+    <string name="add_to_favorites">Add to favorites</string>
+    <string name="remove_from_favorites">Remove from favorites</string>
+    <string name="added_to_favorites">Added to favorites</string>
+    <string name="removed_from_favorites">Removed from favorites</string>
+    <string name="add_site">Add a site</string>
+    <string name="edit_site">Edit site</string>
+    <string name="site_name_hint">Name</string>
+    <string name="site_address_hint">Address, such as example.com</string>
+    <string name="invalid_site_address">Enter a web address</string>
+    <string name="edit">Edit</string>
+    <string name="add">Add</string>
 </resources>

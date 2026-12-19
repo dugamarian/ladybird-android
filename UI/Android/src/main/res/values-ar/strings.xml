@@ -373,4 +373,16 @@
     <string name="filter_lang_vietnamese">المواقع الفيتنامية</string>
     <string name="rename_note_title">أصبح Ladybird for Android الآن Vedalia</string>
     <string name="rename_note_text">إنه المتصفح نفسه، مع علامات التبويب والإشارات المرجعية والإعدادات الخاصة بك، باسم وأيقونة جديدين.\n\nالاسم مأخوذ من الفيداليا، الدعسوقة التي جُلبت إلى كاليفورنيا في ثمانينيات القرن التاسع عشر لإنقاذ محاصيل الحمضيات من الآفات.</string>
+    <string name="favorites">المفضلة</string>
+    <string name="add_to_favorites">إضافة إلى المفضلة</string>
+    <string name="remove_from_favorites">إزالة من المفضلة</string>
+    <string name="added_to_favorites">تمت الإضافة إلى المفضلة</string>
+    <string name="removed_from_favorites">تمت الإزالة من المفضلة</string>
+    <string name="add_site">إضافة موقع</string>
+    <string name="edit_site">تعديل الموقع</string>
+    <string name="site_name_hint">الاسم</string>
+    <string name="site_address_hint">العنوان، مثل example.com</string>
+    <string name="invalid_site_address">أدخل عنوان ويب</string>
+    <string name="edit">تعديل</string>
+    <string name="add">إضافة</string>
 </resources>

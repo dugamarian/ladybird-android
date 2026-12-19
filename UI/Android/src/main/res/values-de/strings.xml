@@ -373,4 +373,16 @@
     <string name="filter_lang_vietnamese">Vietnamesische Websites</string>
     <string name="rename_note_title">Ladybird for Android heißt jetzt Vedalia</string>
     <string name="rename_note_text">Es ist derselbe Browser, mit deinen Tabs, Lesezeichen und Einstellungen, nur mit neuem Namen und Symbol.\n\nDer Name kommt vom Vedalia-Marienkäfer, der in den 1880er-Jahren nach Kalifornien gebracht wurde, um die Zitrusernte vor Schädlingen zu retten.</string>
+    <string name="favorites">Favoriten</string>
+    <string name="add_to_favorites">Zu Favoriten hinzufügen</string>
+    <string name="remove_from_favorites">Aus Favoriten entfernen</string>
+    <string name="added_to_favorites">Zu Favoriten hinzugefügt</string>
+    <string name="removed_from_favorites">Aus Favoriten entfernt</string>
+    <string name="add_site">Website hinzufügen</string>
+    <string name="edit_site">Website bearbeiten</string>
+    <string name="site_name_hint">Name</string>
+    <string name="site_address_hint">Adresse, z. B. example.com</string>
+    <string name="invalid_site_address">Gib eine Webadresse ein</string>
+    <string name="edit">Bearbeiten</string>
+    <string name="add">Hinzufügen</string>
 </resources>

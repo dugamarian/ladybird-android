@@ -373,4 +373,16 @@
     <string name="filter_lang_vietnamese">Βιετναμέζικα</string>
     <string name="rename_note_title">Το Ladybird for Android λέγεται πλέον Vedalia</string>
     <string name="rename_note_text">Είναι το ίδιο πρόγραμμα περιήγησης, με τις καρτέλες, τους σελιδοδείκτες και τις ρυθμίσεις σας, με νέο όνομα και εικονίδιο.\n\nΤο όνομα προέρχεται από τη βενταλία (vedalia), την πασχαλίτσα που μεταφέρθηκε στην Καλιφόρνια τη δεκαετία του 1880 για να σώσει τις καλλιέργειες εσπεριδοειδών από τα παράσιτα.</string>
+    <string name="favorites">Αγαπημένα</string>
+    <string name="add_to_favorites">Προσθήκη στα αγαπημένα</string>
+    <string name="remove_from_favorites">Αφαίρεση από τα αγαπημένα</string>
+    <string name="added_to_favorites">Προστέθηκε στα αγαπημένα</string>
+    <string name="removed_from_favorites">Αφαιρέθηκε από τα αγαπημένα</string>
+    <string name="add_site">Προσθήκη ιστότοπου</string>
+    <string name="edit_site">Επεξεργασία ιστότοπου</string>
+    <string name="site_name_hint">Όνομα</string>
+    <string name="site_address_hint">Διεύθυνση, π.χ. example.com</string>
+    <string name="invalid_site_address">Εισαγάγετε μια διεύθυνση ιστού</string>
+    <string name="edit">Επεξεργασία</string>
+    <string name="add">Προσθήκη</string>
 </resources>

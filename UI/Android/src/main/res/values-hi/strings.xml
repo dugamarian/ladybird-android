@@ -373,4 +373,16 @@
     <string name="filter_lang_vietnamese">वियतनामी वेबसाइटें</string>
     <string name="rename_note_title">Ladybird for Android का नाम अब Vedalia है</string>
     <string name="rename_note_text">यह वही ब्राउज़र है, आपके टैब, बुकमार्क और सेटिंग के साथ, बस नए नाम और आइकन के साथ।\n\nयह नाम वेडालिया से आया है, वह लेडीबर्ड जिसे 1880 के दशक में खट्टे फलों की फ़सल को कीटों से बचाने के लिए कैलिफ़ोर्निया लाया गया था।</string>
+    <string name="favorites">पसंदीदा</string>
+    <string name="add_to_favorites">पसंदीदा में जोड़ें</string>
+    <string name="remove_from_favorites">पसंदीदा से हटाएँ</string>
+    <string name="added_to_favorites">पसंदीदा में जोड़ा गया</string>
+    <string name="removed_from_favorites">पसंदीदा से हटाया गया</string>
+    <string name="add_site">साइट जोड़ें</string>
+    <string name="edit_site">साइट संपादित करें</string>
+    <string name="site_name_hint">नाम</string>
+    <string name="site_address_hint">पता, जैसे example.com</string>
+    <string name="invalid_site_address">वेब पता दर्ज करें</string>
+    <string name="edit">संपादित करें</string>
+    <string name="add">जोड़ें</string>
 </resources>

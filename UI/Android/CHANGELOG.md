@@ -8,6 +8,9 @@ explains how releases are made.
 ## Unreleased
 
 ### Added
+- Favorites on the new tab page: sites of your own, above the most visited ones. Add the page you're on from the
+  menu, a site by its address with the + tile, or a most visited site with a long press. A long press on a favorite
+  edits or removes it.
 - **Settings → General → Keep address bar visible** keeps the page at the same height as you scroll.
 - Ladybird hides common cookie banners by default without clicking a consent button. Turn off **Hide cookie
   banners** in **Settings → Privacy and security** to choose for yourself. To disable filtering just for the
@@ -19,6 +22,8 @@ explains how releases are made.
   compositor does for each frame, and which refresh of the display each frame is for.
 
 ### Changed
+- Over a page, the status bar has the light or dark color of the system, rather than that of the top of the page,
+  which on some sites left it white over a dark page.
 - The address bar is at the bottom of the screen, in reach of the thumb, as in Safari. The menu opens up from it, and
   the suggestions list up from it too, the best one nearest to it. The keyboard covers it while you type into the page.
 - The address bar slides away as you scroll down and returns when you scroll up. It stays in view on pages that

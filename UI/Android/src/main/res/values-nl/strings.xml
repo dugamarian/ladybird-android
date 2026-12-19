@@ -379,4 +379,16 @@
     <string name="filter_lang_vietnamese">het Vietnamees</string>
     <string name="rename_note_title">Ladybird for Android heet nu Vedalia</string>
     <string name="rename_note_text">Het is dezelfde browser, met je tabbladen, bladwijzers en instellingen, onder een nieuwe naam en met een nieuw pictogram.\n\nDe naam komt van de vedalia, het lieveheersbeestje dat in de jaren 1880 naar Californië werd gebracht om de citrusoogst te redden van een plaag.</string>
+    <string name="favorites">Favorieten</string>
+    <string name="add_to_favorites">Toevoegen aan favorieten</string>
+    <string name="remove_from_favorites">Verwijderen uit favorieten</string>
+    <string name="added_to_favorites">Toegevoegd aan favorieten</string>
+    <string name="removed_from_favorites">Verwijderd uit favorieten</string>
+    <string name="add_site">Site toevoegen</string>
+    <string name="edit_site">Site bewerken</string>
+    <string name="site_name_hint">Naam</string>
+    <string name="site_address_hint">Adres, bijvoorbeeld example.com</string>
+    <string name="invalid_site_address">Voer een webadres in</string>
+    <string name="edit">Bewerken</string>
+    <string name="add">Toevoegen</string>
 </resources>
