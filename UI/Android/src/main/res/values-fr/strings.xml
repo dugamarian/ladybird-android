@@ -370,4 +370,6 @@
     <string name="filter_lang_indian">Sites en langues d\'Inde et du Sri Lanka</string>
     <string name="filter_lang_indonesian_malay">Sites en indonésien et en malais</string>
     <string name="filter_lang_vietnamese">Sites en vietnamien</string>
+    <string name="rename_note_title">Ladybird for Android s\'appelle désormais Vedalia</string>
+    <string name="rename_note_text">C\'est le même navigateur, avec vos onglets, favoris et paramètres, sous un nouveau nom et avec une nouvelle icône.\n\nLe nom vient de la vedalia, la coccinelle introduite en Californie dans les années 1880 pour sauver les agrumes des ravageurs.</string>
 </resources>

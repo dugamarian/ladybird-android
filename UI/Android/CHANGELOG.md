@@ -7,6 +7,12 @@ explains how releases are made.
 
 ## Unreleased
 
+### Added
+- The first time it opens after an update from an earlier version, the app says that it's called Vedalia now.
+
+### Changed
+- Under its icon, and in Android's settings, the app is called "Vedalia (Ladybird for Android)".
+
 ## 0.4.0 (2026-12-19)
 
 ### Changed

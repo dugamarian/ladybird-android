@@ -370,4 +370,6 @@
     <string name="filter_lang_indian">Witryny z Indii i Sri Lanki</string>
     <string name="filter_lang_indonesian_malay">Witryny indonezyjskie i malajskie</string>
     <string name="filter_lang_vietnamese">Witryny wietnamskie</string>
+    <string name="rename_note_title">Ladybird for Android nazywa się teraz Vedalia</string>
+    <string name="rename_note_text">To ta sama przeglądarka, z tymi samymi kartami, zakładkami i ustawieniami, tylko z nową nazwą i ikoną.\n\nNazwa pochodzi od biedronki Vedalia, sprowadzonej do Kalifornii w latach 80. XIX wieku, by uratować uprawy cytrusów przed szkodnikami.</string>
 </resources>

@@ -370,4 +370,6 @@
     <string name="filter_lang_indian">Websites aus Indien und Sri Lanka</string>
     <string name="filter_lang_indonesian_malay">Indonesische und malaiische Websites</string>
     <string name="filter_lang_vietnamese">Vietnamesische Websites</string>
+    <string name="rename_note_title">Ladybird for Android heißt jetzt Vedalia</string>
+    <string name="rename_note_text">Es ist derselbe Browser, mit deinen Tabs, Lesezeichen und Einstellungen, nur mit neuem Namen und Symbol.\n\nDer Name kommt vom Vedalia-Marienkäfer, der in den 1880er-Jahren nach Kalifornien gebracht wurde, um die Zitrusernte vor Schädlingen zu retten.</string>
 </resources>

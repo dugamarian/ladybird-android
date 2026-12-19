@@ -79,14 +79,18 @@ class SmokeTest {
     }
 
     /**
-     * Every start of the app asks to be the default browser, until it is, in a dialog that covers the page. Its button is
-     * found by its string, which is in the app's language.
+     * Every start of the app asks to be the default browser, until it is, in a dialog that covers the page. The first
+     * start after an update from a version before the rename tells of it instead. The buttons are found by their
+     * strings, which are in the app's language.
      */
     private fun dismissDefaultBrowserPrompt() {
-        try {
-            onView(withText(R.string.not_now)).inRoot(isDialog()).perform(click())
-        } catch (_: NoMatchingRootException) {
-        } catch (_: NoMatchingViewException) {
+        for (button in listOf(R.string.not_now, android.R.string.ok)) {
+            try {
+                onView(withText(button)).inRoot(isDialog()).perform(click())
+                return
+            } catch (_: NoMatchingRootException) {
+            } catch (_: NoMatchingViewException) {
+            }
         }
     }
 

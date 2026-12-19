@@ -370,4 +370,6 @@
     <string name="filter_lang_indian">Γλώσσες Ινδίας και Σρι Λάνκα</string>
     <string name="filter_lang_indonesian_malay">Ινδονησιακά και Μαλαισιανά</string>
     <string name="filter_lang_vietnamese">Βιετναμέζικα</string>
+    <string name="rename_note_title">Το Ladybird for Android λέγεται πλέον Vedalia</string>
+    <string name="rename_note_text">Είναι το ίδιο πρόγραμμα περιήγησης, με τις καρτέλες, τους σελιδοδείκτες και τις ρυθμίσεις σας, με νέο όνομα και εικονίδιο.\n\nΤο όνομα προέρχεται από τη βενταλία (vedalia), την πασχαλίτσα που μεταφέρθηκε στην Καλιφόρνια τη δεκαετία του 1880 για να σώσει τις καλλιέργειες εσπεριδοειδών από τα παράσιτα.</string>
 </resources>

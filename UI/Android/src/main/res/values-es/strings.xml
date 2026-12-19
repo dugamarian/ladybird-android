@@ -370,4 +370,6 @@
     <string name="filter_lang_indian">Sitios en idiomas de la India y Sri Lanka</string>
     <string name="filter_lang_indonesian_malay">Sitios en indonesio y malayo</string>
     <string name="filter_lang_vietnamese">Sitios en vietnamita</string>
+    <string name="rename_note_title">Ladybird for Android ahora se llama Vedalia</string>
+    <string name="rename_note_text">Es el mismo navegador, con tus pestañas, marcadores y ajustes, con un nombre y un icono nuevos.\n\nEl nombre viene de la vedalia, la mariquita llevada a California en la década de 1880 para salvar los cítricos de las plagas.</string>
 </resources>

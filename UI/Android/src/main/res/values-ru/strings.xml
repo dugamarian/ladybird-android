@@ -370,4 +370,6 @@
     <string name="filter_lang_indian">Сайты Индии и Шри-Ланки</string>
     <string name="filter_lang_indonesian_malay">Индонезийские и малайские сайты</string>
     <string name="filter_lang_vietnamese">Вьетнамские сайты</string>
+    <string name="rename_note_title">Ladybird for Android теперь называется Vedalia</string>
+    <string name="rename_note_text">Это тот же браузер, с вашими вкладками, закладками и настройками, но с новым названием и значком.\n\nНазвание дано в честь ведалии — божьей коровки, которую в 1880-х годах завезли в Калифорнию, чтобы спасти цитрусовые от вредителей.</string>
 </resources>

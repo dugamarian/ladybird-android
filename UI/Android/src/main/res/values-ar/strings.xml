@@ -370,4 +370,6 @@
     <string name="filter_lang_indian">مواقع الهند وسريلانكا</string>
     <string name="filter_lang_indonesian_malay">المواقع الإندونيسية والماليزية</string>
     <string name="filter_lang_vietnamese">المواقع الفيتنامية</string>
+    <string name="rename_note_title">أصبح Ladybird for Android الآن Vedalia</string>
+    <string name="rename_note_text">إنه المتصفح نفسه، مع علامات التبويب والإشارات المرجعية والإعدادات الخاصة بك، باسم وأيقونة جديدين.\n\nالاسم مأخوذ من الفيداليا، الدعسوقة التي جُلبت إلى كاليفورنيا في ثمانينيات القرن التاسع عشر لإنقاذ محاصيل الحمضيات من الآفات.</string>
 </resources>

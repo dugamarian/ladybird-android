@@ -370,4 +370,6 @@
     <string name="filter_lang_indian">Sites em línguas da Índia e do Sri Lanka</string>
     <string name="filter_lang_indonesian_malay">Sites em indonésio e malaio</string>
     <string name="filter_lang_vietnamese">Sites em vietnamita</string>
+    <string name="rename_note_title">O Ladybird for Android agora se chama Vedalia</string>
+    <string name="rename_note_text">É o mesmo navegador, com suas guias, favoritos e configurações, com um novo nome e um novo ícone.\n\nO nome vem da vedália, a joaninha levada para a Califórnia na década de 1880 para salvar as laranjeiras das pragas.</string>
 </resources>

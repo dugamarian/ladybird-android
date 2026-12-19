@@ -370,4 +370,6 @@
     <string name="filter_lang_indian">印度和斯里兰卡语言网站</string>
     <string name="filter_lang_indonesian_malay">印尼语和马来语网站</string>
     <string name="filter_lang_vietnamese">越南语网站</string>
+    <string name="rename_note_title">Ladybird for Android 现已更名为 Vedalia</string>
+    <string name="rename_note_text">还是同一个浏览器，你的标签页、书签和设置都还在，只是换了新名字和新图标。\n\n名字来自澳洲瓢虫（Vedalia），它在 19 世纪 80 年代被引入加利福尼亚，拯救了遭受虫害的柑橘。</string>
 </resources>

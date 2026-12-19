@@ -230,6 +230,19 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             createTab(null, activate = true)
 
         reportDefaultBrowserStatus()
+        // Someone who updates from a version before the rename is told once that the app is called Vedalia now, in place
+        // of the question to be the default browser at that start. A new install isn't. Neither covers an installed site
+        // that the user opened, nor a page that another app opened in a custom tab.
+        if (!store.toldOfRename) {
+            val installed = packageManager.getPackageInfo(packageName, 0)
+            if (installed.firstInstallTime == installed.lastUpdateTime) {
+                store.toldOfRename = true
+            } else if (!askedToBeDefaultBrowser && activeTab?.webApp == null && activeTab?.customTab == null) {
+                store.toldOfRename = true
+                askedToBeDefaultBrowser = true
+                tellOfRename()
+            }
+        }
         // Every start of the app asks to be the default browser, until it is, but not each time Android rebuilds the
         // activity, nor over an installed site that the user opened, nor over a page that another app opened in a custom tab.
         if (!askedToBeDefaultBrowser && activeTab?.webApp == null && activeTab?.customTab == null) {
@@ -2505,6 +2518,16 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private fun reportDefaultBrowserStatus() {
         if (nativeStarted)
             nativeDefaultBrowserStatusChanged(defaultBrowserStatus())
+    }
+
+    /** Tells that Ladybird for Android is called Vedalia now, with its new icon. */
+    private fun tellOfRename() {
+        menuDialog()
+            .setIcon(R.mipmap.ic_launcher)
+            .setTitle(getString(R.string.rename_note_title))
+            .setMessage(getString(R.string.rename_note_text))
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
     }
 
     private fun askToBeDefaultBrowser() {

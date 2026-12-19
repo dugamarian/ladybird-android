@@ -2,6 +2,8 @@
     <string name="app_name">Vedalia</string>
     <!-- What the app is, under its name on the new tab page: a name, so the same in every language. -->
     <string name="app_name_subtitle" translatable="false">(Ladybird for Android)</string>
+    <!-- The name under the icon, and in Android's settings: the full one, so that searching for Ladybird finds it. -->
+    <string name="app_label" translatable="false">Vedalia (Ladybird for Android)</string>
     <string name="tagline">A truly independent web browser</string>
     <string name="url_edit_default">Search or type a web address</string>
     <!-- The address bar's hint, short enough to fit beside the toolbar's buttons. -->
@@ -379,4 +381,7 @@
     <string name="filter_lang_indian">Languages of India and Sri Lanka</string>
     <string name="filter_lang_indonesian_malay">Indonesian and Malay</string>
     <string name="filter_lang_vietnamese">Vietnamese</string>
+    <!-- Told once to people who update from a version before the rename. -->
+    <string name="rename_note_title">Ladybird for Android is now Vedalia</string>
+    <string name="rename_note_text">It\'s the same browser, with your tabs, bookmarks and settings, under a new name and icon.\n\nThe name comes from the vedalia, the ladybird brought to California in the 1880s to save the citrus crop from pests.</string>
 </resources>
