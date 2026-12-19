@@ -740,6 +740,30 @@ impl ElementDeclarationStore {
         }
     }
 
+    /// The row of presentation hints and custom declarations is shared
+    /// by content. The inline blocks of two elements can be distinct even
+    /// when the same properties were set through the CSSOM. Compare the
+    /// properties in order, without building either block's cascade data.
+    pub(super) fn same_declarations(&self, left: StyleNodeID, right: StyleNodeID) -> bool {
+        if self.row(left).map(|row| row.0) != self.row(right).map(|row| row.0) {
+            return false;
+        }
+        match (self.inline_block(left), self.inline_block(right)) {
+            (None, None) => true,
+            (Some(left), Some(right)) => {
+                if left.as_ptr() == right.as_ptr() {
+                    return true;
+                }
+                let left = left.properties();
+                let right = right.properties();
+                left.entries() == right.entries()
+                    && RetainedStyleValueData::slice_from_shared(left.values())
+                        == RetainedStyleValueData::slice_from_shared(right.values())
+            }
+            _ => false,
+        }
+    }
+
     /// Whether the element has any declarations of its own. The store drops empty rows, and checking an
     /// inline block for properties needs none of its cascade data.
     pub(super) fn has_declarations(&self, node: StyleNodeID) -> bool {

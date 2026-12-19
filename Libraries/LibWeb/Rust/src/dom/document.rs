@@ -41,6 +41,12 @@ use crate::stage::MainThread;
 unsafe extern "C" {
     /// Whether the content type of the document is "application/xhtml+xml".
     fn web_dom_document_content_type_is_xhtml(document: NonNull<NodeCell>) -> bool;
+    fn web_dom_document_is_temporary_for_fragment_parsing(document: NonNull<NodeCell>) -> bool;
+}
+
+pub(crate) fn is_temporary_document_for_fragment_parsing(document: NodeRef) -> bool {
+    // SAFETY: The document is live.
+    unsafe { web_dom_document_is_temporary_for_fragment_parsing(document.cell().into()) }
 }
 
 /// https://dom.spec.whatwg.org/#dictdef-elementcreationoptions
@@ -132,7 +138,7 @@ pub(crate) fn create_element(
     // SAFETY: The document is live.
     let is_in_html_namespace =
         is_html_document || unsafe { web_dom_document_content_type_is_xhtml(NonNull::from(this.cell())) };
-    let namespace = is_in_html_namespace.then(|| &*namespace::HTML);
+    let namespace = is_in_html_namespace.then_some(&namespace::HTML);
 
     // 5. Return the result of creating an element given this, localName, namespace, null, is, true, and registry.
     Ok(with_qualified_name(

@@ -13,6 +13,7 @@ use crate::media_source_extensions::source_buffer_processor::{Command, commands}
 use crate::media_support::{file_media_support, trim_whitespace};
 use crate::playback_manager::{PlaybackManager, PlaybackManagerVideoEdgeRegistry};
 use crate::playback_session::PlaybackSession;
+use crate::query_workers::query_workers;
 use crate::sinks::audio_output_factory::AudioOutputFactory;
 use crate::thread_pool;
 use crate::video_presentation::video_presentation_server_connection::VideoPresentationServerConnection;
@@ -121,6 +122,9 @@ const MAXIMUM_LIVE_VIDEO_FRAME_BYTES: usize = 32 * 1024 * 1024;
 
 // The audio decodes and video frame demuxes that a client may have queued or running at once.
 const MAXIMUM_THREAD_POOL_WORK_PER_CLIENT: usize = 64;
+
+const MAXIMUM_PLAYBACK_SESSIONS_PER_CLIENT: usize = 1024;
+const MAXIMUM_MEDIA_STREAMS_PER_CLIENT: usize = 1024;
 
 impl ConnectionFromClient {
     // The messages of the connection are dispatched on the event loop, whose thread this must be.
@@ -280,6 +284,12 @@ fn decode_audio_data_to_shared_buffer(
         "The audio data is too large to decode",
         "Unable to allocate storage for the audio data",
     )?;
+    if bytes.is_empty() {
+        return Err(DecoderError::with_description(
+            DecoderErrorCategory::Corrupted,
+            "The audio data is empty",
+        ));
+    }
     let stream: Arc<dyn MediaStream> = IncrementallyPopulatedStream::create_from_owned_data(bytes);
     let decoded = decode_entire_audio_stream(&stream, Some(output_sample_rate), MAX_DECODED_AUDIO_BYTE_COUNT)?;
     if decoded.channels.is_empty() || decoded.channels[0].is_empty() {
@@ -446,17 +456,27 @@ impl media_server::Handler for Rc<ConnectionFromClient> {
         let codecs_parameter = message
             .codecs_parameter
             .map(|codecs_parameter| codecs_parameter.into_string().unwrap_or_default());
-        std::thread::Builder::new()
-            .name("MediaSupport".to_owned())
-            .spawn(move || {
+        let is_wanted = Box::new({
+            let connection = connection.clone();
+            move || connection.is_open()
+        });
+        let submitted = query_workers().submit(
+            is_wanted,
+            Box::new(move || {
                 let info = file_media_support_for(r#type, subtype, codecs_parameter);
                 main_thread_event_loop.deferred_invoke(move || {
                     if connection.is_open() {
                         let _ = connection.post(client_messages::FileMediaSupportReported { request_id, info });
                     }
                 });
-            })
-            .unwrap();
+            }),
+        );
+        if submitted.is_err() {
+            let _ = self.connection.post(client_messages::FileMediaSupportReported {
+                request_id,
+                info: MediaSupportInfo::default(),
+            });
+        }
         Ok(())
     }
 
@@ -468,9 +488,13 @@ impl media_server::Handler for Rc<ConnectionFromClient> {
         let main_thread_event_loop = self.event_loop.clone();
         let request_id = message.request_id;
         let codecs_parameter = message.codecs_parameter.into_string().unwrap_or_default();
-        std::thread::Builder::new()
-            .name("Capabilities".to_owned())
-            .spawn(move || {
+        let is_wanted = Box::new({
+            let connection = connection.clone();
+            move || connection.is_open()
+        });
+        let submitted = query_workers().submit(
+            is_wanted,
+            Box::new(move || {
                 let capabilities = decoder_capabilities_for_codecs(&codecs_parameter);
                 main_thread_event_loop.deferred_invoke(move || {
                     if connection.is_open() {
@@ -480,8 +504,14 @@ impl media_server::Handler for Rc<ConnectionFromClient> {
                         });
                     }
                 });
-            })
-            .unwrap();
+            }),
+        );
+        if submitted.is_err() {
+            let _ = self.connection.post(client_messages::DecoderCapabilitiesReported {
+                request_id,
+                capabilities: None,
+            });
+        }
         Ok(())
     }
 
@@ -587,6 +617,10 @@ impl media_server::Handler for Rc<ConnectionFromClient> {
         if self.media_streams.borrow().contains_key(&stream_id) {
             return Err(Misbehavior("Duplicate media stream ID"));
         }
+        // A source added for the stream fails instead.
+        if self.media_streams.borrow().len() >= MAXIMUM_MEDIA_STREAMS_PER_CLIENT {
+            return Ok(());
+        }
         let stream = IncrementallyPopulatedStream::create_empty();
         let connection = self.connection.clone();
         stream.set_data_request_callback(
@@ -610,6 +644,12 @@ impl media_server::Handler for Rc<ConnectionFromClient> {
     }
 
     fn add_media_stream_chunk(&mut self, message: messages::AddMediaStreamChunk) -> Result<(), Misbehavior> {
+        if message.data.is_empty() {
+            return Err(Misbehavior("Empty media stream chunk"));
+        }
+        if message.offset.checked_add(message.data.len() as u64).is_none() {
+            return Err(Misbehavior("Media stream chunk ends past the largest byte offset"));
+        }
         if let Some(stream) = self.find_media_stream(message.stream_id) {
             stream.add_chunk_at(message.offset, &message.data);
         }
@@ -644,6 +684,13 @@ impl media_server::Handler for Rc<ConnectionFromClient> {
         if self.playback_sessions.borrow().contains_key(&message.session_id) {
             return Err(Misbehavior("Duplicate playback session ID"));
         }
+        if self.playback_sessions.borrow().len() >= MAXIMUM_PLAYBACK_SESSIONS_PER_CLIENT {
+            let _ = self.connection.post(client_messages::PlaybackSessionRefused {
+                session_id: message.session_id,
+                error: DecoderError::with_description(DecoderErrorCategory::Memory, "Too many playback sessions"),
+            });
+            return Ok(());
+        }
         let session = PlaybackSession::create(
             self.connection.clone(),
             self.event_loop.clone(),
@@ -663,9 +710,17 @@ impl media_server::Handler for Rc<ConnectionFromClient> {
     }
 
     fn add_media_stream_source(&mut self, message: messages::AddMediaStreamSource) -> Result<(), Misbehavior> {
-        let session = self.find_playback_session(message.session_id);
-        let stream = self.find_media_stream(message.stream_id);
-        let (Some(session), Some(stream)) = (session, stream) else {
+        let Some(session) = self.find_playback_session(message.session_id) else {
+            return Ok(());
+        };
+        let Some(stream) = self.find_media_stream(message.stream_id) else {
+            let _ = self
+                .connection
+                .post(client_messages::PlaybackSessionMediaStreamSourceFailed {
+                    session_id: message.session_id,
+                    stream_id: message.stream_id,
+                    error: DecoderError::with_description(DecoderErrorCategory::Memory, "Too many media streams"),
+                });
             return Ok(());
         };
         let stream: Arc<dyn MediaStream> = stream;
@@ -771,9 +826,9 @@ impl media_server::Handler for Rc<ConnectionFromClient> {
             message.track_identifier,
             message.handle,
             message.resume_ended_playback,
-        );
+        )?;
         if let Some(channel) = self.video_presentation_connection.borrow_mut().as_mut() {
-            channel.connection.retry_pending_video_edges();
+            channel.connection.retry_pending_video_edge(message.handle);
         }
         Ok(())
     }

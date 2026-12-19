@@ -58,7 +58,6 @@ use super::rare_extras::rare_extras;
 use super::strings::FlyStringField;
 use super::strings::equals_ignoring_ascii_case;
 use super::strings::units_equal;
-use super::strings::units_equal_ascii;
 use super::tree_version::dom_tree_version;
 use super::tree_version::last_stamp;
 use super::tree_version::take_next_stamp;
@@ -394,8 +393,10 @@ pub struct Collection {
     core: CollectionCore,
     #[gc(untraced)]
     names: CollectionNames,
+    /// NB: A Cell rather than a RefCell, which would add a borrow flag to every collection: with_named_elements() takes
+    ///     the box out while it uses it.
     #[gc(untraced = "the collection holds its elements weakly")]
-    named_elements: RefCell<Option<Box<NamedElements>>>,
+    named_elements: Cell<Option<Box<NamedElements>>>,
 }
 
 impl Collection {
@@ -416,7 +417,7 @@ impl Collection {
         Self {
             core: CollectionCore::new(Some(root), scope, filter, flags),
             names,
-            named_elements: RefCell::new(None),
+            named_elements: Cell::new(None),
         }
     }
 
@@ -444,7 +445,7 @@ impl Collection {
         Self {
             core,
             names: CollectionNames::default(),
-            named_elements: RefCell::new(None),
+            named_elements: Cell::new(None),
         }
     }
 
@@ -762,7 +763,7 @@ fn matches(main_thread: &MainThread<'_>, collection: &Collection, node: NodeRef)
         CollectionFilter::OptionElements => node.class_id() == NodeClassId::HTMLOptionElement,
         CollectionFilter::RowElements => node.class_id() == NodeClassId::HTMLTableRowElement,
         CollectionFilter::CellElements => node.class_id() == NodeClassId::HTMLTableCellElement,
-        CollectionFilter::TBodyElements => units_equal_ascii(element().local_name().units(), "tbody"),
+        CollectionFilter::TBodyElements => element().local_name().raw_identity() == ak::fly_string_raw!("tbody"),
         CollectionFilter::ListedElements => is_listed(node),
         CollectionFilter::SelectOptions => is_option_of_select(node, core.root()),
         CollectionFilter::SelectedOptions => is_option_of_select(node, core.root()) && option::selectedness(node),
@@ -774,14 +775,14 @@ fn matches(main_thread: &MainThread<'_>, collection: &Collection, node: NodeRef)
         CollectionFilter::EmbedElements => node.class_id().is_a(NodeClassId::HTMLEmbedElement),
         CollectionFilter::LinkElements => {
             (node.class_id().is_a(NodeClassId::HTMLAnchorElement) || node.class_id().is_a(NodeClassId::HTMLAreaElement))
-                && has_attribute(element(), "href")
+                && has_attribute(element(), ak::fly_string_raw!("href"))
         }
         CollectionFilter::FormElements => node.class_id().is_a(NodeClassId::HTMLFormElement),
         CollectionFilter::ScriptElements => node.class_id().is_a(NodeClassId::HTMLScriptElement),
         CollectionFilter::LabelElements => node.class_id() == NodeClassId::HTMLLabelElement,
         CollectionFilter::ElementsByName => {
             node.class_id().is_a(NodeClassId::HTMLElement)
-                && attribute_in_no_namespace(element(), "name")
+                && attribute_in_no_namespace(element(), ak::fly_string_raw!("name"))
                     .is_some_and(|value| units_equal(value.units(), name().as_units()))
         }
         CollectionFilter::AllNamedElements => all_collection::matches_name(main_thread, node, name().as_units()),
@@ -1175,21 +1176,23 @@ fn with_named_elements<T>(
         .root()
         .document_core()
         .collection_attribute_version(CollectionAttributeType::IdOrName.index());
-    let mut named_elements = collection.named_elements.borrow_mut();
+    let mut named_elements = collection.named_elements.take();
     let is_current = named_elements.as_ref().is_some_and(|named_elements| {
         named_elements.tree_version == core.tree_version.get()
             && named_elements.attribute_version == core.attribute_version.get()
             && named_elements.id_or_name_version == id_or_name_version
     });
     if !is_current {
-        *named_elements = Some(Box::new(NamedElements {
+        named_elements = Some(Box::new(NamedElements {
             elements: find_named_elements(main_thread, collection, length),
             tree_version: core.tree_version.get(),
             attribute_version: core.attribute_version.get(),
             id_or_name_version,
         }));
     }
-    callback(&named_elements.as_ref().expect("the named elements were found").elements)
+    let result = callback(&named_elements.as_ref().expect("the named elements were found").elements);
+    collection.named_elements.set(named_elements);
+    result
 }
 
 /// https://dom.spec.whatwg.org/#ref-for-dfn-supported-property-names
@@ -1601,7 +1604,7 @@ pub(crate) fn elements_by_tag_name(
 /// https://dom.spec.whatwg.org/#concept-getelementsbytagname
 fn elements_by_tag_name_recipe(qualified_name: &Utf16FlyString, in_html_document: bool) -> CollectionRecipe {
     // 1. If qualifiedName is "*" (U+002A), return a HTMLCollection rooted at root, whose filter matches only descendant elements.
-    if units_equal_ascii(qualified_name.as_units(), "*") {
+    if qualified_name.raw_identity() == ak::fly_string_raw!("*") {
         return CollectionRecipe::of_descendants(CollectionFilter::All, CollectionNames::default());
     }
 
@@ -1633,7 +1636,7 @@ pub fn elements_by_tag_name_ns_recipe(
 ) -> CollectionRecipe {
     // 1. If namespace is the empty string, set it to null.
     let namespace = namespace.filter(|namespace| namespace.length_in_code_units() != 0);
-    let is_star = |name: &Utf16FlyString| units_equal_ascii(name.as_units(), "*");
+    let is_star = |name: &Utf16FlyString| name.raw_identity() == ak::fly_string_raw!("*");
     let namespace_is_star = namespace.as_ref().is_some_and(is_star);
 
     // 2. If both namespace and localName are "*" (U+002A), return a HTMLCollection rooted at root, whose filter matches descendant elements.
@@ -1767,7 +1770,7 @@ mod tests {
                 other_name: None,
                 class_names: class_names.iter().map(|name| Utf16FlyString::from_utf8(name)).collect(),
             },
-            named_elements: RefCell::new(None),
+            named_elements: Cell::new(None),
         }))
     }
 

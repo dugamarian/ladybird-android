@@ -38,8 +38,9 @@ pub(crate) struct RenderedText {
     pub(crate) text: Vec<u16>,
     pub(crate) untransformed_text_is_ascii_whitespace: bool,
     pub(super) features: TextFeatures,
-    dom_start_offset: usize,
-    dom_length_in_code_units: usize,
+    // NB: UTF-16 offsets into a text node, whose length is a u32; every text node keeps one of these.
+    dom_start_offset: u32,
+    dom_length_in_code_units: u32,
     edits: Vec<RenderedTextEdit>,
     /// The DOM text as it was written, kept only under an SVG box: SVG text shapes the element's
     /// raw character data, not the white-space-collapsed rendering every other box uses. Text on a
@@ -100,9 +101,12 @@ impl std::ops::Deref for TextContent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct TextRenderingKey {
     options: TextRenderingOptions,
-    source_length: usize,
+    // NB: A UTF-16 length, so a u32 like the offsets in the options.
+    source_length: u32,
     locale: Option<Vec<u16>>,
 }
+
+const _: () = assert!(size_of::<TextRenderingKey>() == 40);
 
 pub(super) fn transform_uses_locale(transform: u8) -> bool {
     matches!(
@@ -186,7 +190,7 @@ pub(crate) struct TextChunkCacheKey {
 }
 
 pub(crate) struct CachedTextChunks {
-    key: TextChunkCacheKey,
+    pub(super) key: TextChunkCacheKey,
     chunks: CachedChunks,
     /// The letter and word spacing, as their bits, for which horizontal LTR preparation kept every original chunk
     /// separate, or `NO_SPACING_NOTED`. The first spacing noted stays.
@@ -283,8 +287,8 @@ impl TextContent {
                     has_soft_hyphen: text.contains('\u{ad}'),
                     ..TextFeatures::default()
                 },
-                dom_start_offset: dom_start,
-                dom_length_in_code_units: dom_length,
+                dom_start_offset: super::line_box_fragment::code_units_u32(dom_start),
+                dom_length_in_code_units: super::line_box_fragment::code_units_u32(dom_length),
                 edits,
                 ..RenderedText::default()
             }),
@@ -453,8 +457,16 @@ impl RenderedText {
             + self.svg_source_text.as_deref().map_or(0, size_of_val)
     }
 
+    fn dom_start(&self) -> usize {
+        self.dom_start_offset as usize
+    }
+
+    fn dom_end(&self) -> usize {
+        self.dom_start() + self.dom_length_in_code_units as usize
+    }
+
     pub(crate) fn dom_range(&self) -> std::ops::Range<usize> {
-        self.dom_start_offset..self.dom_start_offset + self.dom_length_in_code_units
+        self.dom_start()..self.dom_end()
     }
 
     pub(crate) fn has_same_content_as(&self, other: &Self) -> bool {
@@ -469,7 +481,7 @@ impl RenderedText {
 
     pub(crate) fn dom_offset_for_rendered_text_offset(&self, offset: usize, boundary: RenderedTextBoundary) -> usize {
         let offset = offset.min(self.text.len());
-        let mut previous_dom_end = self.dom_start_offset;
+        let mut previous_dom_end = self.dom_start();
         let mut previous_rendered_end = 0;
         for edit in &self.edits {
             if offset < edit.rendered_start_offset {
@@ -498,11 +510,8 @@ impl RenderedText {
     }
 
     pub(crate) fn rendered_text_offset_for_dom_offset(&self, offset: usize, boundary: RenderedTextBoundary) -> usize {
-        let offset = offset.clamp(
-            self.dom_start_offset,
-            self.dom_start_offset + self.dom_length_in_code_units,
-        );
-        rendered_text_offset_for_dom_offset(&self.edits, self.dom_start_offset, offset, boundary).min(self.text.len())
+        let offset = offset.clamp(self.dom_start(), self.dom_end());
+        rendered_text_offset_for_dom_offset(&self.edits, self.dom_start(), offset, boundary).min(self.text.len())
     }
 
     /// Calls `callback` with each DOM offset from `start` through `end`, in order, and the rendered offset that
@@ -517,10 +526,7 @@ impl RenderedText {
     ) {
         // Start past the edits that end before the first offset, since offsets only grow and the loop below would
         // just step over them; so a range late in a text with many edits doesn't walk them all again.
-        let first = start.clamp(
-            self.dom_start_offset,
-            self.dom_start_offset + self.dom_length_in_code_units,
-        );
+        let first = start.clamp(self.dom_start(), self.dom_end());
         let mut edit_index = self
             .edits
             .partition_point(|edit| edit.dom_start_offset + edit.dom_length_in_code_units < first);
@@ -532,13 +538,10 @@ impl RenderedText {
                     edit.rendered_start_offset + edit.rendered_length_in_code_units,
                 )
             }
-            None => (self.dom_start_offset, 0),
+            None => (self.dom_start(), 0),
         };
         for dom_offset in start..=end {
-            let offset = dom_offset.clamp(
-                self.dom_start_offset,
-                self.dom_start_offset + self.dom_length_in_code_units,
-            );
+            let offset = dom_offset.clamp(self.dom_start(), self.dom_end());
             let rendered_offset = loop {
                 let Some(edit) = self.edits.get(edit_index) else {
                     break previous_rendered_end + offset - previous_dom_end;
@@ -651,12 +654,12 @@ fn sync_text_content(arena: &mut LayoutNodeArena, id: NodeSlotId) {
         text_security: inherited.text_security,
         white_space_collapse: parent_style.white_space_collapse(),
         is_password_input: input.is_password_input,
-        dom_start_offset: source_range.start,
-        dom_length_in_code_units: source_range.length,
+        dom_start_offset: super::line_box_fragment::code_units_u32(source_range.start),
+        dom_length_in_code_units: super::line_box_fragment::code_units_u32(source_range.length),
     };
     let key = TextRenderingKey {
         options,
-        source_length,
+        source_length: super::line_box_fragment::code_units_u32(source_length),
         locale: input.locale,
     };
     if !arena
@@ -669,7 +672,10 @@ fn sync_text_content(arena: &mut LayoutNodeArena, id: NodeSlotId) {
         let untransformed_text_is_ascii_whitespace = !masks_text && source.iter().all(|&unit| is_ascii_space(unit));
         let is_svg = super::node_facts::kind_is_svg_box(arena.data(parent).kind.get());
         let svg_source_text = (is_svg && !masks_text).then(|| Box::from(&source[..]));
-        let rendered = render_text(source, key.locale.as_deref(), key.options);
+        let mut rendered = render_text(source, key.locale.as_deref(), key.options);
+        // OPTIMIZATION: Slicing off a first letter or a transform that changes the length leaves room in the text
+        //               that the row would otherwise keep for as long as the text is unchanged.
+        rendered.text.shrink_to_fit();
         let svg_source_text = svg_source_text.or_else(|| is_svg.then(|| Box::from(&rendered.text[..])));
         let content = TextContent {
             rendered: Arc::new(RenderedText {
@@ -677,8 +683,8 @@ fn sync_text_content(arena: &mut LayoutNodeArena, id: NodeSlotId) {
                 features: TextFeatures::of(&rendered.text),
                 text: rendered.text,
                 untransformed_text_is_ascii_whitespace,
-                dom_start_offset: source_range.start,
-                dom_length_in_code_units: source_range.length,
+                dom_start_offset: options.dom_start_offset,
+                dom_length_in_code_units: options.dom_length_in_code_units,
                 edits: rendered.edits,
             }),
             rendering_key: Some(key),
@@ -1017,12 +1023,8 @@ mod tests {
         assert_eq!(arena.dom_offset_for_rendered_text_offset(node, 2, End), 2);
     }
 
-    #[test]
-    fn refreshing_the_key_preserves_identical_text_storage_and_layout() {
-        let mut arena = LayoutNodeArena::new();
-        let node = arena.allocate_for_test().slot;
-        arena.write_shape(node).set_kind(NodeKind::TextNode);
-        let key = TextRenderingKey {
+    fn rendering_key_for_three_digits() -> TextRenderingKey {
+        TextRenderingKey {
             options: TextRenderingOptions {
                 text_transform: text_transform::UPPERCASE,
                 white_space_collapse: crate::css::css_enums::white_space_collapse::PRESERVE,
@@ -1033,7 +1035,47 @@ mod tests {
             },
             source_length: 3,
             locale: None,
+        }
+    }
+
+    #[test]
+    fn text_changes_reinvalidate_ancestors_only_after_rendering_the_text_again() {
+        use crate::layout::tree_update_marks::{FfiBoxMarks, MarkedBox};
+
+        let mut arena = LayoutNodeArena::new();
+        let node = arena.allocate_for_test().slot;
+        arena.write_shape(node).set_kind(NodeKind::TextNode);
+        let parent = arena.allocate_for_test().slot;
+        arena.write_shape(parent).set_kind(NodeKind::BlockContainer);
+        arena.write_shape(node).set_parent(parent);
+        let mut rendered = content("123", 0, 3, Vec::new());
+        rendered.rendering_key = Some(rendering_key_for_three_digits());
+        let change = FfiBoxMarks {
+            text_data_changed: true,
+            ..Default::default()
         };
+        arena.set_text_content(node, rendered.clone());
+        let epoch = arena.data(parent).fragment_cache_epoch;
+        change.apply(&mut arena, MarkedBox::Row(node));
+        let next = arena.data(parent).fragment_cache_epoch;
+        assert_ne!(next, epoch);
+        change.apply(&mut arena, MarkedBox::Row(node));
+        assert_eq!(next, arena.data(parent).fragment_cache_epoch);
+
+        // A text read can refresh even identical content while the box still needs layout.
+        arena.set_text_content(node, rendered);
+        arena.finish_text_content_sync(node);
+        assert!(arena.node_needs_layout_update(node));
+        change.apply(&mut arena, MarkedBox::Row(node));
+        assert_ne!(next, arena.data(parent).fragment_cache_epoch);
+    }
+
+    #[test]
+    fn refreshing_the_key_preserves_identical_text_storage_and_layout() {
+        let mut arena = LayoutNodeArena::new();
+        let node = arena.allocate_for_test().slot;
+        arena.write_shape(node).set_kind(NodeKind::TextNode);
+        let key = rendering_key_for_three_digits();
         let mut original = content("123", 0, 3, Vec::new());
         original.rendering_key = Some(key.clone());
         arena.set_text_content(node, original);
@@ -1052,7 +1094,31 @@ mod tests {
         assert_eq!(arena.text_content(node).unwrap().rendering_key.as_ref(), Some(&new_key));
         assert_eq!(arena.text_content(node).unwrap().text.as_ptr(), storage);
         assert_eq!(arena.data(node).fragment_cache_epoch, epoch);
-        assert!(arena.pending_text_nodes_for_content_sync().is_empty());
+        assert!(arena.text_rows_awaiting_sync().is_empty());
+    }
+
+    #[test]
+    fn only_detached_and_unread_text_stays_enrolled_after_a_sync() {
+        let mut arena = LayoutNodeArena::new();
+        let [detached, read, removed] = std::array::from_fn(|_| {
+            let node = arena.allocate_for_test().slot;
+            arena.write_shape(node).set_kind(NodeKind::TextNode);
+            node
+        });
+        arena.enroll_built_text_rows_for_content_sync([detached, read, removed].into_iter());
+        let mut rendered = content("123", 0, 3, Vec::new());
+        rendered.rendering_key = Some(rendering_key_for_three_digits());
+        arena.set_text_content(read, rendered);
+        arena.finish_text_content_sync(read);
+        arena
+            .free_subtree(removed)
+            .destroy_shells_and_invoke_callbacks(&crate::stage::MainThread::for_test());
+
+        crate::layout::layout_node_arena::sync_enrolled_content_for_layout(&mut arena);
+        assert!(arena.text_rows_awaiting_sync().iter().copied().eq([detached]));
+        arena.enroll_text_node_for_content_sync(detached);
+        crate::layout::layout_node_arena::sync_enrolled_content_for_layout(&mut arena);
+        assert!(arena.text_rows_awaiting_sync().iter().copied().eq([detached]));
     }
 
     #[test]
@@ -1063,13 +1129,12 @@ mod tests {
         arena.enroll_text_node_for_content_sync(node);
         arena.invalidate_text_content(node);
         arena.enroll_text_node_for_content_sync(node);
-        let pending = arena.pending_text_nodes_for_content_sync();
-        assert_eq!(pending.len(), 1);
-        assert!(pending.contains(&node));
+        let pending = arena.text_rows_awaiting_sync();
+        assert!(pending.iter().copied().eq([node]));
 
         arena.enroll_text_node_for_content_sync(node);
         arena.finish_text_content_sync(node);
-        assert!(arena.pending_text_nodes_for_content_sync().is_empty());
+        assert!(arena.text_rows_awaiting_sync().is_empty());
     }
 
     #[test]
@@ -1099,8 +1164,8 @@ mod tests {
         assert!(!arena.text_content_needs_sync(node));
 
         arena.set_node_style(parent, 1, None);
-        let pending = arena.pending_text_nodes_for_content_sync();
-        assert_eq!(pending, [node]);
+        let pending = arena.text_rows_awaiting_sync();
+        assert!(pending.iter().copied().eq([node]));
         assert!(arena.text_content_needs_sync(node));
         assert_eq!(length_in_code_units(&arena.published_text_source(node, false).data), 5);
         arena.finish_text_content_sync(node);

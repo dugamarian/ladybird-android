@@ -9,6 +9,7 @@
 #include <AK/Debug.h>
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
+#include <AK/LexicalPath.h>
 #include <AK/Math.h>
 #include <AK/ScopeGuard.h>
 #include <AK/StringBuilder.h>
@@ -66,6 +67,7 @@
 #include <LibWebView/ExtensionCookies.h>
 #include <LibWebView/ExtensionDownloads.h>
 #include <LibWebView/ExtensionIdentity.h>
+#include <LibWebView/ExtensionNativeApplication.h>
 #include <LibWebView/ExtensionPopup.h>
 #include <LibWebView/ExtensionPorts.h>
 #include <LibWebView/ExtensionRegistry.h>
@@ -163,6 +165,11 @@ struct ApplicationSettingsObserver final : public SettingsObserver {
     virtual void appearance_changed() override
     {
         Application::the().appearance_changed({});
+    }
+
+    virtual void new_tab_page_url_changed() override
+    {
+        Application::the().extension_settings_may_have_changed();
     }
 
     virtual void tab_settings_changed() override
@@ -281,6 +288,7 @@ Application::Application(Optional<ByteString> ladybird_binary_path)
     for (auto type : helper_types)
         keep_executable(process_name_from_type(type));
     keep_executable("ladybird-probe"sv);
+    keep_executable("ladybird-symbolizer"sv);
 #endif
 }
 
@@ -356,6 +364,7 @@ Application::~Application()
     if (m_extension_registry)
         m_extension_registry->unload_all_for_exit();
     m_extension_registry = nullptr;
+    ExtensionNativeApplication::end_all_for_exit();
 
     m_spare_web_content_process = nullptr;
 
@@ -456,6 +465,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     bool disable_http_disk_cache = false;
     bool disable_content_blocker = false;
     bool disable_sandbox = false;
+    bool disable_zygote = false;
     bool force_video_decoder_server = false;
     Vector<ByteString> content_blocker_list_paths;
     Optional<StringView> resource_substitution_map_path;
@@ -574,6 +584,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     args_parser.add_option(web_content_memory_limit_in_mebibytes, "How much memory a WebContent process may use before it is ended, 0 for no limit", "web-content-memory-limit", 0, "MiB");
     args_parser.add_option(disable_content_blocker, "Disable content blocker", "disable-content-blocker");
     args_parser.add_option(disable_sandbox, "Disable helper process sandboxing", "disable-sandbox");
+    args_parser.add_option(disable_zygote, "Start every renderer from its executable, and none as a copy of the zygote", "disable-zygote");
     args_parser.add_option(force_video_decoder_server, "Also decode video that has no hardware decoder in the VideoDecoderServer", "force-video-decoder-server");
     args_parser.add_option(Core::ArgsParser::Option {
         .argument_mode = Core::ArgsParser::OptionArgumentMode::Required,
@@ -735,6 +746,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
         .devtools_port = devtools_port,
         .enable_content_blocker = disable_content_blocker ? EnableContentBlocker::No : EnableContentBlocker::Yes,
         .disable_sandbox = disable_sandbox ? DisableSandbox::Yes : DisableSandbox::No,
+        .disable_zygote = disable_zygote ? DisableZygote::Yes : DisableZygote::No,
         .force_video_decoder_server = force_video_decoder_server ? ForceVideoDecoderServer::Yes : ForceVideoDecoderServer::No,
     };
 
@@ -1064,6 +1076,58 @@ ErrorOr<void, String> Application::unload_extension(StringView id)
     return {};
 }
 
+// https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Native_manifests#manifest_location
+// The directories in which Firefox looks for the manifests of native messaging hosts.
+//
+// Ladybird looks in these after its own directory. It runs the extensions of Firefox, and an application that works
+// with one of them has a manifest here once the user has set it up for Firefox, with the IDs of the same extensions.
+// Few applications know of Ladybird's directory, and with these theirs work in Ladybird without another step.
+static Vector<ByteString> firefox_native_messaging_host_directories()
+{
+    Vector<ByteString> directories;
+#if defined(AK_OS_MACOS)
+    directories.append(ByteString::formatted("{}/Library/Application Support/Mozilla/NativeMessagingHosts", Core::StandardPaths::home_directory()));
+    directories.append("/Library/Application Support/Mozilla/NativeMessagingHosts"sv);
+#elif defined(AK_OS_WINDOWS)
+    // FIXME: Find the manifests that the registry names, under Software\Mozilla\NativeMessagingHosts.
+#else
+    directories.append(ByteString::formatted("{}/mozilla/native-messaging-hosts", Core::StandardPaths::config_directory()));
+    directories.append(ByteString::formatted("{}/.mozilla/native-messaging-hosts", Core::StandardPaths::home_directory()));
+    directories.append("/usr/lib/mozilla/native-messaging-hosts"sv);
+    directories.append("/usr/lib64/mozilla/native-messaging-hosts"sv);
+#endif
+    return directories;
+}
+
+// https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Native_manifests#native_messaging_manifests
+// The directories with the manifests of native messaging hosts, in the order in which a host is looked for. The
+// manifest of a host is the file with the name of the host and ".json", and a host is that of the first directory
+// whose manifest allows the extension.
+//
+// The first is Ladybird's own directory, which is where an application that supports Ladybird puts its manifest:
+//
+//     macOS    ~/Library/Application Support/Ladybird/NativeMessagingHosts
+//     Windows  %APPDATA%\Ladybird\NativeMessagingHosts
+//     others   $XDG_CONFIG_HOME/Ladybird/NativeMessagingHosts, where $XDG_CONFIG_HOME is ~/.config if not set
+//
+// The manifest is one for Firefox, whose extensions Ladybird runs: "allowed_extensions" has the IDs of the extensions
+// that may start the host. Having a directory of its own lets an application support Ladybird apart from Firefox, and
+// lets the user choose a host for Ladybird alone, as what is here goes before what Firefox has.
+Vector<ByteString> Application::native_messaging_host_directories() const
+{
+    // FIXME: In a Flatpak, the sandbox keeps the browser from finding and starting applications outside of it.
+
+#if defined(AK_OS_MACOS)
+    auto root = Core::StandardPaths::user_data_directory();
+#else
+    auto root = Core::StandardPaths::config_directory();
+#endif
+    Vector<ByteString> directories;
+    directories.append(LexicalPath::join(root, "Ladybird"sv, "NativeMessagingHosts"sv).string());
+    directories.extend(firefox_native_messaging_host_directories());
+    return directories;
+}
+
 ErrorOr<void, String> Application::reload_extension(StringView id)
 {
     TRY(unload_extension(id));
@@ -1119,6 +1183,7 @@ void Application::did_load_extension(NonnullRefPtr<Extension> const& extension)
 {
     // NB: An extension that loads again sets the URL anew, if it sets one.
     m_uninstall_urls_of_removed_extensions.remove(extension->id());
+    extension_settings_may_have_changed();
     ExtensionTabs::extension_did_load(*extension);
     ExtensionWebNavigation::extension_did_load(*extension);
     if (extension->background_page_url().has_value()) {
@@ -1309,6 +1374,8 @@ bool Application::extension_permissions_did_change(Extension& extension, String 
     });
     if (!extension.has_api_permission("identity"sv))
         ExtensionIdentity::cancel_for_extension(extension.uuid());
+    if (!extension.has_api_permission("nativeMessaging"sv))
+        ExtensionPorts::close_native_ports(extension.uuid(), "The extension no longer has the nativeMessaging permission"sv);
     ExtensionWebRequests::extension_permissions_did_change(extension);
     if (had_side_panel_permission != extension.has_side_panel_permission()) {
         if (!extension.has_sidebar())
@@ -3160,6 +3227,7 @@ PlatformFeatures::ProcessFeatures Application::platform_features_for(FeatureProc
 ErrorOr<void> Application::launch_compositor_process()
 {
     VERIFY(!m_compositor_client);
+    m_compositor_launch_time = MonotonicTime::now();
     auto features = m_platform_feature_decisions->features_for(FeatureProcess::Compositor);
     m_compositor_launched_features = features.to_byte_string();
     auto gpu_painting_enabled = features.is_enabled(PlatformFeatures::Feature::GpuPainting);
@@ -3305,6 +3373,11 @@ void Application::recover_compositor_process()
         return;
 
     bool counts_as_crash = !exchange(m_compositor_relaunch_is_planned, false);
+
+    // A Compositor that ran for a while before it crashed starts the count over, so that only crashes in quick
+    // succession add up to the restart limit.
+    if (counts_as_crash && MonotonicTime::now() - m_compositor_launch_time >= m_compositor_stable_uptime)
+        m_compositor_restart_count = 0;
 
     // A Compositor started from cached facts may have died because the system changed. Wait for the probe or the
     // startup deadline, and only count a crash if the features are the same.
@@ -4361,7 +4434,9 @@ void Application::update_ui_process_loader_config()
 // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/types/BrowserSetting/onChange
 void Application::extension_settings_may_have_changed()
 {
-    auto changed = m_extension_registry->take_changed_settings();
+    if (!m_extension_registry)
+        return;
+    auto changed = m_extension_registry->take_changed_settings(settings().new_tab_page_url());
     if (changed.is_empty())
         return;
     if (auto enabled = ExtensionRegistry::network_prediction_enabled(); enabled != m_network_prediction_enabled) {

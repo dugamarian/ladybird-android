@@ -7,7 +7,6 @@
 //! The nodes of the fragment fast path, which the scanner in the parser crate wrote down the operations for.
 
 use core::cell::OnceCell;
-use core::ffi::c_void;
 use core::ptr::NonNull;
 
 use ak::Utf16String;
@@ -17,6 +16,7 @@ use libweb_html_tokenizer::code_units::RustFfiHtmlUtf16View;
 use libweb_html_tokenizer::fragment::RustFfiHtmlFragmentOperationKind;
 use libweb_html_tokenizer::fragment::ScannedFragment;
 
+use crate::dom::attributes::ParserAttribute;
 use crate::dom::attributes::RepeatedAttributes;
 use crate::dom::attributes::append_attributes_to_new_element;
 use crate::dom::attributes::release_qualified_name;
@@ -48,6 +48,7 @@ use crate::html::form_controls::is_resettable_html_element_class;
 use crate::html::form_controls::run_reset_algorithm_of_new_element;
 use crate::html::parser::insert_node_for_parser;
 use crate::html::parser::utf16_view_from_ffi;
+use crate::html::parser::web_html_parser_shared_element_data_cache;
 use crate::html::text_control::INPUT_PARSER_IS_APPENDING_ATTRIBUTES;
 use crate::html::text_control::text_control_core;
 use crate::html::the_end::run_the_end_without_an_html_parser;
@@ -57,8 +58,6 @@ use crate::stage::MainThread;
 crate::stage::main_thread_ffi_entries!(without_host);
 
 unsafe extern "C" {
-    /// The lists of attributes that the elements of `document` with the same attributes share, which it keeps for them.
-    fn web_html_fragment_fast_path_shared_element_data_cache(document: &NodeCell) -> *mut c_void;
     /// Sets the encoding of `document` to UTF-8, its source to `source`, and its mode to "quirks".
     fn web_html_fragment_fast_path_begin_document(document: &NodeCell, source: RustFfiHtmlUtf16View);
 }
@@ -231,7 +230,7 @@ fn build(
 ) {
     // OPTIMIZATION: Elements with the same attributes share one attribute list, which the document keeps for them.
     // SAFETY: The document is live, and this runs on the main thread.
-    let shared_lists = unsafe { web_html_fragment_fast_path_shared_element_data_cache(document.cell()) };
+    let shared_lists = unsafe { web_html_parser_shared_element_data_cache(document.cell()) };
 
     // OPTIMIZATION: The nodes and their parents are new and detached. Link them without the checks or
     //               insertion steps that can do nothing for a tree no one has seen. Inserting the roots
@@ -254,8 +253,7 @@ fn build(
     //     it names has taken it.
     let mut known_attribute_names: Vec<KnownAttributeName> = Vec::new();
     let mut uncached_attribute_names: Vec<NonNull<QualifiedNameImpl>> = Vec::new();
-    let mut attribute_names: Vec<*mut QualifiedNameImpl> = Vec::new();
-    let mut attribute_values: Vec<usize> = Vec::new();
+    let mut element_attributes = Vec::new();
 
     // Every tag name on the tape belongs to an element we will make, and the scanner
     // numbers them in order of appearance. Resolve them in that order once.
@@ -302,8 +300,7 @@ fn build(
                         .as_ref()
                         .is_some_and(|run| run.try_adopt(main_thread, element, operation.start))
                     {
-                        attribute_names.clear();
-                        attribute_values.clear();
+                        element_attributes.clear();
                         let start = operation.start as usize;
                         for attribute in &attributes[start..start + operation.length as usize] {
                             let value = find_or_make_string(
@@ -342,24 +339,24 @@ fn build(
                                     qualified_name
                                 }
                             };
-                            attribute_names.push(qualified_name.as_ptr());
-                            attribute_values.push(value.into_raw());
+                            element_attributes.push(ParserAttribute {
+                                name: qualified_name,
+                                value,
+                            });
                         }
                         // OPTIMIZATION: The element is new and has no parent yet, and no script runs until it is inserted,
                         //               so the steps for the change that can do nothing for it are left out. All of its
                         //               attributes are appended in one call, which makes its list with room for them at
                         //               once.
-                        // SAFETY: The element is new, the names are held for the call, and each value is a reference
-                        //         that passes to the call. The document keeps the lists, which nothing else borrows.
+                        // SAFETY: The element is new and the names are held for the call.
+                        //         The document keeps the lists, which nothing else borrows.
                         unsafe {
                             append_attributes_to_new_element(
                                 main_thread,
                                 element,
-                                &attribute_names,
-                                &attribute_values,
+                                &element_attributes,
                                 shared_lists,
-                                operation.start,
-                                &mut tag_interface.repeated_attributes,
+                                Some((operation.start, &mut tag_interface.repeated_attributes)),
                             );
                         }
                         // NB: The element holds references of its own to the names.
@@ -430,10 +427,17 @@ fn can_parse_in_context(context: NodeRef) -> bool {
         return false;
     }
     if !matches!(
-        name.local_name().units(),
-        Utf16StringUnits::Ascii(
-            b"body" | b"div" | b"span" | b"ul" | b"ol" | b"li" | b"footer" | b"button" | b"label" | b"p"
-        )
+        name.local_name().raw_identity(),
+        ak::fly_string_raw!("body")
+            | ak::fly_string_raw!("div")
+            | ak::fly_string_raw!("span")
+            | ak::fly_string_raw!("ul")
+            | ak::fly_string_raw!("ol")
+            | ak::fly_string_raw!("li")
+            | ak::fly_string_raw!("footer")
+            | ak::fly_string_raw!("button")
+            | ak::fly_string_raw!("label")
+            | ak::fly_string_raw!("p")
     ) {
         return false;
     }

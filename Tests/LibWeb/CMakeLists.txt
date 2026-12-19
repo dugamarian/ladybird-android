@@ -30,8 +30,10 @@ set(TEST_SOURCES
     TestImageData.cpp
     TestInlineStyle.cpp
     TestLoaderConfig.cpp
+    TestLocalTraversableNavigable.cpp
     TestMimeSniff.cpp
     TestNumbers.cpp
+    TestPageHoverLink.cpp
     TestSecureContexts.cpp
     TestSessionHistoryEntry.cpp
     TestSharedCompiledStyleSheet.cpp
@@ -76,7 +78,7 @@ if (BUILD_TESTING AND NOT WIN32 AND NOT CMAKE_INTERPROCEDURAL_OPTIMIZATION)
             --compile-commands ${CMAKE_BINARY_DIR}/compile_commands.json
             --source-root ${LADYBIRD_SOURCE_DIR}
             $<TARGET_FILE:libweb_bindings_rust>
-            $<TARGET_FILE:libweb_content_blocker_rust>)
+            $<TARGET_FILE:libfetch_rust>)
 endif()
 
 

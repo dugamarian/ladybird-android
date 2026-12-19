@@ -63,7 +63,6 @@
 #include <LibWeb/CSS/StyleEngineInput.h>
 #include <LibWeb/CSS/StyleSheetIdentifier.h>
 #include <LibWeb/CSS/StyleSheetImport.h>
-#include <LibWeb/CSS/StyleSheetList.h>
 #include <LibWeb/CSS/StyleSheetState.h>
 #include <LibWeb/CSS/StyleValues/ColorStyleValue.h>
 #include <LibWeb/CSS/StyleValues/ComputationContext.h>
@@ -83,7 +82,6 @@
 #include <LibWeb/DOM/Comment.h>
 #include <LibWeb/DOM/CommitMessages.h>
 #include <LibWeb/DOM/CustomEvent.h>
-#include <LibWeb/DOM/DOMImplementation.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/DocumentFragment.h>
 #include <LibWeb/DOM/DocumentObserver.h>
@@ -93,7 +91,6 @@
 #include <LibWeb/DOM/ElementFactory.h>
 #include <LibWeb/DOM/Event.h>
 #include <LibWeb/DOM/EventDispatcher.h>
-#include <LibWeb/DOM/FragmentDirective.h>
 #include <LibWeb/DOM/MutationObserver.h>
 #include <LibWeb/DOM/MutationType.h>
 #include <LibWeb/DOM/NodeList.h>
@@ -263,10 +260,6 @@ bool web_rust_paint_timing_has_reported_paint(Document const&, bool contentful);
 void web_html_window_timers_document_visibility_state_changed(HTML::Window&);
 void web_html_window_timers_document_audio_play_state_changed(HTML::Window&);
 
-// Called by Bindings/Rust/src/html/preload_entry.rs.
-GC::ForeignCell* web_dom_document_map_of_preloaded_resources(Document const&);
-void web_dom_document_set_map_of_preloaded_resources(Document&, GC::ForeignCell& preloads);
-
 // Defined in Bindings/Rust/src/css/image_resources.rs.
 void* web_rust_css_image_resources_create(Document&);
 void web_rust_css_image_resources_remove_unused(GC::ForeignCell&);
@@ -286,8 +279,8 @@ void web_rust_document_resize_observers_document_was_destroyed(GC::ForeignCell*)
 // Defined in Bindings/Rust/src/intersection_observer/document_intersection_observers.rs.
 bool web_rust_document_intersection_observers_has_observers(GC::ForeignCell*);
 bool web_rust_document_intersection_observers_has_observation_targets(GC::ForeignCell*);
-bool web_rust_document_intersection_observers_run_update_steps(void* document, GC::ForeignCell*, double time, MonotonicTime const* visual_animation_sample_time);
-void web_rust_document_intersection_observers_visit(GC::ForeignCell*, void* context, void (*on_observer)(void*, Web::IntersectionObserver::ObserverView const*), void (*on_target)(void*, void*));
+bool web_rust_document_intersection_observers_run_update_steps(void* document, GC::ForeignCell*, double time, i64 visual_animation_sample_time_ns);
+void web_rust_document_intersection_observers_collect(void* observers, void* collector);
 
 // Defined in Bindings/Rust/src/view_transition/document_view_transitions.rs.
 bool web_rust_document_has_active_view_transition(Document const&);
@@ -1086,7 +1079,6 @@ void Document::visit_edges(Cell::Visitor& visitor)
         import->visit_edges(visitor);
     visitor.visit(m_page);
     visitor.visit(m_relevant_global_event_target);
-    visitor.visit(m_style_sheets);
     visitor.visit(m_hovered_node);
     visitor.visit(m_inspected_node);
     visitor.visit(m_highlighted_node);
@@ -1102,11 +1094,8 @@ void Document::visit_edges(Cell::Visitor& visitor)
     visitor.visit(m_focus_visibility_request_target);
     visitor.visit(m_target_element);
     visitor.visit(m_accessibility_focus_target);
-    visitor.visit(m_implementation);
-    visitor.visit(m_fragment_directive);
     visitor.visit(m_text_fragment_ranges);
     visitor.visit(m_associated_inert_template_document);
-    visitor.visit(m_appropriate_template_contents_owner_document);
     visitor.visit(m_history);
     visitor.visit(m_navigation_timing_entry);
     visitor.visit(m_style_computer);
@@ -1142,7 +1131,6 @@ void Document::visit_edges(Cell::Visitor& visitor)
             static_cast<Cell::Visitor*>(visitor)->visit(static_cast<HTML::DecodedImageData*>(image_data));
         });
     }
-    visitor.visit(m_map_of_preloaded_resources);
 
     m_anchor_name_map.visit_edges(visitor);
     visitor.visit(m_query_selector_result_cache);
@@ -3733,6 +3721,11 @@ bool RustFFI::web_dom_document_content_type_is_xhtml(Node* document)
     return as<Document>(*document).content_type() == u"application/xhtml+xml"sv;
 }
 
+bool RustFFI::web_dom_document_is_temporary_for_fragment_parsing(Node* document)
+{
+    return as<Document>(*document).is_temporary_document_for_fragment_parsing();
+}
+
 GC::Ref<Text> Document::create_text_node(Utf16String data)
 {
     return Text::create(*this, move(data));
@@ -5112,21 +5105,6 @@ void Document::evaluate_media_rules()
     invalidate_dark_color_scheme_query_cache();
 }
 
-DOMImplementation* Document::implementation()
-{
-    if (!m_implementation)
-        m_implementation = DOMImplementation::create(*this);
-    return m_implementation.ptr();
-}
-
-// https://wicg.github.io/scroll-to-text-fragment/#feature-detectability
-GC::Ref<FragmentDirective> Document::fragment_directive()
-{
-    if (!m_fragment_directive)
-        m_fragment_directive = FragmentDirective::create();
-    return *m_fragment_directive;
-}
-
 // https://html.spec.whatwg.org/multipage/interaction.html#dom-document-hasfocus
 bool Document::has_focus_for_bindings() const
 {
@@ -5445,18 +5423,6 @@ void Document::update_favicon(HTML::FaviconChangeCause cause)
 void Document::set_window(HTML::Window& window)
 {
     m_document_core.window = &window;
-}
-
-CSS::StyleSheetList& Document::style_sheets()
-{
-    if (!m_style_sheets)
-        m_style_sheets = CSS::StyleSheetList::create(*this);
-    return *m_style_sheets;
-}
-
-CSS::StyleSheetList const& Document::style_sheets() const
-{
-    return const_cast<Document*>(this)->style_sheets();
 }
 
 GC::Ref<HTML::History> Document::history()
@@ -5817,7 +5783,8 @@ void Document::destroy()
     for (auto& navigable_container : HTML::NavigableContainer::all_instances()) {
         if (&navigable_container->document() == this && navigable_container->content_navigable()) {
             auto& child_navigable = *navigable_container->content_navigable();
-            page().client().page_did_destroy_child_frame(child_navigable.id());
+            // The document's nested histories are kept for a later traversal back to it.
+            page().client().page_did_destroy_child_frame(child_navigable.id(), {});
             child_navigable.set_has_been_destroyed();
             if (auto* local_child_navigable = as_if<HTML::LocalNavigable>(child_navigable)) {
                 local_child_navigable->remove_from_all_local_navigables();
@@ -6721,6 +6688,10 @@ Vector<String> Document::cached_accessibility_record_mismatches()
         data.caret_offset = -1;
         data.selection_start = -1;
         data.selection_end = -1;
+        if (data.details->text_control_selection_utf16.has_value()) {
+            data.details.ensure().text_control_selection_utf16.clear();
+            data.details.ensure().text_control_origin = {};
+        }
         return data;
     };
 
@@ -6959,7 +6930,7 @@ void Document::run_the_update_intersection_observations_steps(HighResolutionTime
     // NB: The steps run in Bindings/Rust/src/intersection_observer, which reads the geometry of the observers through
     //     IntersectionObserver/IntersectionObserver.cpp. A document whose intersection observers are all gone lets go
     //     of their cell, so that its rendering updates make no call into Rust until another observer is registered.
-    if (!web_rust_document_intersection_observers_run_update_steps(static_cast<GC::Cell*>(this), m_intersection_observers.ptr(), time, &visual_animation_sample_time))
+    if (!web_rust_document_intersection_observers_run_update_steps(static_cast<GC::Cell*>(this), m_intersection_observers.ptr(), time, visual_animation_sample_time.nanoseconds()))
         m_intersection_observers = nullptr;
 }
 
@@ -7395,16 +7366,6 @@ HashMap<HTML::SharedResourceRequest::Key, GC::Ptr<HTML::SharedResourceRequest>> 
     return m_shared_resource_requests;
 }
 
-GC::ForeignCell* web_dom_document_map_of_preloaded_resources(Document const& document)
-{
-    return document.map_of_preloaded_resources().ptr();
-}
-
-void web_dom_document_set_map_of_preloaded_resources(Document& document, GC::ForeignCell& preloads)
-{
-    document.set_map_of_preloaded_resources(preloads);
-}
-
 GC::ForeignCell& Document::css_image_resources()
 {
     if (!m_css_image_resources)
@@ -7524,40 +7485,6 @@ struct CompositorAnimationUpdatePass {
     Layout::BegunRead const& read;
     Layout::RustFFI::FfiViewportMapping viewport_mapping {};
     GC::RootVector<Animations::AnimationRef> animations;
-    GC::RootHashMap<GC::Ptr<Element>, CSSPixelRect> observation_target_rect_cache;
-    // The intersection observers of the document that have observation targets, with their intersection roots and
-    // the ranges of their live targets in intersection_observation_targets.
-    struct ObserverWithTargets {
-        IntersectionObserver::ObserverView view;
-        size_t first_target { 0 };
-        size_t target_count { 0 };
-    };
-    Vector<ObserverWithTargets> intersection_observers;
-    GC::RootVector<GC::Ref<Node>> intersection_roots;
-    GC::RootVector<GC::Ref<Element>> intersection_observation_targets;
-    bool is_collecting_intersection_observer { false };
-
-    static void collect_intersection_observer(void* context, IntersectionObserver::ObserverView const* view)
-    {
-        auto& pass = of(context);
-        auto root = IntersectionObserver::intersection_root_node(*view);
-        pass.is_collecting_intersection_observer = !!root;
-        if (!root)
-            return;
-        pass.intersection_observers.append({ .view = *view, .first_target = pass.intersection_observation_targets.size(), .target_count = 0 });
-        pass.intersection_roots.append(*root);
-    }
-
-    static void collect_intersection_observation_target(void* context, void* target)
-    {
-        auto& pass = of(context);
-        if (!pass.is_collecting_intersection_observer)
-            return;
-        pass.intersection_observation_targets.append(*static_cast<Element*>(target));
-        ++pass.intersection_observers.last().target_count;
-    }
-    GC::RootHashTable<GC::Ref<Element>> elements_with_intersection_observation_descendants;
-    GC::RootHashTable<GC::Ref<Element>> elements_with_visibility_observation_descendants;
     // The target the keyframes of the compositor animation being built resolve their values against.
     Optional<AbstractElement> keyframe_target;
 
@@ -7573,16 +7500,6 @@ struct CompositorAnimationUpdatePass {
 
     Layout::Node* node(Compositing::RustFFI::NodeSlotId slot) const { return document->layout_node_arena().node_if_live(read, slot); }
 
-    bool transform_subtree_is_clipped_outside(Element const& animated_target, CSSPixelRect const& root_bounds, IntersectionObserver::ObserverView const* observer = nullptr, Layout::Node const* intersection_root = nullptr) const
-    {
-        auto const* layout_node = animated_target.unsafe_layout_node(read);
-        if (!layout_node)
-            return false;
-        return Layout::RustFFI::layout_script_transform_subtree_is_clipped_outside(
-            layout_node->document_host(), Layout::Node::slot_id(layout_node), Layout::Node::slot_id(intersection_root), root_bounds,
-            viewport_mapping, observer, observer ? IntersectionObserver::apply_observer_scroll_margin : nullptr);
-    }
-
     static Compositing::RustFFI::NodeSlotId layout_node(void* context, Animations::RustFFI::FfiCompositorTarget target)
     {
         return Layout::Node::slot_id(target_of(target).unsafe_layout_node(of(context).read));
@@ -7597,21 +7514,8 @@ struct CompositorAnimationUpdatePass {
         Painting::set_needs_repaint(*layout_node, InvalidateDisplayList::PaintCommandsAndHitTestList);
     }
 
-    static bool visibility_is_observed(void* context, void* element)
-    {
-        return of(context).elements_with_visibility_observation_descendants.contains(*static_cast<Element*>(element));
-    }
-
     static void const* resolved_keyframe_value(void* context, u16 property_id, void const* declared_value);
     static bool prepare_compositor_animation(void* context, Animations::RustFFI::FfiCompositorAnimationPreparation const* preparation, void* request, void* keyframe_host);
-    static bool transform_affects_intersection_observation(void* context, void* animated_target, Animations::RustFFI::FfiTransformObservationQuery const* query, bool* requires_main_thread_sampling);
-
-    static bool transform_subtree_is_clipped_outside_viewport(void* context, void* element)
-    {
-        auto& pass = of(context);
-        auto viewport_bounds = CSSPixelRect { { 0, 0 }, pass.document->viewport_rect().size() };
-        return pass.transform_subtree_is_clipped_outside(*static_cast<Element*>(element), viewport_bounds);
-    }
 
     static void set_needs_frame(Layout::Node& layout_node, Animations::RustFFI::FfiCompositorFrameKind kind, bool needs_frame)
     {
@@ -7756,59 +7660,6 @@ bool CompositorAnimationUpdatePass::prepare_compositor_animation(void* context, 
     return true;
 }
 
-bool CompositorAnimationUpdatePass::transform_affects_intersection_observation(void* context, void* animated_target_pointer, Animations::RustFFI::FfiTransformObservationQuery const* query, bool* requires_main_thread_sampling)
-{
-    auto& pass = of(context);
-    auto& animated_target = *static_cast<Element*>(animated_target_pointer);
-    if (!pass.elements_with_intersection_observation_descendants.contains(animated_target))
-        return false;
-
-    auto observation_has_another_transform_animation = [&](Element const& observation_target) {
-        for (size_t index = 0; index < query->transform_target_count; ++index) {
-            auto const& transform_target = query->transform_targets[index];
-            if (transform_target.effect == query->effect)
-                continue;
-            auto& effect_target = *static_cast<Element*>(transform_target.element);
-            if (animated_target.is_shadow_including_inclusive_ancestor_of(effect_target)
-                && effect_target.is_shadow_including_inclusive_ancestor_of(observation_target))
-                return true;
-        }
-        return false;
-    };
-
-    for (size_t observer_index = 0; observer_index < pass.intersection_observers.size(); ++observer_index) {
-        auto const& observer = pass.intersection_observers[observer_index];
-        auto root = pass.intersection_roots[observer_index];
-        if (root->is_element() && animated_target.is_shadow_including_inclusive_ancestor_of(*root))
-            return true;
-        bool is_implicit_root = !observer.view.root;
-        auto const* root_layout_node = !is_implicit_root && &root->document() == &animated_target.document()
-            ? root->unsafe_layout_node(pass.read)
-            : nullptr;
-        bool subtree_is_clipped_outside_root = pass.transform_subtree_is_clipped_outside(animated_target, IntersectionObserver::root_intersection_rectangle(observer.view, *root, pass.read).value_or({}), &observer.view, root_layout_node);
-        for (size_t target_index = 0; target_index < observer.target_count; ++target_index) {
-            auto target = pass.intersection_observation_targets[observer.first_target + target_index];
-            if (!animated_target.is_shadow_including_inclusive_ancestor_of(*target) || subtree_is_clipped_outside_root)
-                continue;
-            if (query->only_translates_horizontally && query->ancestor_transform_can_map_horizontal_motion_to_vertical(query->context, &animated_target, root.ptr())) {
-                *requires_main_thread_sampling = true;
-                return true;
-            }
-            if (query->only_translates_horizontally && !observation_has_another_transform_animation(*target)) {
-                auto const& target_rect = pass.observation_target_rect_cache.ensure(target, [&] {
-                    return target->bounding_client_rect_assuming_layout_clean();
-                });
-                auto root_rect = IntersectionObserver::root_intersection_rectangle(observer.view, *root, pass.read).value_or({});
-                bool vertical_bands_are_disjoint = target_rect.bottom() < root_rect.top() || target_rect.top() > root_rect.bottom();
-                if (vertical_bands_are_disjoint)
-                    continue;
-            }
-            return true;
-        }
-    }
-    return false;
-}
-
 void Document::schedule_compositor_animation_wakeup(double delay_ms)
 {
     auto timer_delay_ms = static_cast<int>(ceil(clamp(delay_ms, 1.0, static_cast<double>(NumericLimits<int>::max()))));
@@ -7868,30 +7719,6 @@ void Document::update_compositor_animations(Layout::BegunRead const& read)
     pass.viewport_mapping = Painting::viewport_mapping(*this);
     Layout::RustFFI::render_state_begin_compositor_animation_update(layout_node_arena().host());
 
-    auto index_shadow_including_element_ancestors = [](Node& node, GC::RootHashTable<GC::Ref<Element>>& index) {
-        for (auto* ancestor = &node; ancestor; ancestor = ancestor->parent_or_shadow_host()) {
-            if (auto* element = as_if<Element>(*ancestor))
-                index.set(*element);
-        }
-    };
-    if (m_intersection_observers) {
-        web_rust_document_intersection_observers_visit(m_intersection_observers.ptr(), &pass,
-            CompositorAnimationUpdatePass::collect_intersection_observer,
-            CompositorAnimationUpdatePass::collect_intersection_observation_target);
-    }
-    for (size_t observer_index = 0; observer_index < pass.intersection_observers.size(); ++observer_index) {
-        auto const& observer = pass.intersection_observers[observer_index];
-        auto root = pass.intersection_roots[observer_index];
-        if (root->is_element())
-            index_shadow_including_element_ancestors(*root, pass.elements_with_intersection_observation_descendants);
-        for (size_t target_index = 0; target_index < observer.target_count; ++target_index) {
-            auto target = pass.intersection_observation_targets[observer.first_target + target_index];
-            index_shadow_including_element_ancestors(*target, pass.elements_with_intersection_observation_descendants);
-            if (observer.view.track_visibility)
-                index_shadow_including_element_ancestors(*target, pass.elements_with_visibility_observation_descendants);
-        }
-    }
-
     // Force-dark resolves colors when the display list is recorded, on the main thread. A compositor-driven
     // background color is sampled at play time instead, and would paint as authored. While force-dark applies,
     // background-color animations stay on the main thread, where every tick re-records the darkened color.
@@ -7911,16 +7738,13 @@ void Document::update_compositor_animations(Layout::BegunRead const& read)
         .keep_alive = CompositorAnimationUpdatePass::keep_alive,
         .layout_node = CompositorAnimationUpdatePass::layout_node,
         .set_retains_animated_content = CompositorAnimationUpdatePass::set_retains_animated_content,
-        .visibility_is_observed = CompositorAnimationUpdatePass::visibility_is_observed,
         .prepare_compositor_animation = CompositorAnimationUpdatePass::prepare_compositor_animation,
-        .transform_affects_intersection_observation = CompositorAnimationUpdatePass::transform_affects_intersection_observation,
-        .transform_subtree_is_clipped_outside_viewport = CompositorAnimationUpdatePass::transform_subtree_is_clipped_outside_viewport,
         .request_frame = CompositorAnimationUpdatePass::request_frame,
         .release_frame = CompositorAnimationUpdatePass::release_frame,
         .refresh_viewport_mapping = CompositorAnimationUpdatePass::refresh_viewport_mapping,
         .note_throttled_animation_style_update = CompositorAnimationUpdatePass::note_throttled_animation_style_update,
     };
-    auto outcome = Animations::RustFFI::animations_document_update_compositor_animations(m_animations, &host);
+    auto outcome = Animations::RustFFI::animations_document_update_compositor_animations(m_animations, &host, m_intersection_observers.ptr(), web_rust_document_intersection_observers_collect);
 
     if (m_force_visual_context_tree_rebuild_on_next_compositor_animation_update_for_testing) {
         m_force_visual_context_tree_rebuild_on_next_compositor_animation_update_for_testing = false;
@@ -9295,7 +9119,7 @@ bool Document::showing_an_unload_prompt_is_unlikely_to_be_annoying_deceptive_or_
 }
 
 // https://html.spec.whatwg.org/multipage/browsing-the-web.html#steps-to-fire-beforeunload
-Document::StepsToFireBeforeunloadResult Document::steps_to_fire_beforeunload(bool unload_prompt_shown)
+Document::StepsToFireBeforeunloadResult Document::steps_to_fire_beforeunload(bool unload_prompt_shown, HTML::CrossProcessId check_id)
 {
     // 1. Let unloadPromptCanceled be false.
     auto unload_prompt_canceled = false;
@@ -9343,7 +9167,7 @@ Document::StepsToFireBeforeunloadResult Document::steps_to_fire_beforeunload(boo
             ? MUST(String::formatted("{}://", top_level_url->scheme()))
             : top_level_origin->serialize();
         HTML::TemporaryExecutionContext context { relevant_settings_object() };
-        auto confirmed = page().did_request_before_unload(source, event_loop);
+        auto confirmed = page().did_request_before_unload(check_id, source, event_loop);
 
         // 4. If the user did not confirm the page navigation, set unloadPromptCanceled to true.
         if (!confirmed)
@@ -9964,15 +9788,6 @@ bool Document::tree_references_element_from_aria(Node const& root, Element const
     auto result = is_referenced(entry);
     m_elements_referenced_from_aria.set(root, move(entry));
     return result;
-}
-
-}
-
-namespace Web::Bindings {
-
-GC::Ref<CSS::StyleSheetList> style_sheets(DOM::Document& document)
-{
-    return document.style_sheets();
 }
 
 }

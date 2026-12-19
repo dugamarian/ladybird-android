@@ -10,6 +10,7 @@ use ak::ScopeGuard;
 use core::cell::Cell;
 use libjs_abi::ArgumentsKind;
 
+use super::property_access::running_class_constructor;
 use super::{ValueSlice, strict_at, throw_error};
 use crate::bytecode::executable::Executable;
 use crate::bytecode::feedback::call_feedback_flags;
@@ -36,7 +37,8 @@ use crate::runtime::bound_function::BoundFunction;
 use crate::runtime::class_construction::ClassHeritage;
 use crate::runtime::class_construction::class_proto_parent;
 use crate::runtime::class_construction::construct_class;
-use crate::runtime::class_field_definition::ClassElementName;
+use crate::runtime::class_field_definition::{ClassElementName, ClassFieldInitializer};
+use crate::runtime::common_property_names::NAMES;
 use crate::runtime::completion::{Must, ThrowCompletionOr};
 use crate::runtime::ecmascript_function_object::{
     EcmascriptFunctionObject, as_ecmascript_function_object, value_as_ecmascript_function_object,
@@ -662,7 +664,7 @@ pub(crate) fn call_construct_impl(
         //     local keeps from happening (see `bytecode::flushing`).
         && let Some(executable) = function.bytecode_executable()
         && match function.constructor_kind() {
-            ConstructorKind::Base => !function.has_class_data(),
+            ConstructorKind::Base => true,
             ConstructorKind::Derived => executable.code().returns_object_from_super
                 && !function.shared_data().function_environment_has_this_binding(),
         }
@@ -848,12 +850,10 @@ pub(crate) fn super_call_with_arguments(
         && function.kind() == FunctionKind::Normal
         && super_constructor.is_constructor()
         && vm.is_in_current_realm(function.as_function_object_gc())
-        && match function.constructor_kind() {
-            ConstructorKind::Base => !function.has_class_data(),
-            // NB: The frame of such a derived constructor returns its this value for undefined (see
-            //     ExecutionContext::caller_is_derived_construct).
-            ConstructorKind::Derived => !function.shared_data().function_environment_has_this_binding(),
-        }
+        // NB: The frame of such a derived constructor returns its this value for undefined (see
+        //     ExecutionContext::caller_is_derived_construct).
+        && (function.constructor_kind() == ConstructorKind::Base
+            || !function.shared_data().function_environment_has_this_binding())
         // NB: Taken before anything allocates: a collection could flush the code of the function otherwise, which this
         //     local keeps from happening (see `bytecode::flushing`).
         && let Some(executable) = function.bytecode_executable()
@@ -877,10 +877,16 @@ pub(crate) fn super_call_with_arguments(
     SlowPathControl::continue_at(return_pc)
 }
 
-/// Steps 7 to 12 of the evaluation of `super(...)`, after a SuperCall instruction, for the value the super constructor
-/// returned. An inline frame of a derived super constructor returns its this value (empty if super() was never called
-/// in it) for undefined, or what it returned otherwise, which steps 12 to 17 of its [[Construct]] check here.
-pub fn bind_this_from_super_call(vm: &Vm, pc: u32, values: &mut op::BindThisFromSuperCallValues) -> SlowPathControl {
+/// Steps 7 to 12 of the evaluation of `super(...)` (without step 12 if the constructor has instructions for it), after a
+/// SuperCall instruction, for the value the super constructor returned. An inline frame of a derived super constructor
+/// returns its this value (empty if super() was never called in it) for undefined, or what it returned otherwise, which
+/// steps 12 to 17 of its [[Construct]] check here.
+pub fn bind_this_from_super_call(
+    vm: &Vm,
+    pc: u32,
+    instruction: &op::BindThisFromSuperCall,
+    values: &mut op::BindThisFromSuperCallValues,
+) -> SlowPathControl {
     let result = values.result;
     if !result.is_object() {
         if result.is_empty() {
@@ -900,8 +906,14 @@ pub fn bind_this_from_super_call(vm: &Vm, pc: u32, values: &mut op::BindThisFrom
             &[],
         );
     }
-    if let Some(control) = bind_this_from_super_call_result(vm, pc, result.as_object()) {
-        return control;
+    let result = result.as_object();
+    let function = match bind_this_to_super_call_result(vm, pc, result) {
+        Ok(function) => function,
+        Err(control) => return control,
+    };
+    if instruction.initializes_instance_elements {
+        // 12. Perform ? InitializeInstanceElements(result, funcObj).
+        asm_try!(vm, pc, result.initialize_instance_elements(vm, function));
     }
     SlowPathControl::continue_at(pc + op::BindThisFromSuperCall::LENGTH)
 }
@@ -935,15 +947,19 @@ fn construct_for_super_call(
     })
 }
 
-/// Steps 7 to 12 of the evaluation of `super(...)` for `result`, what the super constructor returned. Returns the
-/// control of a thrown exception.
-fn bind_this_from_super_call_result(vm: &Vm, pc: u32, result: Gc<Object>) -> Option<SlowPathControl> {
-    let f = if let Some(function) = function_with_frame_as_this_environment(vm) {
+/// Steps 7 to 11 of the evaluation of `super(...)` for `result`, what the super constructor returned. Returns the
+/// constructor, or the control of a thrown exception.
+fn bind_this_to_super_call_result(
+    vm: &Vm,
+    pc: u32,
+    result: Gc<Object>,
+) -> Result<Gc<EcmascriptFunctionObject>, SlowPathControl> {
+    if let Some(function) = function_with_frame_as_this_environment(vm) {
         // OPTIMIZATION: BindThisValue() of the function environment, for a running function whose frame answers for
         //               it. The empty this value of the frame means that the binding is not initialized.
         let frame = vm.running_execution_context_ref();
         if !frame.this_value.get().is_empty() {
-            return Some(throw_error(
+            return Err(throw_error(
                 vm,
                 pc,
                 ErrorKind::ReferenceError,
@@ -952,7 +968,7 @@ fn bind_this_from_super_call_result(vm: &Vm, pc: u32, result: Gc<Object>) -> Opt
             ));
         }
         frame.this_value.set(Value::from_object(result));
-        function
+        Ok(function)
     } else {
         // 7. Let thisER be GetThisEnvironment().
         // 8. Assert: thisER is a Function Environment Record.
@@ -961,23 +977,50 @@ fn bind_this_from_super_call_result(vm: &Vm, pc: u32, result: Gc<Object>) -> Opt
             .expect("super() runs in a function environment");
         // 9. Perform ? BindThisValue(thisER, result).
         if let Err(throw) = this_environment.bind_this_value(vm, Value::from_object(result)) {
-            return Some(handle_asm_exception(vm, pc, throw.value()));
+            return Err(handle_asm_exception(vm, pc, throw.value()));
         }
-        as_ecmascript_function_object(this_environment.function_object())
-            .expect("super() runs in an ECMAScript function")
+        // 10. Let funcObj be thisER.[[FunctionObject]].
+        // 11. Assert: funcObj is an ECMAScript function object.
+        Ok(as_ecmascript_function_object(this_environment.function_object())
+            .expect("super() runs in an ECMAScript function"))
+    }
+}
+
+/// Step 3.a of DefineField, for the field at an index of the running class constructor.
+pub fn call_field_initializer(
+    vm: &Vm,
+    pc: u32,
+    instruction: &op::CallFieldInitializer,
+    values: &mut op::CallFieldInitializerValues,
+) -> SlowPathControl {
+    let initializer = field_initializer(vm, instruction.index);
+    let return_pc = pc + op::CallFieldInitializer::LENGTH;
+    if try_push_call_frame(
+        vm,
+        pc,
+        initializer,
+        values.object,
+        &[],
+        return_pc,
+        instruction.dst.0.into(),
+    ) {
+        return start_inline_frame(vm);
+    }
+    values.dst = asm_try!(
+        vm,
+        pc,
+        execute_call_with_arguments(CallType::Call, vm, Value::from_object(initializer), values.object, &[])
+    );
+    SlowPathControl::continue_at(return_pc)
+}
+
+/// The initializer of the field at `index` of the running class constructor.
+pub(crate) fn field_initializer(vm: &Vm, index: u32) -> Gc<EcmascriptFunctionObject> {
+    let ClassFieldInitializer::Function(initializer) = running_class_constructor(vm).field(index as usize).initializer
+    else {
+        unreachable!("the field has an initializer to call");
     };
-    // 10. Let funcObj be thisER.[[FunctionObject]].
-    // 11. Assert: funcObj is an ECMAScript function object.
-    // 12. Perform ? InitializeInstanceElements(result, funcObj).
-    // NB: JIT code initializes objects of the shape it always had here like this does (see
-    //     EcmascriptFunctionObject::instance_elements_shape()).
-    if f.has_class_data() {
-        f.record_instance_elements_shape(vm, result.shape());
-    }
-    if let Err(throw) = result.initialize_instance_elements(vm, f) {
-        return Some(handle_asm_exception(vm, pc, throw.value()));
-    }
-    None
+    initializer
 }
 
 /// Records the function a call of a builtin written in JavaScript passes it as its first argument, which the builtins
@@ -1020,19 +1063,41 @@ pub fn try_inline_call(vm: &Vm, pc: u32, instruction: &op::Call, values: &op::Ca
         return false;
     };
 
-    if !callee_function.can_inline_call() || !vm.is_in_current_realm(callee_function.as_function_object_gc()) {
+    let return_pc = pc + instruction.length();
+    try_push_call_frame(
+        vm,
+        pc,
+        callee_function,
+        values.this_value,
+        arguments,
+        return_pc,
+        instruction.dst.0.into(),
+    )
+}
+
+/// Pushes an inline frame for a call at `pc` of `function`, if it can have one. Returns whether it did.
+fn try_push_call_frame(
+    vm: &Vm,
+    pc: u32,
+    function: Gc<EcmascriptFunctionObject>,
+    this_value: Value,
+    arguments: &[Value],
+    return_pc: u32,
+    dst: u32,
+) -> bool {
+    if !function.can_inline_call() || !vm.is_in_current_realm(function.as_function_object_gc()) {
         return false;
     }
 
     // NB: Stack traces show the caller at its program counter.
     vm.running_execution_context_ref().program_counter.set(pc);
     vm.push_inline_frame(
-        callee_function,
-        callee_function.inline_call_executable(),
+        function,
+        function.inline_call_executable(),
         arguments,
-        pc + instruction.length(),
-        instruction.dst.0.into(),
-        values.this_value,
+        return_pc,
+        dst,
+        this_value,
         None,
         false,
     )
@@ -1102,7 +1167,7 @@ pub fn create_arguments(
         return SlowPathControl::continue_at(pc + op::CreateArguments::LENGTH);
     }
 
-    let arguments_name = vm.names.arguments.as_string();
+    let arguments_name = NAMES.arguments.as_string();
     environment
         .initialize_binding(
             vm,
@@ -1139,9 +1204,9 @@ pub fn get_argument(
             Some(argument) => Some(argument.get()),
             None => object_prototype_value(vm, realm, &property_key),
         }
-    } else if property_key == vm.names.length {
+    } else if property_key == NAMES.length {
         Some(Value::from_f64(passed_arguments.len() as f64))
-    } else if property_key == vm.names.callee {
+    } else if property_key == NAMES.callee {
         // NB: The callee of an unmapped arguments object is an accessor that throws, which the object made below runs.
         is_mapped.then(|| Value::from_object(function()))
     } else if property_key == PropertyKey::from(vm.well_known_symbols().iterator) {
@@ -1160,7 +1225,7 @@ pub fn get_argument(
     if is_mapped {
         arguments_object.define_direct_property(
             vm,
-            &vm.names.callee,
+            &NAMES.callee,
             Value::from_object(function()),
             PropertyAttributes::new(Attribute::WRITABLE | Attribute::CONFIGURABLE),
         );

@@ -568,9 +568,9 @@ pub(crate) fn set_svg_filter_bounds(
 ) {
     let previous = std::mem::replace(
         &mut layout_arena.committed_side_data_mut(slot).svg_filter_bounds,
-        bounds,
+        bounds.map(Box::new),
     );
-    if previous != bounds {
+    if previous.as_deref().copied() != bounds {
         use crate::painting::record::change_ticks::RowPaintChange;
         layout_arena.note_paint_change(slot, RowPaintChange::DRAWING);
     }
@@ -717,8 +717,10 @@ fn overflow_clip_extents(layout_arena: &impl PaintRead, node: NodeSlotId) -> (Cl
     let Some(style) = layout_arena.node_style_if_live(node) else {
         return (None, None);
     };
-    let clips_x = style.overflow_x() != overflow::VISIBLE;
-    let clips_y = style.overflow_y() != overflow::VISIBLE;
+    // NB: The svg element of a standalone SVG document clips as used_overflow() tells.
+    let is_svg_document_element = style_queries::is_svg_document_element(layout_arena, node);
+    let clips_x = style.overflow_x() != overflow::VISIBLE || is_svg_document_element;
+    let clips_y = style.overflow_y() != overflow::VISIBLE || is_svg_document_element;
     if (!clips_x && !clips_y) || !overflow_property_applies(layout_arena, node) {
         return (None, None);
     }
@@ -1104,6 +1106,19 @@ fn compute_backdrop_filter_data(
     })
 }
 
+/// Whether the mask layers or mask border of the box at `slot` mask it. Only a CSS box or an outermost svg element knows
+/// which mask box each of its layers that name a mask element paints, so no other box masks by such layers alone.
+fn css_mask_layers_paint(
+    layout_arena: &impl PaintRead,
+    slot: NodeSlotId,
+    mask: &crate::css::computed_value_types::MaskValues,
+) -> bool {
+    style_queries::mask_layers_have_image(mask)
+        || style_queries::mask_border_has_image(mask)
+        || (style_queries::is_multi_layer_mask_with_url(mask)
+            && style_queries::is_clipped_as_css_box(layout_arena, slot))
+}
+
 pub(super) struct MaskLayerPresenceEntry {
     pub origin: super::MaskLayerOrigin,
     pub area: CssPixelRect,
@@ -1120,13 +1135,24 @@ pub(super) fn mask_layer_presence(
     use super::MaskLayerOrigin;
     let mut layers = Vec::new();
     if let Some(style) = layout_arena.node_style_if_live(slot)
-        && style_queries::has_css_mask_image(style.mask())
+        && css_mask_layers_paint(layout_arena, slot, style.mask())
         && layout_arena
             .node_kind_if_live(slot)
             .is_some_and(node_painting::has_paintable)
         && establishes_stacking_context
     {
         let mut area = paintable_geometry::absolute_border_box_rect(layout_arena, slot);
+        // NB: mask-clip does not clip a mask layer that names a mask element, whose masking area can extend beyond
+        //     the border box.
+        if style_queries::is_multi_layer_mask_with_url(style.mask()) {
+            for child in layout_arena.children(slot) {
+                if layout_arena.node_kind_if_live(child) == Some(NodeKind::SVGMaskBox)
+                    && let Some(mask_area) = crate::painting::svg_masking::css_box_mask_area(layout_arena, slot, child)
+                {
+                    area.unite(mask_area);
+                }
+            }
+        }
         // NB: mask-border-outset can extend the mask border image area beyond the border box.
         //     https://drafts.csswg.org/css-masking-1/#the-mask-border-outset
         if style_queries::mask_border_has_image(style.mask()) {
@@ -1236,6 +1262,7 @@ pub(crate) fn may_have_clip(layout_arena: &impl PaintRead, node: NodeSlotId) -> 
         || style.overflow_y() != overflow::VISIBLE
         || box_values.paint_containment
         || style.content_visibility() == content_visibility::AUTO
+        || style_queries::is_svg_document_element(layout_arena, node)
 }
 
 /// Whether a box's overflow clips in both axes, which is when its clipping region follows its corners.
@@ -1258,6 +1285,17 @@ fn used_overflow(
     let box_values = style.box_values();
     let mut overflow_x = style.overflow_x();
     let mut overflow_y = style.overflow_y();
+
+    // INTEROP: The overflow of the root element propagates to the viewport, which leaves the svg element of a
+    //          standalone SVG document unclipped, but other engines clip it to its viewport all the same.
+    if style_queries::is_svg_document_element(layout_arena, node) {
+        if overflow_x == overflow::VISIBLE {
+            overflow_x = overflow::HIDDEN;
+        }
+        if overflow_y == overflow::VISIBLE {
+            overflow_y = overflow::HIDDEN;
+        }
+    }
 
     let style_has_paint_containment =
         box_values.paint_containment || style.content_visibility() == content_visibility::AUTO;

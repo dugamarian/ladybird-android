@@ -184,8 +184,8 @@ fn hidden_content_is_scrollable_overflow(
     let mut ancestor = arena.node_parent_if_live(hidden_box);
     while let Some(node) = ancestor {
         if node == fragment_being_built.node {
-            if fragment_being_built.line_clamp.has_line_clamp_point {
-                return fragment_being_built.line_clamp.clamped_content_is_scrollable_overflow;
+            if fragment_being_built.line_clamp.has_line_clamp_point() {
+                return fragment_being_built.line_clamp.clamped_content_is_scrollable_overflow();
             }
         } else if let Some(keeps_clamped_content) = line_clamp_container_keeps_clamped_content_scrollable(arena, node) {
             return keeps_clamped_content;
@@ -286,8 +286,8 @@ pub(crate) fn scrollable_overflow_of<'link>(
 
     let box_is_scroll_container = node_facts::kind_and_style_make_scroll_container(kind, style);
     let line_clamp = fragment.line_clamp;
-    let line_clamp_clip =
-        (line_clamp.has_line_clamp_point && !line_clamp.clamped_content_is_scrollable_overflow).then(|| {
+    let line_clamp_clip = (line_clamp.has_line_clamp_point() && !line_clamp.clamped_content_is_scrollable_overflow())
+        .then(|| {
             Frame::of(style.map_or(writing_mode::HORIZONTAL_TB, |style| style.writing_mode()))
                 .half_plane_before_block_end(own.content_size)
                 .translated_by(own.content_box.location())
@@ -316,11 +316,8 @@ pub(crate) fn scrollable_overflow_of<'link>(
             .iter()
             .filter(|line| !line.has_block_level_box)
             .map(|line| plane.rect(line.rect));
-        let elided_content_rects = content.elided_content_rects.iter().map(|&(_, rect)| plane.rect(rect));
-        let lines_after_clamp_point = content
-            .lines_after_clamp_point_rect
-            .as_deref()
-            .map(|&rect| plane.rect(rect));
+        let elided_content_rects = content.elided_content_rects().iter().map(|&(_, rect)| plane.rect(rect));
+        let lines_after_clamp_point = content.lines_after_clamp_point_rect().map(|rect| plane.rect(rect));
         for line_rect in line_rects.chain(elided_content_rects).chain(lines_after_clamp_point) {
             let line_rect = line_rect.translated_by(origin);
             scrollable_overflow_rect.unite(line_rect);
@@ -762,66 +759,58 @@ impl LayoutNodeArena {
         &self,
         node: NodeSlotId,
         containing_block_fragment: u32,
-        links: &mut Vec<FragmentLink>,
-    ) {
+    ) -> impl Iterator<Item = &FragmentLink> {
         let side_data = self.committed_side_data(node);
-        if side_data.containing_block_fragment == containing_block_fragment
-            && let Some(link) = self
-                .paintable_rows
-                .committed_fragment_link_cloned(node.slot_index(), node.generation())
-        {
-            links.push(link);
-        }
-        links.extend(
+        let first = if side_data.containing_block_fragment == containing_block_fragment {
+            self.paintable_rows
+                .committed_fragment_link(node.slot_index(), node.generation())
+        } else {
+            None
+        };
+        first.into_iter().chain(
             side_data
                 .box_fragments()
                 .iter()
-                .filter(|fragment| fragment.containing_block_fragment == containing_block_fragment)
-                .map(|fragment| fragment.link.clone()),
-        );
+                .filter(move |fragment| fragment.containing_block_fragment == containing_block_fragment)
+                .map(|fragment| &fragment.link),
+        )
     }
 
-    pub(crate) fn links_in_containing_block_fragment(
-        &self,
+    pub(crate) fn links_in_containing_block_fragment<'a>(
+        &'a self,
         node: NodeSlotId,
-        link: &FragmentLink,
+        link: &'a FragmentLink,
         fragment_index: u32,
-    ) -> Vec<FragmentLink> {
+    ) -> impl Iterator<Item = &'a FragmentLink> {
         let holder_fragment = self
             .committed_link_holder(node)
             .map(|(holder, _)| holder)
             .filter(|&holder| self.slot_is_live(holder))
             .and_then(|holder| {
                 self.paintable_rows
-                    .committed_fragment_link_cloned(holder.slot_index(), holder.generation())
+                    .committed_fragment_link(holder.slot_index(), holder.generation())
             })
-            .map(|holder_link| holder_link.fragment)
+            .map(|holder_link| &holder_link.fragment)
             .filter(|holder_fragment| holder_fragment.outer_links != OuterLinks::None);
         let held_apart = self.links_held_apart_from_their_containing_blocks.held_apart_from(node);
-        if link.fragment.children.is_empty() && holder_fragment.is_none() && held_apart.is_empty() {
-            return Vec::new();
-        }
-        let mut met = crate::fast_hash::FastSet::default();
-        let mut contained = Vec::new();
         let links_held_beside = holder_fragment
-            .iter()
+            .into_iter()
             .flat_map(|holder_fragment| holder_fragment.children.iter())
-            .filter(|held| held.placement.containing_block == node)
+            .filter(move |held| held.placement.containing_block == node)
             .map(|held| held.fragment.node);
         let candidates = contained_links(&link.fragment)
             .map(|contained_link| contained_link.fragment.node)
             .chain(links_held_beside)
             .chain(held_apart.iter().copied());
-        for candidate in candidates {
-            if met.insert(candidate)
-                && self.slot_is_live(candidate)
-                && self.paintable_row_is_populated(candidate)
-                && self.paintable_data(candidate).containing_block == node
-            {
-                self.committed_links_in_containing_block_fragment(candidate, fragment_index, &mut contained);
-            }
-        }
-        contained
+        let mut met = crate::fast_hash::FastSet::default();
+        candidates
+            .filter(move |&candidate| {
+                met.insert(candidate)
+                    && self.slot_is_live(candidate)
+                    && self.paintable_row_is_populated(candidate)
+                    && self.paintable_data(candidate).containing_block == node
+            })
+            .flat_map(move |candidate| self.committed_links_in_containing_block_fragment(candidate, fragment_index))
     }
 
     fn recalculated_fragment_overflow(
@@ -831,7 +820,7 @@ impl LayoutNodeArena {
         fragment_index: u32,
     ) -> FragmentScrollableOverflow {
         let contained = self.links_in_containing_block_fragment(node, link, fragment_index);
-        scrollable_overflow_of(self, &link.fragment, contained.iter())
+        scrollable_overflow_of(self, &link.fragment, contained)
     }
 
     fn has_scrollable_overflow_in_any_fragment(&self, node: NodeSlotId) -> bool {

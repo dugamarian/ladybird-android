@@ -208,7 +208,6 @@ public:
     Optional<GC::RootVector<GC::Ref<DOM::Element>>> get_the_attribute_associated_elements(Utf16FlyString const& content_attribute, Optional<Vector<GC::Weak<DOM::Element>> const&> explicitly_set_attribute_elements) const;
 
     GC::Ref<DOMTokenList> class_list();
-    GC::Ref<DOMTokenList> part_list();
 
     // https://dom.spec.whatwg.org/#dictdef-shadowrootinit
     struct ShadowRootOptions {
@@ -363,9 +362,6 @@ public:
 
     Layout::NodeWithStyle* layout_node(Layout::BegunRead const& read);
     Layout::NodeWithStyle const* layout_node(Layout::BegunRead const& read) const;
-
-    // The box that CSSOM View geometry describes. For a table, this is the table wrapper box.
-    Layout::NodeWithStyle const* principal_layout_node(Layout::BegunRead const& read) const;
 
     Layout::NodeWithStyle* unsafe_layout_node(Layout::BegunRead const& read);
     Layout::NodeWithStyle const* unsafe_layout_node(Layout::BegunRead const& read) const;
@@ -602,10 +598,6 @@ public:
 
     bool is_void_element() const;
 
-    [[nodiscard]] CSSPixelRect bounding_client_rect_assuming_layout_clean() const;
-    // The same, with the compositor's animations sampled at the time, as the screen shows them then.
-    [[nodiscard]] CSSPixelRect bounding_client_rect_assuming_layout_clean(Layout::BegunRead const& read, MonotonicTime visual_animation_sample_time) const;
-
     virtual void did_receive_focus() { }
     virtual void did_lose_focus() { }
     bool should_indicate_focus() const;
@@ -654,8 +646,6 @@ public:
 
     bool is_referenced() const;
     bool has_referenced_and_hidden_ancestor(Layout::BegunRead const& read) const;
-
-    HTML::CustomStateSet& ensure_custom_state_set();
 
     GC::Ptr<HTML::CustomElementDefinition> custom_element_definition() const;
     bool has_custom_element_definition() const { return !!custom_element_definition(); }
@@ -757,8 +747,6 @@ public:
     void set_had_duplicate_attribute_during_tokenization(Badge<HTML::HTMLParser>);
     bool had_duplicate_attribute_during_tokenization() const;
 
-    GC::Ref<CSS::StylePropertyMapReadOnly> computed_style_map();
-
     // https://html.spec.whatwg.org/multipage/dom.html#block-rendering
     void block_rendering();
     // https://html.spec.whatwg.org/multipage/dom.html#unblock-rendering
@@ -842,7 +830,51 @@ private:
     Optional<size_t> find_attribute_index(Utf16FlyString const& qualified_name) const;
     Optional<size_t> find_attribute_index_ns(Optional<Utf16FlyString> const&, Utf16FlyString const& local_name) const;
 
-    using PseudoElementData = HashMap<CSS::PseudoElement, GC::Ref<PseudoElement>>;
+    // The pseudo-elements of the element, by type.
+    // NB: An element has few pseudo-elements, usually ::before or ::after, so they are kept in a short list searched in
+    //     order, which keeps them in the list's own block rather than in a hash table of eight buckets.
+    class PseudoElementData {
+    public:
+        AK_ALLOC_WITH_KMALLOC;
+
+        struct Entry {
+            CSS::PseudoElement key;
+            GC::Ref<PseudoElement> value;
+        };
+
+        Optional<GC::Ref<PseudoElement>> get(CSS::PseudoElement type) const
+        {
+            for (auto const& entry : m_entries) {
+                if (entry.key == type)
+                    return entry.value;
+            }
+            return {};
+        }
+
+        void set(CSS::PseudoElement type, GC::Ref<PseudoElement> value)
+        {
+            for (auto& entry : m_entries) {
+                if (entry.key == type) {
+                    entry.value = value;
+                    return;
+                }
+            }
+            m_entries.append({ type, value });
+        }
+
+        void remove(CSS::PseudoElement type)
+        {
+            m_entries.remove_first_matching([&](auto const& entry) { return entry.key == type; });
+        }
+
+        auto begin() { return m_entries.begin(); }
+        auto end() { return m_entries.end(); }
+        auto begin() const { return m_entries.begin(); }
+        auto end() const { return m_entries.end(); }
+
+    private:
+        Vector<Entry, 2> m_entries;
+    };
 
     virtual OwnPtr<Node::RareData> create_rare_data() const override;
     friend class SlottableMixin;

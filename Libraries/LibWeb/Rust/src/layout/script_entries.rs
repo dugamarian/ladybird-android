@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! The entries script APIs call for an element's geometry: its boxes and client rects, the rects of a text range and of
-//! a caret, and what an intersection observer computes. Each spends the one forced read of the script call that
+//! The entries script APIs call for an element's geometry: its boxes and client rects, and the rects of a text range
+//! and of a caret. Each spends the one forced read of the script call that
 //! reached it, and answers from the rows the document's render state published, which the host asks for again only
 //! where it wrote them since.
 
@@ -57,74 +57,6 @@ pub extern "C" fn layout_script_bounding_client_rect(
     *out = read_rows(host, |arena| {
         crate::painting::client_rects::bounding_client_rect(arena, layout_node, &viewport_mapping.mapping()).into()
     });
-}
-
-/// # Safety
-///
-/// A supplied callback must be sound to call with `context`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_script_transform_subtree_is_clipped_outside(
-    host: &DocumentHost,
-    target: NodeSlotId,
-    intersection_root: NodeSlotId,
-    root_bounds: FfiCssPixelRect,
-    viewport_mapping: FfiViewportMapping<'_>,
-    context: *const c_void,
-    inflate_scroll_clip: Option<unsafe extern "C" fn(*const c_void, FfiCssPixelRect) -> FfiCssPixelRect>,
-) -> bool {
-    let viewport_mapping = viewport_mapping.resolve();
-    read_rows(host, |arena| {
-        crate::painting::intersection_observer::transform_subtree_is_clipped_outside(
-            arena,
-            target,
-            intersection_root,
-            root_bounds.into(),
-            &viewport_mapping.mapping(),
-            inflate_scroll_clip.map(|inflate| {
-                move |rect: CssPixelRect| {
-                    // SAFETY: The callback copies the plain-data rect synchronously.
-                    unsafe { inflate(context, rect.into()) }.into()
-                }
-            }),
-        )
-    })
-}
-
-/// # Safety
-///
-/// The callback must be sound to call with `context`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_script_intersection_observer_intersection_rect(
-    host: &DocumentHost,
-    target: NodeSlotId,
-    target_rect: FfiCssPixelRect,
-    intersection_root: NodeSlotId,
-    root_bounds: FfiCssPixelRect,
-    viewport_mapping: FfiViewportMapping<'_>,
-    context: *const c_void,
-    inflate_scroll_container_clip_rect_by_scroll_margin: unsafe extern "C" fn(
-        *const c_void,
-        FfiCssPixelRect,
-    ) -> FfiCssPixelRect,
-    out: &mut FfiCssPixelRect,
-) -> bool {
-    let viewport_mapping = viewport_mapping.resolve();
-    let intersection_rect = read_rows(host, |arena| {
-        crate::painting::intersection_observer::intersection_rect(
-            arena,
-            target,
-            target_rect.into(),
-            intersection_root,
-            root_bounds.into(),
-            &viewport_mapping.mapping(),
-            |clip_rect: CssPixelRect| -> CssPixelRect {
-                // SAFETY: The callback copies the plain-data rect synchronously.
-                unsafe { inflate_scroll_container_clip_rect_by_scroll_margin(context, clip_rect.into()) }.into()
-            },
-        )
-    });
-    *out = intersection_rect.unwrap_or_default().into();
-    intersection_rect.is_some()
 }
 
 /// The part of a text node that a range selects, see [`text_range_rects`].
@@ -190,8 +122,8 @@ pub(crate) fn text_range_rects(
     let fragments = arena.text_fragments(primary);
     let node_slots = fragments.as_slice();
     crate::painting::text_fragment::for_each_fragment_of_nodes(paintable_rows, node_slots, |block, _, fragment| {
-        let fragment_dom_start = fragment.dom_start_offset_in_node;
-        let fragment_dom_end = fragment.dom_end_offset_in_node;
+        let fragment_dom_start = fragment.dom_start_offset_in_node();
+        let fragment_dom_end = fragment.dom_end_offset_in_node();
         if fragment_dom_end <= filter_dom_start || fragment_dom_start >= filter_dom_end {
             return true;
         }
@@ -272,7 +204,7 @@ pub(crate) fn text_character_x_positions(
 ) {
     let fragments = arena.text_fragments(primary);
     crate::painting::text_fragment::for_each_fragment_of_nodes(arena, fragments.as_slice(), |_, _, fragment| {
-        let end = fragment.dom_end_offset_in_node;
+        let end = fragment.dom_end_offset_in_node();
         crate::painting::text_fragment::for_each_dom_offset_x(arena, fragment, |dom_offset, x| {
             push_position(dom_offset, x, dom_offset == end);
         });

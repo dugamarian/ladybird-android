@@ -1153,6 +1153,7 @@ mod tests {
                     stable_node_id: scroller_of_kind(kind),
                     parent_scroll_node_index: None,
                     scrollport_rect: IntRect::new(0, 0, 100, 100),
+                    page_step: FloatPoint { x: 87.5, y: 87.5 },
                     min_scroll_offset: FloatPoint::default(),
                     max_scroll_offset: FloatPoint { x: 0.0, y: 1000.0 },
                     is_viewport: kind == AsyncScrollNodeKind::Viewport,
@@ -1674,6 +1675,7 @@ mod tests {
                 pointer_data: PointerInputData { properties: None },
                 wheel_gesture_mark: None,
                 locked_pointer_movement: None,
+                ends_middle_button_scroll: false,
             },
             FloatPoint { x: 95.0, y: 10.0 },
             now,
@@ -1737,6 +1739,7 @@ mod tests {
                 pointer_data: PointerInputData { properties: None },
                 wheel_gesture_mark: None,
                 locked_pointer_movement: None,
+                ends_middle_button_scroll: false,
             };
             let now = MonotonicTime::from_nanoseconds(1_000_000_000);
             let hovered = test.context.handle_mouse_event_from_containing_context(
@@ -1813,6 +1816,7 @@ mod tests {
                 pointer_data: PointerInputData { properties: None },
                 wheel_gesture_mark: None,
                 locked_pointer_movement: None,
+                ends_middle_button_scroll: false,
             };
             let now = MonotonicTime::from_nanoseconds(1_000_000_000);
             let hovered = test.context.handle_mouse_event_from_containing_context(

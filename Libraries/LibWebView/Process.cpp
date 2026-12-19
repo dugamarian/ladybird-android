@@ -6,6 +6,7 @@
 
 #include <AK/AnyOf.h>
 #include <AK/Array.h>
+#include <AK/NeverDestroyed.h>
 #include <AK/ScopeGuard.h>
 #include <LibCore/Environment.h>
 #include <LibCore/File.h>
@@ -23,6 +24,10 @@
 #include <LibWebView/ProcessManager.h>
 
 #include <fcntl.h>
+
+#if defined(AK_OS_LINUX)
+#    include <LibCore/Zygote.h>
+#endif
 
 #if defined(AK_OS_MACOS)
 #    include <LibIPC/TransportBootstrapMach.h>
@@ -396,6 +401,43 @@ ErrorOr<Core::Process> Process::spawn_without_transport(ProcessType type, Core::
     return process;
 }
 
+// NB: Not on Android, where a renderer runs in an isolated process of its own: a zygote would run as the app's user.
+#if defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)
+// Makes a renderer as a copy of the zygote, which is started for the first one. Returns nothing for a process that the
+// zygote does not make, which is then spawned from its executable.
+static Optional<Core::Process> fork_from_zygote(ProcessType type, Core::ProcessSpawnOptions const& options)
+{
+    static NeverDestroyed<OwnPtr<Core::Zygote>> s_zygote_storage;
+    auto& s_zygote = *s_zygote_storage;
+    static bool s_tried_to_start_zygote = false;
+
+    if (type != ProcessType::WebContent || Application::browser_options().disable_zygote == DisableZygote::Yes)
+        return {};
+    // NB: A renderer that runs under another program, such as a profiler, is not a copy of anything.
+    if (options.search_for_executable_in_path)
+        return {};
+
+    if (!s_tried_to_start_zygote) {
+        s_tried_to_start_zygote = true;
+        auto zygote = Core::Zygote::start(options);
+        if (zygote.is_error())
+            warnln("Could not start the zygote: {}", zygote.error());
+        else
+            s_zygote = zygote.release_value();
+    }
+    if (!s_zygote || !s_zygote->makes_the_process_of(options))
+        return {};
+
+    auto process = s_zygote->fork_process(options);
+    if (process.is_error()) {
+        warnln("Could not fork a renderer from the zygote: {}", process.error());
+        s_zygote = nullptr;
+        return {};
+    }
+    return process.release_value();
+}
+#endif
+
 ErrorOr<Process::ProcessAndIPCTransport> Process::spawn_and_connect_to_process(ProcessType type, Core::ProcessSpawnOptions const& options, bool capture_output)
 {
     // Set up pipes for stdout/stderr capture if requested
@@ -509,8 +551,12 @@ ErrorOr<Process::ProcessAndIPCTransport> Process::spawn_and_connect_to_process(P
         }
         process = isolated.release_value();
     }
-    if (!process.has_value())
 #    endif
+#    if defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)
+    if (!process.has_value())
+        process = fork_from_zygote(type, spawn_options);
+#    endif
+    if (!process.has_value())
         process = TRY(Core::Process::spawn(spawn_options));
 
 #    if defined(AK_OS_ANDROID)

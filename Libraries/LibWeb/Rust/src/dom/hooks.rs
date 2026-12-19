@@ -634,8 +634,6 @@ pub struct ElementStepHooks {
     pub document_title_changed: unsafe extern "C" fn(document: RawNodeRef),
     /// See [`disabled_state_may_have_changed`].
     pub disabled_state_may_have_changed: unsafe extern "C" fn(element: RawNodeRef),
-    /// See [`form_owner_changed`].
-    pub form_owner_changed: unsafe extern "C" fn(element: RawNodeRef, old_form: RawNullableNodeRef),
     /// See [`click_labeled_control`].
     pub click_labeled_control: unsafe extern "C" fn(label: RawNodeRef, event: RawEventRef, control: RawNodeRef) -> bool,
     /// See [`create_dom_token_list`].
@@ -643,8 +641,6 @@ pub struct ElementStepHooks {
         unsafe extern "C" fn(element: RawNodeRef, attribute: TokenListAttribute) -> NonNull<c_void>,
     /// See [`dom_token_list_attribute_changed`].
     pub dom_token_list_attribute_changed: unsafe extern "C" fn(list: NonNull<c_void>),
-    /// See [`run_reset_algorithm`].
-    pub run_reset_algorithm: unsafe extern "C" fn(element: RawNodeRef),
     /// See [`create_user_agent_shadow_root`].
     pub create_user_agent_shadow_root:
         unsafe extern "C" fn(host: RawNodeRef, manual_slot_assignment: bool) -> RawNodeRef,
@@ -715,13 +711,9 @@ pub struct ElementStepHooks {
     pub invalidate_style_after_form_control_left: unsafe extern "C" fn(old_parent: RawNodeRef),
     /// See [`is_fully_active`].
     pub is_fully_active: unsafe extern "C" fn(document: RawNodeRef) -> bool,
-    /// See [`is_search_cancel_button`].
-    pub is_search_cancel_button: unsafe extern "C" fn(button: RawNodeRef) -> bool,
     /// See [`set_associated_shadow_host_pseudo_element`].
     pub set_associated_shadow_host_pseudo_element:
         unsafe extern "C" fn(element: RawNodeRef, pseudo_element: ShadowHostPseudoElement),
-    /// See [`constraint_flags`].
-    pub constraint_flags: unsafe extern "C" fn(element: RawNodeRef, wanted: u16) -> u16,
     /// See [`input_step`].
     pub input_step:
         unsafe extern "C" fn(input: RawNodeRef, step: InputStep, flag: bool, other: RawNullableNodeRef) -> bool,
@@ -784,8 +776,6 @@ pub struct ElementStepHooks {
     pub close_watcher_manager: unsafe extern "C" fn(window: RawEventTargetRef) -> NonNull<CloseWatcherManagerField>,
     /// See [`window_step`].
     pub window_step: unsafe extern "C" fn(window: RawEventTargetRef, step: WindowStep) -> bool,
-    /// See [`fire_cancel_event`].
-    pub fire_cancel_event: unsafe extern "C" fn(dialog: RawNodeRef, cancelable: bool) -> bool,
     /// See [`update_layout_for_caret_navigation`].
     pub update_layout_for_caret_navigation: unsafe extern "C" fn(node: RawNodeRef),
     /// See [`resolved_value`].
@@ -901,6 +891,12 @@ pub struct ElementStepHooks {
     /// See [`prepare_geometry_read`].
     pub prepare_geometry_read:
         unsafe extern "C" fn(element: RawNodeRef, read: GeometryRead, facts: &mut GeometryReadFacts),
+    /// See [`intersection_observation_facts`].
+    pub intersection_observation_facts: unsafe extern "C" fn(
+        document: RawNodeRef,
+        observer_document: RawNullableNodeRef,
+        facts: &mut IntersectionObservationFacts,
+    ) -> RawNullableNodeRef,
     /// See [`does_not_snap`].
     pub does_not_snap: unsafe extern "C" fn(element: RawNodeRef) -> bool,
     /// See [`scripting_is_disabled`].
@@ -1235,17 +1231,6 @@ pub(crate) fn disabled_state_may_have_changed(main_thread: &mut MainThread<'_>, 
     unsafe { (hooks(main_thread).element_steps.disabled_state_may_have_changed)(element) };
 }
 
-/// Tells the systems whose state C++ keeps that the form owner of `element`, a form-associated element, went from
-/// `old_form` to another: the past names map of `old_form`, the version of the form controls of the document, and the
-/// radio button group of an input element.
-///
-/// Allocates. Runs no script, and leaves the tree as it is.
-#[inline]
-pub(crate) fn form_owner_changed(main_thread: &mut MainThread<'_>, element: NodeRef, old_form: Option<NodeRef>) {
-    // SAFETY: The callback is called on the main thread with live nodes.
-    unsafe { (hooks(main_thread).element_steps.form_owner_changed)(element, old_form.into()) };
-}
-
 /// Fires a click event at `control`, the labeled control of `label`, a label element whose activation behavior runs for
 /// `event`, a MouseEvent, as other browsers do: a copy of `event` that keeps its properties, with its offsets relative
 /// to `control`. Answers false, and fires nothing, for a click that ended a drag selection, which leaves the selected
@@ -1295,16 +1280,6 @@ pub(crate) fn is_fully_active(main_thread: &mut MainThread<'_>, document: NodeRe
     unsafe { (hooks(main_thread).element_steps.is_fully_active)(document) }
 }
 
-/// Whether `button`, a button element, is the cancel button of a search field, which is the
-/// ::-webkit-search-cancel-button of its shadow host.
-///
-/// Runs no script, and leaves the tree as it is.
-#[inline]
-pub(crate) fn is_search_cancel_button(main_thread: &mut MainThread<'_>, button: NodeRef) -> bool {
-    // SAFETY: The callback is called on the main thread with a live element.
-    unsafe { (hooks(main_thread).element_steps.is_search_cancel_button)(button) }
-}
-
 /// A pseudo-element of a shadow host that an element of its internal shadow tree can be, see
 /// [`set_associated_shadow_host_pseudo_element`].
 #[repr(u8)]
@@ -1337,17 +1312,6 @@ pub(crate) fn set_associated_shadow_host_pseudo_element(
             .element_steps
             .set_associated_shadow_host_pseudo_element)(element, pseudo_element);
     }
-}
-
-/// Which of the VALIDITY_* bits of html/constraint_validation.rs in `wanted` `element`, an input element, is suffering
-/// from, of which C++ works out only a pattern mismatch.
-/// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#definitions
-///
-/// Allocates. Runs no script, and leaves the tree as it is.
-#[inline]
-pub(crate) fn constraint_flags(main_thread: &mut MainThread<'_>, element: NodeRef, wanted: u16) -> u16 {
-    // SAFETY: The callback is called on the main thread with a live element.
-    unsafe { (hooks(main_thread).element_steps.constraint_flags)(element, wanted) }
 }
 
 /// A step that C++ takes for an input element, whose user interface, selected files and radio button group C++ keeps,
@@ -1548,8 +1512,6 @@ pub enum TextControlStep {
     /// select event at the target where the flag says so, ends typing coalescence in the editing history, schedules a
     /// selectionchange event, and repaints the target.
     SelectionWasChanged,
-    /// Focuses the target without scrolling it into view.
-    FocusWithoutScrolling,
     /// Tells the page that the user interacted with the target, a field with the "webauthn" autofill token, which
     /// offers the credentials of a request with conditional mediation.
     DidFocusWebAuthenticationField,
@@ -1560,7 +1522,7 @@ pub enum TextControlStep {
 
 /// Runs `step` for `text_control`, with `flag` and `source` as `step` says.
 ///
-/// Can run script for FocusWithoutScrolling, and allocates. The other steps run no script, and leave the tree as it is.
+/// Allocates. Runs no script, and leaves the tree as it is.
 #[inline]
 pub(crate) fn text_control_step(
     main_thread: &mut MainThread<'_>,
@@ -1904,16 +1866,6 @@ pub enum WindowStep {
 pub(crate) fn window_step(main_thread: &mut MainThread<'_>, window: EventTargetRef, step: WindowStep) -> bool {
     // SAFETY: The callback is called on the main thread with a live window.
     unsafe { (hooks(main_thread).element_steps.window_step)(window, step) }
-}
-
-/// Fires an event named cancel at `dialog`, a dialog element, with the cancelable attribute initialized to
-/// `cancelable`, and answers the result of firing it.
-///
-/// Can run script, allocate and change the tree.
-#[inline]
-pub(crate) fn fire_cancel_event(main_thread: &mut MainThread<'_>, dialog: NodeRef, cancelable: bool) -> bool {
-    // SAFETY: The callback is called on the main thread with a live element.
-    unsafe { (hooks(main_thread).element_steps.fire_cancel_event)(dialog, cancelable) }
 }
 
 /// Updates the layout of the document of `node`, where `node` is connected, as caret navigation reads it, and catches up
@@ -2289,6 +2241,9 @@ pub enum MediaStep {
     StartOrStopPlaybackPositionUpdateTimer,
     // Tells the media controls of the element, if any, that its seekable ranges changed.
     SeekableRangesChanged,
+    // Tells the media controls that show the statistics of the element that its playback manager reported how it
+    // decodes and plays the media.
+    PlaybackDebugInfoReported,
     /// Invalidates the style of the element after its paused attribute changed to the argument.
     InvalidateStyleAfterPausedChange,
     /// Invalidates the style of the element after its seeking attribute changed to the argument.
@@ -2887,10 +2842,6 @@ pub enum ImageRequestStep {
     SharedResourceRequestForUrl,
     /// Removes the callbacks with the id of the number from the shared resource request.
     RemoveCallbacks,
-    /// Whether the shared resource request is fetching, as 1 or 0.
-    SharedResourceRequestIsFetching,
-    /// The image data of the shared resource request, or 0.
-    SharedResourceRequestImageData,
     /// Takes the resource from a navigation response that the img element was given, which its next request presents
     /// instead of fetching the image, or answers 0.
     TakeResourceFromNavigationResponse,
@@ -3220,6 +3171,7 @@ pub enum TokenListAttribute {
     Sizes,
     Blocking,
     Sandbox,
+    Part,
 }
 
 impl TokenListAttribute {
@@ -3232,6 +3184,7 @@ impl TokenListAttribute {
             Self::Sizes => "sizes",
             Self::Blocking => "blocking",
             Self::Sandbox => "sandbox",
+            Self::Part => "part",
         }
     }
 }
@@ -3257,16 +3210,6 @@ pub(crate) fn create_dom_token_list(
 pub(crate) fn dom_token_list_attribute_changed(main_thread: &mut MainThread<'_>, list: NonNull<c_void>) {
     // SAFETY: The callback is called on the main thread with a live DOMTokenList.
     unsafe { (hooks(main_thread).element_steps.dom_token_list_attribute_changed)(list) };
-}
-
-/// Runs the reset algorithm of `element`, a resettable element whose C++ class has one.
-/// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-form-reset-control
-///
-/// Allocates and can change the tree. Runs no script.
-#[inline]
-pub(crate) fn run_reset_algorithm(main_thread: &mut MainThread<'_>, element: NodeRef) {
-    // SAFETY: The callback is called on the main thread with a live element whose C++ class has a reset algorithm.
-    unsafe { (hooks(main_thread).element_steps.run_reset_algorithm)(element) };
 }
 
 /// The result of encoding-parsing-and-serializing `url` relative to the node document of `node`, or none where that
@@ -4657,6 +4600,57 @@ pub(crate) fn prepare_geometry_read(
     // SAFETY: The callback is called on the main thread with a live element.
     unsafe { (hooks(main_thread).element_steps.prepare_geometry_read)(element, read, &mut facts) };
     facts
+}
+
+/// What C++ answers of a document for the intersection observations of a rendering update, see
+/// [`intersection_observation_facts`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct IntersectionObservationFacts {
+    /// Whether the document has a navigable.
+    pub has_navigable: bool,
+    /// Whether the document has the committed box of its viewport.
+    pub is_rendered: bool,
+    /// Whether the document has paint state.
+    pub has_paint_state: bool,
+    /// Whether the layout of the document is up to date.
+    pub layout_is_up_to_date: bool,
+    /// Whether the origin of the document is same origin with that of the observer's document.
+    pub is_same_origin_with_observer_document: bool,
+    /// Whether the navigable of the document is a local root that another process embeds, which shows the part of
+    /// its viewport below, in raw CSS pixels.
+    pub has_viewport_intersection: bool,
+    pub viewport_intersection_x: i32,
+    pub viewport_intersection_y: i32,
+    pub viewport_intersection_width: i32,
+    pub viewport_intersection_height: i32,
+    /// The size of the viewport of the document's navigable, in raw CSS pixels, or zero without a navigable.
+    pub viewport_width: i32,
+    pub viewport_height: i32,
+    /// The device pixels per CSS pixel of the document's page, where the document is rendered.
+    pub device_pixels_per_css_pixel: f64,
+}
+
+/// The facts of `document` that the intersection observations of a rendering update read, the same-origin fact
+/// against `observer_document`, and the active document of the local root of its navigable, if it has one.
+///
+/// Runs no script, allocates nothing on the heap, and leaves the tree as it is.
+#[inline]
+pub(crate) fn intersection_observation_facts(
+    main_thread: &mut MainThread<'_>,
+    document: NodeRef,
+    observer_document: Option<NodeRef>,
+) -> (IntersectionObservationFacts, Option<NodeRef>) {
+    let mut facts = IntersectionObservationFacts::default();
+    // SAFETY: The callback is called on the main thread with a live document, and a live document or null.
+    let local_root_document = unsafe {
+        (hooks(main_thread).element_steps.intersection_observation_facts)(
+            document,
+            observer_document.into(),
+            &mut facts,
+        )
+    };
+    (facts, local_root_document.into())
 }
 
 /// Whether, once style is up to date, the computed scroll snap strictness of `element` is none. Can run style.

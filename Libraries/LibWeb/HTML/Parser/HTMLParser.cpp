@@ -60,6 +60,7 @@
 #include <LibWeb/SVG/SVGSVGElement.h>
 #include <LibWeb/ServiceWorker/ServiceWorkerContainer.h>
 #include <LibWeb/WebDriver/BiDi/BiDi.h>
+#include <LibWeb/WebExtensions/ContentScripts.h>
 #include <LibWebCommon/HTML/BrowsingContext.h>
 #include <LibWebCommon/HTML/PolicyContainers.h>
 #include <LibWebCommon/Infra/CharacterTypes.h>
@@ -353,6 +354,7 @@ void web_html_the_end_run(DOM::Document& document, TheEndOperation operation)
         return;
     case TheEndOperation::SetDOMContentLoadedEventEndTime:
         document.load_timing_info().dom_content_loaded_event_end_time = current_high_resolution_time_of(document);
+        WebExtensions::queue_idle_content_scripts(document);
         return;
     case TheEndOperation::ReleaseServiceWorkerJobs:
         if (document.has_service_worker_jobs_waiting_for_dom_content_loaded())
@@ -479,13 +481,13 @@ void web_html_parser_set_had_duplicate_attribute(DOM::Element& element)
     element.set_had_duplicate_attribute_during_tokenization(HTMLParser::badge());
 }
 
-// Called by Rust/src/html/fragment_fast_path.rs.
+// Called by Rust/src/html/parser.rs and Rust/src/html/fragment_fast_path.rs.
 extern "C" {
-void* web_html_fragment_fast_path_shared_element_data_cache(DOM::Document&);
+void* web_html_parser_shared_element_data_cache(DOM::Document&);
 void web_html_fragment_fast_path_begin_document(DOM::Document&, RustFfiHtmlUtf16View source);
 }
 
-void* web_html_fragment_fast_path_shared_element_data_cache(DOM::Document& document)
+void* web_html_parser_shared_element_data_cache(DOM::Document& document)
 {
     return document.shared_element_data_cache_for_parser();
 }

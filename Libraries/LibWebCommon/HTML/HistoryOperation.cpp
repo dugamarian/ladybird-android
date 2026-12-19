@@ -118,40 +118,6 @@ ErrorOr<Web::ResumeTraverseHistoryOperationParameters> IPC::decode(Decoder& deco
 }
 
 template<>
-ErrorOr<void> IPC::encode(Encoder& encoder, Web::NavigableCreationHistoryOperationParameters const& parameters)
-{
-    TRY(encoder.encode(parameters.navigable_id));
-    return {};
-}
-
-template<>
-ErrorOr<Web::NavigableCreationHistoryOperationParameters> IPC::decode(Decoder& decoder)
-{
-    return Web::NavigableCreationHistoryOperationParameters {
-        .navigable_id = TRY(decoder.decode<Web::HTML::CrossProcessId>()),
-    };
-}
-
-template<>
-ErrorOr<void> IPC::encode(Encoder& encoder, Web::NavigableDestructionHistoryOperationParameters const& parameters)
-{
-    TRY(encoder.encode(parameters.parent_navigable_id));
-    TRY(encoder.encode(parameters.parent_document_state_id));
-    TRY(encoder.encode(parameters.navigable_id));
-    return {};
-}
-
-template<>
-ErrorOr<Web::NavigableDestructionHistoryOperationParameters> IPC::decode(Decoder& decoder)
-{
-    return Web::NavigableDestructionHistoryOperationParameters {
-        .parent_navigable_id = TRY(decoder.decode<Web::HTML::CrossProcessId>()),
-        .parent_document_state_id = TRY(decoder.decode<Web::HTML::CrossProcessId>()),
-        .navigable_id = TRY(decoder.decode<Web::HTML::CrossProcessId>()),
-    };
-}
-
-template<>
 ErrorOr<void> IPC::encode(Encoder& encoder, Web::FinalizeSameDocumentNavigationHistoryOperationParameters const& parameters)
 {
     TRY(encoder.encode(parameters.navigable_id));
@@ -190,18 +156,6 @@ template<>
 ErrorOr<Web::NavigationAPITraversalRejected> IPC::decode(Decoder&)
 {
     return Web::NavigationAPITraversalRejected {};
-}
-
-template<>
-ErrorOr<void> IPC::encode(Encoder&, Web::CloseTopLevelTraversableHistoryOperationParameters const&)
-{
-    return {};
-}
-
-template<>
-ErrorOr<Web::CloseTopLevelTraversableHistoryOperationParameters> IPC::decode(Decoder&)
-{
-    return Web::CloseTopLevelTraversableHistoryOperationParameters {};
 }
 
 template<>

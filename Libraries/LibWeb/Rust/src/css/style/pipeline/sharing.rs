@@ -11,7 +11,7 @@
 //! Two elements agree when their parents are the same element or shared a style through this cache, which by
 //! induction makes their ancestor chains indistinguishable to selectors, and they themselves have
 //! the same tag, namespace, relevant attributes, classes and states, no id a selector tests for,
-//! and no declarations of their own. Rules that read anything beyond that, such as siblings or
+//! and the same element declarations. Rules that read anything beyond that, such as siblings or
 //! attributes in any namespace, revalidate: they must match exactly as they matched the candidate.
 //!
 //! The children of two shadow roots can also agree. Selectors in a shadow tree see a featureless
@@ -80,6 +80,7 @@ impl TestedNames {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct SharingKey {
     parents: Parents,
+    host_group: Option<ScopeGroupID>,
     /// The last class tested by a selector and the number of classes preceding it.
     last_class: StyleAtomID,
     class_prefix_len: usize,
@@ -158,7 +159,7 @@ fn parents_of(
 }
 
 /// The key `node` shares under, or none where it cannot share: it has an id a selector tests for,
-/// declarations of its own, a shadow tree or parts, a composition of its animations over its
+/// a shadow tree outside a sheet group, parts, a composition of its animations over its
 /// record, or a parent this pass did not style.
 pub(super) fn key_of(
     state: &RetainedState,
@@ -171,8 +172,6 @@ pub(super) fn key_of(
     let id = facts.id();
     if state.is_quirks_table(node)
         || (id != StyleAtomID::NONE && tested.contains(index, Trigger::Id(id)))
-        || state.element_declarations.has_declarations(node)
-        || state.projection.shadow_root_of(node).is_some()
         || !state.projection.part_hosts_of(node).is_empty()
         // https://drafts.csswg.org/css-pseudo-4/#treelike
         // An element sharing a style takes the records of its pseudo-elements too, which inherit
@@ -198,6 +197,12 @@ pub(super) fn key_of(
         .map_or((StyleAtomID::NONE, 0), |i| (classes[i], i));
     Some(SharingKey {
         parents,
+        // A host can also match its shadow tree's rules. Check the same
+        // sheets and layers here, then revalidate their :host selectors.
+        host_group: match state.projection.shadow_root_of(node) {
+            Some(root) => Some(index.group_of(state.scope_by_root.get(root)?)?),
+            None => None,
+        },
         last_class,
         class_prefix_len,
         tag: facts.tag(),
@@ -313,12 +318,14 @@ impl SharingCache {
             .iter()
             .flat_map(|table| table.slots(bucket).map_while(OnceLock::get));
         for candidate in recent.chain(parallel) {
-            if candidate.key != *key {
+            if candidate.key != *key || !state.element_declarations.same_declarations(node, candidate.identity) {
                 continue;
             }
             // An animation name or a position fallback can refer to the tree the declaration
             // came from. A shared record, including one of a pseudo-element, would keep it.
-            if projection.tree_scope(node) != projection.tree_scope(candidate.identity)
+            // Two hosts have different shadow trees even in the same scope.
+            // A declaration naming one of them must stay with that tree.
+            if (key.host_group.is_some() || projection.tree_scope(node) != projection.tree_scope(candidate.identity))
                 && (candidate.record.rare().declaration_scopes.name_shadow_tree()
                     || records
                         .pseudo_element_records(candidate.identity)

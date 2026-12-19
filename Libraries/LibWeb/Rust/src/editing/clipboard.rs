@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::ptr::NonNull;
 
-use ak::{Utf16FlyString, Utf16String, Utf16StringUnits};
+use ak::{Utf16String, Utf16StringUnits};
 
 use crate::css::computed_value_views::ComputedValuesView;
 use crate::css::css_enums::{float, keyword, positioning, user_select, visibility, white_space_collapse};
@@ -30,7 +30,7 @@ use crate::dom::range::{
 };
 use crate::dom::remove::remove;
 use crate::dom::rooted_nodes::{RootedNodes, with_rooted_nodes};
-use crate::dom::strings::{BorrowedString, push_units, units_equal_ascii};
+use crate::dom::strings::{BorrowedString, push_units};
 use crate::dom::xml_serialization::xml_serialization_of_children;
 use crate::editing::algorithms::{
     BoundaryPoint, child_at_index, create_html_element, data_consists_of, has_class, has_local_name, is_br,
@@ -194,8 +194,11 @@ impl TextBuilder {
 
     fn flush_pending_breaks(&mut self) {
         if !self.text.is_empty() {
-            self.text
-                .extend(core::iter::repeat_n(LINE_FEED, self.pending_line_breaks));
+            let mut count = self.pending_line_breaks;
+            if count != 0 && !self.pending_break_is_explicit && self.text.last() == Some(&LINE_FEED) {
+                count -= 1;
+            }
+            self.text.extend(core::iter::repeat_n(LINE_FEED, count));
         } else if self.pending_break_is_explicit {
             self.text.push(LINE_FEED);
         }
@@ -602,6 +605,10 @@ impl RangeTextSerializer<'_, '_> {
             self.out.request_line_breaks(block_line_breaks);
         }
 
+        if self.end == (node, 0) && self.out.pending_line_breaks != 0 {
+            self.out.flush_pending_breaks();
+        }
+
         if is_text(node) {
             let Some(row) = layout_row else {
                 return;
@@ -646,7 +653,7 @@ impl RangeTextSerializer<'_, '_> {
                 if let Some(value) = node
                     .read(self.main_thread)
                     .as_element()
-                    .and_then(|element| attribute(element, "alt"))
+                    .and_then(|element| attribute(element, ak::fly_string_raw!("alt")))
                 {
                     push_units(&mut alt, value.units());
                 }
@@ -770,7 +777,7 @@ fn insert_interchange_newline(
     history::set_staging_attribute_value(
         main_thread,
         line_break,
-        &Utf16FlyString::from_utf8("class"),
+        &ak::fly_string!("class"),
         Utf16String::from_utf8("Apple-interchange-newline"),
     );
     history::insert_staging_node_before(main_thread, line_break, parent, child);
@@ -870,7 +877,7 @@ fn normalize_content_after_interchange_newline(
         style.extend_from_slice(&color);
         style.push(u16::from(b';'));
         let style = Utf16String::from_utf16(&style);
-        let style_name = Utf16FlyString::from_utf8("style");
+        let style_name = ak::fly_string!("style");
         history::set_staging_attribute_value(main_thread, span, &style_name, style.clone());
         let parent = font.parent().expect("the font element has a parent");
         history::insert_staging_node_before(main_thread, span, parent, Some(font));
@@ -1635,7 +1642,7 @@ fn serialize_accumulated_fragment(
             history::set_staging_attribute_value(
                 main_thread,
                 span,
-                &Utf16FlyString::from_utf8("style"),
+                &ak::fly_string!("style"),
                 Utf16String::from_utf16(&style),
             );
             while let Some(child) = fragment.first_child() {
@@ -1709,7 +1716,7 @@ fn is_active_element(element: NodeRef) -> bool {
 fn is_unsafe_attribute(main_thread: &mut MainThread<'_>, element: NodeRef, attribute: &Attribute) -> bool {
     let name = attribute.name().parts().local_name().units();
     if (name.len() >= 2 && name.code_unit_at(0) == u16::from(b'o') && name.code_unit_at(1) == u16::from(b'n'))
-        || units_equal_ascii(name, "srcdoc")
+        || attribute.name().parts().local_name().raw_identity() == ak::fly_string_raw!("srcdoc")
     {
         return true;
     }

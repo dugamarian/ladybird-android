@@ -45,9 +45,9 @@ use crate::dom::rare_extras::rare_extras;
 use crate::dom::rooted_nodes::with_rooted_node_list;
 use crate::dom::strings::BorrowedString;
 use crate::dom::strings::StringField;
-use crate::dom::strings::units_equal_ascii;
 use crate::dom::trace::WrappableMember;
 use crate::dom::tree::for_each_shadow_including_descendant;
+use crate::html::body::changed_attribute_value;
 use crate::html::microsyntaxes::code_units;
 use crate::html::microsyntaxes::parse_list_of_floating_point_numbers;
 use crate::html::presentational_hints::attribute;
@@ -63,10 +63,10 @@ use crate::stage::MainThread;
 
 crate::stage::main_thread_ffi_entries!(without_host);
 
-/// The href attribute, a short string, which is its own interned string.
-const HREF: usize = ak::utf16_short_string_raw("href").expect("href is a short string");
-/// The xlink prefix, a short string, which is its own interned string.
-const XLINK: usize = ak::utf16_short_string_raw("xlink").expect("xlink is a short string");
+/// The raw word of the interned string of the href attribute.
+const HREF: usize = ak::fly_string_raw!("href");
+/// The raw word of the interned string of the xlink prefix.
+const XLINK: usize = ak::fly_string_raw!("xlink");
 /// https://infra.spec.whatwg.org/#xlink-namespace
 pub(crate) const XLINK_NAMESPACE: &str = "http://www.w3.org/1999/xlink";
 
@@ -256,10 +256,39 @@ pub(crate) fn xlink_href_value(element: Element<'_>) -> Option<&StringField> {
             attribute
                 .name()
                 .namespace()
-                .is_some_and(|namespace| units_equal_ascii(namespace.units(), XLINK_NAMESPACE))
-                && units_equal_ascii(attribute.name().local_name().units(), "href")
+                .is_some_and(|namespace| namespace.raw_identity() == crate::namespace::XLINK.raw_identity())
+                && attribute.name().local_name().raw_identity() == ak::fly_string_raw!("href")
         })
         .map(|attribute| attribute.value())
+}
+
+/// The value of the href attribute of `element`, or of its xlink:href attribute if it has none.
+pub(crate) fn href_or_xlink_href_value(element: Element<'_>) -> Option<&StringField> {
+    attribute_in_no_namespace(element, ak::fly_string_raw!("href")).or_else(|| xlink_href_value(element))
+}
+
+/// The href that the SVG element `element` has after its href attribute `name` changed, or None if the change is ignored.
+// https://svgwg.org/svg2-draft/linking.html#XLinkRefAttrs
+pub(crate) fn svg_href_after_change(
+    main_thread: &MainThread<'_>,
+    element: NodeRef,
+    name: &QualifiedNameImpl,
+) -> Option<Option<ak::Utf16String>> {
+    // For backwards compatibility, elements with an ‘href’ attribute also recognize an ‘href’ attribute in the XLink
+    // namespace. When the ‘href’ attribute is present in both the XLink namespace and without a namespace, the value of
+    // the attribute without a namespace shall be used. The attribute in the XLink namespace shall be ignored.
+    let element_view = as_element(main_thread, element);
+    let Some(namespace) = name.namespace() else {
+        return Some(href_or_xlink_href_value(element_view).map(|value| value.to_utf16_string()));
+    };
+    if namespace.raw_identity() == crate::namespace::XLINK.raw_identity()
+        && attribute_in_no_namespace(element_view, ak::fly_string_raw!("href")).is_some()
+    {
+        return None;
+    }
+    Some(changed_attribute_value(main_thread, element, name, |value| {
+        value.to_utf16_string()
+    }))
 }
 
 /// The value of the attribute of `element` that its url comes from: its href attribute, or for an SVG a element without
@@ -267,16 +296,16 @@ pub(crate) fn xlink_href_value(element: Element<'_>) -> Option<&StringField> {
 fn href_value<'a>(main_thread: &'a MainThread<'_>, element: NodeRef) -> Option<&'a StringField> {
     let element_view = as_element(main_thread, element);
     if element.class_id() != NodeClassId::SVGAElement {
-        return attribute(element_view, "href");
+        return attribute(element_view, ak::fly_string_raw!("href"));
     }
     // AD-HOC: The URL of an SVG a element comes from its href attribute, or from the deprecated xlink:href attribute if
     //         href is absent, so that the HyperlinkElementUtils members agree with the link the element follows.
-    attribute_in_no_namespace(element_view, "href").or_else(|| xlink_href_value(element_view))
+    href_or_xlink_href_value(element_view)
 }
 
 /// Whether `element` has an href attribute, which an a or area element needs to create a hyperlink.
 fn has_href_attribute(main_thread: &MainThread<'_>, element: NodeRef) -> bool {
-    attribute(as_element(main_thread, element), "href").is_some()
+    attribute(as_element(main_thread, element), ak::fly_string_raw!("href")).is_some()
 }
 
 /// https://html.spec.whatwg.org/multipage/links.html#concept-hyperlink-url-set
@@ -338,10 +367,15 @@ fn update_href(main_thread: &mut MainThread<'_>, element: NodeRef) {
     //         attribute is present, in which case that attribute is written instead.
     if element.class_id() == NodeClassId::SVGAElement {
         let element_view = as_element(main_thread, element);
-        if attribute(element_view, "href").is_none() && xlink_href_value(element_view).is_some() {
-            let namespace =
-                ak::Utf16FlyString::from_utf16_string(&ak::Utf16String::from_ascii(XLINK_NAMESPACE.as_bytes()));
-            set_an_attribute_value(main_thread, element, HREF, serialized, XLINK, namespace.raw_identity());
+        if attribute(element_view, ak::fly_string_raw!("href")).is_none() && xlink_href_value(element_view).is_some() {
+            set_an_attribute_value(
+                main_thread,
+                element,
+                HREF,
+                serialized,
+                XLINK,
+                crate::namespace::XLINK.raw_identity(),
+            );
             return;
         }
     }
@@ -391,7 +425,7 @@ pub(crate) fn href(main_thread: &mut MainThread<'_>, element: NodeRef) -> ak::Ut
 
     // 3. If url is null and this element has no href content attribute, return the empty string.
     // 4. Otherwise, if url is null, return this element's href content attribute's value.
-    attribute(as_element(main_thread, element), "href")
+    attribute(as_element(main_thread, element), ak::fly_string_raw!("href"))
         .map(StringField::to_utf16_string)
         .unwrap_or_default()
 }
@@ -784,10 +818,10 @@ pub(crate) fn svg_a_attribute_change_steps(
     _old_value: Option<BorrowedString>,
     _value_changed: bool,
 ) {
-    if units_equal_ascii(name.local_name().units(), "href")
+    if name.local_name().raw_identity() == ak::fly_string_raw!("href")
         && name
             .namespace()
-            .is_none_or(|namespace| units_equal_ascii(namespace.units(), XLINK_NAMESPACE))
+            .is_none_or(|namespace| namespace.raw_identity() == crate::namespace::XLINK.raw_identity())
     {
         href_attribute_changed(main_thread, element);
     }
@@ -801,17 +835,17 @@ pub(crate) fn attribute_change_steps(
     _old_value: Option<BorrowedString>,
     _value_changed: bool,
 ) {
-    let local_name = name.local_name().units();
-    if units_equal_ascii(local_name, "href") {
+    let local_name = name.local_name().raw_identity();
+    if local_name == ak::fly_string_raw!("href") {
         href_attribute_changed(main_thread, element);
     } else if name.namespace().is_none()
-        && units_equal_ascii(local_name, "rel")
+        && local_name == ak::fly_string_raw!("rel")
         && let Some(list) = hyperlink_core(element).rel_list.get()
     {
         hooks::dom_token_list_attribute_changed(main_thread, list);
     }
     if element.class_id() == NodeClassId::HTMLAreaElement
-        && (units_equal_ascii(local_name, "coords") || units_equal_ascii(local_name, "shape"))
+        && (local_name == ak::fly_string_raw!("coords") || local_name == ak::fly_string_raw!("shape"))
     {
         hooks::area_shape_changed(main_thread, element);
         element
@@ -895,7 +929,7 @@ fn activate_the_hyperlink(
         && event
             .target_node()
             .filter(|target| target.class_id() == NodeClassId::HTMLImageElement)
-            .is_some_and(|target| attribute(as_element(main_thread, target), "ismap").is_some())
+            .is_some_and(|target| attribute(as_element(main_thread, target), ak::fly_string_raw!("ismap")).is_some())
     {
         // 1. Let x and y be 0.
         // 2. If event's isTrusted attribute is initialized to true, then set x to the distance in CSS pixels from the
@@ -927,7 +961,7 @@ fn activate_the_hyperlink(
     // 6. If element has a download attribute, or if the user has expressed a preference to download the hyperlink,
     //    then download the hyperlink created by element with hyperlinkSuffix set to hyperlinkSuffix and
     //    userInvolvement set to userInvolvement.
-    if attribute(as_element(main_thread, element), "download").is_some() {
+    if attribute(as_element(main_thread, element), ak::fly_string_raw!("download")).is_some() {
         hooks::download_the_hyperlink(main_thread, element, hyperlink_suffix.as_ref(), user_involvement);
         return;
     }
@@ -954,7 +988,7 @@ fn shape_state(area: Element<'_>) -> AreaShape {
     // default: Default state
     // poly, polygon: Polygon state
     // rect, rectangle: Rectangle state
-    if let Some(shape) = attribute(area, "shape") {
+    if let Some(shape) = attribute(area, ak::fly_string_raw!("shape")) {
         let shape = shape.units();
         if equals_ignoring_case(shape, "circle") || equals_ignoring_case(shape, "circ") {
             return AreaShape::Circle;
@@ -997,7 +1031,7 @@ fn publish_image_map_areas_of_map(
             // 2. Use the rules for parsing a list of floating-point numbers to parse the element's coords attribute,
             //    if it is present, and let the coords list be the result. If the attribute is absent, let the coords
             //    list be the empty list.
-            let coords = attribute(area, "coords")
+            let coords = attribute(area, ak::fly_string_raw!("coords"))
                 .map(|value| parse_list_of_floating_point_numbers(&code_units(value.units())))
                 .unwrap_or_default();
             let style_node = node

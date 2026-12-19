@@ -35,8 +35,6 @@
 #include <LibWeb/MixedContent/SettingsObject.h>
 #include <LibWeb/Page/Page.h>
 #include <LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h>
-#include <LibWeb/StorageAPI/StorageManager.h>
-#include <LibWeb/WebLocks/LockManager.h>
 #include <LibWebCommon/HTML/PolicyContainers.h>
 #include <LibWebCommon/SecureContexts/AbstractOperations.h>
 
@@ -63,12 +61,6 @@ size_t const web_html_environment_settings_object_realm_execution_context_offset
 }
 
 GC_DEFINE_ALLOCATOR(Environment);
-
-GC::Ref<Environment> Environment::create(EnvironmentId id, URL::URL creation_url, Optional<URL::URL> top_level_creation_url,
-    Optional<URL::Origin> top_level_origin, GC::Ptr<BrowsingContext> target_browsing_context)
-{
-    return GC::Heap::the().allocate<Environment>(move(id), move(creation_url), move(top_level_creation_url), move(top_level_origin), move(target_browsing_context));
-}
 
 Environment::Environment(EnvironmentId id, URL::URL creation_url, Optional<URL::URL> top_level_creation_url, Optional<URL::Origin> top_level_origin, GC::Ptr<BrowsingContext> target_browsing_context)
     : id(move(id))
@@ -107,8 +99,6 @@ void EnvironmentSettingsObject::visit_edges(Cell::Visitor& visitor)
     Base::visit_edges(visitor);
     visitor.visit(m_responsible_event_loop);
     visitor.visit(m_realm_execution_context);
-    visitor.visit(m_storage_manager);
-    visitor.visit(m_lock_manager);
     visitor.visit(m_owned_worker_agents);
 
     // Keep the fetch records of the fetches that are still under way, since aborting the document or terminating its
@@ -329,14 +319,6 @@ EnvironmentSettingsObject& current_settings_object()
     return *static_cast<EnvironmentSettingsObject*>(web_html_current_settings_object());
 }
 
-Window& current_window()
-{
-    // NB: The global object of the current settings object is the current global object.
-    auto* window = as_if<Window>(current_settings_object().global_object_impl());
-    VERIFY(window);
-    return *window;
-}
-
 EnvironmentSettingsObject& relevant_settings_object(Window const& window)
 {
     return const_cast<Window&>(window).relevant_settings_object();
@@ -504,20 +486,6 @@ SerializedEnvironmentSettingsObject EnvironmentSettingsObject::serialize()
         .time_origin = this->time_origin(),
         .global = move(serialized_global),
     };
-}
-
-GC::Ref<StorageAPI::StorageManager> EnvironmentSettingsObject::storage_manager()
-{
-    if (!m_storage_manager)
-        m_storage_manager = StorageAPI::StorageManager::create(*this);
-    return *m_storage_manager;
-}
-
-GC::Ref<WebLocks::LockManager> EnvironmentSettingsObject::lock_manager()
-{
-    if (!m_lock_manager)
-        m_lock_manager = WebLocks::LockManager::create(*this);
-    return *m_lock_manager;
 }
 
 }

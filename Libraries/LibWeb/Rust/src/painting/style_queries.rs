@@ -177,7 +177,7 @@ fn filter_has_filters(filter: &ComputedFilter) -> bool {
     filter.operations.length != 0
 }
 
-fn mask_layers_reference_url(mask: &MaskValues) -> bool {
+pub(crate) fn mask_layers_reference_url(mask: &MaskValues) -> bool {
     let Some(value) = handle_value(&mask.mask_image) else {
         return false;
     };
@@ -196,9 +196,15 @@ pub(crate) fn mask_border_has_image(mask: &MaskValues) -> bool {
     handle_value(&mask.mask_border_source).is_some_and(StyleValueData::is_image)
 }
 
+/// Whether the box has more than one mask layer, and one of them names a mask by URL. Such layers paint with the rest,
+/// rather than as the lone SVG mask that [`mask_source_is_url`] tells of.
+pub(crate) fn is_multi_layer_mask_with_url(mask: &MaskValues) -> bool {
+    handle_value(&mask.mask_image).is_some_and(|value| comma_items(value).len() > 1) && mask_layers_reference_url(mask)
+}
+
 /// Whether the box is masked by its mask layers or by its mask border.
 pub(crate) fn has_css_mask_image(mask: &MaskValues) -> bool {
-    mask_layers_have_image(mask) || mask_border_has_image(mask)
+    mask_layers_have_image(mask) || mask_border_has_image(mask) || is_multi_layer_mask_with_url(mask)
 }
 
 pub(crate) fn clip_path_has_value(mask: &MaskValues) -> bool {
@@ -221,7 +227,7 @@ pub(crate) fn mask_source_is_url(mask: &MaskValues) -> bool {
 }
 
 pub(crate) fn references_svg_resource(mask: &MaskValues) -> bool {
-    clip_path_is_url(mask) || mask_source_is_url(mask)
+    clip_path_is_url(mask) || mask_layers_reference_url(mask)
 }
 
 pub(crate) fn clip_path_is_url(mask: &MaskValues) -> bool {
@@ -287,6 +293,12 @@ pub(crate) fn kind_is_svg_element_box(kind: NodeKind) -> bool {
     node_facts::kind_is_svg_box(kind) || matches!(kind, NodeKind::SVGSVGBox | NodeKind::SVGForeignObjectBox)
 }
 
+/// Whether an svg element whose parent box is of kind `kind` is nested in SVG content, rather than the outermost svg
+/// element. Like ownerSVGElement, this takes an svg element in a foreignObject for an outermost one.
+pub(crate) fn kind_nests_svg_element(kind: NodeKind) -> bool {
+    kind_is_svg_element_box(kind) && kind != NodeKind::SVGForeignObjectBox
+}
+
 /// Whether `node` is clipped by a clip-path as a CSS box is: in its own border box space rather than an SVG user space.
 /// An outermost svg element, one that no SVG box contains, is a CSS box to its clip path.
 pub(crate) fn is_clipped_as_css_box(arena: &impl PaintRead, node: NodeSlotId) -> bool {
@@ -300,7 +312,7 @@ pub(crate) fn is_clipped_as_css_box(arena: &impl PaintRead, node: NodeSlotId) ->
         && arena
             .node_parent_if_live(node)
             .and_then(|parent| arena.node_kind_if_live(parent))
-            .is_none_or(|parent_kind| !kind_is_svg_element_box(parent_kind))
+            .is_none_or(|parent_kind| !kind_nests_svg_element(parent_kind))
 }
 
 /// The document element's box among `parent`'s children, looking through anonymous wrappers.
@@ -324,6 +336,12 @@ pub(crate) fn node_is_root_element(arena: &impl PaintRead, node: NodeSlotId) -> 
     flags & NodeFlag::Anonymous as u32 == 0
         && flags & NodeFlag::IsHtmlHtmlElement as u32 != 0
         && flags & NodeFlag::IsDocumentElement as u32 != 0
+}
+
+/// Whether `node` is the box of an svg element that is the document element, as of a standalone SVG document.
+pub(crate) fn is_svg_document_element(arena: &impl PaintRead, node: NodeSlotId) -> bool {
+    arena.node_kind_if_live(node) == Some(NodeKind::SVGSVGBox)
+        && arena.node_flags_if_live(node) & NodeFlag::IsDocumentElement as u32 != 0
 }
 
 fn style_establishes_fixed_positioning_containing_block(
@@ -775,7 +793,7 @@ fn is_rendered_in_top_layer(arena: &impl PaintRead, node: NodeSlotId, parent: No
         return false;
     };
     if row.generated_for() == crate::layout::node_data::GENERATED_FOR_BACKDROP
-        && row.style_node() == arena.node(document_element_box).and_then(|root| root.style_node())
+        && arena.node_style_node(generated_box) == arena.node_style_node(document_element_box)
     {
         return false;
     }

@@ -49,6 +49,7 @@ use crate::ir::Block;
 use crate::ir::BlockId;
 use crate::ir::BranchCondition;
 use crate::ir::CALLEE_SLOT;
+use crate::ir::FrameField;
 use crate::ir::FrameState;
 use crate::ir::FrameStateId;
 use crate::ir::NodeId;
@@ -101,13 +102,23 @@ pub(super) struct InlineCall<'a> {
     /// Interpreter stack bytes of this callee's frame and those of the
     /// inlined calls it is in.
     pub frame_bytes: u64,
-    /// Whether the call is a construct, whose result is `this`.
-    pub construct: bool,
+    /// For a construct, whose result is `this`: what it does. `this` of a
+    /// derived constructor starts empty, and super() binds it.
+    pub construct: Option<ConstructTarget>,
     /// The new target of a construct.
     pub new_target: Option<CellId>,
-    /// For a construct of a derived constructor: what it does (see
-    /// `ConstructTarget`). Its `this` starts empty, and super() binds it.
-    pub derived_construct: Option<ConstructTarget>,
+}
+
+impl InlineCall<'_> {
+    /// What the call does if it is a construct of a base constructor.
+    pub fn base_construct(&self) -> Option<ConstructTarget> {
+        self.construct.filter(|construct| construct.super_constructor.is_none())
+    }
+
+    /// What the call does if it is a construct of a derived constructor.
+    pub fn derived_construct(&self) -> Option<ConstructTarget> {
+        self.construct.filter(|construct| construct.super_constructor.is_some())
+    }
 }
 
 /// The callbacks a call site passed to the builtin it called, which it calls
@@ -245,13 +256,12 @@ fn calls_super_once_before_returning(callee: &Function<'_>, work: &Zone) -> bool
     }
     let mut super_call_result = None;
     let mut bound_this_at = None;
-    let mut previous_opcode = None;
+    let mut result_is_this = false;
     for instruction in callee.instructions {
         let opcode = instruction.instruction.opcode();
-        // NB: Then nothing changed what super() returned.
-        let follows_bind_this =
-            previous_opcode == Some(OpCode::BindThisFromSuperCall) && !jump_targets.contains(&instruction.pc);
-        previous_opcode = Some(opcode);
+        if jump_targets.contains(&instruction.pc) {
+            result_is_this = false;
+        }
         let called_super = super_call_result.is_some();
         if bound_this_at.is_none() {
             // NB: The instructions up to the BindThisFromSuperCall run once, one after the other.
@@ -265,8 +275,12 @@ fn calls_super_once_before_returning(callee: &Function<'_>, work: &Zone) -> bool
                 _ => {}
             }
             match instruction.instruction {
-                Instruction::BindThisFromSuperCall { result } if Some(result) == super_call_result => {
+                Instruction::BindThisFromSuperCall {
+                    result,
+                    initializes_instance_elements: false,
+                } if Some(result) == super_call_result => {
                     bound_this_at = Some(instruction.pc);
+                    result_is_this = true;
                     continue;
                 }
                 _ => {}
@@ -288,13 +302,16 @@ fn calls_super_once_before_returning(callee: &Function<'_>, work: &Zone) -> bool
             SlotKind::Constant(index) => {
                 callee.snapshot[callee.executable.constants].get(index as usize) == Some(&value::UNDEFINED)
             }
-            _ => follows_bind_this && Some(value) == super_call_result,
+            _ => result_is_this && Some(value) == super_call_result,
         };
         match instruction.instruction {
             Instruction::Return { value } | Instruction::End { value } if !returns_undefined_or_this(value) => {
                 return false;
             }
-            _ => {}
+            // NB: The fields of the class leave what super() returned where it is.
+            Instruction::AddPrivateMethods { .. } | Instruction::DefineField { .. } => {}
+            Instruction::CallFieldInitializer { dst, .. } if Some(dst) != super_call_result => {}
+            _ => result_is_this = false,
         }
         if matches!(
             opcode,
@@ -1594,6 +1611,51 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
         })
     }
 
+    /// Inlines the call of the initializer of the field at `index` of the
+    /// constructor being built, with `this` as its `this`, into `dst`.
+    /// Returns `None`, having built nothing that matters, if it does not.
+    pub(super) fn try_inline_field_initializer(
+        &mut self,
+        dst: Operand,
+        this: Operand,
+        index: u32,
+    ) -> Result<Option<Flow>, CompileFailure> {
+        let Some(initializers) = self.function.executable.field_initializers else {
+            return Ok(None);
+        };
+        let inline_executable = self.snapshot[initializers.inline_executables].get(index as usize);
+        let Some(inline_executable) = inline_executable.copied().flatten() else {
+            return Ok(None);
+        };
+        // NB: Constructs check that they inline the constructor the initializers are of.
+        if !self.function.is_virtual() {
+            if !self.may_speculate(ExitKind::UnexpectedValue) {
+                return Ok(None);
+            }
+            let constructor = self.frame_field(FrameField::Function)?;
+            let constructor = self.emit(Op::BoxCell, &[constructor], Some(Repr::Tagged));
+            let expected = self.boxed_constructor(initializers.constructor);
+            self.embed(initializers.constructor);
+            self.emit_checked(
+                Op::CheckValue {
+                    expected,
+                    kind: ExitKind::UnexpectedValue,
+                },
+                &[constructor],
+                None,
+            );
+        }
+        let arguments = ZoneVec::new_in(self.work);
+        let call = InlinedCallSite::new(inline_executable, InlineValue::Operand(this), arguments, 0, dst);
+        self.inline_call(call)
+    }
+
+    /// `constructor` like `Op::BoxCell` boxes it, which is the key of cache
+    /// entries for its fields.
+    pub(super) fn boxed_constructor(&self, constructor: CellId) -> u64 {
+        crate::codegen::cell_encoding(self.runtime).value_of(constructor, self.runtime.shifted_is_cell_pattern)
+    }
+
     /// Inlines a `Call` of a closure the compiled function creates itself,
     /// whose executable is that of its `NewFunction` instruction. Needs no
     /// feedback and no check. Returns `None`, having built nothing that
@@ -1749,7 +1811,7 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
     /// constructor: its [[Prototype]], which stays the same while its shape
     /// does.
     pub(super) fn try_build_super_constructor(&mut self, dst: Operand) -> Result<bool, CompileFailure> {
-        let Some(construct) = self.function.inline.as_ref().and_then(|call| call.derived_construct) else {
+        let Some(construct) = self.function.inline.as_ref().and_then(InlineCall::derived_construct) else {
             return Ok(false);
         };
         let (function, target) = self.derived_construct_function(&construct)?;
@@ -1802,7 +1864,7 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
     /// as the new target. Its result is `this`, which `BindThisFromSuperCall`
     /// binds (see `try_build_bind_this_from_super_call()`).
     pub(super) fn try_inline_super_call(&mut self, instruction: &Instruction) -> Result<Option<Flow>, CompileFailure> {
-        let Some(construct) = self.function.inline.as_ref().and_then(|call| call.derived_construct) else {
+        let Some(construct) = self.function.inline.as_ref().and_then(InlineCall::derived_construct) else {
             return Ok(None);
         };
         let (dst, super_constructor, arguments, argument_count, forwarded) = match instruction {
@@ -1918,134 +1980,14 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
     }
 
     /// `BindThisFromSuperCall` in an inlined construct of a derived
-    /// constructor whose fields JIT code can define (see
-    /// `ExecutableSnapshot::derived_instance_fields`), whose `this` is still
-    /// empty there and whose super() created `this` in the graph: binds it
-    /// and defines the fields after checking that `this` has the shape they
-    /// start from. Returns false, having built nothing, otherwise.
-    pub(super) fn try_build_bind_this_defining_fields(&mut self, result: Operand) -> Result<bool, CompileFailure> {
-        if self
-            .function
-            .inline
-            .as_ref()
-            .and_then(|call| call.derived_construct)
-            .is_none()
-            || !self.may_speculate(ExitKind::BadShape)
-        {
-            return Ok(false);
-        }
-        let Some(fields) = self.function.executable.derived_instance_fields else {
-            return Ok(false);
-        };
-        let snapshot = self.snapshot;
-        let added_fields = &snapshot[fields.fields];
-        let this_register = Operand::from_raw(THIS_VALUE_REGISTER);
-        let this_value = self.read(this_register)?;
-        if self.graph.constant_value(this_value) != Some(value::EMPTY) {
-            return Ok(false);
-        }
-        let object = self.read(result)?;
-        let added_count = added_fields.iter().map(|(offset, _, _)| offset + 1).max().unwrap_or(0);
-        if !self.try_reserve_properties(object, added_count) {
-            return Ok(false);
-        }
-
-        // NB: The shape check exits before `this` is bound, to the BindThisFromSuperCall in the interpreter.
-        let object = self.check_shapes(
-            object,
-            &[ShapeCheck {
-                shape: fields.shape,
-                dictionary_generation: None,
-            }],
-        );
-        // 13.3.7.1 Runtime Semantics: Evaluation, https://tc39.es/ecma262/#sec-super-keyword-runtime-semantics-evaluation
-        // 9. Perform ? BindThisValue(thisER, result).
-        // NB: The result of the inlined construct is its `this`, an object.
-        self.write(this_register, object)?;
-        // 10. Let funcObj be thisER.[[FunctionObject]].
-        // 11. Assert: funcObj is an ECMAScript function object.
-        // 12. Perform ? InitializeInstanceElements(result, funcObj).
-        // NB: The fields have literal values, so this cannot throw, and since `this` has the shape the fields start
-        //     from (checked above), which allows extensions and has none of their names, each field adds its property
-        //     or sets the value of an earlier field of the same name.
-        for (offset, value, added) in added_fields.iter().copied() {
-            let value = self.constant(value);
-            match added {
-                Some(shape) => {
-                    self.embed(shape);
-                    let address = self.cell_address(object);
-                    self.emit(
-                        Op::AddNamed {
-                            offset,
-                            shape,
-                            property_count: offset + 1,
-                        },
-                        &[object, value, address],
-                        None,
-                    );
-                }
-                None => self.store_named_holding(object, offset, value, true),
-            }
-        }
-        // 13. Return result.
-        Ok(true)
-    }
-
-    /// `BindThisFromSuperCall` in an inlined construct of a derived
-    /// constructor with fields or private methods, whose `this` is still
-    /// empty there (see `calls_super_once_before_returning()`): its slow
-    /// path, which runs in the published frames of the inlined calls, binds
-    /// `this` and initializes the instance elements. Its result is `this`
-    /// once it continues. Returns `None` for other constructors.
-    pub(super) fn try_build_bind_this_initializing_instance_elements(
-        &mut self,
-        instruction: &Instruction,
-        result: Operand,
-    ) -> Result<Option<Flow>, CompileFailure> {
-        if self
-            .function
-            .inline
-            .as_ref()
-            .and_then(|call| call.derived_construct)
-            .is_none()
-            || !self.function.executable.has_instance_elements
-        {
-            return Ok(None);
-        }
-        let this_register = Operand::from_raw(THIS_VALUE_REGISTER);
-        let this_value = self.read(this_register)?;
-        if self.graph.constant_value(this_value) != Some(value::EMPTY) {
-            return Err(CompileFailure::InvalidBytecode {
-                pc: self.function.pc,
-                reason: "super() of an inlined derived construct with this bound",
-            });
-        }
-        let invalid = CompileFailure::InvalidBytecode {
-            pc: self.function.pc,
-            reason: "BindThisFromSuperCall has no slow path call",
-        };
-        let info = super::handling::handling(OpCode::BindThisFromSuperCall)
-            .generic()
-            .ok_or(invalid)?;
-        // NB: The published frame of the derived constructor has the empty this value of the frame state, which the
-        //     slow path binds.
-        let flow = self.try_build_slow_path_call(instruction, info)?.ok_or(invalid)?;
-        // 13.3.7.1 Runtime Semantics: Evaluation, https://tc39.es/ecma262/#sec-super-keyword-runtime-semantics-evaluation
-        // 9. Perform ? BindThisValue(thisER, result).
-        let result = self.read(result)?;
-        self.write(this_register, result)?;
-        Ok(Some(flow))
-    }
-
-    /// `BindThisFromSuperCall` in an inlined construct of a derived
     /// constructor, whose `this` is still empty there (see
-    /// `calls_super_once_before_returning()`) and which has no fields.
+    /// `calls_super_once_before_returning()`).
     pub(super) fn try_build_bind_this_from_super_call(&mut self, result: Operand) -> Result<bool, CompileFailure> {
         if self
             .function
             .inline
             .as_ref()
-            .and_then(|call| call.derived_construct)
+            .and_then(InlineCall::derived_construct)
             .is_none()
         {
             return Ok(false);
@@ -2068,7 +2010,7 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
         // 10. Let funcObj be thisER.[[FunctionObject]].
         // 11. Assert: funcObj is an ECMAScript function object.
         // 12. Perform ? InitializeInstanceElements(result, funcObj).
-        // NB: The derived constructor has no fields or private methods.
+        // NB: The instructions that follow do this.
         // 13. Return result.
         Ok(true)
     }
@@ -2130,10 +2072,8 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
 
     /// `this` of an inlined construct of `function`: the object its
     /// construct creates, a plain object of the prototype in its
-    /// "prototype", which must still be the one it was at compile time,
-    /// with the `fields` of the base constructor (see
-    /// `ExecutableSnapshot::literal_instance_fields`).
-    fn construct_this(&mut self, function: CellId, construct: &ConstructTarget, fields: &[(u32, u64)]) -> NodeId {
+    /// "prototype", which must still be the one it was at compile time.
+    fn construct_this(&mut self, function: CellId, construct: &ConstructTarget) -> NodeId {
         // 10.1.13 OrdinaryCreateFromConstructor ( constructor, intrinsicDefaultProto [ , internalSlotsList ] ), https://tc39.es/ecma262/#sec-ordinarycreatefromconstructor
         let constructor = self.boxed_object(function);
         let constructor = self.constant(constructor);
@@ -2146,24 +2086,15 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
         );
         self.load_constant_named(constructor, construct.prototype_offset, construct.prototype);
         self.embed(construct.this_shape);
-        let property_count = fields.iter().map(|(offset, _)| offset + 1).max().unwrap_or(0);
-        let this = self.emit(
+        self.emit(
             Op::AllocateObject {
                 shape: construct.this_shape,
-                property_count,
-                reserve: construct.reserve.max(property_count),
+                property_count: 0,
+                reserve: construct.reserve,
             },
             &[],
             Some(Repr::Tagged),
-        );
-        // 10.2.2 [[Construct]] ( argumentsList, newTarget ), https://tc39.es/ecma262/#sec-ecmascript-function-objects-construct-argumentslist-newtarget
-        // 6.b. Let initializeResult be Completion(InitializeInstanceElements(thisArgument, F)).
-        // NB: The fields have literal values, so this cannot throw, and `this` has their shape already.
-        for &(offset, value) in fields {
-            let value = self.constant(value);
-            self.emit(Op::InitializeNamed { offset }, &[this, value], None);
-        }
-        this
+        )
     }
 
     /// The value of `value` for an inlined call.
@@ -2280,7 +2211,8 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
         }
         let decoded =
             super::decoded_function(snapshot, callee_executable, &self.decoded[index as usize], self.work).ok()?;
-        let instruction_count = decoded.instructions.len();
+        let instruction_count =
+            crate::bytecode::inlined_instruction_count(decoded.instructions, &callee_executable.layout);
         let limits = snapshot.options.inlining;
         // NB: Builtins are always inlined (see the snapshot's inlining rules).
         // A call of a freshly allocated closure can eliminate the allocation as well as the call.
@@ -2334,10 +2266,7 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
         }
         let qualifies = match kind {
             InlinedCallKind::Call => true,
-            InlinedCallKind::Construct => {
-                returns_no_object(&callee_function)
-                    && (!callee_executable.has_instance_elements || callee_executable.literal_instance_fields.is_some())
-            }
+            InlinedCallKind::Construct => returns_no_object(&callee_function),
             InlinedCallKind::DerivedConstruct => calls_super_once_before_returning(&callee_function, self.work),
         };
         qualifies.then_some(InlinableCallee {
@@ -2396,7 +2325,8 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
             return Ok(None);
         }
         let function = callee_executable.function.expect("inlined callees have a function");
-        let instruction_count = callee_function.instructions.len();
+        let instruction_count =
+            crate::bytecode::inlined_instruction_count(callee_function.instructions, &callee_executable.layout);
 
         // NB: Bind `this` like the interpreter's inline calls do.
         let receiver = if construct.is_some() {
@@ -2462,11 +2392,9 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
         }
         // NB: super() creates `this` of a derived constructor.
         let receiver = match &construct {
-            Some(construct) if derived_construct.is_none() => self.construct_this(
-                new_target.unwrap_or(function.function),
-                construct,
-                &self.snapshot[callee_executable.literal_instance_fields.unwrap_or_default()],
-            ),
+            Some(construct) if derived_construct.is_none() => {
+                self.construct_this(new_target.unwrap_or(function.function), construct)
+            }
             _ => receiver,
         };
         // NB: Arguments forwarded from the frame are as many as when the
@@ -2559,9 +2487,8 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
             returns: ZoneVec::new_in(self.work),
             return_fresh_shapes: None,
             frame_bytes,
-            construct: construct.is_some(),
+            construct,
             new_target: construct.map(|_| new_target.unwrap_or(function.function)),
-            derived_construct,
         });
 
         // NB: Charge the callee before its nested calls can spend the same budget.
@@ -2606,12 +2533,12 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
         empty_is_undefined: bool,
     ) -> Result<Flow, CompileFailure> {
         let call = self.function.inline.as_ref().expect("returns from inlined callees");
-        let construct_this = if call.derived_construct.is_some() {
+        let construct_this = if call.derived_construct().is_some() {
             // NB: The callee returns undefined only, once super() bound `this` (see
             //     `calls_super_once_before_returning()`), so the result is always `this`.
             Some(self.read(Operand::from_raw(THIS_VALUE_REGISTER))?)
         } else {
-            call.construct.then_some(call.this)
+            call.construct.map(|_| call.this)
         };
         let value = if let Some(this) = construct_this {
             // 10.2.2 [[Construct]] ( argumentsList, newTarget ), https://tc39.es/ecma262/#sec-ecmascript-function-objects-construct-argumentslist-newtarget

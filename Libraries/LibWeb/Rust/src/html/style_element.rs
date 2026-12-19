@@ -27,6 +27,7 @@ use crate::dom::bindings::node;
 use crate::dom::dispatch::ERROR;
 use crate::dom::dispatch::LOAD;
 use crate::dom::dispatch::fire_an_event;
+use crate::dom::document::is_temporary_document_for_fragment_parsing;
 use crate::dom::element::as_element;
 use crate::dom::element_objects::PayloadClass;
 use crate::dom::element_objects::RustPayload;
@@ -39,7 +40,6 @@ use crate::dom::node_ref::NodeRef;
 use crate::dom::qualified_name::QualifiedNameImpl;
 use crate::dom::queries::child_text_content;
 use crate::dom::strings::BorrowedString;
-use crate::dom::strings::units_equal_ascii;
 use crate::editing::document_editing::WeakNode;
 use crate::html::body::changed_attribute_value;
 use crate::html::link::HeldSheet;
@@ -54,8 +54,6 @@ use crate::svg::use_element::svg_style_state;
 crate::stage::main_thread_ffi_entries!(without_host);
 
 unsafe extern "C" {
-    /// Whether the node document of `element` is a temporary document for fragment parsing.
-    fn web_html_style_element_document_is_temporary_for_fragment_parsing(element: NonNull<NodeCell>) -> bool;
     /// Whether the Should element's inline behavior be blocked by Content Security Policy? algorithm returns "Blocked"
     /// for `element`, "style" and `source_text`.
     fn web_html_style_element_inline_behavior_is_blocked_by_csp(element: NonNull<NodeCell>, source_text: usize)
@@ -255,8 +253,7 @@ fn update_a_style_block_for_dynamic_change(main_thread: &mut MainThread<'_>, ele
 fn update_a_style_block(main_thread: &mut MainThread<'_>, element: NodeRef, update_source: UpdateSource) {
     // OPTIMIZATION: Skip parsing CSS if we're in the middle of parsing a HTML fragment.
     //               The style block will be parsed upon insertion into a proper document.
-    // SAFETY: The element is live.
-    if unsafe { web_html_style_element_document_is_temporary_for_fragment_parsing(element.cell().into()) } {
+    if is_temporary_document_for_fragment_parsing(element.document()) {
         return;
     }
 
@@ -310,7 +307,7 @@ fn create_the_associated_css_style_sheet(
 
     // 4. If element's type attribute is present and its value is neither the empty string nor an ASCII
     //    case-insensitive match for "text/css", then return.
-    if attribute(as_element(main_thread, element), "type")
+    if attribute(as_element(main_thread, element), ak::fly_string_raw!("type"))
         .is_some_and(|value| !value.is_empty() && !equals_ignoring_case(value.units(), "text/css"))
     {
         record_deferred_detachment();
@@ -561,8 +558,8 @@ pub(crate) fn attribute_change_steps(
     _old_value: Option<BorrowedString>,
     _value_changed: bool,
 ) {
-    let local_name = name.local_name().units();
-    if units_equal_ascii(local_name, "media") {
+    let local_name = name.local_name().raw_identity();
+    if local_name == ak::fly_string_raw!("media") {
         let core = style_core(main_thread, element);
         let Some(sheet) = core.associated_css_style_sheet.get() else {
             return;
@@ -574,7 +571,7 @@ pub(crate) fn attribute_change_steps(
         // SAFETY: The steps run on the main thread.
         sheet_input::media_changed(unsafe { OnMainThreadByContract::new() }, &sheet, false);
         associated_style_sheet_media_attribute_changed(element, core);
-    } else if units_equal_ascii(local_name, "type") {
+    } else if local_name == ak::fly_string_raw!("type") {
         update_a_style_block_for_dynamic_change(main_thread, element);
     }
 }

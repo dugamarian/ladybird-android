@@ -286,7 +286,7 @@ impl OutputThreadData {
                     data.blocks.advance_front();
                 }
             }
-            buffer.len()
+            frame_count.wrapping_mul(channel_count)
         };
 
         self.signal_while_locked();
@@ -536,11 +536,20 @@ impl AudioOutputSink for LiveAudioSink {
                 let stream = match result {
                     Ok(stream) => stream,
                     Err(error) => {
+                        sink.main_thread_data().started_creating_playback_stream = false;
                         sink.dispatch_audio_output_error(error);
                         return;
                     }
                 };
                 let sample_specification = stream.sample_specification();
+                let input = sink.output_thread_data.lock().input.clone();
+                if let Some(input) = &input
+                    && let Err(error) = input.set_output_sample_specification(sample_specification)
+                {
+                    sink.main_thread_data().started_creating_playback_stream = false;
+                    sink.dispatch_audio_output_error(error);
+                    return;
+                }
                 {
                     let mut locker = sink.output_thread_data.lock();
                     locker.sample_specification = sample_specification;
@@ -567,12 +576,7 @@ impl AudioOutputSink for LiveAudioSink {
                 let volume = sink.main_thread_data().volume;
                 sink.set_volume(volume);
 
-                let input = sink.output_thread_data.lock().input.clone();
                 if let Some(input) = input {
-                    if let Err(error) = input.set_output_sample_specification(sample_specification) {
-                        sink.dispatch_audio_output_error(error);
-                        return;
-                    }
                     sink.reseek_input();
                     input.start();
                 }

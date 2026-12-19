@@ -37,10 +37,14 @@ use crate::bindings::realm_data::{realm_data, wrapper_world_of};
 use crate::bindings::world::with_call_context;
 use crate::bindings::world::{self, BrandedCallContext, StoredPromise, StoredValue, ToWorldValue};
 use crate::bindings::{Exception, WebIdlResult};
+use crate::cookie_store::cookie_store::CookieStore;
 use crate::css::css::ScrollToOptions;
 use crate::css::css_style_properties::CSSStyleProperties;
 use crate::css::media_query_list::MediaQueryList;
+use crate::css::screen::Screen;
+use crate::html::bar_prop::BarProp;
 use crate::html::custom_element_registry::CustomElementRegistry;
+use crate::html::external::External;
 use crate::html::message_event::{MessageEvent, MessageEventInit, MessageEventSource};
 use crate::html::message_port::{MessagePort, StructuredSerializeOptions};
 use crate::html::mime_type::MimeType;
@@ -51,11 +55,13 @@ use crate::html::structured_serialize::{
     TransferListEntry, structured_deserialize_with_transfer, structured_serialize_with_transfer,
 };
 use crate::html::window_or_worker_global_scope::{
-    GlobalScopeObject, GlobalScopeString, global_scope_object, global_scope_string,
+    GlobalScopeObject, GlobalScopeString, global_scope_object, global_scope_string, objects_of_global_scope,
+    wrapped_global_scope_object,
 };
 use crate::request_idle_callback::idle_callbacks;
 use crate::request_idle_callback::idle_request::IdleRequestOptions;
 use crate::selection::selection::Selection;
+use crate::speech::speech_synthesis::SpeechSynthesis;
 
 type ReceiveOrigin = unsafe extern "C" fn(*mut c_void, *const FfiOrigin);
 
@@ -575,38 +581,79 @@ object_attributes! {
     history => History,
     /// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-navigation
     navigation => Navigation,
-    /// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-window-locationbar
-    locationbar => Locationbar,
-    /// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-window-menubar
-    menubar => Menubar,
-    /// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-window-personalbar
-    personalbar => Personalbar,
-    /// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-window-scrollbars
-    scrollbars => Scrollbars,
-    /// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-window-statusbar
-    statusbar => Statusbar,
-    /// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-window-toolbar
-    toolbar => Toolbar,
     /// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-frameelement
     frame_element => FrameElement,
     /// https://html.spec.whatwg.org/multipage/system-state.html#dom-navigator
     navigator => Navigator,
-    /// https://cookiestore.spec.whatwg.org/#dom-window-cookiestore
-    cookie_store => CookieStore,
-    /// https://drafts.csswg.org/cssom-view/#dom-window-screen
-    screen => Screen,
     /// https://drafts.csswg.org/cssom-view/#dom-window-visualviewport
     visual_viewport => VisualViewport,
     /// https://dom.spec.whatwg.org/#dom-window-event
     event => Event,
-    /// https://html.spec.whatwg.org/multipage/obsolete.html#dom-external
-    external => External,
-    /// https://wicg.github.io/speech-api/#dom-window-speechsynthesis
-    speech_synthesis => SpeechSynthesis,
     /// https://html.spec.whatwg.org/multipage/webstorage.html#dom-localstorage
     local_storage => LocalStorage,
     /// https://html.spec.whatwg.org/multipage/webstorage.html#dom-sessionstorage
     session_storage => SessionStorage,
+}
+
+/// https://cookiestore.spec.whatwg.org/#dom-window-cookiestore
+pub(crate) fn cookie_store(this: &DomEventTarget, cx: &BrandedCallContext<'_>) -> WebIdlResult<Value> {
+    // The cookieStore getter steps are to return this’s associated CookieStore.
+    wrapped_global_scope_object(this, cx, |objects| &objects.cookie_store, CookieStore::create)
+}
+
+macro_rules! bar_prop_attributes {
+    ($($(#[$documentation:meta])* $name:ident,)*) => {
+        $(
+            $(#[$documentation])*
+            pub(crate) fn $name(this: &DomEventTarget, cx: &BrandedCallContext<'_>) -> WebIdlResult<Value> {
+                // SAFETY: The Window is live.
+                let window = unsafe { CppWindow::from_raw(window_cell(this)) };
+                wrapped_global_scope_object(this, cx, |objects| &objects.$name, |vm, _| BarProp::create(vm, window))
+            }
+        )*
+    };
+}
+
+bar_prop_attributes! {
+    /// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-window-locationbar
+    locationbar,
+    /// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-window-menubar
+    menubar,
+    /// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-window-personalbar
+    personalbar,
+    /// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-window-scrollbars
+    scrollbars,
+    /// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-window-statusbar
+    statusbar,
+    /// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-window-toolbar
+    toolbar,
+}
+
+/// https://drafts.csswg.org/cssom-view/#dom-window-screen
+pub(crate) fn screen(this: &DomEventTarget, cx: &BrandedCallContext<'_>) -> WebIdlResult<Value> {
+    // SAFETY: The Window is live.
+    let window = unsafe { CppCell::from_raw(window_cell(this)) };
+    wrapped_global_scope_object(
+        this,
+        cx,
+        |objects| &objects.screen,
+        |vm, realm| Screen::create(vm, realm, window),
+    )
+}
+
+/// https://html.spec.whatwg.org/multipage/obsolete.html#dom-external
+pub(crate) fn external(this: &DomEventTarget, cx: &BrandedCallContext<'_>) -> WebIdlResult<Value> {
+    wrapped_global_scope_object(this, cx, |objects| &objects.external, |vm, _| External::create(vm))
+}
+
+/// https://wicg.github.io/speech-api/#dom-window-speechsynthesis
+pub(crate) fn speech_synthesis(this: &DomEventTarget, cx: &BrandedCallContext<'_>) -> WebIdlResult<Value> {
+    wrapped_global_scope_object(
+        this,
+        cx,
+        |objects| &objects.speech_synthesis,
+        |vm, _| SpeechSynthesis::create(vm),
+    )
 }
 
 /// https://html.spec.whatwg.org/multipage/custom-elements.html#dom-window-customelements
@@ -639,12 +686,14 @@ pub(crate) fn set_name(this: &DomEventTarget, _: &BrandedCallContext<'_>, value:
 
 /// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-window-status
 pub(crate) fn status(this: &DomEventTarget, cx: &BrandedCallContext<'_>) -> WebIdlResult<Utf16String> {
-    Ok(global_scope_string(this, cx, GlobalScopeString::WindowStatus))
+    // the status attribute on the Window object must, on getting, return the last string it was set to
+    Ok(objects_of_global_scope(this, cx.vm()).status.borrow().clone())
 }
 
 /// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-window-status
-pub(crate) fn set_status(this: &DomEventTarget, _: &BrandedCallContext<'_>, value: Utf16String) -> WebIdlResult<()> {
-    set_string(this, GlobalScopeString::WindowStatus, &value);
+pub(crate) fn set_status(this: &DomEventTarget, cx: &BrandedCallContext<'_>, value: Utf16String) -> WebIdlResult<()> {
+    // on setting, must set itself to the new value.
+    *objects_of_global_scope(this, cx.vm()).status.borrow_mut() = value;
     Ok(())
 }
 
@@ -1108,7 +1157,11 @@ pub(crate) fn set_opener<'w>(
             configurable: Some(true),
             ..Default::default()
         };
-        global.define_property_or_throw(cx.vm(), &PropertyKey::from_utf8("opener"), &mut descriptor)?;
+        global.define_property_or_throw(
+            cx.vm(),
+            const { &PropertyKey::from_constant_string("opener") },
+            &mut descriptor,
+        )?;
     }
     Ok(())
 }

@@ -28,6 +28,7 @@ import sys
 # or a stub in a test binary.
 ALLOWED = {
     "Libraries/LibCore/Rust/src/event_loop_handle.rs:CURRENT_THREAD": "per-thread record of the running thread for the ThreadBound values of this copy of the crate, which only that copy's code makes, reaches and drops: no C function takes a ThreadBound or an EventLoopHandle, and a task posted to a Core::EventLoop is run and destroyed through function pointers of the copy that posted it",
+    "Libraries/LibFetch/Rust/src/cpp.rs:HTTP_CACHE": "the HTTP memory cache of the agent on the thread, in the module that only LibFetch's copy of the crate has, under its `cpp` feature; LibWeb's copy leaves the module out",
     "Libraries/LibGfx/Rust/src/path.rs:GLYPH_OUTLINE_CACHE": "per-thread memo of a pure function keyed by process-unique FontId and glyph_id; a second copy costs memory, never an answer",
     "Libraries/LibGfx/Rust/src/text_layout.rs:SHAPING_CACHE": "per-thread memo of a pure function; a second copy costs memory, never an answer",
     "Libraries/LibGfx/Rust/src/glyph_ink.rs:INK_EXTENT_DRAW_FUNCS": "immutable HarfBuzz callback table built once; each copy builds the same table, so a second copy costs one more, never an answer",
@@ -86,8 +87,10 @@ IN_ONE_LIBRARY = {
         "a dependency of the crates of the JavaScript test programs, each of which links one of its own",
     ),
     "libweb_rust": (
-        {"libweb_bindings_rust"},
-        "a dependency of libweb_bindings_rust alone, whose archive LibWeb's library links",
+        {"libweb_bindings_rust", "ua_stylesheet_compiler"},
+        "a dependency of libweb_bindings_rust, whose archive LibWeb's library links, and of the crate of the program "
+        "that parses the user agent style sheets as LibWeb is built, which links a copy of its own and is no part of "
+        "the browser",
     ),
     "libmediaclient_rust": (
         {"libweb_bindings_rust", "libweb_rust"},
@@ -222,12 +225,12 @@ RENDER_STATE_ALLOWED = {
     f"{RENDER_STATE_CRATE}/src/layout/parallel_layout.rs:SUBTREE_LEASE_OF_THIS_THREAD": "per-thread lease of the subtree the layout task running on the thread may write, held only while LIBWEB_VERIFY_LAYOUT_FORK_SCOPE checks it and only for that task",
     f"{RENDER_STATE_CRATE}/src/layout/layout_pass.rs:WORKER_SCRATCH_OF_THIS_THREAD": "per-thread spare layout buffers and the fragment identities the thread reserved; a thread without one only allocates more and reserves another range",
     f"{RENDER_STATE_CRATE}/src/stage_thread.rs:UNFINISHED_HANDED": "per-thread count of the jobs the thread made for each stage thread that have yet to run",
+    f"{RENDER_STATE_CRATE}/src/css/static_data.rs:PREPARSED_UA_STYLESHEETS": "the user agent style sheets LibWeb was built with, which a static initializer of the library registers before main() and which never change after; every thread reads the same immutable tables",
     **render_state_entries(
         BUILT_ONCE,
         [
             "animations/easing.rs:LINEAR",
             "css/counter_representation.rs:DECIMAL",
-            "css/css_string.rs:EMPTY",
             "css/custom_properties.rs:EMPTY",
             "css/parser/stylesheet_cache.rs:HASHER",
             "css/parser/stylesheet_cache.rs:KEYS",
@@ -243,14 +246,7 @@ RENDER_STATE_ALLOWED = {
             "css/style_compute.rs:RANKS",
             "css/style_compute.rs:REMAINING_ORDER",
             "css/style_compute.rs:TABLE",
-            "dom/fullscreen.rs:FULLSCREEN_EVENT_TYPES",
-            "html/input_interaction.rs:INSERT_TEXT",
-            "html/the_end.rs:DOM_CONTENT_LOADED",
-            "html/the_end.rs:READY_STATE_CHANGE",
             "layout/counters.rs:NAME",
-            "namespace.rs:HTML",
-            "namespace.rs:MATHML",
-            "namespace.rs:SVG",
             "style_layout_pool.rs:THREAD_COUNT",
             "web_audio/rendering/render_nodes.rs:COEFFICIENTS",
         ],

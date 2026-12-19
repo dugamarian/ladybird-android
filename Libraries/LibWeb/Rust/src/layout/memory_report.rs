@@ -108,7 +108,10 @@ impl LayoutMemoryReport {
                 .map_or(0, |payload| self.sizer.arc_shallow(payload));
             self.add(
                 LayoutMemoryOwner::Fragments,
-                shallow + crate::heap_size::vec_bytes(&fragment.children) + placements + payload,
+                shallow
+                    + fragment.children.len() * size_of::<super::fragment_tree::FragmentLink>()
+                    + placements
+                    + payload,
             );
             if let Some(content) = &fragment.line_data {
                 self.add_inline_content(content);
@@ -119,22 +122,20 @@ impl LayoutMemoryReport {
 
     /// Counts `content`, if the report reaches it for the first time.
     pub(crate) fn add_inline_content(&mut self, content: &Arc<InlineContent>) {
-        use crate::heap_size::vec_bytes;
         let mut bytes = self.sizer.arc_shallow(content);
         if bytes == 0 {
             return;
         }
-        bytes += vec_bytes(&content.lines)
-            + vec_bytes(&content.fragments)
-            + vec_bytes(&content.inline_box_pieces)
-            + vec_bytes(&content.items)
-            + vec_bytes(&content.elided_content_rects)
+        bytes += size_of_val(&*content.lines)
+            + size_of_val(&*content.fragments)
+            + size_of_val(&*content.inline_box_pieces)
+            + size_of_val(&*content.items)
             + content.inline_boxes.heap_bytes()
             + content.text_fragments.heap_bytes()
             + content.glyph_ink_of_lines.heap_bytes()
-            + content.lines_after_clamp_point_rect.as_deref().map_or(0, size_of_val)
-            + content.inline_box_rects_after_clamp.as_deref().map_or(0, size_of_val);
+            + content.rare_heap_bytes();
         for fragment in &content.fragments {
+            bytes += fragment.content_baselines.as_deref().map_or(0, size_of_val);
             let Some(run) = &fragment.glyph_run else {
                 continue;
             };

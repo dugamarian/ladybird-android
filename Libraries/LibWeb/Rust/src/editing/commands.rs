@@ -336,12 +336,16 @@ fn create_link_action(main_thread: &mut MainThread<'_>, document: NodeRef, value
                 true
             });
         }
-        let href = ak::Utf16FlyString::from_utf8("href");
+        let href = ak::fly_string!("href");
         for index in 0..anchors.len() {
             let anchor = anchors.get(index);
             if is_anchor(anchor)
                 && is_editable(main_thread, anchor)
-                && crate::html::presentational_hints::attribute(as_element(main_thread, anchor), "href").is_some()
+                && crate::html::presentational_hints::attribute(
+                    as_element(main_thread, anchor),
+                    ak::fly_string_raw!("href"),
+                )
+                .is_some()
             {
                 history::set_attribute_value(main_thread, anchor, &href, value.clone());
             }
@@ -448,7 +452,9 @@ fn font_size_action(main_thread: &mut MainThread<'_>, document: NodeRef, value: 
 /// https://w3c.github.io/editing/docs/execCommand/#the-unlink-command
 fn unlink_action(main_thread: &mut MainThread<'_>, document: NodeRef) -> bool {
     let is_hyperlink = |main_thread: &MainThread<'_>, node: NodeRef| {
-        is_anchor(node) && crate::html::presentational_hints::attribute(as_element(main_thread, node), "href").is_some()
+        is_anchor(node)
+            && crate::html::presentational_hints::attribute(as_element(main_thread, node), ak::fly_string_raw!("href"))
+                .is_some()
     };
     with_rooted_nodes(main_thread, |main_thread, hyperlinks| {
         // 1. Let hyperlinks be a list of every a element that has an href attribute and is contained in the active
@@ -773,7 +779,11 @@ pub(crate) fn default_single_line_container_name(document: NodeRef) -> ak::Utf16
     let is_p = document
         .document_core()
         .has_editing_flag(DOCUMENT_EDITING_DEFAULT_SINGLE_LINE_CONTAINER_IS_P);
-    ak::Utf16FlyString::from_utf8(if is_p { "p" } else { "div" })
+    if is_p {
+        ak::fly_string!("p")
+    } else {
+        ak::fly_string!("div")
+    }
 }
 
 /// The CSS styling flag of `document`.
@@ -1004,7 +1014,7 @@ pub(crate) fn insert_image_action(
     let img = create_html_element(main_thread, document, "img");
 
     // 7. Run setAttribute("src", value) on img.
-    history::set_attribute_value(main_thread, img, &ak::Utf16FlyString::from_utf8("src"), value.clone());
+    history::set_attribute_value(main_thread, img, &ak::fly_string!("src"), value.clone());
 
     // AD-HOC: Gecko/WebKit/Blink all split ancestor inline elements around the insertion point, instead of inserting
     //         the image into them as the spec's step 8 specifies. WPT expectations follow the Gecko/WebKit/Blink

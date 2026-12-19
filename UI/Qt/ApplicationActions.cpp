@@ -94,6 +94,7 @@ QMenuBar* Application::create_application_menu_bar(ForBrowserWindow for_browser_
     if (for_browser_window == ForBrowserWindow::Yes)
         file_menu->addAction(m_focus_location_action);
     file_menu->addAction(m_open_downloads_action);
+    file_menu->addAction(m_open_extensions_action);
     file_menu->addSeparator();
     file_menu->addAction(m_quit_action);
 
@@ -339,6 +340,8 @@ void Application::create_application_actions(PageOptions const& options)
 #else
     m_open_downloads_action->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_J));
 #endif
+
+    m_open_extensions_action = make_action("Extensions"sv, [this]() { activate_or_open_tab_with_url(URL::about_extensions()); });
 
     m_navigate_back_action = make_action("Back"sv, on_active_view([](auto& view) { view.traverse_the_history_by_delta(-1); }));
     m_navigate_back_action->setShortcuts(QKeySequence::keyBindings(QKeySequence::StandardKey::Back));
@@ -746,7 +749,7 @@ void Application::create_help_actions()
         open_feedback_page(new_bug_report_url());
     });
     m_review_crash_reports_action = add_menu_action(*send_feedback_menu, {}, [open_feedback_page]() {
-        open_feedback_page(URL::URL::about("crashes"sv));
+        open_feedback_page(URL::about_crashes());
     });
     update_review_crash_reports_action();
     m_help_menu->addSeparator();

@@ -3112,7 +3112,6 @@ pub fn generate_ffi_headers(manifest_dir: &Path, out_dir: &Path) -> Result<(), B
         "ElementClassVtables".to_string(),
         "NodeClassFacts".to_string(),
         "ElementObjectHooks".to_string(),
-        "EventListenerList".to_string(),
         "EventCore".to_string(),
         "EventHooks".to_string(),
         "InsertionKind".to_string(),
@@ -3171,7 +3170,6 @@ pub fn generate_ffi_headers(manifest_dir: &Path, out_dir: &Path) -> Result<(), B
         ("EventListenerCell", "Web::DOM::DOMEventListener"),
         ("EventListenerRef", "GC::Ref<Web::DOM::DOMEventListener>"),
         ("EventListenerMember", "GC::Member<Web::DOM::DOMEventListener>"),
-        ("IdlEventListenerCell", "Web::DOM::IDLEventListener"),
         ("MutationObserverCell", "Web::DOM::MutationObserver"),
         ("MutationObserverMember", "GC::Member<Web::DOM::MutationObserver>"),
         ("NullableEventTargetRef", "GC::Ptr<Web::DOM::EventTarget>"),
@@ -3254,7 +3252,7 @@ pub fn generate_ffi_headers(manifest_dir: &Path, out_dir: &Path) -> Result<(), B
     }
     expose_css_pixel_types_as_web_types(&mut dom_config);
     dom_config.after_includes.get_or_insert_with(String::new).push_str(
-        "\nnamespace Web { class EventHandler; }\nnamespace Web::DOM { class AbstractRange; class DOMEventListener; class Document; class Element; class Event; class EventTarget; class IDLEventListener; class MutationObserver; class Node; class ShadowRoot; struct MoveScope; enum class ScrollIntoViewMode : uint8_t; }\nnamespace Web::Bindings { class RustInterfaceCell; enum class ScrollBehavior : uint8_t; enum class ScrollLogicalPosition : uint8_t; }\nnamespace Web::HTML { class CustomElementDefinition; class CustomElementRegistry; class Window; }\nnamespace Web::Layout::RustFFI { struct DocumentHost; struct BegunRead; struct FfiSnapAreaIdentity; }\nnamespace Web::CSS::Parser::ValueParserFFI { struct DeclarationBlock; }\nnamespace Web::CSS::StyleEngineFFI { struct StyleRuleCache; }",
+        "\nnamespace Web { class EventHandler; }\nnamespace Web::DOM { class AbstractRange; class DOMEventListener; class Document; class Element; class Event; class EventTarget; class MutationObserver; class Node; class ShadowRoot; struct MoveScope; enum class ScrollIntoViewMode : uint8_t; }\nnamespace Web::Bindings { class RustInterfaceCell; enum class ScrollBehavior : uint8_t; enum class ScrollLogicalPosition : uint8_t; }\nnamespace Web::HTML { class CustomElementDefinition; class CustomElementRegistry; class Window; }\nnamespace Web::Layout::RustFFI { struct DocumentHost; struct BegunRead; struct FfiSnapAreaIdentity; }\nnamespace Web::CSS::Parser::ValueParserFFI { struct DeclarationBlock; }\nnamespace Web::CSS::StyleEngineFFI { struct StyleRuleCache; }",
     );
     generate_ffi_header_strict(
         dom_config,
@@ -3351,6 +3349,8 @@ pub fn generate_ffi_headers(manifest_dir: &Path, out_dir: &Path) -> Result<(), B
             manifest_dir.join("src/html/focus.rs"),
             manifest_dir.join("src/html/form_controls.rs"),
             manifest_dir.join("src/svg/focus.rs"),
+            manifest_dir.join("src/svg/svg_fe_image_element.rs"),
+            manifest_dir.join("src/svg/svg_image_element.rs"),
             manifest_dir.join("src/svg/use_element.rs"),
             manifest_dir.join("src/svg/referrers.rs"),
             manifest_dir.join("src/html/form.rs"),
@@ -3369,6 +3369,7 @@ pub fn generate_ffi_headers(manifest_dir: &Path, out_dir: &Path) -> Result<(), B
             manifest_dir.join("src/html/marquee.rs"),
             manifest_dir.join("src/html/media.rs"),
             manifest_dir.join("src/html/media_data.rs"),
+            manifest_dir.join("src/html/media_statistics.rs"),
             manifest_dir.join("src/html/script.rs"),
             manifest_dir.join("src/html/option.rs"),
             manifest_dir.join("src/html/options_collection.rs"),
@@ -3507,6 +3508,21 @@ pub fn generate_ffi_headers(manifest_dir: &Path, out_dir: &Path) -> Result<(), B
     // A compositor keyframe value is substituted by the document's style engine, which the document host reaches.
     declare_document_host_of_layout_header(&mut style_value_config);
 
+    style_value_config.export.exclude.push("StringHeader".to_string());
+    style_value_config.export.exclude.push("StaticCssString".to_string());
+    style_value_config
+        .export
+        .exclude
+        .push("StaticRetainedStyleValueDataList".to_string());
+    style_value_config
+        .export
+        .exclude
+        .push("StaticUnresolvedLatin1".to_string());
+    style_value_config
+        .after_includes
+        .get_or_insert_with(String::new)
+        .push_str("\nnamespace Web::CSS::StyleValueFFI { struct StringHeader; }");
+
     // The effects whose descriptions and samples cross here are named by their identities.
     declare_animation_effect_id_of_animations_header(&mut style_value_config);
     generate_ffi_header(
@@ -3586,12 +3602,18 @@ pub fn generate_ffi_headers(manifest_dir: &Path, out_dir: &Path) -> Result<(), B
     value_parser_config.export.exclude.push("NativeStyleSheet".to_string());
     value_parser_config
         .export
+        .exclude
+        .push("DeclarationBlockHeader".to_string());
+    value_parser_config
+        .export
         .include
         .push("NativeStyleSheetMediaEvaluation".to_string());
     value_parser_config
         .after_includes
         .get_or_insert_with(String::new)
-        .push_str("\nnamespace Web::CSS::Parser::ValueParserFFI { struct NativeStyleSheet; }");
+        .push_str(
+            "\nnamespace Web::CSS::Parser::ValueParserFFI { struct NativeStyleSheet; struct DeclarationBlockHeader; }",
+        );
 
     generate_ffi_header(
         value_parser_config,
@@ -3627,6 +3649,7 @@ pub fn generate_ffi_headers(manifest_dir: &Path, out_dir: &Path) -> Result<(), B
             manifest_dir.join("src/css/rule/compilation/publication.rs"),
             manifest_dir.join("src/css/style_sheet.rs"),
             manifest_dir.join("src/css/style/shared_sheets.rs"),
+            manifest_dir.join("src/css/static_data.rs"),
             manifest_dir.join("src/css/ffi_support.rs"),
         ],
         out_dir,
@@ -4146,6 +4169,10 @@ pub fn generate_ffi_headers(manifest_dir: &Path, out_dir: &Path) -> Result<(), B
         .export
         .exclude
         .push("web_animation_set_needs_animated_style_update".to_string());
+    animations_config
+        .export
+        .exclude
+        .push("web_animation_perform_host_effect".to_string());
     // The host defines what the timelines associated with a document ask of it.
     for name in [
         "web_animation_document_animations",
@@ -4238,7 +4265,6 @@ pub fn generate_ffi_headers(manifest_dir: &Path, out_dir: &Path) -> Result<(), B
         "rust_calc_root_from_calculated".to_string(),
         "rust_calc_external_resolutions".to_string(),
         "rust_calc_external_resolutions_release".to_string(),
-        "web_animation_effect_set_target".to_string(),
     ];
     expose_css_pixel_types_as_web_types(&mut layout_config);
     expose_shared_abi_types_as_cpp_types(&mut layout_config);

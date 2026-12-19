@@ -17,6 +17,7 @@ use libaudio_rust::playback_group_id::PlaybackGroupId;
 use libmedia_rust::decoder_error::DecoderError;
 use libmedia_rust::demuxer_scan_state::{CombinedScanState, DemuxerScanState};
 use libmedia_rust::gfx::Size;
+use libmedia_rust::media_source_extensions::MAXIMUM_SOURCE_BUFFERS_PER_PLAYBACK_SESSION;
 use libmedia_rust::media_source_extensions::source_buffer_processor::PublishedState;
 use libmedia_rust::media_time::MediaTimeReader;
 use libmedia_rust::media_timeline::MediaTimeline;
@@ -30,7 +31,7 @@ use libmedia_rust::time_ranges::{BufferedRanges, Range};
 use libmedia_rust::track::Track;
 use libmedia_rust::track_type::TrackType;
 use libmedia_rust::video_sink_handle::{VideoSinkHandle, allocate_video_sink_handle};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
@@ -49,7 +50,6 @@ pub type DurationChangeCallback = Rc<dyn Fn(Duration)>;
 pub type SeekDecidedCallback = Rc<dyn Fn(SeekDecision)>;
 pub type ErrorCallback = Rc<dyn Fn(DecoderError)>;
 pub type VideoResizeHandler = Rc<dyn Fn(Size<u32>)>;
-pub type DebugInfoReporter = Rc<dyn Fn(PlaybackDebugInfo)>;
 
 struct VideoSink {
     track_identifier: u64,
@@ -80,7 +80,8 @@ struct SourceBufferSource {
 // playback clock through shared memory, so nothing a script observes waits on the server.
 pub struct RemotePlaybackManager {
     client: RefCell<Option<Rc<Client>>>,
-    debug_info_reporter: CallbackSlot<DebugInfoReporter>,
+    debug_info_reporter: CallbackSlot<PlaybackManagerCallback>,
+    latest_debug_info: RefCell<Option<PlaybackDebugInfo>>,
     session_id: u64,
 
     time_reader: RefCell<Option<MediaTimeReader>>,
@@ -167,7 +168,7 @@ impl RemotePlaybackManager {
         let weak_playback_manager = Rc::downgrade(&playback_manager);
         current_event_loop().deferred_invoke_local(move || {
             if let Some(playback_manager) = weak_playback_manager.upgrade() {
-                playback_manager.handle_connection_lost();
+                playback_manager.handle_connection_lost(media_server_gone_error());
             }
         });
         playback_manager
@@ -177,6 +178,7 @@ impl RemotePlaybackManager {
         Self {
             client: RefCell::new(client),
             debug_info_reporter: CallbackSlot::new(),
+            latest_debug_info: RefCell::new(None),
             session_id,
             time_reader: RefCell::new(None),
             timeline: Cell::new(MediaTimeline::default()),
@@ -609,12 +611,15 @@ impl RemotePlaybackManager {
         }
     }
 
-    // While a reporter is set, the server describes the playback to it at an interval.
-    pub fn set_debug_info_reporter(&self, reporter: Option<DebugInfoReporter>) {
+    // While a reporter is set, the server describes the playback at an interval, and the reporter hears of each.
+    pub fn set_debug_info_reporter(&self, reporter: Option<PlaybackManagerCallback>) {
         let was_reporting = self.debug_info_reporter.is_set();
         let previous_reporter = self.debug_info_reporter.replace(reporter);
         drop(previous_reporter);
         let reports = self.debug_info_reporter.is_set();
+        if !reports {
+            self.clear_latest_debug_info();
+        }
         if reports != was_reporting && self.can_send() {
             self.send(media_server::messages::SetPlaybackSessionReportsDebugInfo {
                 session_id: self.session_id,
@@ -625,8 +630,17 @@ impl RemotePlaybackManager {
 
     pub(crate) fn debug_info_reported(&self, info: PlaybackDebugInfo) {
         if let Some(reporter) = self.debug_info_reporter.get() {
-            reporter(info);
+            *self.latest_debug_info.borrow_mut() = Some(info);
+            reporter();
         }
+    }
+
+    pub fn latest_debug_info(&self) -> Ref<'_, Option<PlaybackDebugInfo>> {
+        self.latest_debug_info.borrow()
+    }
+
+    pub fn clear_latest_debug_info(&self) {
+        self.latest_debug_info.take();
     }
 
     pub fn set_audio_group(&self, audio_group: PlaybackGroupId) {
@@ -767,6 +781,11 @@ impl RemotePlaybackManager {
         })
     }
 
+    // Source buffers count until dropped, as MediaServer counts them until they are destroyed.
+    pub fn can_create_source_buffer(&self) -> bool {
+        self.source_buffers.borrow().len() < MAXIMUM_SOURCE_BUFFERS_PER_PLAYBACK_SESSION
+    }
+
     pub(crate) fn register_source_buffer(&self, source_buffer: &Rc<RemoteSourceBuffer>) {
         self.source_buffers.borrow_mut().insert(
             source_buffer.id(),
@@ -796,10 +815,17 @@ impl RemotePlaybackManager {
     }
 
     pub(crate) fn connection_lost(&self) {
-        self.handle_connection_lost();
+        self.handle_connection_lost(media_server_gone_error());
     }
 
-    fn handle_connection_lost(&self) {
+    pub(crate) fn session_refused(&self, error: DecoderError) {
+        if let Some(client) = self.client() {
+            client.unregister_playback_manager(self.session_id);
+        }
+        self.handle_connection_lost(error);
+    }
+
+    fn handle_connection_lost(&self, error: DecoderError) {
         let was_settled = self.playback_state_is_settled();
         let lost_client = self.client.borrow_mut().take();
         drop(lost_client);
@@ -825,9 +851,9 @@ impl RemotePlaybackManager {
         }
         let pending_media_stream_sources = std::mem::take(&mut *self.pending_media_stream_sources.borrow_mut());
         for promise in pending_media_stream_sources.values() {
-            promise.reject(media_server_gone_error());
+            promise.reject(error.clone());
         }
-        self.dispatch_error(media_server_gone_error());
+        self.dispatch_error(error);
     }
 
     fn dispatch_error(&self, error: DecoderError) {

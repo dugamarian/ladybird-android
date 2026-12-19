@@ -21,6 +21,7 @@ use core::ops::Deref;
 use core::ptr::NonNull;
 
 use ak::{Utf16FlyString, Utf16String};
+use libjs_rust::api::NAMES;
 use libjs_rust::api::{
     Attribute, CellHeader, DeferGc, DirectGetter, DirectGetterClass, DirectGetterFunction, EmbedderCell, EmbedderClass,
     EmbedderValue, ErrorKind, ErrorType, ExternalMemorySize, FunctionObject, Gc, HostObject,
@@ -46,12 +47,14 @@ use crate::bindings::platform_object::preserve_identity_of_wrapper;
 use crate::bindings::realm_data::{world_data, wrapper_world_of};
 use crate::bindings::services::{
     web_bindings_relevant_settings_object_of_node_document, web_bindings_settings_object_exposes_experimental_member,
-    web_bindings_with_temporary_execution_context,
 };
 use crate::bindings::world::BrandedCallContext;
 use crate::bindings::world_realms::{realm_of_world_for_window, window_of_realm};
 use crate::bindings::wrapper::wrap_wrappable_in_realm;
-use crate::html::environments::run_in_realm_of_world;
+use crate::html::environments::{
+    clean_up_after_running_a_callback, clean_up_after_running_script, prepare_to_run_a_callback, prepare_to_run_script,
+    run_in_realm_of_world,
+};
 use crate::html::{cross_origin, exception_reporting};
 
 /// What an implementation can tell the bindings about its objects, as a C++ implementation object does by overriding
@@ -835,34 +838,20 @@ pub(crate) fn with_temporary_execution_context_and_callbacks<F: FnOnce() -> R, R
 }
 
 fn run_with_temporary_execution_context<F: FnOnce() -> R, R>(realm: Gc<Realm>, callbacks_enabled: bool, steps: F) -> R {
-    unsafe extern "C" fn run_steps<F: FnOnce() -> R, R>(context: *mut c_void) {
-        // SAFETY: The context is the steps, the realm, its settings object and the slot for their result, which outlive
-        //         the call.
-        let (steps, realm, settings_object, result) =
-            unsafe { &mut *context.cast::<(Option<F>, Gc<Realm>, CppEnvironmentSettingsObject, Option<R>)>() };
-        let steps = steps.take().expect("LibWeb runs the steps once");
-        *result = Some(run_in_realm_of_world(
-            Vm::of_this_thread(),
-            *realm,
-            settings_object,
-            ScriptOrModule::Empty,
-            steps,
-        ));
+    let vm = Vm::of_this_thread();
+    let settings_object = settings_object_of_realm(vm, realm);
+    prepare_to_run_script(vm, &settings_object);
+    if callbacks_enabled {
+        prepare_to_run_a_callback(vm, &settings_object);
     }
-
-    let settings_object = settings_object_of_realm(Vm::of_this_thread(), realm);
-    let settings_object_pointer = settings_object.as_ptr();
-    let mut context = (Some(steps), realm, settings_object, None);
-    // SAFETY: The settings object is live, and the context outlives the call, which runs the steps once.
-    unsafe {
-        web_bindings_with_temporary_execution_context(
-            settings_object_pointer,
-            callbacks_enabled,
-            (&raw mut context).cast(),
-            run_steps::<F, R>,
-        );
+    let result = run_in_realm_of_world(vm, realm, &settings_object, ScriptOrModule::Empty, steps);
+    // NB: In the reverse order of the preparation, so that the callback cleanup finds the topmost script-having
+    //     execution context that its preparation found.
+    if callbacks_enabled {
+        clean_up_after_running_a_callback(vm, &settings_object);
     }
-    context.3.expect("LibWeb runs the steps")
+    clean_up_after_running_script(vm, &settings_object);
+    result
 }
 
 /// The interface prototype object of the interface in the realm.
@@ -887,7 +876,7 @@ pub(crate) fn prototype_from_new_target(
     interface_name: u16,
 ) -> ThrowCompletionOr<Gc<Object>> {
     // 3.2. Let prototype be ? Get(newTarget, "prototype").
-    let prototype = new_target.get(vm, &vm.names.prototype)?;
+    let prototype = new_target.get(vm, &NAMES.prototype)?;
 
     // 3.3. If Type(prototype) is not Object, then:
     if prototype.is_object() {
@@ -1053,6 +1042,7 @@ pub(crate) fn node_direct_getter(class: NodeClassId, field: Field) -> DirectGett
         },
         field,
         wrappers: WRAPPERS,
+        receiver_wrapper: None,
     }
 }
 
@@ -1067,6 +1057,7 @@ pub(crate) fn wrappable_direct_getter(class: &'static JSHostClass, field: Field)
         },
         field,
         wrappers: WRAPPERS,
+        receiver_wrapper: None,
     }
 }
 
@@ -1083,6 +1074,7 @@ pub(crate) fn rust_direct_getter<T: Interface>(mut field: Field, subclasses: boo
         },
         field,
         wrappers: WRAPPERS,
+        receiver_wrapper: Some(direct_getters::RUST_MAIN_WORLD_WRAPPER_OFFSET as u32),
     }
 }
 
@@ -1193,7 +1185,7 @@ pub(crate) fn define_indexed_properties_iterator(vm: &Vm, realm: Gc<Realm>, prot
     prototype.define_direct_property(
         vm,
         &PropertyKey::from(vm.well_known_symbols().iterator),
-        array_prototype.get_without_side_effects(vm, &vm.names.values),
+        array_prototype.get_without_side_effects(vm, &NAMES.values),
         PropertyAttributes::new(Attribute::CONFIGURABLE | Attribute::WRITABLE),
     );
 }
@@ -1202,7 +1194,7 @@ pub(crate) fn define_indexed_properties_iterator(vm: &Vm, realm: Gc<Realm>, prot
 /// properties, which are those of %Array.prototype%, https://webidl.spec.whatwg.org/#define-the-iteration-methods
 pub(crate) fn define_value_iterator_properties(vm: &Vm, realm: Gc<Realm>, prototype: Gc<Object>) {
     let array_prototype = realm.intrinsics().array_prototype(vm);
-    let names = &vm.names;
+    let names = &NAMES;
     for name in [&names.entries, &names.keys, &names.values, &names.forEach] {
         prototype.define_direct_property(
             vm,
@@ -1260,13 +1252,13 @@ pub(crate) fn define_unscopables(vm: &Vm, realm: Gc<Realm>, prototype: Gc<Object
 pub(crate) fn define_callback_interface_object_properties(vm: &Vm, constructor: Gc<Object>, name: &str) {
     constructor.define_direct_property(
         vm,
-        &vm.names.length,
+        &NAMES.length,
         Value::from_i32(0),
         PropertyAttributes::new(Attribute::CONFIGURABLE),
     );
     constructor.define_direct_property(
         vm,
-        &vm.names.name,
+        &NAMES.name,
         ascii_string(vm, name),
         PropertyAttributes::new(Attribute::CONFIGURABLE),
     );
@@ -1300,20 +1292,20 @@ pub(crate) fn define_interface_object_properties(
     }
     constructor.define_direct_property(
         vm,
-        &vm.names.length,
+        &NAMES.length,
         Value::from_f64(f64::from(length)),
         PropertyAttributes::new(Attribute::CONFIGURABLE),
     );
     constructor.define_direct_property(
         vm,
-        &vm.names.name,
+        &NAMES.name,
         ascii_string(vm, name),
         PropertyAttributes::new(Attribute::CONFIGURABLE),
     );
     let prototype = interface_prototype_object(realm, interface_name);
     constructor.define_direct_property(
         vm,
-        &vm.names.prototype,
+        &NAMES.prototype,
         Value::from_object(prototype),
         PropertyAttributes::new(0),
     );

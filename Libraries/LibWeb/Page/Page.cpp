@@ -8,6 +8,7 @@
 
 #include <AK/AnyOf.h>
 #include <AK/SourceLocation.h>
+#include <AK/TemporaryChange.h>
 #include <AK/Utf16StringBuilder.h>
 #include <LibAudio/RecordStream.h>
 #include <LibCamera/CaptureStream.h>
@@ -574,7 +575,7 @@ EventResult Page::handle_mouseup(DevicePixelPoint position, DevicePixelPoint scr
     return handle_mouseup(local_traversable(), position, screen_position, button, buttons, modifiers, nullptr);
 }
 
-EventResult Page::handle_mousedown(HTML::LocalNavigable& root, DevicePixelPoint position, DevicePixelPoint screen_position, unsigned button, unsigned buttons, unsigned modifiers, int click_count, Optional<Web::ScrollbarDraggedByCompositor> const& scrollbar_dragged_by_compositor, Optional<RemoteInputEventTarget>* remote_target)
+EventResult Page::handle_mousedown(HTML::LocalNavigable& root, DevicePixelPoint position, DevicePixelPoint screen_position, unsigned button, unsigned buttons, unsigned modifiers, int click_count, Optional<Web::ScrollbarDraggedByCompositor> const& scrollbar_dragged_by_compositor, Optional<RemoteInputEventTarget>* remote_target, bool ends_middle_button_scroll)
 {
     // NB: A primary press while another button is held continues that press, which keeps its tracking.
     if (button == UIEvents::MouseButton::Primary && (buttons & ~button) == 0) {
@@ -582,16 +583,14 @@ EventResult Page::handle_mousedown(HTML::LocalNavigable& root, DevicePixelPoint 
             navigable->event_handler().reset_mouse_input_tracking({});
         m_mouse_event_tracking_navigable = nullptr;
     }
-    // NB: A press anywhere, in any document, ends a middle button scroll. It still goes where it's aimed, but it has no
-    //     default actions there, so it can't start a scroll of its own.
-    GC::Ptr<HTML::LocalNavigable> middle_button_scrolling_navigable = m_middle_button_scrolling_navigable.ptr();
-    m_press_ends_a_middle_button_scroll = middle_button_scrolling_navigable && !middle_button_scrolling_navigable->has_been_destroyed();
+
+    if (auto scrolling = m_middle_button_scrolling_navigable; scrolling && !scrolling->has_been_destroyed()) {
+        ends_middle_button_scroll = true;
+        scrolling->event_handler().end_middle_button_scroll_for_press({});
+    }
+    TemporaryChange ending_scroll { m_press_ends_a_middle_button_scroll, ends_middle_button_scroll };
     auto pointer = mouse_pointer(root, position, screen_position);
-    auto result = pointer.event_handler.handle_mousedown(pointer.position, pointer.screen_position, button, buttons, modifiers, click_count, scrollbar_dragged_by_compositor, remote_target);
-    if (m_press_ends_a_middle_button_scroll && !middle_button_scrolling_navigable->has_been_destroyed())
-        middle_button_scrolling_navigable->event_handler().end_middle_button_scroll_for_press({});
-    m_press_ends_a_middle_button_scroll = false;
-    return result;
+    return pointer.event_handler.handle_mousedown(pointer.position, pointer.screen_position, button, buttons, modifiers, click_count, scrollbar_dragged_by_compositor, remote_target);
 }
 
 EventResult Page::handle_mousedown(DevicePixelPoint position, DevicePixelPoint screen_position, unsigned button, unsigned buttons, unsigned modifiers, int click_count)
@@ -614,6 +613,18 @@ void Page::set_hover_reporting_navigable(Badge<EventHandler>, GC::Ptr<HTML::Loca
 void Page::set_middle_button_scrolling_navigable(Badge<EventHandler>, GC::Ptr<HTML::LocalNavigable> navigable)
 {
     m_middle_button_scrolling_navigable = navigable;
+    if (navigable)
+        m_middle_button_scroll_input_event_id = navigable->event_handler().handling_input_event_id();
+    else if (auto id = exchange(m_middle_button_scroll_input_event_id, 0))
+        client().page_did_stop_middle_button_scroll(id);
+}
+
+void Page::end_middle_button_scroll_for_press(u64 input_event_id)
+{
+    if (input_event_id != m_middle_button_scroll_input_event_id)
+        return;
+    if (auto scrolling = m_middle_button_scrolling_navigable; scrolling && !scrolling->has_been_destroyed())
+        scrolling->event_handler().end_middle_button_scroll_for_press({});
 }
 
 // NB: A pointer capture ends as the pointer is locked, as if the page released it.
@@ -1507,10 +1518,10 @@ void Page::alert_closed()
     }
 }
 
-bool Page::did_request_before_unload(String const& source, HTML::EventLoop& event_loop)
+bool Page::did_request_before_unload(HTML::CrossProcessId check_id, String const& source, HTML::EventLoop& event_loop)
 {
     m_pending_dialog = PendingDialog::BeforeUnload;
-    m_client->page_did_request_before_unload(source);
+    m_client->page_did_request_before_unload(check_id, source);
 
     return spin_event_loop_until_dialog_closed<&Page::m_pending_before_unload_response>(*this, &event_loop);
 }
@@ -3386,7 +3397,7 @@ Optional<MediaSession::MediaSessionState> PageClient::page_did_request_now_playi
     return {};
 }
 
-void PageClient::request_navigation_start(HTML::LocalNavigable&, NavigationTarget, URL::URL const&, Utf16String, Optional<HTML::NavigationStartRequest>)
+void PageClient::request_navigation_start(HTML::LocalNavigable&, URL::URL const&, Utf16String, Optional<HTML::NavigationStartRequest>)
 {
     VERIFY_NOT_REACHED();
 }
@@ -3544,6 +3555,9 @@ extern "C" {
 u64 web_page_allocate_translation_unit_id(DOM::Node const* document);
 bool web_page_translation_viewport_rect(DOM::Node const* document, CSSPixelRect* rect);
 void web_page_schedule_translation_rescan(DOM::Node const* node);
+// For the Rust bindings of Internals, see Bindings/Rust/src/internals/internals.rs.
+size_t web_page_client_make_request_for_testing(HTML::Window& window, ReadonlyBytes action, ReadonlySpan<size_t> arguments);
+void web_page_client_request_extension_change_for_testing(HTML::Window& window, size_t action, size_t argument, GC::Cell& cell, void (*on_answer)(GC::Cell*, size_t answer));
 
 u64 web_page_allocate_translation_unit_id(DOM::Node const* document)
 {
@@ -3566,6 +3580,28 @@ void web_page_schedule_translation_rescan(DOM::Node const* node)
         auto strong_document = document.ptr();
         if (strong_document && DOM::RustFFI::rust_translation_rescan(strong_document.ptr()))
             strong_document->page().notify_translation_progress();
+    }));
+}
+
+// Has the page client of the window make the request of a test with the arguments, AK::Utf16Strings that the caller
+// gives up, and gives up the answer, an AK::Utf16String.
+size_t web_page_client_make_request_for_testing(HTML::Window& window, ReadonlyBytes action, ReadonlySpan<size_t> arguments)
+{
+    Vector<String> utf8_arguments;
+    utf8_arguments.ensure_capacity(arguments.size());
+    for (auto argument : arguments)
+        utf8_arguments.unchecked_append(Utf16String::adopt_raw(argument).to_utf8());
+    auto answer = window.page().client().page_did_make_request_for_testing(StringView { action }, utf8_arguments);
+    return Utf16String::from_utf8_without_validation(answer.bytes_as_string_view()).into_raw();
+}
+
+// Has the page client of the window make the request of a test that the browser answers later, with the action and the
+// argument, AK::Utf16Strings that the caller gives up. The answer, an AK::Utf16String that the callee gives up, calls
+// back with the cell, which lives until then.
+void web_page_client_request_extension_change_for_testing(HTML::Window& window, size_t action, size_t argument, GC::Cell& cell, void (*on_answer)(GC::Cell*, size_t answer))
+{
+    window.page().client().page_did_request_extension_change_for_testing(Utf16String::adopt_raw(action).to_utf8(), Utf16String::adopt_raw(argument).to_utf8(), GC::create_function(window.heap(), GC::captures(GC::Ref { cell }, on_answer), [](auto& cell, auto& on_answer, String answer) {
+        on_answer(cell.ptr(), Utf16String::from_utf8(answer).into_raw());
     }));
 }
 }

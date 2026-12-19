@@ -45,7 +45,6 @@
 #include <LibWeb/CSS/StyleEngineInput.h>
 #include <LibWeb/CSS/StyleInvalidation.h>
 #include <LibWeb/CSS/StylePropertyMap.h>
-#include <LibWeb/CSS/StylePropertyMapReadOnly.h>
 #include <LibWeb/CSS/StyleValues/ColorStyleValue.h>
 #include <LibWeb/CSS/StyleValues/KeywordStyleValue.h>
 #include <LibWeb/CSS/StyleValues/LengthStyleValue.h>
@@ -75,7 +74,6 @@
 #include <LibWeb/HTML/BrowsingContext.h>
 #include <LibWeb/HTML/CustomElements/CustomElementDefinition.h>
 #include <LibWeb/HTML/CustomElements/CustomElementRegistry.h>
-#include <LibWeb/HTML/CustomElements/CustomStateSet.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
 #include <LibWeb/HTML/EventNames.h>
 #include <LibWeb/HTML/FormAssociatedElement.h>
@@ -161,15 +159,18 @@ void Element::RareData::visit_edges(Cell::Visitor& visitor)
     Node::RareData::visit_edges(visitor);
     SlottableMixin::RareData::visit_edges(visitor);
     visitor.visit(class_list);
-    visitor.visit(part_list);
-    visitor.visit(custom_state_set);
-    visitor.visit(computed_style_map_cache);
     visitor.visit(attribute_style_map);
-    visitor.visit(dataset);
     if (pseudo_element_data) {
         for (auto& pseudo_element : *pseudo_element_data)
             visitor.visit(pseudo_element.value);
     }
+    if (additional_data)
+        additional_data->visit_edges(visitor);
+}
+
+void Element::RareData::AdditionalData::visit_edges(Cell::Visitor& visitor)
+{
+    visitor.visit(dataset);
     visitor.visit(registered_intersection_observers);
     visitor.visit(registered_resize_observers);
 }
@@ -191,17 +192,22 @@ SlottableMixin::RareData& Element::ensure_slottable_rare_data()
 
 ARIA::ARIAMixin::RareData* Element::aria_rare_data()
 {
-    return element_rare_data();
+    auto* rare_data = element_rare_data();
+    return rare_data ? rare_data->aria.ptr() : nullptr;
 }
 
 ARIA::ARIAMixin::RareData const* Element::aria_rare_data() const
 {
-    return element_rare_data();
+    auto const* rare_data = element_rare_data();
+    return rare_data ? rare_data->aria.ptr() : nullptr;
 }
 
 ARIA::ARIAMixin::RareData& Element::ensure_aria_rare_data()
 {
-    return ensure_element_rare_data();
+    auto& rare_data = ensure_element_rare_data();
+    if (!rare_data.aria)
+        rare_data.aria = make<ARIA::ARIAMixin::RareData>();
+    return *rare_data.aria;
 }
 
 Element::RareData& Element::ensure_element_rare_data() const
@@ -937,8 +943,8 @@ bool Element::presentational_hint_properties_need_publication(ReadonlySpan<CSS::
     ReadonlySpan<CSS::PresentationalHint> published;
     if (auto const* own = own_published_presentational_hint_properties())
         published = own->span();
-    else if (auto const* rare_data = element_rare_data())
-        published = rare_data->published_presentational_hint_properties.span();
+    else if (auto const* rare_data = element_rare_data(); rare_data && rare_data->additional_data)
+        published = rare_data->additional_data->published_presentational_hint_properties.span();
     if (published.size() == properties.size()) {
         bool properties_are_unchanged = true;
         for (size_t index = 0; index < properties.size(); ++index)
@@ -956,11 +962,11 @@ void Element::did_publish_presentational_hint_properties(ReadonlySpan<CSS::Prese
     if (!published) {
         // NB: An element without rare data published no hints.
         if (properties.is_empty()) {
-            if (auto* rare_data = element_rare_data())
-                rare_data->published_presentational_hint_properties.clear();
+            if (auto* rare_data = element_rare_data(); rare_data && rare_data->additional_data)
+                rare_data->additional_data->published_presentational_hint_properties.clear();
             return;
         }
-        published = &ensure_element_rare_data().published_presentational_hint_properties;
+        published = &ensure_element_rare_data().ensure_additional_data().published_presentational_hint_properties;
     }
     published->clear();
     published->ensure_capacity(properties.size());
@@ -973,7 +979,7 @@ size_t Element::published_presentational_hint_properties_heap_size() const
     if (auto const* own = own_published_presentational_hint_properties())
         return own->capacity() * sizeof(CSS::PresentationalHint);
     auto const* rare_data = element_rare_data();
-    return rare_data ? rare_data->published_presentational_hint_properties.capacity() * sizeof(CSS::PresentationalHint) : 0;
+    return rare_data && rare_data->additional_data ? rare_data->additional_data->published_presentational_hint_properties.capacity() * sizeof(CSS::PresentationalHint) : 0;
 }
 
 void Element::run_attribute_change_steps(Utf16FlyString const& local_name, Optional<Utf16String> const& old_value, Optional<Utf16String> const& value, Optional<Utf16FlyString> const& namespace_, AttributeValueChanged value_changed)
@@ -1003,38 +1009,42 @@ void Element::run_attribute_change_steps(Utf16FlyString const& local_name, Optio
         // parses the new value itself. Only attributes read by Layout::publish_svg_attribute_facts() need republication.
         if (auto* svg_element = as_if<SVG::SVGElement>(*this)) {
             auto affects_svg_attribute_facts = [&]() {
-                if (local_name.is_one_of(
-                        SVG::AttributeNames::viewBox,
-                        SVG::AttributeNames::preserveAspectRatio,
-                        SVG::AttributeNames::clipPathUnits,
-                        SVG::AttributeNames::maskUnits,
-                        SVG::AttributeNames::maskContentUnits,
-                        SVG::AttributeNames::patternUnits,
-                        SVG::AttributeNames::patternContentUnits,
-                        SVG::AttributeNames::markerWidth,
-                        SVG::AttributeNames::markerHeight,
-                        SVG::AttributeNames::markerUnits,
-                        SVG::AttributeNames::refX,
-                        SVG::AttributeNames::refY,
-                        SVG::AttributeNames::orient,
-                        SVG::AttributeNames::x1,
-                        SVG::AttributeNames::y1,
-                        SVG::AttributeNames::x2,
-                        SVG::AttributeNames::y2,
-                        SVG::AttributeNames::points,
-                        SVG::AttributeNames::pathLength,
-                        SVG::AttributeNames::dx,
-                        SVG::AttributeNames::dy,
-                        SVG::AttributeNames::textLength,
-                        SVG::AttributeNames::lengthAdjust,
-                        SVG::AttributeNames::href,
-                        SVG::AttributeNames::startOffset))
+                switch (local_name.raw_identity()) {
+                case SVG::AttributeNames::viewBox.raw_identity():
+                case SVG::AttributeNames::preserveAspectRatio.raw_identity():
+                case SVG::AttributeNames::clipPathUnits.raw_identity():
+                case SVG::AttributeNames::maskUnits.raw_identity():
+                case SVG::AttributeNames::maskContentUnits.raw_identity():
+                case SVG::AttributeNames::patternUnits.raw_identity():
+                case SVG::AttributeNames::patternContentUnits.raw_identity():
+                case SVG::AttributeNames::markerWidth.raw_identity():
+                case SVG::AttributeNames::markerHeight.raw_identity():
+                case SVG::AttributeNames::markerUnits.raw_identity():
+                case SVG::AttributeNames::refX.raw_identity():
+                case SVG::AttributeNames::refY.raw_identity():
+                case SVG::AttributeNames::orient.raw_identity():
+                case SVG::AttributeNames::x1.raw_identity():
+                case SVG::AttributeNames::y1.raw_identity():
+                case SVG::AttributeNames::x2.raw_identity():
+                case SVG::AttributeNames::y2.raw_identity():
+                case SVG::AttributeNames::points.raw_identity():
+                case SVG::AttributeNames::pathLength.raw_identity():
+                case SVG::AttributeNames::dx.raw_identity():
+                case SVG::AttributeNames::dy.raw_identity():
+                case SVG::AttributeNames::textLength.raw_identity():
+                case SVG::AttributeNames::lengthAdjust.raw_identity():
+                case SVG::AttributeNames::href.raw_identity():
+                case SVG::AttributeNames::startOffset.raw_identity():
                     return true;
-                if (local_name.is_one_of(SVG::AttributeNames::x, SVG::AttributeNames::y))
+                case SVG::AttributeNames::x.raw_identity():
+                case SVG::AttributeNames::y.raw_identity():
                     return is<SVG::SVGTextPositioningElement>(*svg_element) || is<SVG::SVGMaskElement>(*svg_element);
-                if (local_name.is_one_of(SVG::AttributeNames::width, SVG::AttributeNames::height))
+                case SVG::AttributeNames::width.raw_identity():
+                case SVG::AttributeNames::height.raw_identity():
                     return is<SVG::SVGSVGElement>(*svg_element) || is<SVG::SVGMaskElement>(*svg_element) || is<SVG::SVGPatternElement>(*svg_element);
-                return false;
+                default:
+                    return false;
+                }
             };
             if (affects_svg_attribute_facts())
                 svg_element->publish_svg_attribute_facts();
@@ -1355,16 +1365,16 @@ static u64 s_last_animation_style_generation = 0;
 
 u64 Element::animation_style_generation() const
 {
-    auto& rare_data = ensure_element_rare_data();
-    if (rare_data.animation_style_generation == 0)
-        rare_data.animation_style_generation = ++s_last_animation_style_generation;
-    return rare_data.animation_style_generation;
+    auto& additional_data = ensure_element_rare_data().ensure_additional_data();
+    if (additional_data.animation_style_generation == 0)
+        additional_data.animation_style_generation = ++s_last_animation_style_generation;
+    return additional_data.animation_style_generation;
 }
 
 void Element::note_style_moved_for_animations()
 {
-    if (auto* rare_data = element_rare_data(); rare_data && rare_data->animation_style_generation != 0)
-        rare_data->animation_style_generation = ++s_last_animation_style_generation;
+    if (auto* rare_data = element_rare_data(); rare_data && rare_data->additional_data && rare_data->additional_data->animation_style_generation != 0)
+        rare_data->additional_data->animation_style_generation = ++s_last_animation_style_generation;
 }
 
 // NB: The render side noted that the element holds the record as it published it, so the swap tells it nothing, but
@@ -1419,27 +1429,27 @@ void Element::swap_in_style_record(Layout::BegunRead const& read, Optional<CSS::
 Element::CustomHighlightStyles const* Element::custom_highlight_styles() const
 {
     auto const* rare_data = element_rare_data();
-    if (!rare_data || rare_data->custom_highlight_styles.is_empty())
+    if (!rare_data || !rare_data->additional_data || rare_data->additional_data->custom_highlight_styles.is_empty())
         return nullptr;
-    return &rare_data->custom_highlight_styles;
+    return &rare_data->additional_data->custom_highlight_styles;
 }
 
 void Element::swap_in_custom_highlight_style_record(CSS::StyleAtomID name, CSS::StyleEngineFFI::Record const* record)
 {
     if (record) {
-        ensure_element_rare_data().custom_highlight_styles.set(name, CSS::InstalledStyle { record });
+        ensure_element_rare_data().ensure_additional_data().custom_highlight_styles.set(name, CSS::InstalledStyle { record });
         return;
     }
-    if (auto* rare_data = element_rare_data())
-        rare_data->custom_highlight_styles.remove(name);
+    if (auto* rare_data = element_rare_data(); rare_data && rare_data->additional_data)
+        rare_data->additional_data->custom_highlight_styles.remove(name);
 }
 
 void Element::clear_custom_highlight_styles()
 {
     auto* rare_data = element_rare_data();
-    if (!rare_data || rare_data->custom_highlight_styles.is_empty())
+    if (!rare_data || !rare_data->additional_data || rare_data->additional_data->custom_highlight_styles.is_empty())
         return;
-    auto styles = move(rare_data->custom_highlight_styles);
+    auto styles = move(rare_data->additional_data->custom_highlight_styles);
     if (style_node_id() == 0)
         return;
     auto& style_engine = document().style_computer().style_engine();
@@ -1744,17 +1754,6 @@ GC::Ref<DOMTokenList> Element::class_list()
         m_element_core.extra_flags |= RustFFI::ELEMENT_EXTRA_HAS_CLASS_LIST;
     }
     return *rare_data.class_list;
-}
-
-// https://drafts.csswg.org/css-shadow-1/#dom-element-part
-GC::Ref<DOMTokenList> Element::part_list()
-{
-    // The part attribute’s getter must return a DOMTokenList object whose associated element is the context object and
-    // whose associated attribute’s local name is part.
-    auto& rare_data = ensure_element_rare_data();
-    if (!rare_data.part_list)
-        rare_data.part_list = DOMTokenList::create(*this, HTML::AttributeNames::part);
-    return *rare_data.part_list;
 }
 
 // https://dom.spec.whatwg.org/#concept-attach-a-shadow-root
@@ -2113,28 +2112,25 @@ HTML::TaskID Element::queue_an_element_task(HTML::Task::Source source, GC::Ref<G
 // https://html.spec.whatwg.org/multipage/syntax.html#void-elements
 bool Element::is_void_element() const
 {
-    return local_name().is_one_of(HTML::TagNames::area, HTML::TagNames::base, HTML::TagNames::br, HTML::TagNames::col, HTML::TagNames::embed, HTML::TagNames::hr, HTML::TagNames::img, HTML::TagNames::input, HTML::TagNames::link, HTML::TagNames::meta, HTML::TagNames::param, HTML::TagNames::source, HTML::TagNames::track, HTML::TagNames::wbr);
-}
-
-CSSPixelRect Element::bounding_client_rect_assuming_layout_clean() const
-{
-    Layout::ForcedReadScope read { document() };
-    if (!document().navigable())
-        return {};
-    auto viewport_mapping = Painting::viewport_mapping(document());
-    auto const* layout_node = principal_layout_node(read);
-    if (!layout_node)
-        return {};
-    return Painting::bounding_client_rect(*layout_node, viewport_mapping);
-}
-
-CSSPixelRect Element::bounding_client_rect_assuming_layout_clean(Layout::BegunRead const& read, MonotonicTime visual_animation_sample_time) const
-{
-    auto viewport_mapping = Painting::viewport_mapping_with_visual_animations_sampled_at(document(), visual_animation_sample_time);
-    auto const* layout_node = principal_layout_node(read);
-    if (!layout_node)
-        return {};
-    return Painting::bounding_client_rect(*layout_node, viewport_mapping);
+    switch (local_name().raw_identity()) {
+    case HTML::TagNames::area.raw_identity():
+    case HTML::TagNames::base.raw_identity():
+    case HTML::TagNames::br.raw_identity():
+    case HTML::TagNames::col.raw_identity():
+    case HTML::TagNames::embed.raw_identity():
+    case HTML::TagNames::hr.raw_identity():
+    case HTML::TagNames::img.raw_identity():
+    case HTML::TagNames::input.raw_identity():
+    case HTML::TagNames::link.raw_identity():
+    case HTML::TagNames::meta.raw_identity():
+    case HTML::TagNames::param.raw_identity():
+    case HTML::TagNames::source.raw_identity():
+    case HTML::TagNames::track.raw_identity():
+    case HTML::TagNames::wbr.raw_identity():
+        return true;
+    default:
+        return false;
+    }
 }
 
 int Element::client_top() const
@@ -2391,8 +2387,8 @@ void Element::set_style_node_id(CSS::StyleNodeID style_node_id)
         return;
     if (auto* own = own_published_presentational_hint_properties())
         own->clear();
-    if (auto* rare_data = element_rare_data())
-        rare_data->published_presentational_hint_properties.clear();
+    if (auto* rare_data = element_rare_data(); rare_data && rare_data->additional_data)
+        rare_data->additional_data->published_presentational_hint_properties.clear();
     forget_published_effect_descriptions();
     auto old_style_node_id = m_core.style_node_id;
     m_core.style_node_id = style_node_id;
@@ -2400,10 +2396,10 @@ void Element::set_style_node_id(CSS::StyleNodeID style_node_id)
     // already had an identity may have bindings to update or box presence to commit.
     if (old_style_node_id != 0)
         Layout::Node::dom_node_style_node_changed(*this, old_style_node_id);
-    if (auto* rare_data = element_rare_data()) {
-        if (rare_data->implicit_anchor_element)
+    if (auto* rare_data = element_rare_data(); rare_data && rare_data->additional_data) {
+        if (rare_data->additional_data->implicit_anchor_element)
             publish_implicit_anchor_element();
-        for (auto& dependent : rare_data->implicit_anchor_dependents)
+        for (auto& dependent : rare_data->additional_data->implicit_anchor_dependents)
             dependent.publish_implicit_anchor_element();
     }
     if (creates_a_hyperlink()) {
@@ -2416,9 +2412,9 @@ void Element::set_style_node_id(CSS::StyleNodeID style_node_id)
     auto& style_engine = document().style_computer().style_engine();
     if (style_node_id == 0) {
         if (auto values = style_engine.park_element_random_base_values(old_style_node_id))
-            ensure_element_rare_data().random_base_values_without_style_node = move(values);
-    } else if (auto* rare_data = element_rare_data(); rare_data && rare_data->random_base_values_without_style_node) {
-        style_engine.unpark_element_random_base_values(style_node_id, move(rare_data->random_base_values_without_style_node));
+            ensure_element_rare_data().ensure_additional_data().random_base_values_without_style_node = move(values);
+    } else if (auto* rare_data = element_rare_data(); rare_data && rare_data->additional_data && rare_data->additional_data->random_base_values_without_style_node) {
+        style_engine.unpark_element_random_base_values(style_node_id, move(rare_data->additional_data->random_base_values_without_style_node));
     }
     // What the element and its pseudo-elements have scrolled to is held against its identity for the rows a build
     // stamps for them, so it arrives with the identity, as the element connects or its identity changes.
@@ -2439,7 +2435,7 @@ void Element::set_style_node_id(CSS::StyleNodeID style_node_id)
 GC::Ptr<Element> Element::implicit_anchor_element() const
 {
     auto* rare_data = element_rare_data();
-    return rare_data ? rare_data->implicit_anchor_element.ptr() : nullptr;
+    return rare_data && rare_data->additional_data ? rare_data->additional_data->implicit_anchor_element.ptr() : nullptr;
 }
 
 void Element::set_implicit_anchor_element(GC::Ptr<Element> anchor)
@@ -2448,10 +2444,10 @@ void Element::set_implicit_anchor_element(GC::Ptr<Element> anchor)
     if (previous == anchor)
         return;
     if (previous)
-        previous->ensure_element_rare_data().implicit_anchor_dependents.remove(*this);
-    ensure_element_rare_data().implicit_anchor_element = anchor;
+        previous->ensure_element_rare_data().ensure_additional_data().implicit_anchor_dependents.remove(*this);
+    ensure_element_rare_data().ensure_additional_data().implicit_anchor_element = anchor;
     if (anchor) {
-        anchor->ensure_element_rare_data().implicit_anchor_dependents.set(*this);
+        anchor->ensure_element_rare_data().ensure_additional_data().implicit_anchor_dependents.set(*this);
         anchor->set_needs_layout_update(SetNeedsLayoutReason::ImplicitAnchorChange);
     }
     publish_implicit_anchor_element();
@@ -3063,18 +3059,6 @@ Layout::NodeWithStyle* Element::layout_node(Layout::BegunRead const& read)
 Layout::NodeWithStyle const* Element::layout_node(Layout::BegunRead const& read) const
 {
     return static_cast<Layout::NodeWithStyle const*>(Node::layout_node(read));
-}
-
-// https://drafts.csswg.org/css-tables-3/#table-wrapper-box
-Layout::NodeWithStyle const* Element::principal_layout_node(Layout::BegunRead const& read) const
-{
-    // The table wrapper box is the principal box of a table, and contains its caption boxes.
-    auto const* layout_node = this->layout_node(read);
-    if (!layout_node || !layout_node->display().is_table_inside())
-        return layout_node;
-    if (auto const* parent = layout_node->parent(); parent && parent->is_table_wrapper())
-        return parent;
-    return layout_node;
 }
 
 Layout::NodeWithStyle* Element::unsafe_layout_node(Layout::BegunRead const& read)
@@ -3757,29 +3741,29 @@ bool web_rust_element_intersection_observer_registrations_is_empty(GC::ForeignCe
 bool Element::is_intersection_observation_target() const
 {
     auto const* rare_data = element_rare_data();
-    return rare_data && rare_data->registered_intersection_observers && !web_rust_element_intersection_observer_registrations_is_empty(rare_data->registered_intersection_observers.ptr());
+    return rare_data && rare_data->additional_data && rare_data->additional_data->registered_intersection_observers && !web_rust_element_intersection_observer_registrations_is_empty(rare_data->additional_data->registered_intersection_observers.ptr());
 }
 
 GC::Ptr<GC::ForeignCell> Element::intersection_observer_registrations() const
 {
     auto const* rare_data = element_rare_data();
-    return rare_data ? rare_data->registered_intersection_observers : nullptr;
+    return rare_data && rare_data->additional_data ? rare_data->additional_data->registered_intersection_observers : nullptr;
 }
 
 void Element::set_intersection_observer_registrations(GC::Ref<GC::ForeignCell> registrations)
 {
-    ensure_element_rare_data().registered_intersection_observers = registrations;
+    ensure_element_rare_data().ensure_additional_data().registered_intersection_observers = registrations;
 }
 
 GC::Ptr<GC::ForeignCell> Element::resize_observer_registrations() const
 {
     auto const* rare_data = element_rare_data();
-    return rare_data ? rare_data->registered_resize_observers : nullptr;
+    return rare_data && rare_data->additional_data ? rare_data->additional_data->registered_resize_observers : nullptr;
 }
 
 void Element::set_resize_observer_registrations(GC::Ref<GC::ForeignCell> registrations)
 {
-    ensure_element_rare_data().registered_resize_observers = registrations;
+    ensure_element_rare_data().ensure_additional_data().registered_resize_observers = registrations;
 }
 
 CSSPixelPoint Element::scroll_offset(Optional<CSS::PseudoElement> pseudo_element_type) const
@@ -3862,7 +3846,8 @@ void Element::attribute_changed(Utf16FlyString const& local_name, Optional<Utf16
 
     auto value_or_empty = value.has_value() ? value->utf16_view() : u""sv;
 
-    if (local_name == HTML::AttributeNames::id) {
+    switch (local_name.raw_identity()) {
+    case HTML::AttributeNames::id.raw_identity(): {
         // NB: libweb_rust has already kept the element's new ID, and staged it with the style engine, see
         //     Rust/src/dom/attributes.rs, so the old one is worked out from the old value.
         Optional<Utf16FlyString> old_id;
@@ -3875,14 +3860,17 @@ void Element::attribute_changed(Utf16FlyString const& local_name, Optional<Utf16
                 document().element_id_changed({}, *this, old_id);
             CSS::record_element_id_changed(*this, id());
         }
-    } else if (local_name == HTML::AttributeNames::name) {
+        break;
+    }
+    case HTML::AttributeNames::name.raw_identity():
         m_has_name = !value_or_empty.is_empty();
         if (m_has_name) {
             ensure_element_rare_data().name = Utf16FlyString::from_utf16(value_or_empty);
         } else if (auto* rare_data = element_rare_data()) {
             rare_data->name = {};
         }
-    } else if (local_name == HTML::AttributeNames::class_) {
+        break;
+    case HTML::AttributeNames::class_.raw_identity():
         // NB: libweb_rust has already parsed the classes, and staged those that joined or left with the style engine,
         //     see Rust/src/dom/attributes.rs.
         if (auto* rare_data = element_rare_data(); rare_data && rare_data->class_list)
@@ -3890,7 +3878,8 @@ void Element::attribute_changed(Utf16FlyString const& local_name, Optional<Utf16
 
         if (style_node_id().value() == 0 && is_connected())
             CSS::StyleEngineFFI::style_engine_record_waiting_element_classes_changed(this);
-    } else if (local_name == HTML::AttributeNames::style) {
+        break;
+    case HTML::AttributeNames::style.raw_identity(): {
         // https://drafts.csswg.org/cssom/#ref-for-cssstyledeclaration-updating-flag
         if (m_inline_style && m_inline_style->is_updating())
             return;
@@ -3953,19 +3942,23 @@ void Element::attribute_changed(Utf16FlyString const& local_name, Optional<Utf16
             return;
         }
         set_inline_style_declarations_from_text(*value, true);
-    } else if (local_name == HTML::AttributeNames::dir) {
+        break;
+    }
+    case HTML::AttributeNames::dir.raw_identity():
         // NB: libweb_rust reads the state of the dir attribute from its value, see Rust/src/html/directionality.rs.
         CSS::StyleEngineFFI::style_engine_record_element_input_changed(this, CSS::StyleEngineFFI::ElementInputChange::DirAttribute);
-    } else if (local_name == HTML::AttributeNames::lang) {
+        break;
+    case HTML::AttributeNames::lang.raw_identity():
         CSS::StyleEngineFFI::style_engine_record_element_input_changed(this, CSS::StyleEngineFFI::ElementInputChange::Language);
-    } else if (local_name == HTML::AttributeNames::part) {
-        if (auto* rare_data = element_rare_data(); rare_data && rare_data->part_list)
-            rare_data->part_list->associated_attribute_changed();
+        break;
+    case HTML::AttributeNames::part.raw_identity():
         // NB: libweb_rust parses the part names of the element before it publishes them, see
         //     Rust/src/css/style/element_parts.rs.
         CSS::StyleEngineFFI::style_engine_record_element_input_changed(this, CSS::StyleEngineFFI::ElementInputChange::Part);
-    } else if (local_name == HTML::AttributeNames::exportparts) {
+        break;
+    case HTML::AttributeNames::exportparts.raw_identity():
         CSS::StyleEngineFFI::style_engine_record_element_input_changed(this, CSS::StyleEngineFFI::ElementInputChange::ExportParts);
+        break;
     }
 
     // https://html.spec.whatwg.org/multipage/common-dom-interfaces.html#reflecting-content-attributes-in-idl-attributes:concept-element-attributes-change-ext
@@ -3999,14 +3992,6 @@ Optional<Utf16FlyString> Element::name() const
     VERIFY(rare_data);
     VERIFY(rare_data->name.has_value());
     return rare_data->name;
-}
-
-HTML::CustomStateSet& Element::ensure_custom_state_set()
-{
-    auto& custom_state_set = ensure_element_rare_data().custom_state_set;
-    if (!custom_state_set)
-        custom_state_set = HTML::CustomStateSet::create(*this);
-    return *custom_state_set;
 }
 
 Optional<Utf16FlyString> Element::is_value() const
@@ -4361,30 +4346,6 @@ bool Element::had_duplicate_attribute_during_tokenization() const
 {
     auto const* rare_data = element_rare_data();
     return rare_data && rare_data->had_duplicate_attribute_during_tokenization;
-}
-
-// https://drafts.css-houdini.org/css-typed-om-1/#dom-element-computedstylemap
-GC::Ref<CSS::StylePropertyMapReadOnly> Element::computed_style_map()
-{
-    // The computedStyleMap() method must, when called on an Element this, perform the following steps:
-
-    // 1. If this’s [[computedStyleMapCache]] internal slot is set to null, set its value to a new
-    //    StylePropertyMapReadOnly object, whose [[declarations]] internal slot are the name and computed value of
-    //    every longhand CSS property supported by the User Agent, every registered custom property, and every
-    //    non-registered custom property which is not set to its initial value on this, in the standard order.
-    //
-    //    The computed values in the [[declarations]] of this object must remain up-to-date, changing as style
-    //    resolution changes the properties on this and how they’re computed.
-    //
-    // NOTE: In practice, since the values are "hidden" behind a .get() method call, UAs can delay computing anything
-    //    until a given property is actually requested.
-    auto& computed_style_map_cache = ensure_element_rare_data().computed_style_map_cache;
-    if (computed_style_map_cache == nullptr) {
-        computed_style_map_cache = CSS::StylePropertyMapReadOnly::create_computed_style(*this);
-    }
-
-    // 2. Return this’s [[computedStyleMapCache]] internal slot.
-    return *computed_style_map_cache;
 }
 
 // The element to inherit style from.

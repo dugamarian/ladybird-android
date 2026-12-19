@@ -789,6 +789,7 @@ pub(crate) fn style_payloads_position_fallback_inputs_equal(
         && alignment_a.align_self_is_last_baseline == alignment_b.align_self_is_last_baseline
         && alignment_a.align_self_overflow == alignment_b.align_self_overflow
         && alignment_a.justify_self == alignment_b.justify_self
+        && alignment_a.justify_self_is_last_baseline == alignment_b.justify_self_is_last_baseline
         && alignment_a.justify_self_overflow == alignment_b.justify_self_overflow
         && anchor_a.position_anchor_type == anchor_b.position_anchor_type
         && anchor_a.position_anchor_name == anchor_b.position_anchor_name
@@ -841,7 +842,7 @@ fn layer_values_hold_image(handle: &ComputedStyleValueHandle) -> bool {
 
 /// The `<image>` values a style group's payload holds in the properties whose images a layout node
 /// loads and observes.
-trait StyleGroupImageValues: StyleGroupPayload {
+pub(crate) trait StyleGroupImageValues: StyleGroupPayload {
     fn holds_image_values(&self) -> bool;
 
     /// Whether `self` and `new` hold different images, by value.
@@ -2558,8 +2559,8 @@ pub(crate) enum GroupFieldKind {
     /// An enum stored as u8: the keyword's code through the converter. A keyword it rejects stays
     /// at the payload default for the Rust group builder to complete.
     EnumKeyword(fn(u16) -> Option<u8>),
-    /// A number stored as f64.
-    F64,
+    /// A number stored as f32.
+    F32,
     /// A nonnegative pixel length stored without fixed-point rounding.
     PixelLengthF64,
     /// A pixel length stored as raw CSSPixels (i32).
@@ -2826,7 +2827,7 @@ pub(crate) fn group_field_descriptors(group: usize) -> &'static [GroupFieldDescr
             STROKE_LINEJOIN @ stroke_linejoin => EnumKeyword(enums::keyword_to_stroke_linejoin),
             STROKE_DASHARRAY => RequireKeyword(k::NONE),
             STROKE_DASHOFFSET => RequireInitialValue,
-            STROKE_MITERLIMIT @ stroke_miterlimit => F64,
+            STROKE_MITERLIMIT @ stroke_miterlimit => F32,
             STROKE_WIDTH => RequireInitialValue,
             COLOR_INTERPOLATION @ color_interpolation => EnumKeyword(enums::keyword_to_color_interpolation),
             COLOR_INTERPOLATION_FILTERS @ color_interpolation_filters => EnumKeyword(enums::keyword_to_color_interpolation),
@@ -5698,11 +5699,11 @@ fn decode_group_field_pokes<'a>(
                     _ => {}
                 }
             }
-            Kind::F64 => {
+            Kind::F32 => {
                 let StyleValueData::Number { value } = data else {
                     return None;
                 };
-                pokes.push(Poke::F64(offset, *value));
+                pokes.push(Poke::F32(offset, *value as f32));
             }
             Kind::PixelLengthF64 => {
                 let length = match data {
@@ -6092,6 +6093,8 @@ impl AlignmentValues {
             align_items_is_last_baseline: false,
             align_self_is_last_baseline: false,
             align_content_is_last_baseline: false,
+            justify_items_is_last_baseline: false,
+            justify_self_is_last_baseline: false,
             justify_content: justify_content::FLEX_START,
             justify_items: justify_items::LEGACY,
             justify_self: justify_self::AUTO,
@@ -7078,6 +7081,8 @@ pub(crate) fn rust_build_alignment_group(
             align_items_is_last_baseline: alignment_is_last_baseline(align_items),
             align_self_is_last_baseline: alignment_is_last_baseline(align_self),
             align_content_is_last_baseline: alignment_is_last_baseline(align_content),
+            justify_items_is_last_baseline: alignment_is_last_baseline(justify_items),
+            justify_self_is_last_baseline: alignment_is_last_baseline(justify_self),
             justify_content: alignment_code(justify_content, css_enums::keyword_to_justify_content, true)?,
             justify_items: alignment_code(justify_items, css_enums::keyword_to_justify_items, false)?,
             justify_self: alignment_code(justify_self, css_enums::keyword_to_justify_self, false)?,
@@ -7716,6 +7721,7 @@ pub(crate) fn copy_fieldset_content_alignment(source: &AlignmentValues, target: 
     target.justify_content = source.justify_content;
     target.justify_content_overflow = source.justify_content_overflow;
     target.justify_items = source.justify_items;
+    target.justify_items_is_last_baseline = source.justify_items_is_last_baseline;
     target.justify_items_overflow = source.justify_items_overflow;
     target.row_gap = source.row_gap.clone();
     target.column_gap = source.column_gap.clone();

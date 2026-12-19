@@ -214,6 +214,15 @@ public:
     void media_source_duration_changed(double duration, double playback_position_before_the_change) { set_duration(duration, playback_position_before_the_change); }
     void media_source_metadata_available() { on_metadata_parsed(SourceType::Local); }
 
+    // The media data processing steps that the end of stream algorithm of an attached MediaSource runs.
+    enum class MediaSourceFailureSteps : u8 {
+        MediaDataCannotBeFetched,
+        ConnectionInterrupted,
+        UnsupportedFormat,
+        MediaDataIsCorrupted,
+    };
+    void queue_media_source_failure_steps(MediaSourceFailureSteps);
+
     bool has_playback_manager() const { return m_media_core.playback_manager.playback_manager() != nullptr; }
     MediaClient::RemotePlaybackManager playback_manager() const;
 
@@ -230,6 +239,7 @@ public:
     // Picture-in-Picture player's controls rather than this element's own.
     void add_playback_debug_info_listener(MediaControls&);
     void remove_playback_debug_info_listener(MediaControls&);
+    void clear_playback_debug_info() { DOM::RustFFI::rust_html_media_clear_playback_debug_info(&m_media_core); }
 
     CORSSettingAttribute crossorigin() const { return m_crossorigin; }
 
@@ -276,6 +286,7 @@ protected:
 private:
     bool has_playback_debug_info_listener() const;
     void install_playback_debug_info_reporter();
+    void playback_debug_info_reported();
 
     bool has_media_flag(u32 flag) const { return m_media_core.flags & flag; }
     void set_media_flag(u32 flag, bool value) const
@@ -319,6 +330,7 @@ private:
     void set_up_playback_manager_for_local(GC::Ref<GC::Function<void(Utf16String)>> failure_callback);
     void listen_for_playback_manager_errors();
     void handle_playback_manager_error(Utf16String error_description, Optional<u64> playback_manager_generation);
+    void run_playback_manager_failure_callback(Utf16String error_description);
     void process_media_data(DOM::RustFFI::MediaFetchingStatus);
     void maybe_complete_remote_fetch();
     void queue_interrupted_fetch_steps();

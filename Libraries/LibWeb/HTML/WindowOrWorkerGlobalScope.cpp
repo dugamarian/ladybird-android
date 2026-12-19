@@ -25,7 +25,6 @@
 #include <LibWeb/Bindings/Wrappable.h>
 #include <LibWeb/Bindings/WrapperWorld.h>
 #include <LibWeb/Compositor/CompositorHost.h>
-#include <LibWeb/Crypto/Crypto.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/EventTiming/PerformanceEventTiming.h>
 #include <LibWeb/HTML/CanvasRenderingContext2D.h>
@@ -40,7 +39,6 @@
 #include <LibWeb/HTML/WindowProxy.h>
 #include <LibWeb/HTML/WorkerGlobalScope.h>
 #include <LibWeb/HighResolutionTime/Performance.h>
-#include <LibWeb/IndexedDB/IDBFactory.h>
 #include <LibWeb/Infra/SerializedURL.h>
 #include <LibWeb/Page/Page.h>
 #include <LibWeb/Page/RenderingStats.h>
@@ -49,8 +47,6 @@
 #include <LibWeb/Platform/ImageCodecPlugin.h>
 #include <LibWeb/SVG/SVGDecodedImageData.h>
 #include <LibWeb/SVG/SVGImageElement.h>
-#include <LibWeb/ServiceWorker/CacheStorage.h>
-#include <LibWeb/TrustedTypes/TrustedTypePolicyFactory.h>
 #include <LibWeb/WebIDL/AbstractOperations.h>
 #include <LibWeb/WebIDL/DOMException.h>
 #include <LibWeb/WebIDL/ExceptionOr.h>
@@ -68,8 +64,6 @@ void WindowOrWorkerGlobalScopeMixin::register_permission_status(DOM::EventTarget
 
 void WindowOrWorkerGlobalScopeMixin::visit_edges(GC::Cell::Visitor& visitor)
 {
-    visitor.visit(m_indexed_db);
-    visitor.visit(m_strongly_referenced_broadcast_channels);
     visitor.visit(m_objects_with_pending_activity);
 
     // A PermissionStatus with a change listener must stay alive while its global does, so the listener can hear of a
@@ -79,16 +73,14 @@ void WindowOrWorkerGlobalScopeMixin::visit_edges(GC::Cell::Visitor& visitor)
         if (status->has_event_listener(EventNames::change))
             visitor.visit(*status);
     }
-    visitor.visit(m_crypto);
-    visitor.visit(m_cache_storage);
-    visitor.visit(m_trusted_type_policy_factory);
 }
 
 extern "C" {
 // Defined in Bindings/Rust/src/html/exports.rs.
 void web_rust_event_source_forcibly_close_all(EnvironmentSettingsObject&);
+// Defined in Bindings/Rust/src/indexed_db/exports.rs.
+void web_rust_indexed_db_close_all_connections(EnvironmentSettingsObject&);
 // Defined in Bindings/Rust/src/performance_timeline/exports.rs.
-HighResolutionTime::Performance* web_rust_performance_timeline_performance(EnvironmentSettingsObject&);
 void web_rust_performance_timeline_queue_performance_entry(EnvironmentSettingsObject&, PerformanceTimeline::PerformanceEntry*);
 void web_rust_performance_timeline_add_performance_entry(EnvironmentSettingsObject&, PerformanceTimeline::PerformanceEntry*, bool check_if_performance_buffer_is_full);
 }
@@ -200,19 +192,9 @@ void WindowOrWorkerGlobalScopeMixin::forcibly_close_all_event_sources()
     web_rust_event_source_forcibly_close_all(relevant_settings_object(*this));
 }
 
-void WindowOrWorkerGlobalScopeMixin::add_strong_reference_to_broadcast_channel(GC::Ref<DOM::EventTarget> channel)
-{
-    m_strongly_referenced_broadcast_channels.set(channel);
-}
-
-void WindowOrWorkerGlobalScopeMixin::remove_strong_reference_to_broadcast_channel(GC::Ref<DOM::EventTarget> channel)
-{
-    m_strongly_referenced_broadcast_channels.remove(channel);
-}
-
 void WindowOrWorkerGlobalScopeMixin::close_all_idb_connections()
 {
-    IndexedDB::close_all_database_connections(relevant_settings_object(*this));
+    web_rust_indexed_db_close_all_connections(relevant_settings_object(*this));
 }
 
 void WindowOrWorkerGlobalScopeMixin::set_has_pending_activity(DOM::EventTarget& object, bool has_pending_activity)
@@ -245,56 +227,6 @@ extern "C" void web_html_clear_map_of_active_timers(EnvironmentSettingsObject&);
 void WindowOrWorkerGlobalScopeMixin::clear_map_of_active_timers()
 {
     web_html_clear_map_of_active_timers(relevant_settings_object(*this));
-}
-
-// https://w3c.github.io/hr-time/#dom-windoworworkerglobalscope-performance
-GC::Ref<HighResolutionTime::Performance> WindowOrWorkerGlobalScopeMixin::performance()
-{
-    return *web_rust_performance_timeline_performance(relevant_settings_object(*this));
-}
-
-GC::Ref<IndexedDB::IDBFactory> WindowOrWorkerGlobalScopeMixin::indexed_db()
-{
-    if (!m_indexed_db)
-        m_indexed_db = IndexedDB::IDBFactory::create(relevant_settings_object(*this));
-    return *m_indexed_db;
-}
-
-// https://w3c.github.io/webcrypto/#dom-windoworworkerglobalscope-crypto
-GC::Ref<Crypto::Crypto> WindowOrWorkerGlobalScopeMixin::crypto()
-{
-    if (!m_crypto)
-        m_crypto = Crypto::Crypto::create();
-    return GC::Ref { *m_crypto };
-}
-
-// https://w3c.github.io/ServiceWorker/#cache-storage-interface
-GC::Ref<ServiceWorker::CacheStorage> WindowOrWorkerGlobalScopeMixin::caches()
-{
-    if (!m_cache_storage)
-        m_cache_storage = ServiceWorker::CacheStorage::create();
-    return GC::Ref { *m_cache_storage };
-}
-
-// https://w3c.github.io/trusted-types/dist/spec/#extensions-to-the-windoworworkerglobalscope-interface
-GC::Ref<TrustedTypes::TrustedTypePolicyFactory> WindowOrWorkerGlobalScopeMixin::trusted_types()
-{
-    if (!m_trusted_type_policy_factory)
-        m_trusted_type_policy_factory = TrustedTypes::TrustedTypePolicyFactory::create(relevant_settings_object(*this));
-    return *m_trusted_type_policy_factory;
-}
-
-extern "C" {
-
-// Called by Bindings/Rust/src/html/window_or_worker_global_scope.rs.
-TrustedTypes::TrustedTypePolicyFactory* web_html_window_or_worker_global_scope_trusted_types(EnvironmentSettingsObject& global_settings_object);
-
-TrustedTypes::TrustedTypePolicyFactory* web_html_window_or_worker_global_scope_trusted_types(EnvironmentSettingsObject& global_settings_object)
-{
-    auto* global = HTML::global_window_or_worker_global_scope_if_any(global_settings_object);
-    VERIFY(global);
-    return global->trusted_types().ptr();
-}
 }
 
 // https://html.spec.whatwg.org/multipage/webappapis.html#windoworworkerglobalscope-mixin:extract-an-origin
@@ -339,30 +271,6 @@ bool WindowOrWorkerGlobalScopeMixin::expose_experimental_interface(EnvironmentSe
 }
 
 namespace Web::HTML {
-
-extern "C" DOM::EventTarget* web_html_set_in_error_reporting_mode(Bindings::Wrappable* global, bool enter);
-
-// Sets the in error reporting mode of the global, the wrappable of a global object, if it is a Window or a
-// WorkerGlobalScope. When entering the mode, returns its EventTarget if it was not in the mode already, and null
-// otherwise.
-DOM::EventTarget* web_html_set_in_error_reporting_mode(Bindings::Wrappable* global, bool enter)
-{
-    WindowOrWorkerGlobalScopeMixin* global_scope = nullptr;
-    if (auto* window = as_if<Window>(global))
-        global_scope = window;
-    else if (auto* worker_global_scope = as_if<WorkerGlobalScope>(global))
-        global_scope = worker_global_scope;
-    if (!global_scope)
-        return nullptr;
-    if (!enter) {
-        global_scope->set_in_error_reporting_mode(false);
-        return nullptr;
-    }
-    if (global_scope->is_in_error_reporting_mode())
-        return nullptr;
-    global_scope->set_in_error_reporting_mode(true);
-    return &global_scope->this_impl();
-}
 
 // What the timers of a Window, in Bindings/Rust/src/html/timers.rs, read of its associated Document.
 enum TimerDocumentState : u8 {

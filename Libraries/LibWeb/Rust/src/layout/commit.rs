@@ -569,13 +569,19 @@ impl<'tree> Commit<'_, 'tree> {
             "committed path-like fragment carries no computed SVG path"
         );
         let row_existed_before_this_commit = prepared_row == PreparedRow::ExistedBeforeThisCommit;
-        self.replace_committed_fragment_link(
+        let new_parent = self.note_fragment_link_change(
             node,
             link,
             link_change,
             row_existed_before_this_commit,
+            new_holder,
             enclosing_line_root_changes,
         );
+        self.arena_mut().note_scroll_offset_may_leave_range(node);
+        // A layout pass bumps no epoch, so its geometry is laid out against the epoch the node has now.
+        let epoch_of_laid_out_geometry = self.arena().data(node).fragment_cache_epoch;
+        self.arena_mut()
+            .set_committed_fragment_link(node, link.clone(), Some(epoch_of_laid_out_geometry));
         // NB: A row keeps the containing block stamped on it while that stays the containing block its link names. A
         //     row stamped with none, because its containing block had no row yet, is stamped again.
         if (row_existed_before_this_commit && link_change.paint_order_link_inputs_changed)
@@ -615,10 +621,14 @@ impl<'tree> Commit<'_, 'tree> {
         if fragment.line_data.is_some() {
             line_root_changes_for_children = LineRootChanges::of_link(link_change);
         }
+        // The committed link and the pieces at the line root already give this box's size.
         let content_size_change = if row_existed_before_this_commit {
+            if !keeps_committed_subtree || link_change.content_size_change.is_some() {
+                self.arena_mut().gather_layout_style_snapshot_geometry(node);
+            }
             link_change.content_size_change
         } else {
-            self.arena().content_size_change_of_rebuilt_box(node)
+            self.arena_mut().gather_rebuilt_box_geometry(node)
         };
         if let Some((old_content_size, new_content_size)) = content_size_change
             && crate::layout::node_facts::node_style_view(self.arena().data(node)).is_some_and(|style| {
@@ -632,52 +642,47 @@ impl<'tree> Commit<'_, 'tree> {
             ));
         }
         if keeps_committed_subtree {
-            if !row_existed_before_this_commit || content_size_change.is_some() {
-                self.arena_mut().gather_layout_style_snapshot_geometry(node);
-            }
             self.arena_mut().refresh_paint_order_inputs(node);
             return None;
         }
-        let merged_line_data = has_more_fragments
-            .then(|| {
-                inline_content::InlineContent::merge_box_fragments(
-                    fragments
-                        .iter()
-                        .map(|fragment| fragment.link.fragment.line_data.as_deref()),
-                )
-            })
-            .flatten();
-        if let Some(line_data) = merged_line_data.as_ref().or(fragment.line_data.as_ref()) {
-            let line_data_changes = self.set_line_data(
-                node,
-                line_data,
-                previous_inline_content,
-                is_or_was_fragmented,
-                link.fragment.sides.content_size,
-            );
+        let physical_lines = |fragment: &fragment_tree::Fragment| {
+            let lines = fragment.line_data.as_ref()?;
+            (lines.writing_mode != crate::css::css_enums::writing_mode::HORIZONTAL_TB)
+                .then(|| std::sync::Arc::new(lines.in_physical_plane(lines.writing_mode, fragment.sides.content_size)))
+        };
+        let line_data = if has_more_fragments {
+            let projected: Vec<_> = fragments
+                .iter()
+                .map(|part| physical_lines(&part.link.fragment))
+                .collect();
+            inline_content::InlineContent::merge_box_fragments(
+                fragments
+                    .iter()
+                    .zip(&projected)
+                    .map(|(part, lines)| lines.as_deref().or(part.link.fragment.line_data.as_deref())),
+            )
+        } else {
+            physical_lines(fragment)
+        };
+        if let Some(line_data) = line_data.as_ref().or(fragment.line_data.as_ref()) {
+            let line_data_changes = self.set_line_data(node, line_data, previous_inline_content, is_or_was_fragmented);
             line_root_changes_for_children = line_root_changes_for_children.union(line_data_changes);
         } else if row_existed_before_this_commit {
             self.clear_line_data(node);
         }
-        self.arena_mut().gather_layout_style_snapshot_geometry(node);
         // NB: A link can change what orders the painting of a box that keeps its fragment, such as whether collapsed
         //     columns hide it.
-        if !row_existed_before_this_commit
-            && new_holder.is_some_and(|parent| {
-                self.arena().data(node).parent.get() == parent
-                    && !node_painting::is_fragmented_inline(&self.arena().paintable_rows(), node)
-                    && !node_painting::is_fragmented_inline(&self.arena().paintable_rows(), parent)
-                    && !self
-                        .arena()
-                        .paint_state()
-                        .visual_context
-                        .positioned_descendants
-                        .contains_key(&parent)
-            })
-        {
+        if new_parent.is_some_and(|parent| {
+            !self
+                .arena()
+                .paint_state()
+                .visual_context
+                .positioned_descendants
+                .contains_key(&parent)
+        }) {
             // Both the box and its paint parent got new rows with current order stamps,
-            // dirty ink overflow and invalidated hit testing. Placing the box also stamped
-            // its ancestors. Neither has a line owner or an old positioned subtree to notify.
+            // dirty ink overflow and invalidated hit testing. Neither has a line owner
+            // or an old positioned subtree to notify.
             let inputs = crate::painting::paint_order_plan::PaintOrderInputs::gather_with_link(
                 &self.arena().paintable_rows(),
                 node,
@@ -776,14 +781,17 @@ impl<'tree> Commit<'_, 'tree> {
         }
     }
 
-    fn replace_committed_fragment_link(
+    /// Report the paint changes before replacing the link. Return the box's
+    /// paint parent where both it and the box have just gained rows.
+    fn note_fragment_link_change(
         &mut self,
         node: formatting_context::Node,
         link: &fragment_tree::FragmentLink,
         change: fragment_tree::LinkChange,
         row_existed_before_this_commit: bool,
+        new_holder: Option<Node>,
         enclosing_line_root_changes: LineRootChanges,
-    ) {
+    ) -> Option<Node> {
         let fragment = &link.fragment;
         // NB: A box that position-visibility hides or shows again leaves or joins the paint tree while its row lives,
         //     which the incremental update of the visual contexts does not follow.
@@ -793,6 +801,45 @@ impl<'tree> Commit<'_, 'tree> {
                 .request_full_visual_context_rebuild(
                     crate::painting::visual_context::dirty::VisualContextUpdateScope::FreshTree,
                 );
+        }
+        let painted_geometry_lives_in_enclosing_line_root = {
+            let data = self.arena().data(node);
+            node_facts::node_is_fragmented_inline(data, node_facts::node_style_view(data))
+        };
+        if !row_existed_before_this_commit && !painted_geometry_lives_in_enclosing_line_root {
+            let parent = self.arena().data(node).parent.get();
+            let new_parent = new_holder.filter(|&holder| {
+                holder == parent && !node_painting::is_fragmented_inline(&self.arena().paintable_rows(), holder)
+            });
+            // A new box starts with no containing block. Where its parent is its
+            // containing block and already committed, record it now. Otherwise
+            // the end of the commit will stamp it.
+            let block = link.placement.containing_block;
+            if !block.is_invalid()
+                && block == parent
+                && (new_parent.is_some()
+                    || (self.was_met(block)
+                        && !self.broken_boxes.contains_key(&block.slot_index())
+                        && self.arena().paintable_row_is_populated(block)))
+            {
+                self.arena_mut()
+                    .paintable_rows_mut()
+                    .paintable_data_mut(node)
+                    .containing_block = block;
+            }
+            // Populating a new parent already dirtied its ink overflow and placing
+            // it stamped its ancestors. Nothing can read them during commit.
+            if new_parent != Some(block) {
+                self.arena_mut().note_new_box_placement(node);
+            }
+            if change.scrollable_overflow_changed {
+                self.arena_mut().update_viewport_background_and_scroll_state(
+                    node,
+                    change.had_scrollable_overflow,
+                    fragment.scrollable_overflow.has_scrollable_overflow,
+                );
+            }
+            return new_parent;
         }
         let offset_changed = !row_existed_before_this_commit || change.offset_changed;
         // record_lines_hit_test_items() emits an EmptyEditable target only without paint
@@ -825,10 +872,6 @@ impl<'tree> Commit<'_, 'tree> {
         // The fragment stays the same when only the link's margins or parent-decided facts change, but margin-box clip
         // paths, line clamp clips and overflow read those.
         let mut fragment_content_changed = change.fragment_identity_changed || change.shown_as_changed;
-        let painted_geometry_lives_in_enclosing_line_root = {
-            let data = self.arena().data(node);
-            node_facts::node_is_fragmented_inline(data, node_facts::node_style_view(data))
-        };
         if painted_geometry_lives_in_enclosing_line_root {
             // A fragmented inline's geometry is read from its line root's pieces. Comparing it with
             // the fragment's temporary offset would dirty identical inlines on every relayout; their
@@ -841,24 +884,6 @@ impl<'tree> Commit<'_, 'tree> {
             }
             fragment_content_changed |= enclosing_line_root_changes.fragment_changed;
         } else if offset_changed {
-            // A new box starts with no containing block. Where its parent is its containing
-            // block and already committed, record it now. Reporting the new placement
-            // below will invalidate the parent's ink overflow. This saves revisiting the link and
-            // sending the same change again at the end of the commit.
-            if !row_existed_before_this_commit {
-                let block = link.placement.containing_block;
-                if !block.is_invalid()
-                    && self.arena().data(node).parent.get() == block
-                    && self.was_met(block)
-                    && !self.broken_boxes.contains_key(&block.slot_index())
-                    && self.arena().paintable_row_is_populated(block)
-                {
-                    self.arena_mut()
-                        .paintable_rows_mut()
-                        .paintable_data_mut(node)
-                        .containing_block = block;
-                }
-            }
             paint_change |= RowPaintChange::PLACE;
         }
         // NewRow already covers both the box and its descendants.
@@ -870,16 +895,7 @@ impl<'tree> Commit<'_, 'tree> {
             self.arena_mut()
                 .note_visual_context_box_dirty(node, VisualContextBoxDirtyKind::RecommittedInPlace);
         }
-        if !row_existed_before_this_commit && !painted_geometry_lives_in_enclosing_line_root {
-            self.arena_mut().note_new_box_placement(node);
-            if change.scrollable_overflow_changed {
-                self.arena_mut().update_viewport_background_and_scroll_state(
-                    node,
-                    change.had_scrollable_overflow,
-                    fragment.scrollable_overflow.has_scrollable_overflow,
-                );
-            }
-        } else if change.scrollable_overflow_changed {
+        if change.scrollable_overflow_changed {
             self.arena_mut().note_scrollable_overflow_change(
                 node,
                 change.had_scrollable_overflow,
@@ -891,11 +907,7 @@ impl<'tree> Commit<'_, 'tree> {
         } else {
             self.arena_mut().note_paint_change(node, paint_change);
         }
-        self.arena_mut().note_scroll_offset_may_leave_range(node);
-        // A layout pass bumps no epoch, so its geometry is laid out against the epoch the node has now.
-        let epoch_of_laid_out_geometry = self.arena().data(node).fragment_cache_epoch;
-        self.arena_mut()
-            .set_committed_fragment_link(node, link.clone(), Some(epoch_of_laid_out_geometry));
+        None
     }
 
     fn set_box_fragments(&mut self, slot: NodeSlotId, fragments: &[fragment_tree::SlotFragment<'_>]) {
@@ -1019,20 +1031,11 @@ impl<'tree> Commit<'_, 'tree> {
         line_data: &std::sync::Arc<crate::layout::inline_content::InlineContent>,
         previous_content: Option<std::sync::Arc<crate::layout::inline_content::InlineContent>>,
         is_or_was_fragmented: bool,
-        content_size: used_values::FfiCssPixelSize,
     ) -> LineRootChanges {
         if !node_painting::has_lines(self.arena(), slot) {
             self.clear_line_data(slot);
             return LineRootChanges::default();
         }
-        let writing_mode = line_data.writing_mode;
-        let physical_line_data;
-        let line_data = if writing_mode == crate::css::css_enums::writing_mode::HORIZONTAL_TB {
-            line_data
-        } else {
-            physical_line_data = std::sync::Arc::new(line_data.in_physical_plane(writing_mode, content_size));
-            &physical_line_data
-        };
         let has_pieces = !line_data.inline_box_pieces.is_empty();
         if let Some(previous) = previous_content.as_ref()
             && !is_or_was_fragmented

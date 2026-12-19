@@ -46,9 +46,13 @@ use libweb_html_tokenizer::parser::TreeConstruction;
 use libweb_html_tokenizer::parser::TreeHost;
 use libweb_html_tokenizer::tokenizer::HtmlTokenizer;
 use libweb_html_tokenizer::tokenizer::State;
+use smallvec::SmallVec;
 
 use crate::dom::adopt::adopt;
+use crate::dom::attributes::ParserAttribute;
 use crate::dom::attributes::append_an_attribute_with_interned_name;
+use crate::dom::attributes::append_attributes_to_new_element;
+use crate::dom::attributes::can_batch_parser_attributes;
 use crate::dom::attributes::release_qualified_name;
 use crate::dom::attributes::reserve_attributes;
 use crate::dom::attributes::synchronize_attribute;
@@ -150,6 +154,8 @@ pub enum EncodingConfidence {
 }
 
 unsafe extern "C" {
+    /// The lists of attributes that the elements of `document` with the same attributes share.
+    pub(super) fn web_html_parser_shared_element_data_cache(document: &NodeCell) -> *mut c_void;
     /// Lets `document` know that its parser made progress.
     fn web_html_parser_did_run(document: &NodeCell);
     fn web_html_parser_perform_a_microtask_checkpoint_if_the_javascript_execution_context_stack_is_empty();
@@ -234,11 +240,9 @@ fn namespace_from_tree_construction(
 fn attribute_namespace_from_tree_construction(namespace_: RustFfiHtmlAttributeNamespace) -> Option<ak::Utf16FlyString> {
     match namespace_ {
         RustFfiHtmlAttributeNamespace::None => None,
-        RustFfiHtmlAttributeNamespace::XLink => Some(ak::Utf16FlyString::from_utf8("http://www.w3.org/1999/xlink")),
-        RustFfiHtmlAttributeNamespace::Xml => {
-            Some(ak::Utf16FlyString::from_utf8("http://www.w3.org/XML/1998/namespace"))
-        }
-        RustFfiHtmlAttributeNamespace::Xmlns => Some(ak::Utf16FlyString::from_utf8("http://www.w3.org/2000/xmlns/")),
+        RustFfiHtmlAttributeNamespace::XLink => Some(namespace::XLINK.clone()),
+        RustFfiHtmlAttributeNamespace::Xml => Some(namespace::XML.clone()),
+        RustFfiHtmlAttributeNamespace::Xmlns => Some(namespace::XMLNS.clone()),
         // NB: Only the attributes of a fragment context element have other namespaces.
         RustFfiHtmlAttributeNamespace::Other => unreachable!("a token's attribute has a known namespace"),
     }
@@ -328,7 +332,7 @@ unsafe extern "C" fn create_an_element_for_the_token(
     if let Some(is_value) = &is
         && let Some(sanitizer_config) = sanitizer_config
         && !sanitizer_config_allows_attribute(
-            &ak::Utf16FlyString::from_utf8("is"),
+            &ak::fly_string!("is"),
             None,
             &ak::Utf16String::from(is_value),
             &local_name,
@@ -347,7 +351,7 @@ unsafe extern "C" fn create_an_element_for_the_token(
         && token_attribute_value(token_attributes, "customelementregistry").is_some_and(|value| {
             sanitizer_config.is_none_or(|sanitizer_config| {
                 sanitizer_config_allows_attribute(
-                    &ak::Utf16FlyString::from_utf8("customelementregistry"),
+                    &ak::fly_string!("customelementregistry"),
                     None,
                     // SAFETY: Tree construction lends the attributes for the call.
                     &unsafe { string_from_ffi(*value) },
@@ -405,7 +409,7 @@ unsafe extern "C" fn create_an_element_for_the_token(
     let parser_document = parser.document();
 
     // 15. If willExecuteScript is true:
-    if will_execute_script {
+    let queue = will_execute_script.then(|| {
         // 1. Increment document's throw-on-dynamic-markup-insertion counter.
         document
             .document_core()
@@ -425,8 +429,8 @@ unsafe extern "C" fn create_an_element_for_the_token(
 
         // 4. Push a new element queue onto document's relevant agent's custom element reactions stack.
         // NB: The relevant agent of every node is the agent of the main thread.
-        push_element_queue(&mut main_thread);
-    }
+        push_element_queue(&mut main_thread)
+    });
 
     // 16. Let element be the result of creating an element given document, localName, namespace, prefix, is,
     //     willExecuteScript, and creationRegistry.
@@ -472,7 +476,14 @@ unsafe extern "C" fn create_an_element_for_the_token(
     }
 
     // 18. For each attribute of token's attributes:
-    reserve_attributes(element, token_attributes.len());
+    // A custom element constructor can expose the element before its first attribute.
+    // Element-specific change steps can also read other attributes, so keep appending
+    // them one at a time in those cases.
+    let batch = !token_attributes.is_empty() && !has_definition && can_batch_parser_attributes(element);
+    let mut attributes = SmallVec::<[ParserAttribute; 4]>::new();
+    if !batch {
+        reserve_attributes(element, token_attributes.len());
+    }
     for attribute in token_attributes {
         // SAFETY: Tree construction passes attributes with live strings.
         let (attribute_local_name, value) = unsafe {
@@ -505,23 +516,48 @@ unsafe extern "C" fn create_an_element_for_the_token(
         // 2. Append attribute to element.
         // SAFETY: Tree construction lends the prefix for the call.
         let prefix = (attribute.prefix.length != 0).then(|| unsafe { fly_string_from_ffi(attribute.prefix) });
-        append_an_attribute_with_interned_name(
-            &mut main_thread,
-            element,
-            &attribute_local_name,
-            prefix.as_ref(),
-            attribute_namespace.as_ref(),
-            value,
-        );
+        if batch {
+            // SAFETY: The names are interned and live for the call.
+            let name = unsafe {
+                qualified_name::ensure(
+                    &mut main_thread,
+                    attribute_local_name.raw_identity(),
+                    raw_of(prefix.as_ref()),
+                    raw_of(attribute_namespace.as_ref()),
+                )
+            };
+            attributes.push(ParserAttribute { name, value });
+        } else {
+            append_an_attribute_with_interned_name(
+                &mut main_thread,
+                element,
+                &attribute_local_name,
+                prefix.as_ref(),
+                attribute_namespace.as_ref(),
+                value,
+            );
+        }
+    }
+
+    if !attributes.is_empty() {
+        // SAFETY: The element is new, detached and unobserved. Its steps cannot run
+        // script here. We hold the names across them. Only this call borrows the cache.
+        unsafe {
+            let shared_lists = web_html_parser_shared_element_data_cache(document.cell());
+            append_attributes_to_new_element(&mut main_thread, element, &attributes, shared_lists, None);
+        }
+        for attribute in attributes {
+            release_qualified_name(&mut main_thread, attribute.name);
+        }
     }
 
     // 19. If willExecuteScript is true:
-    if will_execute_script {
+    if let Some(queue) = queue {
         // 1. Let queue be the result of popping from document's relevant agent's custom element reactions stack.
         //    (This will be the same element queue as was pushed above.)
         // 2. Invoke custom element reactions in queue.
         // NB: This can run script.
-        pop_element_queue_and_invoke_reactions(&mut main_thread);
+        pop_element_queue_and_invoke_reactions(&mut main_thread, queue);
 
         // 3. If parserDocument is not document, then decrement parserDocument's throw-on-dynamic-markup-insertion
         //    counter.
@@ -582,7 +618,7 @@ unsafe extern "C" fn create_an_element_for_the_token(
         let has_form_attribute = element
             .read(&main_thread)
             .as_element()
-            .is_some_and(|element| has_attribute(element, "form"));
+            .is_some_and(|element| has_attribute(element, ak::fly_string_raw!("form")));
         if (!is_listed(element) || !has_form_attribute) && intended_parent.root() == form.root() {
             associate_with_parser_form(&mut main_thread, element, form);
         }
@@ -757,15 +793,12 @@ unsafe extern "C" fn insert_node(parent: usize, offset: usize, child: usize, que
         )
     };
     // NB: The relevant agent of every node is the agent of the main thread.
-    let has_element_queue = queue_custom_element_reactions && child.is_element();
-    if has_element_queue {
-        push_element_queue(&mut main_thread);
-    }
+    let queue = (queue_custom_element_reactions && child.is_element()).then(|| push_element_queue(&mut main_thread));
     let reference_child = child_at_offset(parent, offset);
     insert_node_for_parser(&mut main_thread, parent, child, reference_child);
-    if has_element_queue {
+    if let Some(queue) = queue {
         // NB: This can run script, which tree construction is ready for.
-        pop_element_queue_and_invoke_reactions(&mut main_thread);
+        pop_element_queue_and_invoke_reactions(&mut main_thread, queue);
     }
 }
 
@@ -935,28 +968,28 @@ unsafe extern "C" fn declarative_shadow_root_attributes(element: usize) -> u32 {
         .as_element()
         .expect("a template is an element");
     let mut result = 0;
-    if let Some(mode) = attribute(template, "shadowrootmode") {
+    if let Some(mode) = attribute(template, ak::fly_string_raw!("shadowrootmode")) {
         if equals_ignoring_case(mode.units(), "open") {
             result |= 1;
         } else if equals_ignoring_case(mode.units(), "closed") {
             result |= 2;
         }
     }
-    if has_attribute(template, "shadowrootdelegatesfocus") {
+    if has_attribute(template, ak::fly_string_raw!("shadowrootdelegatesfocus")) {
         result |= 1 << 2;
     }
-    if has_attribute(template, "shadowrootserializable") {
+    if has_attribute(template, ak::fly_string_raw!("shadowrootserializable")) {
         result |= 1 << 3;
     }
-    if attribute(template, "shadowrootslotassignment")
+    if attribute(template, ak::fly_string_raw!("shadowrootslotassignment"))
         .is_some_and(|slot_assignment| equals_ignoring_case(slot_assignment.units(), "manual"))
     {
         result |= 1 << 4;
     }
-    if has_attribute(template, "shadowrootclonable") {
+    if has_attribute(template, ak::fly_string_raw!("shadowrootclonable")) {
         result |= 1 << 5;
     }
-    if has_attribute(template, "shadowrootcustomelementregistry") {
+    if has_attribute(template, ak::fly_string_raw!("shadowrootcustomelementregistry")) {
         result |= 1 << 6;
     }
     result
@@ -1021,7 +1054,7 @@ unsafe extern "C" fn add_missing_attribute(
     let element = unsafe { node_from_handle(element, &main_thread) };
     // NB: The style attribute is written out first where script changed its declarations, as reading it does.
     synchronize_attribute(&mut main_thread, element, || {
-        units_equal_ascii(local_name.as_units(), "style")
+        local_name.raw_identity() == ak::fly_string_raw!("style")
     });
     let (element_local_name, element_namespace, has_attribute_already) = {
         let element = element
@@ -2036,18 +2069,18 @@ impl HtmlParser {
 
             // 1. If the element has a charset attribute, and getting an encoding from its value results in an encoding,
             //    and the confidence is currently tentative, then change the encoding to the resulting encoding.
-            let charset_encoding =
-                attribute(element, "charset").and_then(|charset| standardized_encoding(&label_bytes(charset.units())));
+            let charset_encoding = attribute(element, ak::fly_string_raw!("charset"))
+                .and_then(|charset| standardized_encoding(&label_bytes(charset.units())));
             // 2. Otherwise, if the element has an http-equiv attribute whose value is an ASCII case-insensitive match
             //    for "Content-Type", and the element has a content attribute, and applying the algorithm for extracting
             //    a character encoding from a meta element to that attribute's value returns an encoding, and the
             //    confidence is currently tentative, then change the encoding to the extracted encoding.
             charset_encoding.or_else(|| {
-                let http_equiv = attribute_in_no_namespace(element, "http-equiv")?;
+                let http_equiv = attribute_in_no_namespace(element, ak::fly_string_raw!("http-equiv"))?;
                 if !equals_ignoring_case(http_equiv.units(), "content-type") {
                     return None;
                 }
-                let content = attribute(element, "content")?;
+                let content = attribute(element, ak::fly_string_raw!("content"))?;
                 let content = String::from_utf16_lossy(&code_units(content.units()).collect::<Vec<u16>>());
                 extract_character_encoding_from_meta_element(content.as_bytes())
             })
@@ -2332,25 +2365,21 @@ pub(crate) fn create_script_created_parser(main_thread: &mut MainThread<'_>, doc
 
 /// The namespace of tree construction that `namespace` is.
 fn namespace_for_tree_construction(namespace: Option<&FlyStringField>) -> RustFfiHtmlNamespace {
-    match namespace.map(FlyStringField::units) {
-        Some(units) if units_equal_ascii(units, "http://www.w3.org/1999/xhtml") => RustFfiHtmlNamespace::Html,
-        Some(units) if units_equal_ascii(units, "http://www.w3.org/1998/Math/MathML") => RustFfiHtmlNamespace::MathMl,
-        Some(units) if units_equal_ascii(units, "http://www.w3.org/2000/svg") => RustFfiHtmlNamespace::Svg,
+    match namespace.map(FlyStringField::raw_identity) {
+        Some(ak::fly_string_raw!("http://www.w3.org/1999/xhtml")) => RustFfiHtmlNamespace::Html,
+        Some(ak::fly_string_raw!("http://www.w3.org/1998/Math/MathML")) => RustFfiHtmlNamespace::MathMl,
+        Some(ak::fly_string_raw!("http://www.w3.org/2000/svg")) => RustFfiHtmlNamespace::Svg,
         _ => RustFfiHtmlNamespace::Other,
     }
 }
 
 /// The namespace of tree construction that the attribute namespace `namespace` is.
 fn attribute_namespace_for_tree_construction(namespace: Option<&FlyStringField>) -> RustFfiHtmlAttributeNamespace {
-    match namespace.map(FlyStringField::units) {
+    match namespace.map(FlyStringField::raw_identity) {
         None => RustFfiHtmlAttributeNamespace::None,
-        Some(units) if units_equal_ascii(units, "http://www.w3.org/1999/xlink") => RustFfiHtmlAttributeNamespace::XLink,
-        Some(units) if units_equal_ascii(units, "http://www.w3.org/XML/1998/namespace") => {
-            RustFfiHtmlAttributeNamespace::Xml
-        }
-        Some(units) if units_equal_ascii(units, "http://www.w3.org/2000/xmlns/") => {
-            RustFfiHtmlAttributeNamespace::Xmlns
-        }
+        Some(ak::fly_string_raw!("http://www.w3.org/1999/xlink")) => RustFfiHtmlAttributeNamespace::XLink,
+        Some(ak::fly_string_raw!("http://www.w3.org/XML/1998/namespace")) => RustFfiHtmlAttributeNamespace::Xml,
+        Some(ak::fly_string_raw!("http://www.w3.org/2000/xmlns/")) => RustFfiHtmlAttributeNamespace::Xmlns,
         Some(_) => RustFfiHtmlAttributeNamespace::Other,
     }
 }
@@ -2567,7 +2596,7 @@ pub(crate) fn parse_html_fragment(
     let registry = ElementRegistry::look_up(document, target);
     let root = with_qualified_name(
         main_thread,
-        &ak::Utf16FlyString::from_utf8("html"),
+        &ak::fly_string!("html"),
         None,
         Some(&namespace::HTML),
         |main_thread, name| create_an_element(main_thread, document, name, None, false, registry),

@@ -46,10 +46,7 @@ use super::font_face_set::FontFaceSet;
 use super::highlight_registry::HighlightRegistry;
 use super::media_list::MediaList;
 use super::media_query_list::MediaQueryList;
-use super::screen::Screen;
 use super::style_property_map::StylePropertyMap;
-use super::style_property_map_read_only::StylePropertyMapReadOnly;
-use super::style_sheet_list::StyleSheetList;
 use super::visual_viewport::VisualViewport;
 use crate::bindings::cpp_cell::{CppCell, LentCppCell, cpp_class, vm_of_cell};
 use crate::bindings::environment_settings_object::CppEnvironmentSettingsObject;
@@ -287,27 +284,6 @@ pub unsafe extern "C" fn web_style_property_map_create(declaration: *mut c_void)
     cell_into_abi(StylePropertyMap::create(vm, declaration))
 }
 
-/// A new StylePropertyMapReadOnly of the computed style of the element.
-#[unsafe(no_mangle)]
-pub extern "C" fn web_style_property_map_read_only_create(element: &LentCppCell<cpp_class::Element>) -> *mut c_void {
-    let vm = element.vm();
-    let element = CppCell::from_lent(element);
-    cell_into_abi(StylePropertyMapReadOnly::create_computed_style(vm, element))
-}
-
-/// A new Screen of the window.
-#[unsafe(no_mangle)]
-pub extern "C" fn web_screen_create(
-    settings: &LentCppCell<cpp_class::EnvironmentSettingsObject>,
-    window: &LentCppCell<cpp_class::Window>,
-) -> *mut c_void {
-    let vm = settings.vm();
-    // NB: The relevant realm of the window.
-    let realm = CppEnvironmentSettingsObject::from_lent(settings).realm();
-    let window = CppCell::from_lent(window);
-    cell_into_abi(Screen::create(vm, realm, window))
-}
-
 /// The object of the rule whose cell C++ holds, which C++ names by any of the interfaces it is an object of.
 pub(crate) fn rule_from_abi(cell: &InterfaceCell) -> AnyCSSRule {
     macro_rules! decode {
@@ -532,14 +508,6 @@ pub unsafe extern "C" fn web_css_style_sheet_create(
 pub extern "C" fn web_css_style_sheet_state(sheet: &InterfaceCell) -> *mut c_void {
     let sheet: Ref<CSSStyleSheet> = sheet.object();
     sheet.state_cell().as_ptr()
-}
-
-/// A new StyleSheetList of the sheets of `node`, a Document or ShadowRoot.
-#[unsafe(no_mangle)]
-pub extern "C" fn web_css_style_sheet_list_create(node: &LentCppCell<cpp_class::Node>) -> *mut c_void {
-    let vm = node.vm();
-    let node = CppCell::from_lent(node);
-    cell_into_abi(allocate(vm, |_| StyleSheetList::new(node)))
 }
 
 /// A new VisualViewport of the document.

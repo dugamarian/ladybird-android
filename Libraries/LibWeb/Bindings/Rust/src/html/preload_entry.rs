@@ -9,23 +9,21 @@
 
 use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
-use core::ptr::NonNull;
 use std::collections::HashMap;
 
 use ak::Utf16String;
+use libfetch_rust::infrastructure::http::request::{CredentialsMode, Destination as RecordDestination, Mode};
 use libjs_rust::api::{EmbedderCell, EmbedderClass, EmbedderValue, Gc, GcRefCell, Trace, Vm};
 use liburl_rust::Url;
+use libweb_rust::dom::bindings::{self as dom_bindings, KeptObject, OnMainThreadByContract};
 
 use crate::bindings::cpp_cell::{CppCell, LentCppCell, cpp_class};
 use crate::dom::document::CppDocument;
 use crate::fetch::infrastructure::fetch_controller::CppFetchController;
-use crate::fetch::infrastructure::http::requests::{CppRequest, Destination};
+use crate::fetch::infrastructure::http::requests::{CppRequest, Destination, InfrastructureRequest, describe};
 use crate::fetch::infrastructure::http::responses::CppResponse;
 
 unsafe extern "C" {
-    /// The map of preloaded resources that the document holds, a cell of the class below, or null.
-    fn web_dom_document_map_of_preloaded_resources(document: *mut c_void) -> *mut c_void;
-    fn web_dom_document_set_map_of_preloaded_resources(document: *mut c_void, preloads: *mut c_void);
     /// Calls a GC::Function<void(RefPtr<Fetch::Infrastructure::Response>)> with the response, or null.
     fn web_fetch_call_on_preloaded_response_available(on_response_available: *mut c_void, response: *mut c_void);
 }
@@ -41,30 +39,30 @@ pub(crate) struct PreloadKey {
     /// destination
     ///     A preload destination
     #[gc(untraced)]
-    destination: Option<Destination>,
+    destination: Option<RecordDestination>,
 
     /// mode
     ///     A request mode, either "same-origin", "cors", or "no-cors"
     #[gc(untraced)]
-    mode: u8,
+    mode: Mode,
 
     /// credentials mode
     ///     A credentials mode
     #[gc(untraced)]
-    credentials_mode: u8,
+    credentials_mode: CredentialsMode,
 }
 
 impl PreloadKey {
     /// https://html.spec.whatwg.org/multipage/links.html#create-a-preload-key
-    pub(crate) fn create(request: &CppRequest) -> Self {
+    pub(crate) fn create(request: &InfrastructureRequest) -> Self {
         // To create a preload key for a request request, return a new preload key whose URL is request's URL,
         // destination is request's destination, mode is request's mode, and credentials mode is request's credentials
         // mode.
         Self {
-            url: request.parsed_url(),
-            destination: request.concept_destination(),
-            mode: request.mode(),
-            credentials_mode: request.credentials_mode(),
+            url: request.url().clone(),
+            destination: request.destination,
+            mode: request.mode,
+            credentials_mode: request.credentials_mode,
         }
     }
 }
@@ -198,10 +196,11 @@ impl EmbedderValue for MapOfPreloadedResources {
 
 /// The document's map of preloaded resources, or None if nothing was added to it yet.
 fn map_of_preloaded_resources(document: &CppDocument) -> Option<Gc<EmbedderCell<MapOfPreloadedResources>>> {
-    // SAFETY: The document is live.
-    let preloads = unsafe { web_dom_document_map_of_preloaded_resources(document.as_ptr()) };
-    // SAFETY: The document holds a live cell of the class, or none.
-    NonNull::new(preloads.cast()).map(|preloads| unsafe { Gc::from_non_null(preloads) })
+    // SAFETY: Documents live on the main thread.
+    let cx = unsafe { OnMainThreadByContract::new() };
+    let preloads = dom_bindings::kept_object_if_any(cx, document.cell(), KeptObject::MapOfPreloadedResources)?;
+    // SAFETY: The document keeps a live cell of the class as its map.
+    Some(unsafe { Gc::from_non_null(preloads.cast()) })
 }
 
 pub(crate) fn has_preloaded_resource(document: &CppDocument, key: &PreloadKey) -> bool {
@@ -209,12 +208,21 @@ pub(crate) fn has_preloaded_resource(document: &CppDocument, key: &PreloadKey) -
 }
 
 pub(crate) fn set_preloaded_resource(vm: &Vm, document: &CppDocument, key: PreloadKey, entry: PreloadEntryRef) {
-    let preloads = map_of_preloaded_resources(document).unwrap_or_else(|| {
-        let preloads = MAP_OF_PRELOADED_RESOURCES_CLASS.allocate(vm, |_| MapOfPreloadedResources::default());
-        // SAFETY: The document and the map are live.
-        unsafe { web_dom_document_set_map_of_preloaded_resources(document.as_ptr(), preloads.as_ptr().cast()) };
-        preloads
-    });
+    // SAFETY: Documents live on the main thread, and the document keeps a live cell of the class as its map.
+    let preloads: Gc<EmbedderCell<MapOfPreloadedResources>> = unsafe {
+        let preloads = dom_bindings::kept_object(
+            OnMainThreadByContract::new(),
+            document.cell(),
+            KeptObject::MapOfPreloadedResources,
+            || {
+                MAP_OF_PRELOADED_RESOURCES_CLASS
+                    .allocate(vm, |_| MapOfPreloadedResources::default())
+                    .as_non_null()
+                    .cast()
+            },
+        );
+        Gc::from_non_null(preloads.cast())
+    };
     preloads.0.borrow_mut(vm).insert(key, entry);
 }
 
@@ -230,27 +238,18 @@ pub extern "C" fn web_html_discard_speculative_preloads(document: &LentCppCell<c
 }
 
 /// https://html.spec.whatwg.org/multipage/links.html#consume-a-preloaded-resource
-#[expect(clippy::too_many_arguments, reason = "the algorithm has these arguments")]
+/// NB: The request gives the URL, the destination, the mode, the credentials mode and the integrity metadata.
 fn consume_a_preloaded_resource(
     vm: &Vm,
     document: &CppDocument,
-    url: Url,
-    destination: Option<Destination>,
-    mode: u8,
-    credentials_mode: u8,
-    _integrity_metadata: &Utf16String,
+    request: &InfrastructureRequest,
     on_response_available: OnResponseAvailable,
     consumer_is_sync_xhr: bool,
     preload_reports_timing: &mut bool,
 ) -> bool {
     // 1. Let key be a preload key whose URL is url, destination is destination, mode is mode, and credentials mode is
     //    credentialsMode.
-    let key = PreloadKey {
-        url,
-        destination,
-        mode,
-        credentials_mode,
-    };
+    let key = PreloadKey::create(request);
 
     // 2. Let preloads be window's associated Document's map of preloaded resources.
     let Some(preloads) = map_of_preloaded_resources(document) else {
@@ -329,14 +328,12 @@ pub unsafe extern "C" fn web_html_consume_a_preloaded_resource(
 ) -> bool {
     // SAFETY: Guaranteed by the caller.
     let request = unsafe { CppRequest::adopt(request) };
+    // SAFETY: The request is live.
+    let request = unsafe { describe(request.as_ptr(), None) };
     consume_a_preloaded_resource(
         document.vm(),
         &CppDocument::from_lent(document),
-        request.parsed_url(),
-        request.concept_destination(),
-        request.mode(),
-        request.credentials_mode(),
-        &request.integrity_metadata(),
+        &request,
         OnResponseAvailable(CppCell::from_lent(on_response_available)),
         consumer_is_sync_xhr,
         preload_reports_timing,

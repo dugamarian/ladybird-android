@@ -200,6 +200,7 @@ public:
     void reset_hover_for_document_replacement(Badge<HTML::LocalNavigable>);
     void drop_drag_image(Badge<HTML::LocalNavigable>);
 
+    void stop_middle_button_scroll();
     void update_middle_button_scroll(Badge<Page>, CSSPixelPoint screen_position);
     void end_middle_button_scroll_for_press(Badge<Page>);
     void end_middle_button_scroll_after_release_elsewhere(Badge<Page>, u32 button);
@@ -213,7 +214,6 @@ private:
     bool should_ignore_device_input_event() const;
     void record_input_routing(InputRoutingDecision, Optional<AsyncScrollNodeStableID> scroller = {}, GC::Ptr<DOM::Node const> target = {}, InputTraceStage = InputTraceStage::WebContent);
     GC::Ptr<DOM::Node> scroll_target_for_key_input() const;
-    CSSPixels page_scroll_distance_for_key_input(Layout::Node const* scrolling_box) const;
 
     void fill_key_input_state(DOM::RustFFI::KeyInputState&) const;
     EventResult insert_text(DOM::RustFFI::InputType, Utf16String const& text, Utf16String const* html);
@@ -317,9 +317,8 @@ private:
     void show_context_menu(GC::Ref<DOM::Node>, CSSPixelPoint viewport_position, unsigned modifiers, Optional<MouseEventCoordinates const&> = {});
     void show_keyboard_context_menu(DOM::Document&, unsigned modifiers);
 
-    void clear_mousedown_tracking();
+    void clear_mousedown_tracking(int click_count = 0);
     void stop_updating_selection();
-    void stop_middle_button_scroll();
 
     enum class HoverUpdateCause : u8 {
         PointerMoved,

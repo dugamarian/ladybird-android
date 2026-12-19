@@ -5,6 +5,7 @@
  */
 
 use super::*;
+use line_box::FragmentEdges;
 use line_box_fragment::{GLYPH_TEXT_TYPE_LTR, GLYPH_TEXT_TYPE_RTL};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,25 +136,20 @@ struct LineTextFacts {
     holds_only_block_ellipsis: bool,
 }
 
-#[derive(Default)]
-struct EmptyFragmentEdges {
-    leading_size: CssPixels,
-    trailing_size: CssPixels,
-    leading_margin: CssPixels,
-    trailing_margin: CssPixels,
-    bidi_edges_on_left: CssPixels,
-    bidi_inline_box_edges: Option<Box<bidi::InlineBoxEdges>>,
-}
+impl FragmentEdges {
+    fn take_from(item: &mut inline_level_iterator::Item) -> Self {
+        let edges = item.bidi_inline_box_edges.take();
+        Self::from_item(item, edges)
+    }
 
-impl EmptyFragmentEdges {
-    fn from_item(item: &mut inline_level_iterator::Item) -> Self {
+    fn from_item(item: &inline_level_iterator::Item, edges: Option<Box<bidi::InlineBoxEdges>>) -> Self {
         Self {
             leading_size: item.border_start + item.padding_start,
             trailing_size: item.border_end + item.padding_end,
             leading_margin: item.margin_start,
             trailing_margin: item.margin_end,
             bidi_edges_on_left: item.bidi_start_edges_on_left + item.bidi_end_edges_on_left,
-            bidi_inline_box_edges: item.bidi_inline_box_edges.take(),
+            bidi_inline_box_edges: edges,
         }
     }
 }
@@ -397,8 +393,9 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         &self,
         fragment: &line_box_fragment::LineBoxFragmentData,
     ) -> formatting_context::DerivedBaselines {
-        let baselines = fragment
+        let baselines = *fragment
             .content_baselines
+            .as_deref()
             .expect("the fragment of an element item carries the content baselines of its box");
         if !self.lines_are_flipped() {
             return baselines;
@@ -815,8 +812,6 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         prepared: &prepared_inline_content::PreparedInlineContent,
     ) {
         let node = item.node;
-        let leading_size = item.border_start + item.padding_start;
-        let trailing_size = item.padding_end + item.border_end;
         let box_cells = item.box_cells();
         self.prepare_to_append_inline_content();
         let content_inline = box_cells.content_inline_size;
@@ -832,10 +827,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             node,
             0,
             0,
-            leading_size,
-            trailing_size,
-            item.margin_start,
-            item.margin_end,
+            FragmentEdges::take_from(item),
             content_inline,
             || content_block,
             border_start,
@@ -845,11 +837,9 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             self.may_justify_lines,
             line_box_fragment::TrailingWhitespace::default(),
             bidi,
-            item.bidi_start_edges_on_left + item.bidi_end_edges_on_left,
-            item.bidi_inline_box_edges.take(),
         );
         let fragment = &mut line.fragments[fragment_index];
-        fragment.content_baselines = Some(item.content_baselines());
+        fragment.content_baselines = Some(Box::new(item.content_baselines()));
         fragment.box_cells = Some(box_cells);
         drop(line);
         self.max_block_size_on_current_line = self.max_block_size_on_current_line.max(margin_block_size);
@@ -863,7 +853,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         let position = prepared
             .empty_inline_bidi_position(item.node)
             .map(|empty| empty.position);
-        self.append_empty_fragment(item.node, position, EmptyFragmentEdges::from_item(item));
+        self.append_empty_fragment(item.node, position, FragmentEdges::take_from(item));
     }
 
     pub(super) fn append_inline_box_of_collapsed_whitespace(
@@ -903,11 +893,11 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             return false;
         };
         // Keep each edge's owner so bidi placement can move it to the visual end of its box.
-        self.append_empty_fragment(node, Some(position), EmptyFragmentEdges::from_item(item));
+        self.append_empty_fragment(node, Some(position), FragmentEdges::take_from(item));
         true
     }
 
-    fn append_empty_fragment(&mut self, node: Node, bidi_position: Option<bidi::Position>, edges: EmptyFragmentEdges) {
+    fn append_empty_fragment(&mut self, node: Node, bidi_position: Option<bidi::Position>, edges: FragmentEdges) {
         self.prepare_to_append_inline_content();
         let line_index = self.ensure_last_line_index();
         let facts = self.fragment_facts(node);
@@ -917,10 +907,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             node,
             0,
             0,
-            edges.leading_size,
-            edges.trailing_size,
-            edges.leading_margin,
-            edges.trailing_margin,
+            edges,
             CssPixels::default(),
             || block_size,
             CssPixels::default(),
@@ -930,8 +917,6 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             false,
             line_box_fragment::TrailingWhitespace::default(),
             bidi,
-            edges.bidi_edges_on_left,
-            edges.bidi_inline_box_edges,
         );
         self.max_block_size_on_current_line = self.max_block_size_on_current_line.max(block_size);
     }
@@ -1003,7 +988,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             self.append_empty_fragment(
                 node,
                 None,
-                EmptyFragmentEdges {
+                FragmentEdges {
                     leading_margin: none - distance,
                     trailing_margin: distance,
                     ..Default::default()
@@ -1049,10 +1034,27 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         self.prepare_to_append_inline_content();
         let line_index = self.ensure_last_line_index();
         let mut line = self.line_mut(line_index);
-        for (index, text) in prepared.items.iter().enumerate() {
-            let item = inline_level_iterator::Item::from_prepared_text(index, text);
-            let glyphs = item.glyph_run(prepared).expect("a text item has a glyph run");
-            self.add_text_fragment(&mut line, &item, prepared, style, glyphs, None);
+        debug_assert!(prepared.bidi.is_none());
+        debug_assert!(!self.may_justify_lines);
+        for text in &prepared.items {
+            let glyphs = prepared.glyph_run(text);
+            let font = glyphs.font;
+            let inline_size = CssPixels::nearest_value_for_f32(glyphs.width);
+            line.add_fragment(
+                text.node(),
+                text.offset_in_node(),
+                text.length_in_node(),
+                FragmentEdges::default(),
+                inline_size,
+                || TextLayoutBounds::new(style, Some(font)).block_size(),
+                CssPixels::default(),
+                CssPixels::default(),
+                Some(glyphs),
+                || self.fragment_facts(text.node()),
+                false,
+                text.trailing_whitespace(inline_size),
+                None,
+            );
         }
         let line_block_length = line.block_length;
         drop(line);
@@ -1101,10 +1103,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             item.node,
             item.offset_in_node,
             item.length_in_node,
-            item.border_start + item.padding_start,
-            item.padding_end + item.border_end,
-            item.margin_start,
-            item.margin_end,
+            FragmentEdges::from_item(item, edges),
             item.inline_size,
             || TextLayoutBounds::new(style, Some(font)).block_size(),
             CssPixels::default(),
@@ -1114,8 +1113,6 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             self.may_justify_lines,
             item.trailing_whitespace,
             bidi,
-            item.bidi_start_edges_on_left + item.bidi_end_edges_on_left,
-            edges,
         );
     }
 
@@ -1906,8 +1903,9 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             fragment.white_space_collapse,
             white_space_collapse::COLLAPSE | white_space_collapse::PRESERVE_BREAKS
         ) && (fragment.is_justifiable_whitespace()
-            || (fragment.length_in_code_units > 0
-                && fragment.collapsible_trailing_whitespace().length_in_code_units == fragment.length_in_code_units))
+            || (fragment.length_in_code_units() > 0
+                && fragment.collapsible_trailing_whitespace().length_in_code_units as usize
+                    == fragment.length_in_code_units()))
     }
 
     /// The outside markers whose list items have the line at `line_index` as their first line box.
@@ -1934,7 +1932,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             // NB: Only the empty edges of inline boxes that end after the soft hyphen can follow its fragment. An atomic
             //     inline after it means the line broke after that instead.
             let Some(fragment_index) = line.fragments.iter().rposition(|fragment| {
-                fragment.glyphs.is_some() || fragment.length_in_code_units != 0 || fragment.is_atomic_inline
+                fragment.glyphs.is_some() || fragment.length_in_code_units() != 0 || fragment.is_atomic_inline
             }) else {
                 return;
             };
@@ -1943,8 +1941,10 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
                 return;
             };
             let text_content = self.context().pass.text_content(fragment.layout_node);
-            if !text_chunker::breaks_at_soft_hyphen(&text_content.text, fragment.start + fragment.length_in_code_units)
-            {
+            if !text_chunker::breaks_at_soft_hyphen(
+                &text_content.text,
+                fragment.start() + fragment.length_in_code_units(),
+            ) {
                 return;
             }
             let style = self.style(fragment.style_source);
@@ -1972,7 +1972,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
                 glyphs.language,
                 text_type,
                 glyphs.is_upright,
-                fragment.length_in_code_units - 1,
+                fragment.length_in_code_units() - 1,
             )
         };
         let inline_size = CssPixels::nearest_value_for_f32(hyphen.width);
@@ -2781,13 +2781,13 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         let previous = self.line_count() - 2;
         if let Some(fragment) = self.line_mut(previous).fragments.last_mut()
             && fragment.layout_node == whitespace.node
-            && fragment.start
-                + fragment.length_in_code_units
-                + fragment.trimmed_trailing_whitespace.length_in_code_units
+            && fragment.start()
+                + fragment.length_in_code_units()
+                + fragment.trimmed_trailing_whitespace.length_in_code_units as usize
                 == whitespace.offset_in_node
         {
             fragment.record.trimmed_trailing_whitespace += line_box_fragment::TrailingWhitespace {
-                length_in_code_units: whitespace.length_in_node,
+                length_in_code_units: line_box_fragment::code_units_u32(whitespace.length_in_node),
                 inline_size: whitespace.inline_size,
                 ascii_inline_size: whitespace.inline_size,
             };

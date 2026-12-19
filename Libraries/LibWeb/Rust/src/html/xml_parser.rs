@@ -18,7 +18,7 @@ use libweb_html_tokenizer::entities::named_character_reference_code_points;
 use libxml_rust::tape::kind;
 
 use crate::dom::attributes::release_qualified_name;
-use crate::dom::attributes::set_an_attribute_value;
+use crate::dom::attributes::{reserve_attributes, set_an_attribute_value};
 use crate::dom::character_data::replace_data;
 use crate::dom::element_factory::ElementRegistry;
 use crate::dom::element_factory::create_an_element;
@@ -34,8 +34,6 @@ use crate::dom::pre_insert::PreInsertValidity;
 use crate::dom::pre_insert::pre_insert;
 use crate::dom::qualified_name::QualifiedNameImpl;
 use crate::dom::qualified_name::ValidationContext;
-use crate::dom::qualified_name::XML_NAMESPACE;
-use crate::dom::qualified_name::XMLNS_NAMESPACE;
 use crate::dom::qualified_name::validate_and_extract;
 use crate::dom::queries::for_each_namespace_declaration_in_scope;
 use crate::dom::rooted_nodes::RootedNodes;
@@ -197,7 +195,7 @@ impl<'a> XmlDocumentBuilder<'a> {
         // NB: The xml prefix is bound to the XML namespace by definition (Namespaces in XML 1.0 §3), whether or not
         //     anything declares it, and a declaration of it can only say the same.
         if prefix == Some("xml") {
-            return Some(ak::Utf16FlyString::from_utf8(XML_NAMESPACE));
+            return Some(crate::namespace::XML.clone());
         }
 
         self.namespace_stack
@@ -331,13 +329,13 @@ impl<'a> XmlDocumentBuilder<'a> {
         //         returns.
         let _registry_root =
             definition_registry.map(|registry| unsafe { libgc_api::ForeignCellRoot::new(registry.cell()) });
-        if will_execute_script {
+        let queue = will_execute_script.then(|| {
             // SAFETY: This is called on the main thread.
             unsafe {
                 web_html_parser_perform_a_microtask_checkpoint_if_the_javascript_execution_context_stack_is_empty();
             }
-            push_element_queue(main_thread);
-        }
+            push_element_queue(main_thread)
+        });
 
         let has_disabled_attribute = attributes
             .iter()
@@ -377,9 +375,9 @@ impl<'a> XmlDocumentBuilder<'a> {
         self.insert_element(main_thread, open_elements, rows, element, attributes);
 
         // NB: The reactions of the element run once it is inserted and has its attributes.
-        if will_execute_script {
+        if let Some(queue) = queue {
             // NB: This can run script.
-            pop_element_queue_and_invoke_reactions(main_thread);
+            pop_element_queue_and_invoke_reactions(main_thread, queue);
         }
     }
 
@@ -404,7 +402,8 @@ impl<'a> XmlDocumentBuilder<'a> {
             assert!(validity == PreInsertValidity::Valid, "the parser appends a valid child");
         });
 
-        let xmlns_namespace = ak::Utf16FlyString::from_utf8(XMLNS_NAMESPACE);
+        reserve_attributes(element, attributes.len());
+        let xmlns_namespace = crate::namespace::XMLNS.clone();
         for &(attribute_row, value) in attributes {
             let name_string = rows.name(attribute_row);
             let name = self.name(rows, attribute_row);
@@ -541,7 +540,7 @@ impl<'a> XmlDocumentBuilder<'a> {
         with_parser_changing_children(main_thread, parent, |main_thread| {
             if let Some(last) = parent
                 .last_child()
-                .filter(|child| child.class_id().is_a(NodeClassId::Text))
+                .filter(|child| child.node_type() == NodeType::TEXT_NODE)
             {
                 let length = last.read(main_thread).data().units().len();
                 replace_data(main_thread, last, length, 0, data.as_units(), None);

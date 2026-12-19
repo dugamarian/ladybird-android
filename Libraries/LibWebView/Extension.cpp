@@ -7,6 +7,7 @@
 #include <AK/Format.h>
 #include <AK/JsonArray.h>
 #include <AK/NumericLimits.h>
+#include <AK/StringBuilder.h>
 #include <LibCore/BrowserVersion.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/MimeData.h>
@@ -554,8 +555,15 @@ ExtensionAPIAnswer Extension::handle_api_request(Web::HTML::CrossProcessId docum
     ByteString system_languages;
     if (namespace_name == "i18n"sv && Application::web_content_options().is_test_mode == IsTestMode::No)
         system_languages = ByteString::join(',', Application::the().platform_preferred_languages());
+    StringBuilder native_messaging_directories;
+    if (namespace_name == "runtime"sv && function_name == "connectNative"sv) {
+        for (auto const& directory : Application::the().native_messaging_host_directories()) {
+            native_messaging_directories.append(directory);
+            native_messaging_directories.append('\0');
+        }
+    }
     ExtensionAPIAnswer answer { ExtensionAPIAnswer::Kind::Error, {} };
-    FFI::web_extensions_extension_handle_api_request(m_extension, document_id.namespace_id, document_id.local_id, requester == APIRequester::ContentScript, bytes_of(namespace_name), bytes_of(function_name), bytes_of(arguments_json), user_settings.has_value() ? &*user_settings : nullptr, bytes_of(system_languages), &answer, [](void* context, FFI::FfiAnswerKind kind, u64 port_id, FFI::FfiBytes string) {
+    FFI::web_extensions_extension_handle_api_request(m_extension, document_id.namespace_id, document_id.local_id, requester == APIRequester::ContentScript, bytes_of(namespace_name), bytes_of(function_name), bytes_of(arguments_json), user_settings.has_value() ? &*user_settings : nullptr, bytes_of(system_languages), bytes_of(native_messaging_directories.string_view()), &answer, [](void* context, FFI::FfiAnswerKind kind, u64 port_id, FFI::FfiBytes string) {
         auto& answer = *static_cast<ExtensionAPIAnswer*>(context);
         switch (kind) {
         case FFI::FfiAnswerKind::Result:
@@ -593,6 +601,9 @@ ExtensionAPIAnswer Extension::handle_api_request(Web::HTML::CrossProcessId docum
             break;
         case FFI::FfiAnswerKind::RemovePermissions:
             answer.kind = ExtensionAPIAnswer::Kind::RemovePermissions;
+            break;
+        case FFI::FfiAnswerKind::ConnectNative:
+            answer.kind = ExtensionAPIAnswer::Kind::ConnectNative;
             break;
         }
         answer.port_id = port_id;
@@ -1513,7 +1524,7 @@ String const& Extension::api_bootstrap_json(IsPrivate is_private) const
     return is_private == IsPrivate::Yes ? m_private_api_bootstrap_json : m_api_bootstrap_json;
 }
 
-Optional<Web::WebExtensions::ContentScriptsOfExtension> Extension::content_scripts_of_document(URL::URL const& url, Optional<URL::URL> const& principal_url, bool is_top_level, IsPrivate is_private) const
+Optional<Web::WebExtensions::ContentScriptsOfExtension> Extension::content_scripts_of_document(URL::URL const& url, Optional<URL::URL> const& principal_url, StringView fallback_url, bool is_top_level, IsPrivate is_private) const
 {
     if (!m_extension)
         return {};
@@ -1536,7 +1547,7 @@ Optional<Web::WebExtensions::ContentScriptsOfExtension> Extension::content_scrip
     };
     auto serialized_url = url.serialize();
     auto serialized_principal_url = principal_url.has_value() ? principal_url->serialize() : String {};
-    FFI::web_extensions_extension_content_scripts_of_document(m_extension, bytes_of(serialized_url.bytes_as_string_view()), bytes_of(serialized_principal_url.bytes_as_string_view()), is_top_level, &context, [](void* context_pointer, FFI::ContentScriptInjection injection, bool is_in_main_world, u64 user_script_number, FFI::FfiBytes user_script_metadata_json, FFI::FfiBytes path, FFI::FfiBytes contents) {
+    FFI::web_extensions_extension_content_scripts_of_document(m_extension, bytes_of(serialized_url.bytes_as_string_view()), bytes_of(serialized_principal_url.bytes_as_string_view()), bytes_of(fallback_url), is_top_level, &context, [](void* context_pointer, FFI::ContentScriptInjection injection, bool is_in_main_world, u64 user_script_number, FFI::FfiBytes user_script_metadata_json, FFI::FfiBytes path, FFI::FfiBytes contents) {
         auto& context = *static_cast<Context*>(context_pointer);
         auto world = is_in_main_world ? Web::WebExtensions::ContentScriptWorld::Main : Web::WebExtensions::ContentScriptWorld::Isolated;
         if (user_script_number != 0)

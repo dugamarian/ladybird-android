@@ -169,32 +169,19 @@ pub struct ExecutableSnapshot {
     /// constructs JIT code can inline (see `ConstructTarget`): what its
     /// super() constructs with.
     pub super_constructor: Option<SuperConstructTarget>,
-    /// Whether the function is a class constructor with instance fields or
-    /// private methods, which InitializeInstanceElements adds to `this`.
-    pub has_instance_elements: bool,
-    /// For a base constructor with instance elements among the inlining
-    /// candidates whose constructs JIT code can inline: the values its
-    /// fields give `this`, by property offset, in the order
-    /// InitializeInstanceElements defines them. `this` is created with the
-    /// shape it has after that (see `ConstructTarget::this_shape`).
-    pub literal_instance_fields: Option<List<(u32, u64)>>,
-    /// For a derived constructor with instance elements among the inlining
-    /// candidates whose constructs JIT code can inline: its fields, if they
-    /// can be added to `this` like literal fields of a base constructor,
-    /// starting from the shape `this` always had there so far.
-    pub derived_instance_fields: Option<DerivedInstanceFields>,
+    /// For a class constructor whose fields have initializers that JIT code
+    /// can inline: those.
+    pub field_initializers: Option<FieldInitializersSnapshot>,
 }
 
-/// The fields InitializeInstanceElements defines on `this` of a derived
-/// constructor, which only has fields with string or symbol names and
-/// literal initial values: from `shape`, which must not have their names
-/// and allows extensions, in order, the property offset of each field, its
-/// value, and the shape `this` gets if the field adds the property (the
-/// same one as an earlier field otherwise).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DerivedInstanceFields {
-    pub shape: CellId,
-    pub fields: List<(u32, u64, Option<CellId>)>,
+/// The initializers of the fields of `constructor`, which keep their
+/// functions once the class is evaluated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldInitializersSnapshot {
+    pub constructor: CellId,
+    /// For each field, the index in `Snapshot::executables` of its
+    /// initializer, if that is an inlining candidate.
+    pub inline_executables: List<Option<u32>>,
 }
 
 /// The global object and the global declarative environment of a realm, and
@@ -543,13 +530,11 @@ pub struct CallFeedbackSnapshot {
 }
 
 /// A constructor whose construct JIT code can inline: a base constructor
-/// without private methods whose fields have string or symbol names and
-/// literal initial values (see `ExecutableSnapshot::literal_instance_fields`)
-/// if any, whose function object (of `function_shape`) holds `prototype` as
-/// the data property at `prototype_offset`. Its construct creates `this` as
-/// a plain object of `this_shape`, an empty object shape with that prototype
-/// plus the fields, and runs the body of the snapshot executable
-/// `executable` (with no function environment).
+/// whose function object (of `function_shape`) holds `prototype` as the data
+/// property at `prototype_offset`. Its construct creates `this` as a plain
+/// object of `this_shape`, an empty object shape with that prototype, and
+/// runs the body of the snapshot executable `executable` (with no function
+/// environment).
 ///
 /// Or a derived constructor whose super() constructs with
 /// `super_constructor`. Its construct runs its body, and super() constructs
@@ -566,10 +551,37 @@ pub struct ConstructTarget {
     /// `SharedFunctionInstanceData::construct_reserve()`): those of the
     /// super constructor for a derived constructor.
     pub reserve: u32,
+    /// The private methods of the base constructor, in order.
+    pub private_methods: List<PrivateMethodSnapshot>,
+    /// The definitions of the fields of the base constructor, in order, up
+    /// to the first one whose effect on `this` is not known.
+    pub field_definitions: List<FieldDefinitionSnapshot>,
     pub super_constructor: Option<SuperConstructTarget>,
 }
 
-/// The constructor without fields that super() in a derived constructor
+/// What the `AddPrivateMethods` instruction does for a private method or
+/// accessor: it adds the property at `offset` with `value`, the function or
+/// accessor `cell`, to the object, which gets `new_shape`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PrivateMethodSnapshot {
+    pub offset: u32,
+    pub new_shape: CellId,
+    pub value: u64,
+    pub cell: CellId,
+}
+
+/// What the `DefineField` instruction of a field does to a plain object of
+/// `shape`: it stores the value of the field as the property at `offset`,
+/// which it adds if there is a `new_shape`. Otherwise the object has the
+/// property from an earlier field of the same name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FieldDefinitionSnapshot {
+    pub shape: CellId,
+    pub offset: u32,
+    pub new_shape: Option<CellId>,
+}
+
+/// The constructor that super() in a derived constructor
 /// JIT code can inline constructs with: `function`, the [[Prototype]] of the
 /// derived constructor while that has `function_shape`, whose body is the
 /// snapshot executable `executable`. If `function` is `derived` itself, the
@@ -2012,8 +2024,9 @@ rows! {
     lexical_environment_templates: Option<LexicalEnvironmentTemplateSnapshot>,
     environment_templates: EnvironmentTemplateSnapshot,
     global_caches: Option<GlobalCacheSnapshot>,
-    literal_fields: (u32, u64),
-    derived_fields: (u32, u64, Option<CellId>),
+    private_methods: PrivateMethodSnapshot,
+    field_definitions: FieldDefinitionSnapshot,
+    inline_executables: Option<u32>,
     object_size_classes: ObjectSizeClass,
     storage_size_classes: StorageSizeClass,
 }
@@ -2318,6 +2331,14 @@ pub struct RuntimeLayout {
     /// follow. Other storage words point at a `Utf16StringData`.
     pub utf16_short_string_flag: u8,
     pub utf16_short_string_byte_count_shift: u8,
+    /// The lowest byte of the storage word of a static `Utf16String`, which
+    /// has the short string flag too. Its data is in the table of static
+    /// strings, at `utf16_static_string_data + (word >> 8) * 8`, with the
+    /// layout of a `Utf16StringData`.
+    pub utf16_static_string_tag: u8,
+    /// The address of AK's table of the data of static strings, or 0 for
+    /// code that does not read the characters of static strings.
+    pub utf16_static_string_data: u64,
     /// `Utf16StringDataHeader::flags` (u32), and its flag for storage of UTF-16
     /// code units rather than ASCII bytes.
     pub utf16_string_data_flags: u32,

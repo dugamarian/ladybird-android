@@ -144,7 +144,7 @@ public:
     SessionLaunchPolicy launch_restore_policy() const;
 
     void open_new_tab();
-    void open_new_window(WebView::IsPrivate);
+    BrowserWindow& open_new_window(WebView::IsPrivate);
     enum class ReopenClosedWindow {
         InNewWindow,
         InTargetWindow,
@@ -218,6 +218,7 @@ public:
 
     QAction* open_settings_action() const { return m_open_settings_action; }
     QAction* open_downloads_action() const { return m_open_downloads_action; }
+    QAction* open_extensions_action() const { return m_open_extensions_action; }
     QAction* view_source_action() const { return m_view_source_action; }
 
     QAction* navigate_back_action() const { return m_navigate_back_action; }
@@ -449,6 +450,7 @@ private:
     QAction* m_open_file_action { nullptr };
     QAction* m_open_settings_action { nullptr };
     QAction* m_open_downloads_action { nullptr };
+    QAction* m_open_extensions_action { nullptr };
 
     QAction* m_navigate_back_action { nullptr };
     QAction* m_navigate_forward_action { nullptr };

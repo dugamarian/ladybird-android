@@ -27,13 +27,13 @@ use crate::dom::rare_extras::{ensure_rare_extras, rare_extras};
 use crate::dom::remove::remove_all_children;
 use crate::dom::rooted_nodes::{RootedNodes, with_rooted_nodes};
 use crate::dom::slots::set_uses_document_style_sheets;
-use crate::dom::strings::{BorrowedString, units_equal_ascii};
+use crate::dom::strings::BorrowedString;
 use crate::dom::trace::WrappableMember;
 use crate::editing::document_editing::WeakNode;
 use crate::html::body::changed_attribute_value;
-use crate::html::hyperlink::xlink_href_value;
+use crate::html::hyperlink::href_or_xlink_href_value;
 use crate::html::microsyntaxes::code_units;
-use crate::html::presentational_hints::{attribute, attribute_in_no_namespace, in_quirks_mode};
+use crate::html::presentational_hints::{attribute, in_quirks_mode};
 use crate::html::script::DocumentLoadEventDelayer;
 use crate::html::speculative_html_parser::{document_base_url, document_url};
 use crate::html::style_element::StyleCore;
@@ -41,6 +41,7 @@ use crate::stage::MainThread;
 use crate::svg::referrers::{
     DocumentReferrers, LayoutTreeRebuild, MarkerIds, set_referenced_marker_ids, web_svg_request_layout_tree_rebuild,
 };
+use crate::svg::svg_image_element::ImageElementState;
 use crate::svg::svg_svg_element::ActiveSvgView;
 use ak::Utf16StringUnits;
 use core::cell::{Cell, OnceCell, RefCell};
@@ -69,8 +70,8 @@ unsafe extern "C" {
     fn web_svg_resource_document_document(resource_document: NonNull<c_void>) -> RawNullableNodeRef;
 }
 
-const WIDTH: usize = ak::utf16_short_string_raw("width").expect("width is a short string");
-const HEIGHT: usize = ak::utf16_short_string_raw("height").expect("height is a short string");
+const WIDTH: usize = ak::fly_string_raw!("width");
+const HEIGHT: usize = ak::fly_string_raw!("height");
 
 #[derive(Clone, Copy)]
 enum Dimension {
@@ -79,20 +80,18 @@ enum Dimension {
 }
 
 impl Dimension {
-    fn of_attribute(local_name: Utf16StringUnits<'_>) -> Option<Self> {
-        if units_equal_ascii(local_name, "width") {
-            Some(Self::Width)
-        } else if units_equal_ascii(local_name, "height") {
-            Some(Self::Height)
-        } else {
-            None
+    fn of_attribute(local_name: usize) -> Option<Self> {
+        match local_name {
+            WIDTH => Some(Self::Width),
+            HEIGHT => Some(Self::Height),
+            _ => None,
         }
     }
 
-    fn attribute_name(self) -> (&'static str, usize) {
+    fn attribute_name(self) -> usize {
         match self {
-            Self::Width => ("width", WIDTH),
-            Self::Height => ("height", HEIGHT),
+            Self::Width => WIDTH,
+            Self::Height => HEIGHT,
         }
     }
 
@@ -105,8 +104,8 @@ impl Dimension {
 }
 
 /// The field of the rarer extras of a node that holds what an SVG element keeps of its element instances, the state of
-/// a use element, the active SVG view of an svg element, the state of an SVG style element, or the use elements and the
-/// other SVG referrers of a document.
+/// a use element, the active SVG view of an svg element, the state of an SVG style or image element, the resource
+/// request of an feImage element, or the use elements and the other SVG referrers of a document.
 #[derive(Default)]
 pub(crate) struct SvgUseField(OnceCell<Box<SvgUse>>);
 
@@ -115,6 +114,8 @@ enum SvgUse {
     UseElement(UseElementState),
     SvgElement(InstanceLinks, ActiveSvgView),
     StyleElement(InstanceLinks, StyleCore),
+    FeImageElement(InstanceLinks, WrappableMember),
+    ImageElement(InstanceLinks, ImageElementState),
     Document(DocumentUseElements),
 }
 
@@ -174,6 +175,14 @@ unsafe impl Trace for SvgUseField {
                 links.corresponding_element.trace(visitor);
                 core.trace(visitor);
             }
+            Some(SvgUse::FeImageElement(links, resource_request)) => {
+                links.corresponding_element.trace(visitor);
+                resource_request.trace(visitor);
+            }
+            Some(SvgUse::ImageElement(links, state)) => {
+                links.corresponding_element.trace(visitor);
+                state.trace(visitor);
+            }
             Some(SvgUse::UseElement(state)) => {
                 state.links.corresponding_element.trace(visitor);
                 state.resource_document.trace(visitor);
@@ -205,14 +214,21 @@ fn links<'a>(element: NodeRef) -> Option<&'a InstanceLinks> {
     match svg_use(element)? {
         SvgUse::Element(links) => Some(links),
         SvgUse::UseElement(state) => Some(&state.links),
-        SvgUse::SvgElement(links, _) | SvgUse::StyleElement(links, _) => Some(links),
+        SvgUse::SvgElement(links, _)
+        | SvgUse::StyleElement(links, _)
+        | SvgUse::FeImageElement(links, _)
+        | SvgUse::ImageElement(links, _) => Some(links),
         SvgUse::Document(_) => None,
     }
 }
 
 fn ensure_links<'a>(main_thread: &mut MainThread<'_>, element: NodeRef) -> &'a InstanceLinks {
     match ensure_svg_use(main_thread, element, || new_element_state(element)) {
-        SvgUse::Element(links) | SvgUse::SvgElement(links, _) | SvgUse::StyleElement(links, _) => links,
+        SvgUse::Element(links)
+        | SvgUse::SvgElement(links, _)
+        | SvgUse::StyleElement(links, _)
+        | SvgUse::FeImageElement(links, _)
+        | SvgUse::ImageElement(links, _) => links,
         SvgUse::UseElement(state) => &state.links,
         SvgUse::Document(_) => unreachable!("an element keeps no list of use elements"),
     }
@@ -224,6 +240,12 @@ fn new_element_state(element: NodeRef) -> SvgUse {
     }
     if element.class_id() == NodeClassId::SVGStyleElement {
         return SvgUse::StyleElement(InstanceLinks::default(), StyleCore::default());
+    }
+    if element.class_id() == NodeClassId::SVGFEImageElement {
+        return SvgUse::FeImageElement(InstanceLinks::default(), WrappableMember::null());
+    }
+    if element.class_id() == NodeClassId::SVGImageElement {
+        return SvgUse::ImageElement(InstanceLinks::default(), ImageElementState::default());
     }
     SvgUse::Element(InstanceLinks::default())
 }
@@ -240,6 +262,39 @@ pub(crate) fn ensure_svg_style_state<'a>(main_thread: &mut MainThread<'_>, style
     match ensure_svg_use(main_thread, style, || new_element_state(style)) {
         SvgUse::StyleElement(_, core) => core,
         _ => unreachable!("an SVG style element keeps its state with its element instances"),
+    }
+}
+
+/// The resource request of the feImage element `fe_image`, if it has some state.
+pub(crate) fn svg_fe_image_state<'a>(fe_image: NodeRef) -> Option<&'a WrappableMember> {
+    match svg_use(fe_image)? {
+        SvgUse::FeImageElement(_, resource_request) => Some(resource_request),
+        _ => None,
+    }
+}
+
+pub(crate) fn ensure_svg_fe_image_state<'a>(
+    main_thread: &mut MainThread<'_>,
+    fe_image: NodeRef,
+) -> &'a WrappableMember {
+    match ensure_svg_use(main_thread, fe_image, || new_element_state(fe_image)) {
+        SvgUse::FeImageElement(_, resource_request) => resource_request,
+        _ => unreachable!("an feImage element keeps its resource request with its element instances"),
+    }
+}
+
+/// The state of the SVG image element `image`, if it has some.
+pub(crate) fn svg_image_state<'a>(image: NodeRef) -> Option<&'a ImageElementState> {
+    match svg_use(image)? {
+        SvgUse::ImageElement(_, state) => Some(state),
+        _ => None,
+    }
+}
+
+pub(crate) fn ensure_svg_image_state<'a>(main_thread: &mut MainThread<'_>, image: NodeRef) -> &'a ImageElementState {
+    match ensure_svg_use(main_thread, image, || new_element_state(image)) {
+        SvgUse::ImageElement(_, state) => state,
+        _ => unreachable!("an SVG image element keeps its state with its element instances"),
     }
 }
 
@@ -457,7 +512,7 @@ pub(crate) fn insertion_steps(main_thread: &mut MainThread<'_>, use_element: Nod
     }
 
     if state.href.borrow().is_none() {
-        let href = href_value(main_thread, use_element);
+        let href = href_or_xlink_href_value(as_element(main_thread, use_element)).map(|value| value.to_utf16_string());
         process_the_url(main_thread, use_element, href);
         return;
     }
@@ -511,8 +566,8 @@ pub(crate) fn attribute_change_steps(
     _old_value: Option<BorrowedString>,
     _value_changed: bool,
 ) {
-    let local_name = name.local_name().units();
-    if units_equal_ascii(local_name, "href") || units_equal_ascii(local_name, "xlink:href") {
+    let local_name = name.local_name().raw_identity();
+    if local_name == ak::fly_string_raw!("href") || local_name == ak::fly_string_raw!("xlink:href") {
         // AD-HOC: A disconnected use element processes the URL once it is inserted. By then, an instance is linked to
         //         its corresponding element, and cycle checks can see its enclosing instances.
         if !use_element.is_connected() {
@@ -531,13 +586,6 @@ pub(crate) fn attribute_change_steps(
     {
         override_size_of_instance_root(main_thread, use_element, instance_root, dimension);
     }
-}
-
-fn href_value(main_thread: &MainThread<'_>, use_element: NodeRef) -> Option<ak::Utf16String> {
-    let element = as_element(main_thread, use_element);
-    attribute_in_no_namespace(element, "href")
-        .or_else(|| xlink_href_value(element))
-        .map(|value| value.to_utf16_string())
 }
 
 /// The node whose document a reference of `use_element` is relative to: its corresponding element, if it has one.
@@ -813,7 +861,7 @@ fn override_size_of_instance_root(
     if !class.is_a(NodeClassId::SVGSVGElement) && !class.is_a(NodeClassId::SVGSymbolElement) {
         return;
     }
-    let (ascii_name, name) = dimension.attribute_name();
+    let name = dimension.attribute_name();
 
     // The width and height properties on the ‘use’ element override the values for the corresponding
     // properties on a referenced ‘svg’ or ‘symbol’ element when determining the used value for that property
@@ -823,7 +871,7 @@ fn override_size_of_instance_root(
     //     the value of its corresponding element again.
     // NB: An attribute that isn't a valid value of the property leaves the property auto, as the keyword itself does.
     let element = as_element(main_thread, use_element);
-    if let Some(value) = attribute(element, ascii_name) {
+    if let Some(value) = attribute(element, name) {
         let parsed_value = parse_attribute_as_css_value(
             in_quirks_mode(element),
             true,
@@ -839,7 +887,7 @@ fn override_size_of_instance_root(
         }
     }
     let corresponding_value = corresponding_element(instance_root).and_then(|corresponding_element| {
-        attribute(as_element(main_thread, corresponding_element), ascii_name).map(|value| value.to_utf16_string())
+        attribute(as_element(main_thread, corresponding_element), name).map(|value| value.to_utf16_string())
     });
     match corresponding_value {
         Some(value) => set_an_attribute_value(main_thread, instance_root, name, value, 0, 0),

@@ -197,6 +197,9 @@ asm_dispatch_table:
     .quad asm_handler_ResolveThisBinding
     .quad asm_handler_GetPrivateById
     .quad asm_handler_PutPrivateById
+    .quad asm_handler_AddPrivateMethods
+    .quad asm_handler_CallFieldInitializer
+    .quad asm_handler_DefineField
     .quad asm_handler_GetImmutableBinding
     .quad asm_handler_AddLhsInt32
     .quad asm_handler_AddRhsInt32
@@ -231,9 +234,6 @@ asm_dispatch_table:
     .quad asm_handler_JumpGreaterThanEqualsLoopRhsInt32
     .quad asm_handler_JumpStrictlyEqualsLoopRhsInt32
     .quad asm_handler_JumpLooselyEqualsLoopRhsInt32
-    .quad asm_handler_fallback
-    .quad asm_handler_fallback
-    .quad asm_handler_fallback
     .quad asm_handler_fallback
     .quad asm_handler_fallback
     .quad asm_handler_fallback
@@ -1242,6 +1242,18 @@ CSYM(js_interpreter_handler_ranges):
     .quad asm_handler_PutPrivateById_hot_end
     .quad asm_handler_PutPrivateById_cold
     .quad asm_handler_PutPrivateById_cold_end
+    .quad asm_handler_AddPrivateMethods
+    .quad asm_handler_AddPrivateMethods_hot_end
+    .quad asm_handler_AddPrivateMethods_cold
+    .quad asm_handler_AddPrivateMethods_cold_end
+    .quad asm_handler_CallFieldInitializer
+    .quad asm_handler_CallFieldInitializer_hot_end
+    .quad asm_handler_CallFieldInitializer_cold
+    .quad asm_handler_CallFieldInitializer_cold_end
+    .quad asm_handler_DefineField
+    .quad asm_handler_DefineField_hot_end
+    .quad asm_handler_DefineField_cold
+    .quad asm_handler_DefineField_cold_end
     .quad asm_handler_GetImmutableBinding
     .quad asm_handler_GetImmutableBinding_hot_end
     .quad asm_handler_GetImmutableBinding_cold
@@ -1378,18 +1390,6 @@ CSYM(js_interpreter_handler_ranges):
     .quad asm_handler_JumpLooselyEqualsLoopRhsInt32_hot_end
     .quad asm_handler_JumpLooselyEqualsLoopRhsInt32_cold
     .quad asm_handler_JumpLooselyEqualsLoopRhsInt32_cold_end
-    .quad asm_handler_fallback
-    .quad asm_handler_fallback_hot_end
-    .quad asm_handler_fallback_cold
-    .quad asm_handler_fallback_cold_end
-    .quad asm_handler_fallback
-    .quad asm_handler_fallback_hot_end
-    .quad asm_handler_fallback_cold
-    .quad asm_handler_fallback_cold_end
-    .quad asm_handler_fallback
-    .quad asm_handler_fallback_hot_end
-    .quad asm_handler_fallback_cold
-    .quad asm_handler_fallback_cold_end
     .quad asm_handler_fallback
     .quad asm_handler_fallback_hot_end
     .quad asm_handler_fallback_cold
@@ -5293,20 +5293,39 @@ asm_handler_GetByValue:
     ldr x1, [x3, #16]
     cbz x1, .Lasm_GetByValue.ssa_block_1
     ldrb w2, [x3, #16]
-    tbnz x2, #0, .Lasm_GetByValue.ssa_block_51
+    tbnz x2, #0, .Lasm_GetByValue.ssa_block_52
     ldr w2, [x1, #4]
     cmp x2, x0
     b.ls .Lasm_GetByValue.ssa_block_7
     ldr w2, [x1, #16]
-    tbz x2, #0, .Lasm_GetByValue.ssa_block_55
+    tbz x2, #0, .Lasm_GetByValue.ssa_block_61
     add x1, x1, #24
     ldrh w1, [x1, x0, lsl #1]
     b .Lasm_GetByValue.ssa_block_46
-.Lasm_GetByValue.ssa_block_55:
+.Lasm_GetByValue.ssa_block_61:
     add x1, x1, #24
     ldrb w1, [x1, x0]
     b .Lasm_GetByValue.ssa_block_46
-.Lasm_GetByValue.ssa_block_51:
+.Lasm_GetByValue.ssa_block_52:
+    tbz x2, #7, .Lasm_GetByValue.ssa_block_55
+    mov x2, x20
+    ldr x2, [x2, #216]
+    cbz x2, .Lasm_GetByValue.assert_failure_2
+    lsr x1, x1, #8
+    add x1, x2, x1, lsl #3
+    ldr w2, [x1, #4]
+    cmp x2, x0
+    b.ls .Lasm_GetByValue.ssa_block_7
+    ldr w2, [x1, #16]
+    tbz x2, #0, .Lasm_GetByValue.ssa_block_66
+    add x1, x1, #24
+    ldrh w1, [x1, x0, lsl #1]
+    b .Lasm_GetByValue.ssa_block_46
+.Lasm_GetByValue.ssa_block_66:
+    add x1, x1, #24
+    ldrb w1, [x1, x0]
+    b .Lasm_GetByValue.ssa_block_46
+.Lasm_GetByValue.ssa_block_55:
     lsr w2, w2, #2
     cmp x0, x2
     b.hs .Lasm_GetByValue.ssa_block_7
@@ -5336,7 +5355,7 @@ asm_handler_GetByValue:
     b.ne .Lasm_GetByValue.ssa_block_1
     ldr x0, [x28, #88]
     ldr x1, [x0, #152]
-    cbz x1, .Lasm_GetByValue.assert_failure_2
+    cbz x1, .Lasm_GetByValue.assert_failure_3
     ldrh w3, [x21, #6]
     ldr x1, [x1, x3, lsl #3]
     and x2, x2, #0x7ffffffff
@@ -5345,7 +5364,7 @@ asm_handler_GetByValue:
     b.eq .Lasm_GetByValue.ssa_block_6
     cbz x0, .Lasm_GetByValue.assert_predicate_failure_234
     ldr x0, [x0, #152]
-    cbz x0, .Lasm_GetByValue.assert_failure_3
+    cbz x0, .Lasm_GetByValue.assert_failure_4
     ldrh w1, [x21, #6]
     ldr x0, [x0, x1, lsl #3]
     cbz x0, .Lasm_GetByValue.ssa_block_1
@@ -5356,7 +5375,7 @@ asm_handler_GetByValue:
     cmp x9, x4
     b.ne .Lasm_GetByValue.ssa_block_3
     ldr w1, [x2, #20]
-    cbz x1, .Lasm_GetByValue.assert_failure_4
+    cbz x1, .Lasm_GetByValue.assert_failure_5
     add x1, x24, w1, uxtw #3
     ldp x4, x3, [x0, #24]
     cmp x4, x1
@@ -5370,7 +5389,7 @@ asm_handler_GetByValue:
     b.ne .Lasm_GetByValue.ssa_block_3
     cbnz x3, .Lasm_GetByValue.ssa_block_3
     ldr x1, [x2, #24]
-    cbz x1, .Lasm_GetByValue.assert_failure_5
+    cbz x1, .Lasm_GetByValue.assert_failure_6
     ldr w0, [x0, #4]
     ldr x0, [x1, x0, lsl #3]
     lsr x9, x0, #48
@@ -6372,6 +6391,64 @@ asm_handler_PutPrivateById:
     ldr x10, [x19, x9, lsl #3]
     br x10
 asm_handler_PutPrivateById_hot_end:
+
+.p2align 4
+asm_handler_DefineField:
+    ldrb w0, [x21, #1]
+    ldr x2, [x27, x0, lsl #3]
+    lsr x9, x2, #48
+    mov w10, #65529
+    cmp x9, x10
+    b.ne .Lasm_DefineField.ssa_block_1
+    ldr x0, [x28, #88]
+    cbz x0, .Lasm_DefineField.assert_predicate_failure_9
+    ldr x0, [x0, #152]
+    cbz x0, .Lasm_DefineField.assert_failure_0
+    ldrh w1, [x21, #8]
+    ldr x1, [x0, x1, lsl #3]
+    cbz x1, .Lasm_DefineField.ssa_block_1
+    cmp x1, #3
+    b.eq .Lasm_DefineField.ssa_block_2
+    and x1, x1, #0xfffffffffffffffc
+    and x2, x2, #0x7ffffffff
+    add x2, x2, x24
+    ldr w0, [x2, #20]
+    cbz x0, .Lasm_DefineField.assert_failure_1
+    add x0, x24, w0, uxtw #3
+    ldr x9, [x1, #24]
+    cmp x9, x0
+    b.ne .Lasm_DefineField.ssa_block_1
+    ldr w0, [x1]
+    cmp w0, #1
+    b.ne .Lasm_DefineField.assert_predicate_failure_51
+    ldr x0, [x1, #48]
+    lsr x3, x0, #48
+    mov w9, #65528
+    cmp w3, w9
+    b.ne .Lasm_DefineField.ssa_block_5
+    ldr x3, [x28]
+    and x3, x3, #0x7ffffffff
+    movz x4, #0xfff8, lsl #48
+    orr x3, x3, x4
+    cmp x0, x3
+    b.ne .Lasm_DefineField.ssa_block_1
+    ldrh w0, [x2, #12]
+    tbz x0, #9, 1f
+    b .Lasm_DefineField.ssa_block_1
+1:
+.Lasm_DefineField.ssa_block_5:
+    ldrb w0, [x21, #1]
+    ldr x0, [x27, x0, lsl #3]
+    bl CSYM(asm_try_add_own_property)
+    cbz x0, .Lasm_DefineField.ssa_block_1
+    ldrb w1, [x21, #6]
+    ldr x1, [x27, x1, lsl #3]
+    str x1, [x0]
+    ldrb w9, [x21, #10]
+    add x21, x21, #10
+    ldr x10, [x19, x9, lsl #3]
+    br x10
+asm_handler_DefineField_hot_end:
 
 .p2align 4
 asm_handler_GetImmutableBinding:
@@ -13633,7 +13710,7 @@ asm_handler_GetByValue_cold:
     add x0, x0, x24
     ldr x3, [x0, #16]
     ldr w0, [x2, #20]
-    cbz x0, .Lasm_GetByValue.assert_failure_6
+    cbz x0, .Lasm_GetByValue.assert_failure_7
     add x0, x24, w0, uxtw #3
     mov x1, x0
     eor x1, x1, x3
@@ -13649,7 +13726,7 @@ asm_handler_GetByValue_cold:
     lsr w4, w4, #21
     mov x1, x20
     ldr x1, [x1, #136]
-    cbz x1, .Lasm_GetByValue.assert_failure_7
+    cbz x1, .Lasm_GetByValue.assert_failure_8
     lsl x4, x4, #6
     adds x1, x1, x4
     ldr x9, [x1, #48]
@@ -13666,7 +13743,7 @@ asm_handler_GetByValue_cold:
     cmp w9, w3
     b.ne .Lasm_GetByValue.ssa_block_2
     ldr x0, [x2, #24]
-    cbz x0, .Lasm_GetByValue.assert_failure_8
+    cbz x0, .Lasm_GetByValue.assert_failure_9
     ldr w1, [x1, #4]
     ldr x0, [x0, x1, lsl #3]
     lsr x9, x0, #48
@@ -13692,11 +13769,11 @@ asm_handler_GetByValue_cold:
     sub sp, sp, #32
     ldrb w12, [x21, #4]
     ldr x11, [x27, x12, lsl #3]
-.Lasm_GetByValue.value_ready_10:
+.Lasm_GetByValue.value_ready_11:
     str x11, [sp, #8]
     ldrb w12, [x21, #5]
     ldr x11, [x27, x12, lsl #3]
-.Lasm_GetByValue.value_ready_11:
+.Lasm_GetByValue.value_ready_12:
     str x11, [sp, #16]
     mov x0, x20
     sub w1, w21, w26
@@ -13705,17 +13782,17 @@ asm_handler_GetByValue_cold:
     bl CSYM(asm_try_get_by_value_typed_array)
     ldr x9, [x20]
     cmp x9, x28
-    b.ne .Lasm_GetByValue.values_restore_stack_12
-    cbnz x0, .Lasm_GetByValue.values_exceptional_outputs_13
+    b.ne .Lasm_GetByValue.values_restore_stack_13
+    cbnz x0, .Lasm_GetByValue.values_exceptional_outputs_14
     ldrb w12, [x21, #3]
     ldr x11, [sp]
     str x11, [x27, x12, lsl #3]
-.Lasm_GetByValue.skip_output_value_14:
-    b .Lasm_GetByValue.values_restore_stack_12
-.Lasm_GetByValue.values_exceptional_outputs_13:
-.Lasm_GetByValue.values_restore_stack_12:
+.Lasm_GetByValue.skip_output_value_15:
+    b .Lasm_GetByValue.values_restore_stack_13
+.Lasm_GetByValue.values_exceptional_outputs_14:
+.Lasm_GetByValue.values_restore_stack_13:
     add sp, sp, #32
-.Lasm_GetByValue.values_call_done_9:
+.Lasm_GetByValue.values_call_done_10:
     cbnz w0, .Lasm_GetByValue.ssa_block_1
     ldrb w9, [x21, #8]
     add x21, x21, #8
@@ -13727,21 +13804,21 @@ asm_handler_GetByValue_cold:
     str w1, [x28, #64]
     ldrb w9, [x21, #4]
     ldr x10, [x27, x9, lsl #3]
-.Lasm_GetByValue.scalar_value_ready_15:
+.Lasm_GetByValue.scalar_value_ready_16:
     mov x3, x10
     ldrb w9, [x21, #5]
     ldr x10, [x27, x9, lsl #3]
-.Lasm_GetByValue.scalar_value_ready_16:
+.Lasm_GetByValue.scalar_value_ready_17:
     mov x4, x10
     mov x0, x20
     sub w1, w21, w26
     mov x2, x21
     bl CSYM(asm_slow_path_get_by_value)
     tbz x0, #63, 1f
-    b .Lasm_GetByValue.scalar_result_done_17
+    b .Lasm_GetByValue.scalar_result_done_18
 1:
     tbnz x0, #32, 1f
-    b .Lasm_GetByValue.scalar_result_done_17
+    b .Lasm_GetByValue.scalar_result_done_18
 1:
     ldrb w9, [x21, #3]
     str x1, [x27, x9, lsl #3]
@@ -13749,18 +13826,18 @@ asm_handler_GetByValue_cold:
     ldrb w9, [x21]
     ldr x10, [x19, x9, lsl #3]
     br x10
-.Lasm_GetByValue.scalar_result_done_17:
+.Lasm_GetByValue.scalar_result_done_18:
     tbz x0, #63, 1f
     b .Lexit
 1:
     tbnz x0, #32, 1f
-    b .Lasm_GetByValue.slow_path_transfer_18
+    b .Lasm_GetByValue.slow_path_transfer_19
 1:
     add x21, x26, w0, uxtw
     ldrb w9, [x21]
     ldr x10, [x19, x9, lsl #3]
     br x10
-.Lasm_GetByValue.slow_path_transfer_18:
+.Lasm_GetByValue.slow_path_transfer_19:
     ldr x28, [x20]
     ldr x9, [x28, #88]
     ldr x26, [x9, #40]
@@ -13782,21 +13859,21 @@ asm_handler_GetByValue_cold:
     str w1, [x28, #64]
     ldrb w9, [x21, #4]
     ldr x10, [x27, x9, lsl #3]
-.Lasm_GetByValue.scalar_value_ready_19:
+.Lasm_GetByValue.scalar_value_ready_20:
     mov x3, x10
     ldrb w9, [x21, #5]
     ldr x10, [x27, x9, lsl #3]
-.Lasm_GetByValue.scalar_value_ready_20:
+.Lasm_GetByValue.scalar_value_ready_21:
     mov x4, x10
     mov x0, x20
     sub w1, w21, w26
     mov x2, x21
     bl CSYM(asm_slow_path_get_by_value_uncached)
     tbz x0, #63, 1f
-    b .Lasm_GetByValue.scalar_result_done_21
+    b .Lasm_GetByValue.scalar_result_done_22
 1:
     tbnz x0, #32, 1f
-    b .Lasm_GetByValue.scalar_result_done_21
+    b .Lasm_GetByValue.scalar_result_done_22
 1:
     ldrb w9, [x21, #3]
     str x1, [x27, x9, lsl #3]
@@ -13804,18 +13881,18 @@ asm_handler_GetByValue_cold:
     ldrb w9, [x21]
     ldr x10, [x19, x9, lsl #3]
     br x10
-.Lasm_GetByValue.scalar_result_done_21:
+.Lasm_GetByValue.scalar_result_done_22:
     tbz x0, #63, 1f
     b .Lexit
 1:
     tbnz x0, #32, 1f
-    b .Lasm_GetByValue.slow_path_transfer_22
+    b .Lasm_GetByValue.slow_path_transfer_23
 1:
     add x21, x26, w0, uxtw
     ldrb w9, [x21]
     ldr x10, [x19, x9, lsl #3]
     br x10
-.Lasm_GetByValue.slow_path_transfer_22:
+.Lasm_GetByValue.slow_path_transfer_23:
     ldr x28, [x20]
     ldr x9, [x28, #88]
     ldr x26, [x9, #40]
@@ -13830,21 +13907,21 @@ asm_handler_GetByValue_cold:
     str w1, [x28, #64]
     ldrb w9, [x21, #4]
     ldr x10, [x27, x9, lsl #3]
-.Lasm_GetByValue.scalar_value_ready_23:
+.Lasm_GetByValue.scalar_value_ready_24:
     mov x3, x10
     ldrb w9, [x21, #5]
     ldr x10, [x27, x9, lsl #3]
-.Lasm_GetByValue.scalar_value_ready_24:
+.Lasm_GetByValue.scalar_value_ready_25:
     mov x4, x10
     mov x0, x20
     sub w1, w21, w26
     mov x2, x21
     bl CSYM(asm_slow_path_get_by_value)
     tbz x0, #63, 1f
-    b .Lasm_GetByValue.scalar_result_done_25
+    b .Lasm_GetByValue.scalar_result_done_26
 1:
     tbnz x0, #32, 1f
-    b .Lasm_GetByValue.scalar_result_done_25
+    b .Lasm_GetByValue.scalar_result_done_26
 1:
     ldrb w9, [x21, #3]
     str x1, [x27, x9, lsl #3]
@@ -13852,18 +13929,18 @@ asm_handler_GetByValue_cold:
     ldrb w9, [x21]
     ldr x10, [x19, x9, lsl #3]
     br x10
-.Lasm_GetByValue.scalar_result_done_25:
+.Lasm_GetByValue.scalar_result_done_26:
     tbz x0, #63, 1f
     b .Lexit
 1:
     tbnz x0, #32, 1f
-    b .Lasm_GetByValue.slow_path_transfer_26
+    b .Lasm_GetByValue.slow_path_transfer_27
 1:
     add x21, x26, w0, uxtw
     ldrb w9, [x21]
     ldr x10, [x19, x9, lsl #3]
     br x10
-.Lasm_GetByValue.slow_path_transfer_26:
+.Lasm_GetByValue.slow_path_transfer_27:
     ldr x28, [x20]
     ldr x9, [x28, #88]
     ldr x26, [x9, #40]
@@ -13876,11 +13953,11 @@ asm_handler_GetByValue_cold:
     sub sp, sp, #32
     ldrb w12, [x21, #4]
     ldr x11, [x27, x12, lsl #3]
-.Lasm_GetByValue.value_ready_28:
+.Lasm_GetByValue.value_ready_29:
     str x11, [sp, #8]
     ldrb w12, [x21, #5]
     ldr x11, [x27, x12, lsl #3]
-.Lasm_GetByValue.value_ready_29:
+.Lasm_GetByValue.value_ready_30:
     str x11, [sp, #16]
     mov x0, x20
     sub w1, w21, w26
@@ -13889,17 +13966,17 @@ asm_handler_GetByValue_cold:
     bl CSYM(asm_try_get_by_value_cache)
     ldr x9, [x20]
     cmp x9, x28
-    b.ne .Lasm_GetByValue.values_restore_stack_30
-    cbnz x0, .Lasm_GetByValue.values_exceptional_outputs_31
+    b.ne .Lasm_GetByValue.values_restore_stack_31
+    cbnz x0, .Lasm_GetByValue.values_exceptional_outputs_32
     ldrb w12, [x21, #3]
     ldr x11, [sp]
     str x11, [x27, x12, lsl #3]
-.Lasm_GetByValue.skip_output_value_32:
-    b .Lasm_GetByValue.values_restore_stack_30
-.Lasm_GetByValue.values_exceptional_outputs_31:
-.Lasm_GetByValue.values_restore_stack_30:
+.Lasm_GetByValue.skip_output_value_33:
+    b .Lasm_GetByValue.values_restore_stack_31
+.Lasm_GetByValue.values_exceptional_outputs_32:
+.Lasm_GetByValue.values_restore_stack_31:
     add sp, sp, #32
-.Lasm_GetByValue.values_call_done_27:
+.Lasm_GetByValue.values_call_done_28:
     cbnz w0, .Lasm_GetByValue.ssa_block_1
     ldrb w9, [x21, #8]
     add x21, x21, #8
@@ -16980,6 +17057,185 @@ asm_handler_PutPrivateById_cold:
     ldr x10, [x19, x9, lsl #3]
     br x10
 asm_handler_PutPrivateById_cold_end:
+.p2align 4
+asm_handler_AddPrivateMethods:
+    mov x0, x20
+    sub w1, w21, w26
+    str w1, [x28, #64]
+    ldrb w9, [x21, #1]
+    ldr x10, [x27, x9, lsl #3]
+.Lasm_AddPrivateMethods.scalar_value_ready_0:
+    mov x3, x10
+    mov x0, x20
+    sub w1, w21, w26
+    mov x2, x21
+    bl CSYM(asm_slow_path_add_private_methods)
+    tbnz x0, #63, .Lasm_AddPrivateMethods.scalar_result_done_1
+    tbz x0, #32, .Lasm_AddPrivateMethods.scalar_result_done_1
+    add x21, x26, w0, uxtw
+    ldrb w9, [x21]
+    ldr x10, [x19, x9, lsl #3]
+    br x10
+.Lasm_AddPrivateMethods.scalar_result_done_1:
+    tbz x0, #63, 1f
+    b .Lexit
+1:
+    tbz x0, #32, .Lasm_AddPrivateMethods.slow_path_transfer_2
+    add x21, x26, w0, uxtw
+    ldrb w9, [x21]
+    ldr x10, [x19, x9, lsl #3]
+    br x10
+.Lasm_AddPrivateMethods.slow_path_transfer_2:
+    ldr x28, [x20]
+    ldr x9, [x28, #88]
+    ldr x26, [x9, #40]
+    add x27, x28, #136
+    add x21, x26, w0, uxtw
+    ldrb w9, [x21]
+    ldr x10, [x19, x9, lsl #3]
+    br x10
+asm_handler_AddPrivateMethods_hot_end:
+asm_handler_AddPrivateMethods_cold:
+asm_handler_AddPrivateMethods_cold_end:
+
+.p2align 4
+asm_handler_CallFieldInitializer:
+    mov x0, x20
+    sub w1, w21, w26
+    str w1, [x28, #64]
+    ldrb w9, [x21, #2]
+    ldr x10, [x27, x9, lsl #3]
+.Lasm_CallFieldInitializer.scalar_value_ready_0:
+    mov x3, x10
+    mov x0, x20
+    sub w1, w21, w26
+    mov x2, x21
+    bl CSYM(asm_slow_path_call_field_initializer)
+    tbnz x0, #63, .Lasm_CallFieldInitializer.scalar_result_done_1
+    tbz x0, #32, .Lasm_CallFieldInitializer.scalar_result_done_1
+    ldrb w9, [x21, #1]
+    str x1, [x27, x9, lsl #3]
+    add x21, x26, w0, uxtw
+    ldrb w9, [x21]
+    ldr x10, [x19, x9, lsl #3]
+    br x10
+.Lasm_CallFieldInitializer.scalar_result_done_1:
+    tbz x0, #63, 1f
+    b .Lexit
+1:
+    tbz x0, #32, .Lasm_CallFieldInitializer.slow_path_transfer_2
+    add x21, x26, w0, uxtw
+    ldrb w9, [x21]
+    ldr x10, [x19, x9, lsl #3]
+    br x10
+.Lasm_CallFieldInitializer.slow_path_transfer_2:
+    ldr x28, [x20]
+    ldr x9, [x28, #88]
+    ldr x26, [x9, #40]
+    add x27, x28, #136
+    add x21, x26, w0, uxtw
+    ldrb w9, [x21]
+    ldr x10, [x19, x9, lsl #3]
+    br x10
+asm_handler_CallFieldInitializer_hot_end:
+asm_handler_CallFieldInitializer_cold:
+asm_handler_CallFieldInitializer_cold_end:
+
+asm_handler_DefineField_cold:
+// Cold paths for DefineField
+.Lasm_DefineField.ssa_block_2:
+    mov x0, x20
+    sub w1, w21, w26
+    str w1, [x28, #64]
+    ldrb w9, [x21, #1]
+    ldr x10, [x27, x9, lsl #3]
+.Lasm_DefineField.scalar_value_ready_2:
+    mov x3, x10
+    ldrb w9, [x21, #6]
+    ldr x10, [x27, x9, lsl #3]
+.Lasm_DefineField.scalar_value_ready_3:
+    mov x4, x10
+    mov x0, x20
+    sub w1, w21, w26
+    mov x2, x21
+    bl CSYM(asm_slow_path_define_field)
+    tbz x0, #63, 1f
+    b .Lasm_DefineField.scalar_result_done_4
+1:
+    tbnz x0, #32, 1f
+    b .Lasm_DefineField.scalar_result_done_4
+1:
+    add x21, x26, w0, uxtw
+    ldrb w9, [x21]
+    ldr x10, [x19, x9, lsl #3]
+    br x10
+.Lasm_DefineField.scalar_result_done_4:
+    tbz x0, #63, 1f
+    b .Lexit
+1:
+    tbnz x0, #32, 1f
+    b .Lasm_DefineField.slow_path_transfer_5
+1:
+    add x21, x26, w0, uxtw
+    ldrb w9, [x21]
+    ldr x10, [x19, x9, lsl #3]
+    br x10
+.Lasm_DefineField.slow_path_transfer_5:
+    ldr x28, [x20]
+    ldr x9, [x28, #88]
+    ldr x26, [x9, #40]
+    add x27, x28, #136
+    add x21, x26, w0, uxtw
+    ldrb w9, [x21]
+    ldr x10, [x19, x9, lsl #3]
+    br x10
+.Lasm_DefineField.ssa_block_1:
+    mov x0, x20
+    sub w1, w21, w26
+    str w1, [x28, #64]
+    ldrb w9, [x21, #1]
+    ldr x10, [x27, x9, lsl #3]
+.Lasm_DefineField.scalar_value_ready_6:
+    mov x3, x10
+    ldrb w9, [x21, #6]
+    ldr x10, [x27, x9, lsl #3]
+.Lasm_DefineField.scalar_value_ready_7:
+    mov x4, x10
+    mov x0, x20
+    sub w1, w21, w26
+    mov x2, x21
+    bl CSYM(asm_slow_path_define_field)
+    tbz x0, #63, 1f
+    b .Lasm_DefineField.scalar_result_done_8
+1:
+    tbnz x0, #32, 1f
+    b .Lasm_DefineField.scalar_result_done_8
+1:
+    add x21, x26, w0, uxtw
+    ldrb w9, [x21]
+    ldr x10, [x19, x9, lsl #3]
+    br x10
+.Lasm_DefineField.scalar_result_done_8:
+    tbz x0, #63, 1f
+    b .Lexit
+1:
+    tbnz x0, #32, 1f
+    b .Lasm_DefineField.slow_path_transfer_9
+1:
+    add x21, x26, w0, uxtw
+    ldrb w9, [x21]
+    ldr x10, [x19, x9, lsl #3]
+    br x10
+.Lasm_DefineField.slow_path_transfer_9:
+    ldr x28, [x20]
+    ldr x9, [x28, #88]
+    ldr x26, [x9, #40]
+    add x27, x28, #136
+    add x21, x26, w0, uxtw
+    ldrb w9, [x21]
+    ldr x10, [x19, x9, lsl #3]
+    br x10
+asm_handler_DefineField_cold_end:
 asm_handler_GetImmutableBinding_cold:
 asm_handler_GetImmutableBinding_cold_end:
 asm_handler_AddLhsInt32_cold:
@@ -19365,13 +19621,13 @@ asm_assertion_failure_traps:
     brk #0
 .Lasm_GetByValue.assert_failure_0:
     brk #0
-.Lasm_GetByValue.assert_predicate_failure_300:
-    brk #0
 .Lasm_GetByValue.assert_failure_2:
     brk #0
-.Lasm_GetByValue.assert_predicate_failure_234:
+.Lasm_GetByValue.assert_predicate_failure_300:
     brk #0
 .Lasm_GetByValue.assert_failure_3:
+    brk #0
+.Lasm_GetByValue.assert_predicate_failure_234:
     brk #0
 .Lasm_GetByValue.assert_failure_4:
     brk #0
@@ -19382,6 +19638,8 @@ asm_assertion_failure_traps:
 .Lasm_GetByValue.assert_failure_7:
     brk #0
 .Lasm_GetByValue.assert_failure_8:
+    brk #0
+.Lasm_GetByValue.assert_failure_9:
     brk #0
 .Lasm_GetLength.assert_failure_0:
     brk #0
@@ -19520,6 +19778,14 @@ asm_assertion_failure_traps:
 .Lasm_PutPrivateById.assert_predicate_failure_23:
     brk #0
 .Lasm_PutPrivateById.assert_failure_2:
+    brk #0
+.Lasm_DefineField.assert_predicate_failure_9:
+    brk #0
+.Lasm_DefineField.assert_failure_0:
+    brk #0
+.Lasm_DefineField.assert_failure_1:
+    brk #0
+.Lasm_DefineField.assert_predicate_failure_51:
     brk #0
 .Lasm_GetImmutableBinding.assert_predicate_failure_10:
     brk #0

@@ -13,6 +13,8 @@
 #include <LibCore/StatsLog.h>
 #include <LibFetch/Fetch/Fetching/Checks.h>
 #include <LibHTTP/HeaderList.h>
+#include <LibURL/ExtensionScheme.h>
+#include <LibURL/Parser.h>
 #include <LibWebCommon/Fetch/Infrastructure/URL.h>
 #include <LibWebCommon/HTML/BrowsingContext.h>
 #include <LibWebCommon/HTML/HistoryOperation.h>
@@ -140,13 +142,13 @@ Web::HTML::PreparedNavigationDescriptor prepare_navigation_to_retry(Web::HTML::P
     return navigation;
 }
 
-Web::HTML::PreparedNavigationDescriptor prepare_navigation_to_retry(Web::HTML::NavigationStartRequest const& request)
+static Web::HTML::PreparedNavigationDescriptor prepare_navigation_to_retry(URL::URL const& url, Web::HTML::NavigationStartRequest const& request)
 {
     auto history_handling = request.history_handling == Web::HTML::HistoryHandlingBehavior::Push
         ? Web::Bindings::NavigationHistoryBehavior::Push
         : Web::Bindings::NavigationHistoryBehavior::Replace;
     return prepare_navigation_to_retry({
-        .url = request.url,
+        .url = url,
         .document_resource = {},
         .history_handling = history_handling,
         .navigation_api_state = {},
@@ -201,7 +203,7 @@ Web::HTML::PreparedNavigationDescriptor CanonicalNavigable::prepare_navigation(U
     // 7. Let navigationId be the result of generating a random UUID.
     auto navigation_id = generate_a_random_uuid();
 
-    // 8. If the surrounding agent is equal to navigable's active document's relevant agent, then continue these steps.
+    // 9. If the surrounding agent is equal to navigable's active document's relevant agent, then continue these steps.
     //    Otherwise, queue a global task on the navigation and traversal task source given navigable's active window to
     //    continue these steps.
     // NB: The remaining steps run here, but for those that need navigable's active document, which run in the process
@@ -223,7 +225,6 @@ Web::HTML::PreparedNavigationDescriptor CanonicalNavigable::prepare_navigation(U
     };
 }
 
-// Continue the navigate algorithm at step 9 with the values prepared by steps 1-7.
 // AD-HOC: The browser shows the popup of a WebExtension as the extension's, so the popup only shows pages of the extension.
 //         Its navigations to other pages fail, and the popup stays where it was. Frames in the popup may go anywhere.
 bool CanonicalNavigable::is_navigation_refused_by_extension_popup(URL::URL const& url) const
@@ -238,6 +239,7 @@ bool CanonicalNavigable::is_navigation_refused_by_extension_popup(URL::URL const
     return view->is_extension_popup() && !Application::the().extension_popup_may_show(view->view_id(), url);
 }
 
+// https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate
 void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescriptor navigation, RefPtr<WebContentPage> source_page, Optional<WebContentPage::SourceOfNavigation> held_source, StartedInBrowserUI started_in_browser_ui)
 {
     auto& traversable = top_level_traversable();
@@ -251,26 +253,29 @@ void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescripto
         return;
     }
 
-    // AD-HOC: Step 8 continues these steps given navigable's active window, which no page holds while the navigable is
-    //         handed to another page. They continue against the document activated next.
+    // AD-HOC: While the navigable is handed to another page, continue against the document activated next.
     if (m_handoff.has_value()) {
         m_handoff->waiting_navigations.append({ move(navigation), move(source_page), move(held_source), started_in_browser_ui });
         return;
     }
 
-    // 9. If navigable's active document's unload counter is greater than 0, then invoke WebDriver BiDi navigation failed
-    //    with navigable and a WebDriver BiDi navigation status whose id is navigationId, status is "canceled", and url
-    //    is url, and return.
+    // 10. If navigable's active document's unload counter is greater than 0, then invoke WebDriver BiDi navigation failed
+    //     with navigable and a WebDriver BiDi navigation status whose id is navigationId, status is "canceled", and url
+    //     is url, and return.
     if (active_document().unload_counter() > 0) {
         if (auto* webdriver_bidi = WebDriverBiDi::the())
             webdriver_bidi->navigation_failed(*this, { .id = navigation_id, .status = WebDriverBiDi::NavigationStatusType::Canceled, .url = url });
         return;
     }
 
-    // NB: The page hosting navigable's active document, which has its container if any process does, runs steps 10,
-    //     11, and 15.
+    // NB: The page hosting navigable's active document, which has its container if any process does, runs steps 11,
+    //     12, and 17.
 
-    // 12. If historyHandling is "auto", then:
+    // FIXME: 13. If navigable's allowed to perform a navigation or history update returns blocked, then invoke
+    //            WebDriver BiDi navigation failed with navigable and a WebDriver BiDi navigation status whose
+    //            id is navigationId, status is "canceled", and url is url, and return.
+
+    // 14. If historyHandling is "auto":
     auto history_handling = navigation.history_handling;
     if (history_handling == Web::Bindings::NavigationHistoryBehavior::Auto) {
         // 1. If url equals navigable's active document's URL, and either userInvolvement is "browser UI" or
@@ -287,12 +292,12 @@ void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescripto
         }
     }
 
-    // 13. If the navigation must be a replace given url and navigable's active document, then set historyHandling to
+    // 15. If the navigation must be a replace given url and navigable's active document, then set historyHandling to
     //     "replace".
     if (navigation_must_be_a_replace(url, active_document()))
         history_handling = Web::Bindings::NavigationHistoryBehavior::Replace;
 
-    // 14. If all of the following are true:
+    // 16. If all of the following are true:
     //     - documentResource is null;
     //     - response is null;
     //     - url equals navigable's active session history entry's URL with exclude fragments set to true; and
@@ -312,15 +317,15 @@ void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescripto
         return;
     }
 
-    // 16. Let targetSnapshotParams be the result of snapshotting target snapshot params given navigable.
+    // 18. Let targetSnapshotParams be the result of snapshotting target snapshot params given navigable.
     auto target_snapshot_params = snapshot_target_snapshot_params();
 
-    // 17. Invoke WebDriver BiDi navigation started with navigable and a new WebDriver BiDi navigation status whose id is
+    // 19. Invoke WebDriver BiDi navigation started with navigable and a new WebDriver BiDi navigation status whose id is
     //     navigationId, status is "pending", and url is url.
     if (auto* webdriver_bidi = WebDriverBiDi::the())
         webdriver_bidi->navigation_started(*this, { .id = navigation_id, .status = WebDriverBiDi::NavigationStatusType::Pending, .url = url });
 
-    // 18. If navigable's ongoing navigation is "traversal", then:
+    // 20. If navigable's ongoing navigation is "traversal":
     // AD-HOC: A navigation from the browser's UI goes on, and takes the navigable over from the traversal.
     if (m_ongoing_navigation.has<OngoingTraversal>() && user_involvement != Web::HTML::UserNavigationInvolvement::BrowserUI) {
         // 1. Invoke WebDriver BiDi navigation failed with navigable and a new WebDriver BiDi navigation status whose id
@@ -332,7 +337,7 @@ void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescripto
         return;
     }
 
-    // NB: The process hosting navigable's active document evaluates a javascript: URL at step 20. A lost document is
+    // NB: The process hosting navigable's active document evaluates a javascript: URL at step 22. A lost document is
     //     not there to evaluate it against, and the navigation does nothing.
     auto is_javascript_url = url.scheme() == "javascript"sv;
     if (is_javascript_url && !host) {
@@ -341,32 +346,34 @@ void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescripto
         return;
     }
 
-    // 19. Set the ongoing navigation for navigable to navigationId.
-    // NB: It is set with the navigation's steps: evaluating a javascript: URL from step 20, or those step 23 runs.
+    // 21. Set the ongoing navigation for navigable to navigationId.
+    // NB: It is set with the navigation's steps: evaluating a javascript: URL from step 22, or those step 25 runs.
 
-    // 20. If url's scheme is "javascript", then:
+    // 22. If url's scheme is "javascript":
     if (is_javascript_url) {
         begin_evaluating_javascript_url(url, navigation_id, *host);
 
-        // 1. Let request be a new request whose URL is url and whose policy container is sourceSnapshotParams's source
-        //    policy container.
-        // 2. Queue a global task on the navigation and traversal task source given navigable's active window to
-        //    navigate to a javascript: URL given navigable, request, historyHandling, initiatorOriginSnapshot,
-        //    userInvolvement, cspNavigationType, initialInsertion, and navigationId.
+        // 1. Let request be a new request, with
+        //    URL: url
+        //    client: sourceSnapshotParams's fetch client
+        //    policy container: sourceSnapshotParams's source policy container
+        // 2. Queue a global task on the navigation and traversal task source given navigable's active window to navigate
+        //    to a javascript: URL given navigable, request, historyHandling, initiatorOriginSnapshot, userInvolvement,
+        //    cspNavigationType, initialInsertion, and navigationId.
         host->async_navigate_to_a_javascript_url(id(), url, to_history_handling_behavior(history_handling), navigation.initiator_origin_snapshot, navigation.source_snapshot_params, user_involvement, navigation.csp_navigation_type, navigation_id);
 
         // 3. Return.
         return;
     }
 
-    // NB: Step 21 fires the navigate event at navigable's active window, which is gone with a lost document. It is not
+    // NB: Step 23 fires the navigate event at navigable's active window, which is gone with a lost document. It is not
     //     fired for a navigation from the browser's UI, nor for a sourceDocument in another agent, which is never same
     //     origin-domain with navigable's active document.
 
-    // FIXME: 22. If sourceDocument is navigable's container document, then reserve deferred fetch quota for navigable's
+    // FIXME: 24. If sourceDocument is navigable's container document, then reserve deferred fetch quota for navigable's
     //            container given url's origin.
 
-    // 23. In parallel, run these steps:
+    // 25. In parallel, run these steps:
     // NB: The page hosting navigable's active document, or standing in for it, runs the unload check and population's
     //     first steps.
     auto worker = traversable.page_hosting(*this);
@@ -383,10 +390,7 @@ void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescripto
         return;
     }
     auto start_request = Web::HTML::NavigationStartRequest {
-        .navigable_id = id(),
-        .url = url,
         .document_resource = move(navigation.document_resource),
-        .request_referrer = Web::Fetch::Infrastructure::RequestReferrer::Client,
         .request_referrer_policy = navigation.referrer_policy,
         .initiator_origin = navigation.initiator_origin_snapshot,
         .initiator_base_url = navigation.initiator_base_url_snapshot,
@@ -395,21 +399,18 @@ void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescripto
         .csp_navigation_type = navigation.csp_navigation_type,
         .history_handling = to_history_handling_behavior(history_handling),
         .user_involvement = user_involvement,
-        .navigation_id = navigation_id,
     };
     worker->async_set_ongoing_navigation(id(), navigation_id);
-    admit_navigation(move(start_request), move(source), *worker, started_in_browser_ui);
+    admit_navigation(move(navigation.url), move(navigation.navigation_id), move(start_request), move(source), *worker, started_in_browser_ui);
 }
 
-void CanonicalNavigable::admit_navigation(Web::HTML::NavigationStartRequest start_request, Optional<WebContentPage::SourceOfNavigation> source, WebContentPage& worker, StartedInBrowserUI started_in_browser_ui)
+void CanonicalNavigable::admit_navigation(URL::URL url, Utf16String navigation_id, Web::HTML::NavigationStartRequest start_request, Optional<WebContentPage::SourceOfNavigation> source, WebContentPage& worker, StartedInBrowserUI started_in_browser_ui)
 {
-    auto retry = prepare_navigation_to_retry(start_request);
+    auto retry = prepare_navigation_to_retry(url, start_request);
     if (source.has_value())
         retry.source_page_id = source->page->id();
-    auto url = start_request.url;
-    auto navigation_id = start_request.navigation_id;
 
-    // AD-HOC: Step 23 waits while a navigation being finalized is to activate a document in another page, so that it
+    // AD-HOC: Step 25 waits while a navigation being finalized is to activate a document in another page, so that it
     //         runs in the page hosting the navigable once that is settled.
     auto waits_for_worker = has_document_to_activate_in_another_page();
     auto state = waits_for_worker
@@ -502,10 +503,20 @@ CanonicalBrowsingContext::BrowsingContextAndDocument CanonicalNavigable::obtain_
         new_browsing_context.browsing_context->group()->set_cross_origin_isolation_mode(Web::HTML::CrossOriginIsolationMode::Concrete);
 
     // 13. Let sandboxFlags be a clone of navigationParams's final sandboxing flag set.
-    // FIXME: 14. If sandboxFlags is not empty, then:
-    //            1. Assert: navigationCOOP's value is "unsafe-none".
-    //            2. Assert: newBrowsingContext's popup sandboxing flag set is empty.
-    //            3. Set newBrowsingContext's popup sandboxing flag set to sandboxFlags.
+    // AD-HOC: Leave out the flags of the response's own CSP, which apply to its document only.
+    auto sandbox_flags = browsing_context.browsing_context->popup_sandboxing_flag_set();
+
+    // 14. If sandboxFlags is not empty, then:
+    if (sandbox_flags != Web::HTML::SandboxingFlagSet {}) {
+        // 1. Assert: navigationCOOP's value is "unsafe-none".
+        VERIFY(navigation_coop.value == Web::HTML::OpenerPolicyValue::UnsafeNone);
+
+        // 2. Assert: newBrowsingContext's popup sandboxing flag set is empty.
+        VERIFY(new_browsing_context.browsing_context->popup_sandboxing_flag_set() == Web::HTML::SandboxingFlagSet {});
+
+        // 3. Set newBrowsingContext's popup sandboxing flag set to sandboxFlags.
+        new_browsing_context.browsing_context->set_popup_sandboxing_flag_set(sandbox_flags);
+    }
 
     // 15. Return newBrowsingContext.
     return new_browsing_context;
@@ -686,6 +697,7 @@ CanonicalNavigable::InitializedDocument CanonicalNavigable::create_and_initializ
         .active_service_worker = move(active_service_worker),
         .agent_cluster_is_origin_keyed = agent.agent_cluster_is_origin_keyed() || navigation_params.origin.is_opaque() || agent.agent_cluster_cross_origin_isolation_mode() != Web::HTML::CrossOriginIsolationMode::None,
         .new_browsing_context_group_id = {},
+        .popup_sandboxing_flags = browsing_context->popup_sandboxing_flag_set(),
         .referrer = referrer ? Optional<URL::URL> { *referrer } : Optional<URL::URL> {},
         .navigation_cache_mode = navigation_cache_mode,
         .text_directive_user_activation = request && request->text_directive_user_activation(),
@@ -933,6 +945,14 @@ CanonicalNavigable::ChosenTopLevelTraversable CanonicalNavigable::choose_a_new_t
     if (!name.equals_ignoring_ascii_case(u"_blank"sv))
         target_name = Utf16String::from_utf16(name);
 
+    // 9. If sandboxingFlagSet's sandbox propagates to auxiliary browsing contexts flag is set, then all the flags that are
+    //    set in sandboxingFlagSet must be set in chosen's active browsing context's popup sandboxing flag set.
+    // AD-HOC: Done as chosen is created, so that its initial about:blank document is sandboxed.
+    //         See https://github.com/whatwg/html/issues/13334
+    Web::HTML::SandboxingFlagSet popup_sandboxing_flags {};
+    if (has_flag(sandboxing_flag_set, Web::HTML::SandboxingFlagSet::SandboxPropagatesToAuxiliaryBrowsingContexts))
+        popup_sandboxing_flags = sandboxing_flag_set;
+
     // 7. If noopener is true, then set chosen to the result of creating a new top-level traversable given null and targetName.
     // 8. Otherwise:
     //    1. Set chosen to the result of creating a new top-level traversable given currentNavigable's active browsing
@@ -941,18 +961,13 @@ CanonicalNavigable::ChosenTopLevelTraversable CanonicalNavigable::choose_a_new_t
     //     sends, as the UI process does not hold it.
     auto opener = no_opener ? Optional<CanonicalNavigable&> {} : current_navigable;
     auto initial_history_entry = Web::HTML::create_initial_session_history_entry_descriptor(Application::the().allocate_ui_process_cross_process_id(), opener.has_value() ? move(current_document_base_url) : Optional<URL::URL> {}, move(target_name));
-    auto& chosen = CanonicalTraversable::create_a_new_top_level_traversable(id, opener, move(initial_history_entry), document_id);
+    auto& chosen = CanonicalTraversable::create_a_new_top_level_traversable(id, opener, move(initial_history_entry), document_id, {}, popup_sandboxing_flags);
 
     //    2. If sandboxingFlagSet's sandboxed navigation browsing context flag is set, then set chosen's active browsing
     //       context's one permitted sandboxed navigator to currentNavigable's active browsing context.
     // AD-HOC: For a noopener popup too. See https://github.com/whatwg/html/issues/12297
     if (has_flag(sandboxing_flag_set, Web::HTML::SandboxingFlagSet::SandboxedNavigation))
         chosen.active_browsing_context().set_the_one_permitted_sandboxed_navigator(current_navigable.active_browsing_context());
-
-    // 9. If sandboxingFlagSet's sandbox propagates to auxiliary browsing contexts flag is set, then all the flags that are
-    //    set in sandboxingFlagSet must be set in chosen's active browsing context's popup sandboxing flag set.
-    if (has_flag(sandboxing_flag_set, Web::HTML::SandboxingFlagSet::SandboxPropagatesToAuxiliaryBrowsingContexts))
-        chosen.active_browsing_context().set_popup_sandboxing_flag_set(sandboxing_flag_set);
 
     // 10. Set chosen's is created by web content to true.
     chosen.set_is_created_by_web_content(true);
@@ -1105,17 +1120,38 @@ static auto const serialized_file_origin = "file://"sv;
 // The serialized origin of a URL a document can be fetched from, or nothing for a URL that holds its own content.
 static Optional<String> serialized_origin_of_fetched_url(URL::URL const& url)
 {
-    if (url.scheme().is_one_of("http"sv, "https"sv))
+    if (url.scheme().is_one_of("http"sv, "https"sv) || URL::is_extension_scheme(url.scheme()))
         return url.origin().serialize();
     if (url.scheme() == "file"sv)
         return String::from_utf8_without_validation(serialized_file_origin.bytes());
     return {};
 }
 
+// Whether the navigation to the document was started by the extension page, by the navigable's own document, or by a
+// document between them, which is a page of the extension or is hosted with its sandboxed documents. A page that
+// embeds the extension page can navigate the frames in it as well.
+static bool was_made_within_extension_page(CanonicalNavigable const& navigable, CanonicalDocument const& document, CanonicalNavigable const& extension_page, String const& origin, Optional<URL::Origin> const& initiator_origin)
+{
+    if (!initiator_origin.has_value())
+        return false;
+    auto host = document.browsing_context().top_level_browsing_context().group()->process_hosting_sandboxed_documents_of_origin(origin);
+    for (auto const* candidate = &navigable; candidate; candidate = candidate->parent()) {
+        auto const& initiator = candidate->active_document();
+        if (initiator.origin() == *initiator_origin) {
+            if (initiator.extension_uuid().has_value())
+                return initiator.origin().serialize() == origin;
+            return host && initiator.host() && &initiator.host()->client() == host;
+        }
+        if (candidate == &extension_page)
+            break;
+    }
+    return false;
+}
+
 // The origin whose sandboxed documents a sandboxed document is hosted with: that of its URL when it was fetched, or
 // that of the nearest ancestor fetched so when it holds what its embedder gave it, as a srcdoc or data: URL iframe
 // does. Any other document stays with its initiator, as an about:blank document can, since nothing else can script it.
-static Optional<String> origin_of_sandboxed_document(CanonicalNavigable const& navigable, CanonicalDocument const& document)
+static Optional<String> origin_of_sandboxed_document(CanonicalNavigable const& navigable, CanonicalDocument const& document, Optional<URL::Origin> const& initiator_origin)
 {
     if (!document.origin().is_opaque() || !has_flag(document.active_sandboxing_flag_set(), Web::HTML::SandboxingFlagSet::SandboxedOrigin))
         return {};
@@ -1127,10 +1163,30 @@ static Optional<String> origin_of_sandboxed_document(CanonicalNavigable const& n
         return {};
 
     for (auto const* ancestor = navigable.parent(); ancestor; ancestor = ancestor->parent()) {
-        if (auto origin = serialized_origin_of_fetched_url(ancestor->active_document().creation_url()); origin.has_value())
-            return origin;
+        auto const& ancestor_url = ancestor->active_document().creation_url();
+        auto origin = serialized_origin_of_fetched_url(ancestor_url);
+        if (!origin.has_value())
+            continue;
+        // NB: The process that hosts the sandboxed documents of an extension's pages loads the files of the extension,
+        //     so a document that an embedder of the page put into one of its frames stays with its initiator.
+        if (URL::is_extension_scheme(ancestor_url.scheme()) && !was_made_within_extension_page(navigable, document, *ancestor, *origin, initiator_origin))
+            return {};
+        return origin;
     }
     return {};
+}
+
+// The extension whose pages' sandboxed documents the sandboxed document is hosted with, if it is one of them or holds
+// what one of them gave it.
+static RefPtr<Extension> extension_of_sandboxed_document(CanonicalNavigable const& navigable, CanonicalDocument const& document, Optional<URL::Origin> const& initiator_origin)
+{
+    auto origin = origin_of_sandboxed_document(navigable, document, initiator_origin);
+    if (!origin.has_value())
+        return nullptr;
+    auto origin_url = URL::Parser::basic_parse(*origin);
+    if (!origin_url.has_value() || !URL::is_extension_scheme(origin_url->scheme()))
+        return nullptr;
+    return Application::extension_registry().extension_for_url(*origin_url);
 }
 
 static RefPtr<WebContentClient> lowest_process_hosting_only_tabs_like(CanonicalDocument const& document, BrowsingSession const& session)
@@ -1160,7 +1216,7 @@ RefPtr<WebContentClient> CanonicalNavigable::process_to_host_for_site_isolation(
     // A sandboxed document stays out of its initiator's process, and the sandboxed documents of an origin share one
     // process rather than having a process per agent cluster. A traversable's first document can still take the process
     // its initial about:blank came with, below.
-    auto sandboxed_origin = origin_of_sandboxed_document(*this, document);
+    auto sandboxed_origin = origin_of_sandboxed_document(*this, document, initiator_origin);
     if (sandboxed_origin.has_value()) {
         if (auto process = document.browsing_context().top_level_browsing_context().group()->process_hosting_sandboxed_documents_of_origin(*sandboxed_origin))
             return process;
@@ -1226,6 +1282,7 @@ RefPtr<WebContentClient> CanonicalNavigable::process_to_host(CanonicalDocument c
     auto process_has_hosted_local_file_content = process && process->has_hosted_local_file_content();
     auto process_has_hosted_web_ui = process && process->hosted_web_ui().has_value();
     auto process_has_hosted_extension = process && process->hosted_extension_uuid().has_value();
+    auto process_has_hosted_sandboxed_documents_of_an_extension = process && process->has_hosted_sandboxed_documents_of_an_extension();
 
     if (document.web_ui_host().has_value())
         return process && process->hosted_web_ui() == document.web_ui_host() ? process : nullptr;
@@ -1243,9 +1300,16 @@ RefPtr<WebContentClient> CanonicalNavigable::process_to_host(CanonicalDocument c
             return nullptr;
         return WebContentClient::process_hosting_extension(*extension_uuid, *is_private);
     }
+    // NB: The sandboxed documents of an extension's pages load the files of the extension as those pages do, so they
+    //     go only to the process that hosts them, which no other document made it host. A process that hosted them for
+    //     an extension that unloaded since hosts no more of them, even if the extension loaded again.
+    if (auto extension = extension_of_sandboxed_document(*this, document, initiator_origin)) {
+        auto host = document.browsing_context().top_level_browsing_context().group()->process_hosting_sandboxed_documents_of_origin(*origin_of_sandboxed_document(*this, document, initiator_origin));
+        return host && host->extension_of_hosted_sandboxed_documents() == extension ? host : nullptr;
+    }
     if (document.is_local_file_content())
         return process_has_hosted_local_file_content ? process : nullptr;
-    if (!process_has_hosted_local_file_content && !process_has_hosted_web_ui && !process_has_hosted_extension)
+    if (!process_has_hosted_local_file_content && !process_has_hosted_web_ui && !process_has_hosted_extension && !process_has_hosted_sandboxed_documents_of_an_extension)
         return process;
     if (process_has_hosted_local_file_content && document.origin().is_file_origin())
         return process;
@@ -1270,11 +1334,13 @@ ErrorOr<NonnullRefPtr<WebContentPage>> CanonicalNavigable::obtain_page_to_host(C
 {
     auto page = TRY(obtain_page_to_host_in(process_to_host(document, initiator_origin)));
     if (Application::the().tab_processes() != TabProcesses::PerTabWithoutSiteIsolation) {
-        if (auto origin = origin_of_sandboxed_document(*this, document); origin.has_value()) {
+        if (auto origin = origin_of_sandboxed_document(*this, document, initiator_origin); origin.has_value()) {
             document.browsing_context().top_level_browsing_context().group()->set_process_hosting_sandboxed_documents_of_origin(*origin, page->client());
             // NB: A sandboxed srcdoc or data: URL iframe of local file content loads files as that content can.
             if (*origin == serialized_file_origin)
                 page->client().set_has_hosted_local_file_content();
+            if (auto extension = extension_of_sandboxed_document(*this, document, initiator_origin))
+                page->client().set_extension_of_hosted_sandboxed_documents(*extension);
         }
     }
     if (document.is_local_file_content())
@@ -2117,7 +2183,7 @@ void CanonicalNavigable::set_ongoing_navigation(CanonicalNavigation::Start navig
         bidi->navigation_superseded_reload(*this);
 }
 
-// Navigate, step 20, in the page hosting navigable's active document.
+// Navigate, step 22, in the page hosting navigable's active document.
 void CanonicalNavigable::begin_evaluating_javascript_url(URL::URL const& url, Utf16String const& navigation_id, WebContentPage& host)
 {
     set_ongoing_navigation({

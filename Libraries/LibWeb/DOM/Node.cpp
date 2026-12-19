@@ -51,7 +51,6 @@
 #include <LibWeb/DOM/Event.h>
 #include <LibWeb/DOM/EventDispatcher.h>
 #include <LibWeb/DOM/HTMLCollection.h>
-#include <LibWeb/DOM/IDLEventListener.h>
 #include <LibWeb/DOM/MutationObserver.h>
 #include <LibWeb/DOM/MutationType.h>
 #include <LibWeb/DOM/NamedNodeMap.h>
@@ -80,7 +79,6 @@
 #include <LibWeb/HTML/FormAssociatedElement.h>
 #include <LibWeb/HTML/FormControlInfrastructure.h>
 #include <LibWeb/HTML/HTMLBaseElement.h>
-#include <LibWeb/HTML/HTMLButtonElement.h>
 #include <LibWeb/HTML/HTMLDataListElement.h>
 #include <LibWeb/HTML/HTMLDialogElement.h>
 #include <LibWeb/HTML/HTMLDocument.h>
@@ -120,6 +118,7 @@
 #include <LibWeb/HTML/XMLSerializer.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
 #include <LibWeb/Infra/SerializedURL.h>
+#include <LibWeb/IntersectionObserver/IntersectionObserver.h>
 #include <LibWeb/InvalidateDisplayList.h>
 #include <LibWeb/Layout/LayoutRustBridge.h>
 #include <LibWeb/Layout/Node.h>
@@ -519,10 +518,8 @@ WebIDL::ExceptionOr<void> throw_if_not_valid(RustFFI::PreInsertValidity validity
 // https://dom.spec.whatwg.org/#concept-node-insert
 void Node::insert_before(GC::Ref<Node> node, GC::Ptr<Node> child, bool suppress_observers)
 {
-    // NB: libweb_rust runs the algorithm, see Rust/src/dom/insert.rs, with the nodes of step 1 rooted by the list, and
-    //     calls RustDOMHooks for the steps whose state C++ keeps.
-    RootedNodeList nodes;
-    RustFFI::rust_dom_insert(this, node.ptr(), &nodes.core(), child.ptr(), suppress_observers);
+    // NB: See Rust/src/dom/insert.rs for the algorithm.
+    RustFFI::rust_dom_insert(this, node.ptr(), child.ptr(), suppress_observers);
 }
 
 // https://dom.spec.whatwg.org/#concept-node-insert
@@ -537,10 +534,8 @@ void Node::parser_insert_before(GC::Ref<Node> node, GC::Ptr<Node> child)
 // https://dom.spec.whatwg.org/#concept-node-pre-insert
 WebIDL::ExceptionOr<GC::Ref<Node>> Node::pre_insert(GC::Ref<Node> node, GC::Ptr<Node> child)
 {
-    // NB: libweb_rust runs the algorithm, see Rust/src/dom/pre_insert.rs, with the nodes of step 1 of inserting rooted by
-    //     the list.
-    RootedNodeList nodes;
-    TRY(throw_if_not_valid(RustFFI::rust_dom_pre_insert(this, node.ptr(), &nodes.core(), child.ptr())));
+    // NB: See Rust/src/dom/pre_insert.rs for the algorithm.
+    TRY(throw_if_not_valid(RustFFI::rust_dom_pre_insert(this, node.ptr(), child.ptr())));
     return node;
 }
 
@@ -747,10 +742,8 @@ void Node::update_layout_tree_for_removal(Node& parent)
 
     // The box leaves the child list of the box its flat-tree parent lays it out in, which the layout tree build plans
     // again: a slotted node's is the slot's, whose own box, or that of its nearest ancestor with one, holds it.
-    if (auto const* slottable = as_if<Element>(*this); slottable && slottable->has_assigned_slot())
-        slottable->assigned_slot_internal()->set_needs_layout_tree_update(true, SetNeedsLayoutTreeUpdateReason::NodeRemove);
-    else if (auto const* text = as_if<Text>(*this); text && text->has_assigned_slot())
-        text->assigned_slot_internal()->set_needs_layout_tree_update(true, SetNeedsLayoutTreeUpdateReason::NodeRemove);
+    if (auto slot = assigned_slot_for_node(*this))
+        slot->set_needs_layout_tree_update(true, SetNeedsLayoutTreeUpdateReason::NodeRemove);
     parent.set_needs_layout_tree_update(true, SetNeedsLayoutTreeUpdateReason::NodeRemove);
 }
 
@@ -836,9 +829,8 @@ void Node::remove(bool suppress_observers)
 // https://dom.spec.whatwg.org/#concept-node-replace
 WebIDL::ExceptionOr<GC::Ref<Node>> Node::replace_child(GC::Ref<Node> node, GC::Ref<Node> child)
 {
-    // NB: libweb_rust runs the algorithm, see Rust/src/dom/replace.rs, with the nodes of step 8 rooted by the list.
-    RootedNodeList nodes;
-    TRY(throw_if_not_valid(RustFFI::rust_dom_replace(this, node.ptr(), &nodes.core(), child.ptr())));
+    // NB: See Rust/src/dom/replace.rs for the algorithm.
+    TRY(throw_if_not_valid(RustFFI::rust_dom_replace(this, node.ptr(), child.ptr())));
     return child;
 }
 
@@ -1257,22 +1249,6 @@ GC::Ptr<Node> Node::editing_host()
     return {};
 }
 
-// The identity the layout arena files this node's layout tree update marks under. Only an element, a text node, the
-// document and a shadow root ever reach the build as something that keeps or gets a box, and the style mirror names
-// each of them once it tracks the tree; a comment, a doctype or a processing instruction it never names.
-static CSS::StyleNodeID mirror_identity_of(Node const& node)
-{
-    if (auto const* element = as_if<Element>(node))
-        return element->style_node_id();
-    if (auto const* text = as_if<Text>(node))
-        return text->style_node_id();
-    if (auto const* shadow_root = as_if<ShadowRoot>(node))
-        return shadow_root->style_node_id();
-    if (auto const* document = as_if<Document>(node))
-        return document->style_node_id();
-    return {};
-}
-
 // A document that has made no layout arena has made no layout tree update mark either.
 static Layout::RustFFI::DocumentHost* layout_tree_update_marks_of(Document const& document)
 {
@@ -1282,14 +1258,14 @@ static Layout::RustFFI::DocumentHost* layout_tree_update_marks_of(Document const
 
 bool Node::needs_layout_tree_update() const
 {
-    auto identity = mirror_identity_of(*this);
+    auto identity = style_node_id();
     auto* marks = layout_tree_update_marks_of(document());
     return identity != 0 && marks && Layout::RustFFI::render_state_needs_layout_tree_update(marks, identity.value());
 }
 
 u8 Node::layout_tree_update_reuse_reasons() const
 {
-    auto identity = mirror_identity_of(*this);
+    auto identity = style_node_id();
     auto* marks = layout_tree_update_marks_of(document());
     if (identity == 0 || !marks)
         return 0;
@@ -1321,7 +1297,7 @@ void Node::set_needs_layout_tree_update(bool value, SetNeedsLayoutTreeUpdateReas
     // has nowhere to hold one. That is every node a build can produce nothing for, whose mutation has already dirtied
     // its parent, and of the rest only a node in a document whose tree the style engine does not track, or one whose
     // subtree is still arriving, which the arrival that names it marks.
-    auto identity = mirror_identity_of(*this);
+    auto identity = style_node_id();
     if (identity == 0)
         return;
 
@@ -2104,11 +2080,8 @@ void Node::mark_box(Layout::RustFFI::FfiBoxMarks marks)
 void Node::publish_dom_paint_facts()
 {
     // NB: A node the style mirror has not named has nowhere to publish them, and publishes them as it arrives.
-    // OPTIMIZATION: Every node but the document that has an identity has a style node, which a node that has just
-    //               connected, the common case here, does not have yet.
-    if (!is_document() && style_node_id() == 0)
-        return;
-    if (!NodeIdentity::of(*this))
+    auto style_node = style_node_id();
+    if (style_node == 0 && !is_document())
         return;
     auto& document = this->document();
     auto facts = Layout::Node::dom_paint_facts_of(this);
@@ -2119,8 +2092,8 @@ void Node::publish_dom_paint_facts()
         return;
     if (facts != 0)
         document.set_may_have_dom_paint_facts();
-    auto style_node = is_document() ? document.style_node_id() : Layout::Node::style_node_of(this);
-    if (style_node.value() != 0)
+    // A shadow root has an identity for its tree, but never owns a box.
+    if (style_node != 0 && !is_shadow_root())
         CSS::StyleEngineFFI::style_engine_set_node_dom_paint_facts(document.style_computer().style_engine().host(), style_node, facts);
     Layout::RustFFI::FfiBoxMarks marks {};
     marks.has_dom_paint_facts = true;
@@ -3130,18 +3103,6 @@ public:
         return as<Document>(*document).is_fully_active();
     }
 
-    static bool is_search_cancel_button(Node* button)
-    {
-        return as<HTML::HTMLButtonElement>(*button).associated_shadow_host_pseudo_element() == CSS::PseudoElement::WebkitSearchCancelButton;
-    }
-
-    static u16 constraint_flags(Node* element, u16 wanted)
-    {
-        if ((wanted & RustFFI::VALIDITY_PATTERN_MISMATCH) && as<HTML::HTMLInputElement>(*element).suffering_from_a_pattern_mismatch())
-            return RustFFI::VALIDITY_PATTERN_MISMATCH;
-        return 0;
-    }
-
     static bool input_step(Node* input, RustFFI::InputStep step, bool flag, Node* other)
     {
         return as<HTML::HTMLInputElement>(*input).run_input_step(step, flag, other);
@@ -3310,11 +3271,6 @@ public:
             return false;
         }
         VERIFY_NOT_REACHED();
-    }
-
-    static bool fire_cancel_event(Node* dialog, bool cancelable)
-    {
-        return dialog->dispatch_event(Event::create(HTML::EventNames::cancel, { .cancelable = cancelable }, HighResolutionTime::current_high_resolution_time(HTML::relevant_settings_object(*dialog))));
     }
 
     static void update_layout_for_caret_navigation(Node* node)
@@ -3750,7 +3706,7 @@ public:
                 RustFFI::ListBoxModifiers modifiers { mouse_event->ctrl_key(), mouse_event->meta_key(), mouse_event->shift_key() };
                 RustFFI::rust_html_select_list_box_mousedown(&self, as_if<Node>(event->target().ptr()), mouse_event->button, modifiers);
             }));
-            as<Element>(*other).add_event_listener(UIEvents::EventNames::mousedown, IDLEventListener::create(mousedown_callback), {});
+            as<Element>(*other).add_event_listener(UIEvents::EventNames::mousedown, mousedown_callback, {});
             return false;
         }
         case RustFFI::SelectStep::ForgetTypeAhead:
@@ -3877,12 +3833,6 @@ public:
             node->document().invalidate_cached_accessibility_data(*node);
     }
 
-    static void form_owner_changed(Node* element, Node*)
-    {
-        if (auto* input = as_if<HTML::HTMLInputElement>(*element))
-            input->form_owner_changed();
-    }
-
     static bool click_labeled_control(Node* label, Event* event, Node* control)
     {
         auto& document = label->document();
@@ -3918,11 +3868,6 @@ public:
         click_event->set_is_trusted(event->is_trusted());
         control_element.dispatch_event(click_event);
         return true;
-    }
-
-    static void run_reset_algorithm(Node* element)
-    {
-        as<HTML::HTMLElement>(*element).reset_algorithm();
     }
 
     static void append_presentational_hints(void* list, ReadonlySpan<RustFFI::FfiPresentationalHint> hints)
@@ -4044,11 +3989,9 @@ static constexpr RustFFI::DomHooks s_rust_dom_hooks {
     .element_steps = {
         .document_title_changed = RustDOMHooks::document_title_changed,
         .disabled_state_may_have_changed = RustDOMHooks::disabled_state_may_have_changed,
-        .form_owner_changed = RustDOMHooks::form_owner_changed,
         .click_labeled_control = RustDOMHooks::click_labeled_control,
         .create_dom_token_list = web_dom_token_list_create_reflected,
         .dom_token_list_attribute_changed = web_dom_token_list_attribute_changed,
-        .run_reset_algorithm = RustDOMHooks::run_reset_algorithm,
         .create_user_agent_shadow_root = RustDOMHooks::create_user_agent_shadow_root,
         .obtain_theme_color = RustDOMHooks::obtain_theme_color,
         .obtain_supported_color_schemes = RustDOMHooks::obtain_supported_color_schemes,
@@ -4074,9 +4017,7 @@ static constexpr RustFFI::DomHooks s_rust_dom_hooks {
         .invalidate_style_after_validity_change = RustDOMHooks::invalidate_style_after_validity_change,
         .invalidate_style_after_form_control_left = [](Node* old_parent) { CSS::Invalidation::invalidate_style_after_form_control_left(*old_parent); },
         .is_fully_active = RustDOMHooks::is_fully_active,
-        .is_search_cancel_button = RustDOMHooks::is_search_cancel_button,
         .set_associated_shadow_host_pseudo_element = HTML::set_associated_shadow_host_pseudo_element,
-        .constraint_flags = RustDOMHooks::constraint_flags,
         .input_step = RustDOMHooks::input_step,
         .input_type_changed = RustDOMHooks::input_type_changed,
         .format_date_time_parts = HTML::HTMLInputElement::format_date_time_parts,
@@ -4096,7 +4037,6 @@ static constexpr RustFFI::DomHooks s_rust_dom_hooks {
         .fire_beforetoggle_event = RustDOMHooks::fire_beforetoggle_event,
         .close_watcher_manager = RustDOMHooks::close_watcher_manager,
         .window_step = RustDOMHooks::window_step,
-        .fire_cancel_event = RustDOMHooks::fire_cancel_event,
         .update_layout_for_caret_navigation = RustDOMHooks::update_layout_for_caret_navigation,
         .resolved_value = RustDOMHooks::resolved_value,
         .inline_style_declarations = RustDOMHooks::inline_style_declarations,
@@ -4134,6 +4074,7 @@ static constexpr RustFFI::DomHooks s_rust_dom_hooks {
         .aria_step = HTML::HTMLElement::rust_aria_step,
         .offset_parent_step = HTML::HTMLElement::rust_offset_parent_step,
         .prepare_geometry_read = Element::rust_prepare_geometry_read,
+        .intersection_observation_facts = IntersectionObserver::intersection_observation_facts,
         .does_not_snap = Element::rust_does_not_snap,
         .scripting_is_disabled = RustDOMHooks::scripting_is_disabled,
         .accessible_name_step = RustDOMHooks::accessible_name_step,

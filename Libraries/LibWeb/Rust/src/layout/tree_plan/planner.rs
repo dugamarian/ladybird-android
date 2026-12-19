@@ -1186,7 +1186,14 @@ impl<'a> Planner<'a> {
 
     /// Lists what the commit does for `node`, the principal box of `element` the walk just placed, with `record`, whose
     /// facts are `style_facts`: see [`CommitLists`].
-    fn list_element_row(&mut self, node: NodeSlotId, element: StyleNodeID, record: u64, style_facts: u32) {
+    fn list_element_row(
+        &mut self,
+        node: NodeSlotId,
+        element: StyleNodeID,
+        record: u64,
+        style_facts: u32,
+        construction_facts: u32,
+    ) {
         use crate::layout::layout_node_arena::{
             OwedImageResources, planned_element_row_notes_its_style, planned_style_may_have_facts,
         };
@@ -1197,13 +1204,28 @@ impl<'a> Planner<'a> {
             self.answered_marks.push(element);
         }
         let stamped_by_builder = facts & box_fact::STAMPED_BY_BUILDER != 0;
-        self.owed_images.push((
-            slot,
-            OwedImageResources::StyleResources {
-                owns_content_replacement_image: stamped_by_builder
-                    && facts & box_fact::OWNS_CONTENT_REPLACEMENT_IMAGE != 0,
-            },
-        ));
+        // A row stamped with the element's own style starts with no images
+        // to clear. Only ask the host to visit it if it has images to load
+        // or takes paint facts from its element. An img may have a map even
+        // when it gets an ordinary box for its alt text. Leave viewport
+        // propagation and boxes stamped by the builder to the finished build.
+        if stamped_by_builder
+            || construction_facts
+                & (element_construction_fact::IS_HTML_IMAGE_ELEMENT
+                    | element_construction_fact::IS_DOCUMENT_ELEMENT
+                    | element_construction_fact::IS_BODY)
+                != 0
+            || node_facts::kind_takes_paint_facts_from_element(planned.kind())
+            || self.engine.style_record_holds_image_values(record)
+        {
+            self.owed_images.push((
+                slot,
+                OwedImageResources::StyleResources {
+                    owns_content_replacement_image: stamped_by_builder
+                        && facts & box_fact::OWNS_CONTENT_REPLACEMENT_IMAGE != 0,
+                },
+            ));
+        }
         let mut one_by_one = self.placed_row_is_committed_one_by_one(planned)
             || stamped_by_builder
             || facts & box_fact::HOLDS_HIGHLIGHT_STYLE != 0
@@ -2479,7 +2501,7 @@ impl<'a> Planner<'a> {
         } else {
             self.place(parent, node, is_inline_outside, ChildPosition::Append);
         }
-        self.list_element_row(node, element, record, style_facts);
+        self.list_element_row(node, element, record, style_facts, construction_facts);
         if let Some(wrapper) = table_wrapper {
             self.tree.note_table_wrapper(wrapper, node);
         }
@@ -2561,8 +2583,7 @@ impl<'a> Planner<'a> {
         let can_have_children = kind_can_have_children(kind, flags)
             && MathLayoutKind::from_construction_facts(construction_facts) != MathLayoutKind::Mspace;
         // FIXME: Clip fragmented inline boxes, table boxes and replaced boxes with a clipPath element too.
-        // FIXME: Support SVG masks in multi-layer masks, and on pseudo-elements, table boxes, and replaced boxes other
-        //        than an outermost svg.
+        // FIXME: Support SVG masks on pseudo-elements, table boxes, and replaced boxes other than an outermost svg.
         let may_reference_resource = can_have_children
             && facts & (box_fact::TABLE_INSIDE | box_fact::TABLE_NON_ROOT) == 0
             && type_facts & element_adjustment_fact::IS_SVG_ELEMENT == 0
@@ -2772,6 +2793,8 @@ impl<'a> Planner<'a> {
             let clip = references.clip_path_reference_atom;
             if mask != 0 {
                 self.plan_css_box_resource(element, node, mask, element_adjustment_fact::IS_SVG_MASK_ELEMENT);
+            } else {
+                self.plan_css_box_mask_layer_resources(element, node);
             }
             if kind != NodeKind::InlineNode && clip != 0 {
                 self.plan_css_box_resource(element, node, clip, element_adjustment_fact::IS_SVG_CLIP_PATH_ELEMENT);
@@ -2982,6 +3005,8 @@ impl<'a> Planner<'a> {
         for resource in masks.into_iter().flatten() {
             self.plan_svg_resource_with_forced_root(referrer, node, resource);
         }
+        // NB: Only an outermost svg element publishes the masks of more than one mask layer.
+        self.plan_css_box_mask_layer_resources(referrer, node);
         let marker_fragments = [
             svg_attributes.marker_start_reference_atom,
             svg_attributes.marker_mid_reference_atom,
@@ -3040,6 +3065,27 @@ impl<'a> Planner<'a> {
         self.tree.close_parent();
         self.has_svg_root = enclosing_has_svg_root;
         self.layout_svg_resource_with_forced_root = enclosing_mode;
+    }
+
+    /// Plans the box of each mask that the mask layers of `element`, a CSS box with more than one mask layer, name, as a
+    /// child of its box, `node`. Layers that name the same mask share its box.
+    fn plan_css_box_mask_layer_resources(&mut self, element: StyleNodeID, node: NodeSlotId) {
+        let mut masks: smallvec::SmallVec<[StyleNodeID; 2]> = smallvec::SmallVec::new();
+        for &atom in self.arena.style_node_css_box_mask_layer_references(element) {
+            if let Some(mask) = self.arena.element_by_svg_reference(element, atom).filter(|&resolved| {
+                self.engine.element_adjustment_facts(resolved) & element_adjustment_fact::IS_SVG_MASK_ELEMENT != 0
+            }) && !masks.contains(&mask)
+            {
+                masks.push(mask);
+            }
+        }
+        for mask in masks {
+            let in_unit_list = std::mem::take(&mut self.in_unit_list);
+            let preceding_content_length = self.preceding_content.len();
+            self.plan_svg_resource_with_forced_root(element, node, mask);
+            self.preceding_content.truncate(preceding_content_length);
+            self.in_unit_list = in_unit_list;
+        }
     }
 
     fn plan_css_box_resource(&mut self, element: StyleNodeID, node: NodeSlotId, atom: u32, required_fact: u32) {

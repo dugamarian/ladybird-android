@@ -666,9 +666,7 @@ void BrowserWindow::initialize_ladybird_menu()
         toolbar().show_downloads_popover();
     });
     set_shortcut_hint(*downloads_action, *application.open_downloads_action());
-    add_menu_action(*m_ladybird_menu, "Extensions"sv, [this] {
-        new_tab_from_url(URL::URL::about("extensions"sv), Web::HTML::ActivateTab::Yes, TabLocation::after_current_tab());
-    });
+    m_ladybird_menu->addAction(application.open_extensions_action());
     m_ladybird_menu->addSeparator();
 
     m_ladybird_menu_zoom_row = new MenuZoomRow(*m_ladybird_menu, *application.zoom_out_action(), *application.reset_zoom_action(), *application.zoom_in_action(), toolbar().zoom_level_action());
@@ -825,7 +823,12 @@ void BrowserWindow::open_new_tab(TabLocation location)
     // NB: With the focus already in the selected tab's address field, its focus ring moves to the new tab's field as it
     //     is, rather than fading in again.
     auto focus_ring_transition = focus_is_in_location_edit_of(*this) ? Tab::FocusRingTransition::Immediate : Tab::FocusRingTransition::FadeIn;
-    auto& tab = new_tab_from_url(Application::settings().new_tab_page_url(), Web::HTML::ActivateTab::Yes, location);
+    auto& tab = create_new_tab(Web::HTML::ActivateTab::Yes, location);
+    auto const& configured = Application::settings().new_tab_page_url();
+    if (configured == WebView::Settings::default_new_tab_page_url())
+        tab.view().load_new_tab_page();
+    else
+        tab.navigate(configured);
     tab.set_url_is_hidden(true);
     tab.focus_location_editor(focus_ring_transition);
 }

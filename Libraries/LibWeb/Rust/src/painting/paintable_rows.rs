@@ -100,14 +100,12 @@ mod tests {
         arena.write_shape(root).set_kind(NodeKind::BlockContainer);
         arena.populate_paintable_row(root);
         arena.paintable_rows_mut().paintable_data_mut(node).containing_block = root;
-        let mut content = InlineContent {
-            inline_box_pieces: vec![InlineBoxPieceRecord {
-                node,
-                border_box_rect: rect.into(),
-                ..InlineBoxPieceRecord::default()
-            }],
-            ..InlineContent::default()
-        };
+        let mut content = InlineContent::default();
+        content.inline_box_pieces = Box::new([InlineBoxPieceRecord {
+            node,
+            border_box_rect: rect.into(),
+            ..InlineBoxPieceRecord::default()
+        }]);
         content.index_inline_boxes();
         arena.committed_side_data_mut(root).inline_content = Some(Arc::new(content));
     }
@@ -191,13 +189,36 @@ impl PartialEq for CommittedFragmentLinkSlot {
 // for, so a slot that has been recycled since answers for the new row and not the old one.
 #[derive(Clone, Default)]
 pub(crate) struct UniqueNodeIdColumn {
-    ids: crate::fork_vec::ForkVec<(NodeSlotId, i64)>,
+    ids: crate::fork_vec::ForkVec<StampedUniqueNodeId>,
+}
+
+/// OPTIMIZATION: The id is held as two halves, so an entry packs into 12 bytes, not 16.
+#[derive(Clone, Copy, Default)]
+struct StampedUniqueNodeId {
+    stamped_for: NodeSlotId,
+    id: [u32; 2],
+}
+
+const _: () = assert!(std::mem::size_of::<StampedUniqueNodeId>() == 12);
+
+impl StampedUniqueNodeId {
+    fn new(stamped_for: NodeSlotId, id: i64) -> Self {
+        let id = id as u64;
+        Self {
+            stamped_for,
+            id: [id as u32, (id >> 32) as u32],
+        }
+    }
+
+    fn id(self) -> i64 {
+        (u64::from(self.id[0]) | (u64::from(self.id[1]) << 32)) as i64
+    }
 }
 
 impl UniqueNodeIdColumn {
     pub(crate) fn id(&self, slot: NodeSlotId) -> i64 {
         match self.ids.get(slot.slot_index() as usize) {
-            Some(&(stamped_for, id)) if !slot.is_invalid() && stamped_for == slot => id,
+            Some(entry) if !slot.is_invalid() && entry.stamped_for == slot => entry.id(),
             _ => 0,
         }
     }
@@ -219,12 +240,12 @@ impl UniqueNodeIdColumn {
         // OPTIMIZATION: The column makes room for every chunk adopted with this one at once, and for no more.
         self.ids.reserve_for_len(end_slot_index);
         self.ids.resize_with_default(first_slot_index);
-        let block: Vec<(NodeSlotId, i64)> = ids
+        let block: Vec<StampedUniqueNodeId> = ids
             .iter()
             .enumerate()
             .map(|(offset, &id)| match id {
                 0 => Default::default(),
-                id => (NodeSlotId::new((first_slot_index + offset) as u32, generation), id),
+                id => StampedUniqueNodeId::new(NodeSlotId::new((first_slot_index + offset) as u32, generation), id),
             })
             .collect();
         self.ids.extend_from_slice(&block);
@@ -238,7 +259,7 @@ impl UniqueNodeIdColumn {
         if self.ids.len() <= index {
             self.ids.resize_with_default(index + 1);
         }
-        self.ids[index] = (slot, id);
+        self.ids[index] = StampedUniqueNodeId::new(slot, id);
     }
 }
 
@@ -540,7 +561,7 @@ impl PaintableRowStore {
             + self.side_data.heap_size(&mut report.sizer, |_, _| 0)
             + self.committed_side_data.heap_size(&mut report.sizer, |row, _| {
                 contents.extend(row.inline_content.clone());
-                0
+                row.svg_filter_bounds.as_deref().map_or(0, size_of_val)
             })
             + self.paint_change_stamps.heap_size(&mut report.sizer, |_, _| 0)
             + self.stacking_context_entries.heap_size(&mut report.sizer, |_, _| 0)
@@ -622,15 +643,23 @@ impl PaintableRowStore {
         }
     }
 
+    pub(crate) fn committed_fragment_link(
+        &self,
+        layout_slot_index: u32,
+        layout_slot_generation: u8,
+    ) -> Option<&fragment_tree::FragmentLink> {
+        self.committed_fragment_links
+            .get(layout_slot_index as usize)
+            .and_then(|slot| slot.link_for(layout_slot_generation))
+    }
+
     pub(crate) fn committed_fragment_link_cloned(
         &self,
         layout_slot_index: u32,
         layout_slot_generation: u8,
     ) -> Option<fragment_tree::FragmentLink> {
-        self.committed_fragment_links
-            .get(layout_slot_index as usize)
-            .filter(|slot| slot.layout_slot_generation == layout_slot_generation)
-            .and_then(|slot| slot.link.clone())
+        self.committed_fragment_link(layout_slot_index, layout_slot_generation)
+            .cloned()
     }
 
     pub(crate) fn with_committed_fragment_link<R>(
@@ -639,12 +668,7 @@ impl PaintableRowStore {
         layout_slot_generation: u8,
         read: impl FnOnce(Option<&fragment_tree::FragmentLink>) -> R,
     ) -> R {
-        let slots = &self.committed_fragment_links;
-        read(
-            slots
-                .get(layout_slot_index as usize)
-                .and_then(|slot| slot.link_for(layout_slot_generation)),
-        )
+        read(self.committed_fragment_link(layout_slot_index, layout_slot_generation))
     }
 
     pub(crate) fn set_committed_fragment_link(
@@ -892,7 +916,7 @@ impl LayoutNodeArena {
                 .dirty_boxes
                 .note_removed(RemovedBoxBlocks {
                     slot: id,
-                    node_handles: handles.map(Arc::unwrap_or_clone).unwrap_or_default(),
+                    node_handles: handles,
                     former_paint_parent,
                 });
         } else {

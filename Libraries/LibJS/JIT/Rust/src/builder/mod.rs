@@ -1791,14 +1791,9 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
                     return Ok(None);
                 }
             }
-            Instruction::BindThisFromSuperCall { result } => {
-                if !self.try_build_bind_this_defining_fields(result)? {
-                    if let Some(flow) = self.try_build_bind_this_initializing_instance_elements(instruction, result)? {
-                        return Ok(Some(flow));
-                    }
-                    if !self.try_build_bind_this_from_super_call(result)? {
-                        return Ok(None);
-                    }
+            Instruction::BindThisFromSuperCall { result, .. } => {
+                if !self.try_build_bind_this_from_super_call(result)? {
+                    return Ok(None);
                 }
             }
             Instruction::SuperCall { .. } | Instruction::SuperCallWithForwardedArguments { .. } => {
@@ -1970,6 +1965,25 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
                     return Ok(Some(Flow::Continue));
                 }
                 if !self.try_build_put_by_id(base, src, cache)? && !self.try_build_add_named(base, src, cache)? {
+                    return Ok(None);
+                }
+            }
+            Instruction::AddPrivateMethods { object } => {
+                if !self.try_build_add_private_methods(object)? {
+                    return Ok(None);
+                }
+            }
+            Instruction::CallFieldInitializer { dst, object, index } => {
+                return self.try_inline_field_initializer(dst, object, index);
+            }
+            Instruction::DefineField {
+                object,
+                index,
+                value,
+                cache,
+                ..
+            } => {
+                if !self.try_build_define_field(object, index, value, cache)? {
                     return Ok(None);
                 }
             }

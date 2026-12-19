@@ -3349,7 +3349,12 @@ impl<'pass> AbsposEngine<'pass> {
         let style = self.style_of(sized);
         let container_start_is_low =
             !inline_axis || containing_block.is_invalid() || !self.style(containing_block).inline_axis_is_reverse();
-        Some(keyword.resolve(
+        let is_last_baseline = if inline_axis {
+            SelfKeyword::justify_self_is_last_baseline(*style, None)
+        } else {
+            SelfKeyword::align_self_is_last_baseline(*style, None)
+        };
+        let alignment = keyword.resolve(
             safety,
             AxisDirections {
                 self_start_is_low: geometry::start_is_low_side_in_frame(
@@ -3361,7 +3366,11 @@ impl<'pass> AbsposEngine<'pass> {
                 // NB: Along the inline axis of a frame, line-left is its left side.
                 ..AxisDirections::of(container_start_is_low, Some(true))
             },
-        ))
+        );
+        if is_last_baseline {
+            return Some(alignment.with_last_baseline_fallback());
+        }
+        Some(alignment)
     }
 
     /// Lays out and places `node`, kept with the cells `cells` for its run, with the inputs `inputs`, where its insets
@@ -3778,6 +3787,7 @@ impl<'pass> AbsposEngine<'pass> {
         );
         let used_insets = laid_out
             .result
+            .rare()
             .out_of_flow_root_used_insets
             .expect("the run of an absolutely positioned box gives it used insets");
         self.margin_box_is_within_inset_modified_containing_block(

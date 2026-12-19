@@ -93,38 +93,6 @@ function (generate_css_implementation)
         arguments -j "${LIBWEB_INPUT_FOLDER}/CSS/Units.json"
     )
 
-    embed_as_string(
-        "DefaultStyleSheetSource.cpp"
-        "${LIBWEB_INPUT_FOLDER}/CSS/Default.css"
-        "CSS/DefaultStyleSheetSource.cpp"
-        "default_stylesheet_source"
-        NAMESPACE "Web::CSS"
-    )
-
-    embed_as_string(
-        "QuirksModeStyleSheetSource.cpp"
-        "${LIBWEB_INPUT_FOLDER}/CSS/QuirksMode.css"
-        "CSS/QuirksModeStyleSheetSource.cpp"
-        "quirks_mode_stylesheet_source"
-        NAMESPACE "Web::CSS"
-    )
-
-    embed_as_string(
-        "MathMLStyleSheetSource.cpp"
-        "${LIBWEB_INPUT_FOLDER}/MathML/Default.css"
-        "MathML/MathMLStyleSheetSource.cpp"
-        "mathml_stylesheet_source"
-        NAMESPACE "Web::CSS"
-    )
-
-    embed_as_string(
-        "SVGStyleSheetSource.cpp"
-        "${LIBWEB_INPUT_FOLDER}/SVG/Default.css"
-        "SVG/SVGStyleSheetSource.cpp"
-        "svg_stylesheet_source"
-        NAMESPACE "Web::CSS"
-    )
-
     set(CSS_GENERATED_HEADERS
        "CSS/Enums.h"
        "CSS/Keyword.h"
@@ -295,6 +263,7 @@ function (generate_js_bindings target)
         "${LADYBIRD_SOURCE_DIR}/Meta/Generators/libweb_bindings/named_and_indexed_properties.py"
         "${LADYBIRD_SOURCE_DIR}/Meta/Generators/libweb_bindings/operations.py"
         "${LADYBIRD_SOURCE_DIR}/Meta/Generators/libweb_bindings/overload_resolution.py"
+        "${LADYBIRD_SOURCE_DIR}/Meta/Generators/libweb_bindings/property_keys.py"
         "${LADYBIRD_SOURCE_DIR}/Meta/Generators/libweb_bindings/realms.py"
         "${LADYBIRD_SOURCE_DIR}/Meta/Generators/libweb_bindings/rust_bindings.py"
         "${LADYBIRD_SOURCE_DIR}/Meta/Generators/libweb_bindings/rust_cpp_steps.py"

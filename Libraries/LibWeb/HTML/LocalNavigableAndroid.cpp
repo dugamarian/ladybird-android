@@ -25,4 +25,9 @@ void LocalNavigable::will_hand_off_navigation_to_external_software(Utf16String c
     m_navigations_handed_off_to_external_software.set(navigation_id);
 }
 
+bool LocalNavigable::take_navigation_handed_off_to_external_software(Utf16String const& navigation_id)
+{
+    return m_navigations_handed_off_to_external_software.remove(navigation_id);
+}
+
 }

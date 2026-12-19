@@ -12,20 +12,15 @@
 #include <LibWeb/Bindings/WrapperWorld.h>
 #include <LibWeb/CSS/CSSStyleProperties.h>
 #include <LibWeb/CSS/MediaQueryList.h>
-#include <LibWeb/CSS/Screen.h>
 #include <LibWeb/CSS/VisualViewport.h>
-#include <LibWeb/CookieStore/CookieStore.h>
-#include <LibWeb/Crypto/Crypto.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/Element.h>
 #include <LibWeb/DOM/Event.h>
 #include <LibWeb/DOM/RustFFI.h>
-#include <LibWeb/HTML/BarProp.h>
 #include <LibWeb/HTML/BrowsingContext.h>
 #include <LibWeb/HTML/CustomElements/CustomElementRegistry.h>
 #include <LibWeb/HTML/DedicatedWorkerGlobalScope.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
-#include <LibWeb/HTML/External.h>
 #include <LibWeb/HTML/History.h>
 #include <LibWeb/HTML/LocalNavigable.h>
 #include <LibWeb/HTML/Location.h>
@@ -37,17 +32,12 @@
 #include <LibWeb/HTML/Window.h>
 #include <LibWeb/HTML/WindowProxy.h>
 #include <LibWeb/HTML/WorkerGlobalScope.h>
-#include <LibWeb/HighResolutionTime/Performance.h>
-#include <LibWeb/IndexedDB/IDBFactory.h>
 #include <LibWeb/Page/Page.h>
 #include <LibWeb/Page/RenderingStats.h>
 #include <LibWeb/Selection/Selection.h>
-#include <LibWeb/ServiceWorker/CacheStorage.h>
-#include <LibWeb/ServiceWorker/Clients.h>
 #include <LibWeb/ServiceWorker/ServiceWorker.h>
 #include <LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h>
 #include <LibWeb/ServiceWorker/ServiceWorkerRegistration.h>
-#include <LibWeb/TrustedTypes/TrustedTypePolicyFactory.h>
 #include <LibWeb/WebIDL/AbstractOperations.h>
 #include <LibWeb/WebIDL/Promise.h>
 #include <LibWebCommon/HTML/SandboxingFlagSet.h>
@@ -73,34 +63,15 @@ enum class WindowMetric : u8 {
 enum class GlobalScopeObject : u8 {
     History,
     Navigation,
-    Locationbar,
-    Menubar,
-    Personalbar,
-    Scrollbars,
-    Statusbar,
-    Toolbar,
     FrameElement,
     Navigator,
-    CookieStore,
-    Screen,
     VisualViewport,
     Event,
-    External,
-    SpeechSynthesis,
     LocalStorage,
     SessionStorage,
-    Crypto,
-    Performance,
-    IndexedDB,
-    Caches,
-    TrustedTypes,
-    WorkerLocation,
-    WorkerNavigator,
-    ServiceWorkerCookieStore,
     Document,
     ServiceWorkerRegistration,
     ServiceWorker,
-    ServiceWorkerClients,
 };
 
 enum class WindowCrossOriginValue : u8 {
@@ -123,7 +94,6 @@ enum class WindowCrossOriginSteps : u8 {
 
 enum class GlobalScopeString : u8 {
     WindowName,
-    WindowStatus,
     WorkerName,
 };
 
@@ -135,13 +105,6 @@ static Window& as_window(DOM::EventTarget* target)
 static WorkerGlobalScope& as_worker_global_scope(DOM::EventTarget* target)
 {
     return static_cast<WorkerGlobalScope&>(*target);
-}
-
-static WindowOrWorkerGlobalScopeMixin& as_window_or_worker_global_scope(DOM::EventTarget* target, bool is_window)
-{
-    if (is_window)
-        return as_window(target);
-    return as_worker_global_scope(target);
 }
 
 // NB: An object that the Rust bindings wrap: the cell of a Bindings::GCAllocatedWrappable, or that of an object of an
@@ -172,9 +135,8 @@ static ObjectToWrap object_to_wrap(GC::Ptr<T> object)
 
 extern "C" {
 double web_html_window_metric(DOM::EventTarget*, WindowMetric);
-bool web_html_global_scope_object(DOM::RustFFI::HookException*, DOM::EventTarget*, bool is_window, Bindings::WrapperWorld*, GlobalScopeObject, ObjectToWrap* result);
+bool web_html_global_scope_object(DOM::RustFFI::HookException*, DOM::EventTarget*, Bindings::WrapperWorld*, GlobalScopeObject, ObjectToWrap* result);
 WebIDL::Promise* web_html_service_worker_global_scope_skip_waiting(DOM::EventTarget*);
-CSS::FontFaceSet* web_html_worker_global_scope_fonts(DOM::EventTarget*);
 CustomElementRegistry* web_html_window_custom_elements(DOM::EventTarget*);
 FlatPtr web_html_global_scope_string(DOM::EventTarget*, GlobalScopeString);
 void web_html_global_scope_set_string(DOM::EventTarget*, GlobalScopeString, FlatPtr);
@@ -233,7 +195,7 @@ double web_html_window_metric(DOM::EventTarget* target, WindowMetric metric)
     VERIFY_NOT_REACHED();
 }
 
-bool web_html_global_scope_object(DOM::RustFFI::HookException* exception, DOM::EventTarget* target, bool is_window, Bindings::WrapperWorld* wrapper_world, GlobalScopeObject which, ObjectToWrap* result)
+bool web_html_global_scope_object(DOM::RustFFI::HookException* exception, DOM::EventTarget* target, Bindings::WrapperWorld* wrapper_world, GlobalScopeObject which, ObjectToWrap* result)
 {
     auto value = [&]() -> WebIDL::ExceptionOr<ObjectToWrap> {
         switch (which) {
@@ -241,26 +203,10 @@ bool web_html_global_scope_object(DOM::RustFFI::HookException* exception, DOM::E
             return object_to_wrap(as_window(target).history());
         case GlobalScopeObject::Navigation:
             return object_to_wrap(as_window(target).navigation());
-        case GlobalScopeObject::Locationbar:
-            return object_to_wrap(as_window(target).locationbar());
-        case GlobalScopeObject::Menubar:
-            return object_to_wrap(as_window(target).menubar());
-        case GlobalScopeObject::Personalbar:
-            return object_to_wrap(as_window(target).personalbar());
-        case GlobalScopeObject::Scrollbars:
-            return object_to_wrap(as_window(target).scrollbars());
-        case GlobalScopeObject::Statusbar:
-            return object_to_wrap(as_window(target).statusbar());
-        case GlobalScopeObject::Toolbar:
-            return object_to_wrap(as_window(target).toolbar());
         case GlobalScopeObject::FrameElement:
             return object_to_wrap(GC::Ptr { const_cast<DOM::Element*>(as_window(target).frame_element().ptr()) });
         case GlobalScopeObject::Navigator:
             return object_to_wrap(as_window(target).navigator());
-        case GlobalScopeObject::CookieStore:
-            return object_to_wrap(as_window(target).cookie_store());
-        case GlobalScopeObject::Screen:
-            return object_to_wrap(as_window(target).screen());
         case GlobalScopeObject::VisualViewport:
             return object_to_wrap(as_window(target).visual_viewport());
         case GlobalScopeObject::Event: {
@@ -269,46 +215,18 @@ bool web_html_global_scope_object(DOM::RustFFI::HookException* exception, DOM::E
                 return ObjectToWrap {};
             return object_to_wrap(event.get<GC::Ref<DOM::Event>>());
         }
-        case GlobalScopeObject::External:
-            return object_to_wrap(as_window(target).external());
-        case GlobalScopeObject::SpeechSynthesis:
-            return ObjectToWrap { as_window(target).speech_synthesis().ptr(), true, to_underlying(Bindings::InterfaceName::SpeechSynthesis) };
         case GlobalScopeObject::LocalStorage:
             return object_to_wrap(TRY(as_window(target).local_storage()));
         case GlobalScopeObject::SessionStorage:
             return object_to_wrap(TRY(as_window(target).session_storage()));
-        case GlobalScopeObject::WorkerLocation:
-            return object_to_wrap(as_worker_global_scope(target).location());
-        case GlobalScopeObject::WorkerNavigator:
-            return object_to_wrap(as_worker_global_scope(target).navigator());
-        case GlobalScopeObject::ServiceWorkerCookieStore:
-            return object_to_wrap(static_cast<ServiceWorker::ServiceWorkerGlobalScope&>(*target).cookie_store());
         case GlobalScopeObject::Document:
             return object_to_wrap(GC::Ref { const_cast<DOM::Document&>(*as_window(target).document()) });
         case GlobalScopeObject::ServiceWorkerRegistration:
             return object_to_wrap(static_cast<ServiceWorker::ServiceWorkerGlobalScope&>(*target).registration());
         case GlobalScopeObject::ServiceWorker:
             return object_to_wrap(static_cast<ServiceWorker::ServiceWorkerGlobalScope&>(*target).service_worker());
-        case GlobalScopeObject::ServiceWorkerClients:
-            return object_to_wrap(static_cast<ServiceWorker::ServiceWorkerGlobalScope&>(*target).clients());
-        default:
-            break;
         }
-        auto& global_scope = as_window_or_worker_global_scope(target, is_window);
-        switch (which) {
-        case GlobalScopeObject::Crypto:
-            return object_to_wrap(global_scope.crypto());
-        case GlobalScopeObject::Performance:
-            return object_to_wrap(global_scope.performance());
-        case GlobalScopeObject::IndexedDB:
-            return object_to_wrap(global_scope.indexed_db());
-        case GlobalScopeObject::Caches:
-            return object_to_wrap(global_scope.caches());
-        case GlobalScopeObject::TrustedTypes:
-            return object_to_wrap(global_scope.trusted_types());
-        default:
-            VERIFY_NOT_REACHED();
-        }
+        VERIFY_NOT_REACHED();
     }();
     if (!DOM::completed_normally(*exception, value))
         return false;
@@ -326,8 +244,6 @@ FlatPtr web_html_global_scope_string(DOM::EventTarget* target, GlobalScopeString
     switch (which) {
     case GlobalScopeString::WindowName:
         return as_window(target).name().to_raw_leaked();
-    case GlobalScopeString::WindowStatus:
-        return as_window(target).status().to_raw_leaked();
     case GlobalScopeString::WorkerName:
         return as_worker_global_scope(target).name().to_raw_leaked();
     }
@@ -340,8 +256,6 @@ void web_html_global_scope_set_string(DOM::EventTarget* target, GlobalScopeStrin
     switch (which) {
     case GlobalScopeString::WindowName:
         return as_window(target).set_name(value);
-    case GlobalScopeString::WindowStatus:
-        return as_window(target).set_status(value);
     default:
         VERIFY_NOT_REACHED();
     }
@@ -498,11 +412,6 @@ void* web_html_window_get_computed_style(DOM::EventTarget* target, DOM::Element*
     if (has_pseudo_element)
         pseudo_element_string = Utf16String::from_raw(pseudo_element);
     return &as_window(target).get_computed_style(*element, pseudo_element_string)->ensure_owner();
-}
-
-CSS::FontFaceSet* web_html_worker_global_scope_fonts(DOM::EventTarget* target)
-{
-    return as_worker_global_scope(target).fonts().ptr();
 }
 
 CustomElementRegistry* web_html_window_custom_elements(DOM::EventTarget* target)

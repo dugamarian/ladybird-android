@@ -13,9 +13,13 @@
 //! https://html.spec.whatwg.org/multipage/semantics.html#fetching-and-processing-a-resource-from-a-link-element
 
 use core::ffi::c_void;
+use std::rc::Rc;
 
-use ak::{Utf16FlyString, Utf16String};
+use ak::Utf16String;
+use libfetch_rust::ffi::{FfiHeader, header_list_from_ffi};
+use libfetch_rust::infrastructure::http::request::{Destination as RecordDestination, RequestPolicyContainer};
 use libhttp_rust::header::get_decode_and_split_link_header_value;
+use libhttp_rust::header_list::HeaderListView;
 use libhttp_rust::link_header::{Link, parse_link_field_value};
 use libjs_rust::api::{Trace, Vm};
 use liburl_rust::url::ExcludeFragment;
@@ -47,9 +51,9 @@ use crate::fetch::fetching::{
     BodyIntent, FetchAlgorithms, ProcessResponseConsumeBody, ProcessResponseConsumeBodySteps, UseParallelQueue, fetch,
 };
 use crate::fetch::infrastructure::fetch_controller::CppFetchController;
-use crate::fetch::infrastructure::http::header_list::CppHeaderList;
 use crate::fetch::infrastructure::http::requests::{
-    CppRequest, Destination, Initiator, InitiatorType, ParserMetadata, request_priority_from_string,
+    Destination, InfrastructureRequest, Initiator, InitiatorType, ParserMetadata, materialize,
+    request_priority_from_string,
 };
 use crate::fetch::infrastructure::http::response_view::CppResponseView;
 use crate::fetch::infrastructure::http::responses::{BodyBytes, CppResponse, ImmutableBytes};
@@ -77,9 +81,10 @@ unsafe extern "C" {
     fn web_html_link_element_set_fetch_controller(link: *mut c_void, controller: *mut c_void);
 
     /// https://html.spec.whatwg.org/multipage/links.html#link-type-stylesheet:linked-resource-fetch-setup-steps
+    /// NB: Sets render_blocking to whether the request's render-blocking is to be set to true.
     fn web_html_link_element_stylesheet_linked_resource_fetch_setup_steps(
         link: *mut c_void,
-        request: *mut c_void,
+        render_blocking: &mut bool,
     ) -> bool;
 
     /// Stops blocking scripts, rendering and the load event on the style sheet of the link element.
@@ -253,11 +258,11 @@ fn create_link_options_from_element(el: &CppElement) -> LinkProcessingOptions {
 
         // crossorigin
         //     the state of el's crossorigin content attribute
-        crossorigin: cors_setting_attribute_from_keyword(el.attribute("crossorigin").as_ref()),
+        crossorigin: cors_setting_attribute_from_keyword(el.get_attribute(&ak::fly_string!("crossorigin")).as_ref()),
 
         // referrer policy
         //     the state of el's referrerpolicy content attribute
-        referrer_policy: referrer_policy_state(el.attribute("referrerpolicy").as_ref()),
+        referrer_policy: referrer_policy_state(el.get_attribute(&ak::fly_string!("referrerpolicy")).as_ref()),
 
         // source set
         //     el's source set
@@ -286,22 +291,22 @@ fn create_link_options_from_element(el: &CppElement) -> LinkProcessingOptions {
 
         // fetch priority
         //     the state of el's fetchpriority content attribute
-        fetch_priority: fetch_priority_state(el.attribute("fetchpriority").as_ref()),
+        fetch_priority: fetch_priority_state(el.get_attribute(&ak::fly_string!("fetchpriority")).as_ref()),
     };
 
     // 3. If el has an href attribute, then set options's href to the value of el's href attribute.
-    if let Some(href) = el.attribute("href") {
+    if let Some(href) = el.get_attribute(&ak::fly_string!("href")) {
         options.href = href;
     }
 
     // 4. If el has an integrity attribute, then set options's integrity to the value of el's integrity content
     //    attribute.
-    if let Some(integrity) = el.get_attribute_ns(None, &Utf16FlyString::from_utf8("integrity")) {
+    if let Some(integrity) = el.get_attribute_ns(None, &ak::fly_string!("integrity")) {
         options.integrity = integrity;
     }
 
     // 5. If el has a type attribute, then set options's type to the value of el's type attribute.
-    if let Some(r#type) = el.attribute("type") {
+    if let Some(r#type) = el.get_attribute(&ak::fly_string!("type")) {
         options.r#type = r#type;
     }
 
@@ -325,7 +330,7 @@ pub(crate) fn fetch_priority_state(value: Option<&Utf16String>) -> RequestPriori
 }
 
 /// https://html.spec.whatwg.org/multipage/semantics.html#create-a-link-request
-fn create_a_link_request(options: &LinkProcessingOptions) -> Option<CppRequest> {
+fn create_a_link_request(options: &LinkProcessingOptions) -> Option<InfrastructureRequest> {
     // 1. Assert: options's href is not the empty string.
     assert!(!options.href.is_empty());
 
@@ -339,27 +344,28 @@ fn create_a_link_request(options: &LinkProcessingOptions) -> Option<CppRequest> 
 
     // 4. Let request be the result of creating a potential-CORS request given url, options's destination, and
     //    options's crossorigin.
-    let request = create_a_potential_cors_request(&url, options.destination, options.crossorigin);
+    let mut request = create_a_potential_cors_request(&url, options.destination, options.crossorigin);
 
     // 5. Set request's policy container to options's policy container.
     // AD-HOC: A clone of it, so that the request and its redirects keep the policies its document had when the request
     //         was created, its CSP list included, as a request whose policy container is "client" keeps its client's.
-    request.set_policy_container(&options.policy_container.clone_policy_container());
+    request.policy_container =
+        RequestPolicyContainer::PolicyContainer(Rc::new(options.policy_container.clone_policy_container()));
 
     // 6. Set request's integrity metadata to options's integrity.
-    request.set_integrity_metadata(&options.integrity);
+    request.integrity_metadata = options.integrity.clone();
 
     // 7. Set request's cryptographic nonce metadata to options's cryptographic nonce metadata.
-    request.set_cryptographic_nonce_metadata(&options.cryptographic_nonce_metadata);
+    request.cryptographic_nonce_metadata = options.cryptographic_nonce_metadata.clone();
 
     // 8. Set request's referrer policy to options's referrer policy.
-    request.set_referrer_policy(options.referrer_policy as u8);
+    request.referrer_policy = options.referrer_policy.to_record();
 
     // 9. Set request's client to options's environment.
-    request.set_client(&FetchClient::SettingsObject(options.environment.clone()));
+    request.client = Some(FetchClient::SettingsObject(options.environment.clone()));
 
     // 10. Set request's priority to options's fetch priority.
-    request.set_priority(options.fetch_priority as u8);
+    request.priority = options.fetch_priority.to_record();
 
     // 11. Return request.
     Some(request)
@@ -390,22 +396,22 @@ fn default_fetch_and_process_the_linked_resource(vm: &Vm, el: &CppElement) {
     let request = create_a_link_request(&options);
 
     // 3. If request is null, then return.
-    let Some(request) = request else {
+    let Some(mut request) = request else {
         // AD-HOC: The style sheet of an earlier fetch no longer applies.
         remove_associated_css_style_sheet(el.on_main_thread(), el.cell());
         return;
     };
 
     // 4. Run the linked resource fetch setup steps, given el and request. If the result is false, then return.
-    if !linked_resource_fetch_setup_steps(el, &request) {
+    if !linked_resource_fetch_setup_steps(el, &mut request) {
         return;
     }
 
     // 5. Set request's initiator type to "css" if el's rel attribute contains the keyword stylesheet; "link" otherwise.
     if link_types_of(el.on_main_thread(), el.cell()) & LINK_TYPE_STYLESHEET != 0 {
-        request.set_initiator_type(InitiatorType::Css);
+        request.initiator_type = Some(InitiatorType::Css);
     } else {
-        request.set_initiator_type(InitiatorType::Link);
+        request.initiator_type = Some(InitiatorType::Link);
     }
 
     // 6. Fetch request with processResponseConsumeBody set to the following steps given response response and null,
@@ -414,11 +420,11 @@ fn default_fetch_and_process_the_linked_resource(vm: &Vm, el: &CppElement) {
     let steps = DefaultFetch {
         element: el.clone(),
         fetch_generation: fetch_generation_of(el),
-        request_url: request.parsed_url(),
+        request_url: request.url().clone(),
     };
     let controller = fetch(
         &el.relevant_settings_object(),
-        &request,
+        &materialize(&request),
         &FetchAlgorithms {
             body_intent: BodyIntent::ConsumeForCallback,
             process_response_consume_body: Some(ProcessResponseConsumeBodySteps::new(vm, steps)),
@@ -449,7 +455,8 @@ impl ProcessResponseConsumeBody for DefaultFetch {
         set_fetch_controller(&self.element, None);
 
         // NB: The unsafe response below is always CORS-same-origin, so determine the origin-clean flag beforehand.
-        let origin_clean = response.is_cors_same_origin();
+        let described = response.describe();
+        let origin_clean = described.is_cors_same_origin();
 
         // FIXME: If the response is CORS cross-origin, we must use its internal response to query any of its data. See:
         //        https://github.com/whatwg/html/issues/9355
@@ -464,7 +471,7 @@ impl ProcessResponseConsumeBody for DefaultFetch {
         // then set success to false.
         let mut successful_body_bytes = core::ptr::null();
         match body_bytes {
-            BodyBytes::ByteSequence(body_bytes) if is_ok_status(response.status()) => {
+            BodyBytes::ByteSequence(body_bytes) if is_ok_status(described.unsafe_response().status) => {
                 successful_body_bytes = core::ptr::from_ref(body_bytes);
             }
             _ => success = false,
@@ -488,24 +495,35 @@ impl ProcessResponseConsumeBody for DefaultFetch {
 }
 
 /// https://html.spec.whatwg.org/multipage/semantics.html#linked-resource-fetch-setup-steps
-fn linked_resource_fetch_setup_steps(el: &CppElement, request: &CppRequest) -> bool {
+fn linked_resource_fetch_setup_steps(el: &CppElement, request: &mut InfrastructureRequest) -> bool {
     let link_types = link_types_of(el.on_main_thread(), el.cell());
     if link_types & LINK_TYPE_ICON != 0 {
         return icon_linked_resource_fetch_setup_steps(request);
     }
     if link_types & LINK_TYPE_STYLESHEET != 0 {
-        // SAFETY: The element and the request are live.
-        return unsafe {
-            web_html_link_element_stylesheet_linked_resource_fetch_setup_steps(el.as_ptr(), request.as_ptr())
-        };
+        let mut render_blocking = false;
+        // SAFETY: The element is live.
+        if !unsafe {
+            web_html_link_element_stylesheet_linked_resource_fetch_setup_steps(el.as_ptr(), &mut render_blocking)
+        } {
+            return false;
+        }
+        if render_blocking {
+            request.render_blocking = true;
+        }
+        // FIXME: We currently don't set the destination for stylesheets, so we do it here.
+        //        File a spec issue that the destination for stylesheets is not actually set if the `as` attribute is
+        //        missing.
+        request.destination = Some(RecordDestination::Style);
+        return true;
     }
     true
 }
 
 /// https://html.spec.whatwg.org/multipage/links.html#rel-icon:linked-resource-fetch-setup-steps
-fn icon_linked_resource_fetch_setup_steps(request: &CppRequest) -> bool {
+fn icon_linked_resource_fetch_setup_steps(request: &mut InfrastructureRequest) -> bool {
     // 1. Set request's destination to "image".
-    request.set_destination(Destination::Image);
+    request.destination = Some(RecordDestination::Image);
 
     // 2. Return true.
     true
@@ -517,7 +535,7 @@ pub extern "C" fn web_html_link_element_fetch_and_process_the_linked_dns_prefetc
     el: &LentCppCell<cpp_class::Element>,
 ) {
     let el = CppElement::from_lent(el);
-    let Some(href) = el.attribute("href") else {
+    let Some(href) = el.get_attribute(&ak::fly_string!("href")) else {
         return;
     };
 
@@ -569,7 +587,7 @@ pub extern "C" fn web_html_link_element_fetch_and_process_the_linked_preload_res
     options.source_set = Some(source_set);
 
     // 3. Let destination be the result of translating the keyword representing the state of el's as attribute.
-    let destination = translate_a_preload_destination(&el.attribute("as").unwrap_or_default());
+    let destination = translate_a_preload_destination(&el.get_attribute(&ak::fly_string!("as")).unwrap_or_default());
 
     // 4. If destination is null, then return.
     let Some(destination) = destination else {
@@ -598,7 +616,7 @@ pub extern "C" fn web_html_link_element_fetch_and_process_the_linked_moduleprelo
 
     // 4. Let url be the result of encoding-parsing a URL given el's href attribute's value, relative to el's node
     //    document.
-    let url = document.encoding_parse_url(&el.attribute("href").unwrap_or_default());
+    let url = document.encoding_parse_url(&el.get_attribute(&ak::fly_string!("href")).unwrap_or_default());
 
     // 5. If url is failure, then return.
     let Some(url) = url else {
@@ -610,7 +628,7 @@ pub extern "C" fn web_html_link_element_fetch_and_process_the_linked_moduleprelo
 
     // 7. Let credentials mode be the CORS settings attribute credentials mode for el's crossorigin attribute.
     let credentials_mode = cors_settings_attribute_credentials_mode(cors_setting_attribute_from_keyword(
-        el.attribute("crossorigin").as_ref(),
+        el.get_attribute(&ak::fly_string!("crossorigin")).as_ref(),
     ));
 
     // 8. Let cryptographic nonce be el.[[CryptographicNonce]].
@@ -621,14 +639,14 @@ pub extern "C" fn web_html_link_element_fetch_and_process_the_linked_moduleprelo
     // 10. If el does not have an integrity attribute, then set integrity metadata to the result of resolving a module
     //     integrity metadata with url and settings object.
     let integrity_metadata = el
-        .attribute("integrity")
+        .get_attribute(&ak::fly_string!("integrity"))
         .unwrap_or_else(|| resolve_a_module_integrity_metadata(vm, &url, settings_object.realm()));
 
     // 11. Let referrer policy be the current state of el's referrerpolicy attribute.
-    let referrer_policy = referrer_policy_state(el.attribute("referrerpolicy").as_ref());
+    let referrer_policy = referrer_policy_state(el.get_attribute(&ak::fly_string!("referrerpolicy")).as_ref());
 
     // 12. Let fetch priority be the current state of el's fetchpriority attribute.
-    let fetch_priority = fetch_priority_state(el.attribute("fetchpriority").as_ref());
+    let fetch_priority = fetch_priority_state(el.get_attribute(&ak::fly_string!("fetchpriority")).as_ref());
 
     // 13. Let options be a script fetch options whose cryptographic nonce is cryptographic nonce, integrity metadata is
     //     integrity metadata, parser metadata is "not-parser-inserted", credentials mode is credentials mode, referrer
@@ -673,12 +691,12 @@ pub extern "C" fn web_html_link_element_fetch_and_process_the_linked_prefetch_re
     let request = create_a_link_request(&options);
 
     // 4. If request is null, then return.
-    let Some(request) = request else {
+    let Some(mut request) = request else {
         return;
     };
 
     // 5. Set request's initiator to "prefetch".
-    request.set_initiator(Initiator::Prefetch);
+    request.initiator = Some(Initiator::Prefetch);
 
     // 6. Let processPrefetchResponse be the following steps given a response response and null, failure, or a byte
     //    sequence bytesOrNull:
@@ -693,7 +711,7 @@ pub extern "C" fn web_html_link_element_fetch_and_process_the_linked_prefetch_re
     //    document.
     let controller = fetch(
         &el.relevant_settings_object(),
-        &request,
+        &materialize(&request),
         &FetchAlgorithms {
             body_intent: BodyIntent::ConsumeForCallback,
             process_response_consume_body: Some(ProcessResponseConsumeBodySteps::new(vm, process_prefetch_response)),
@@ -713,7 +731,7 @@ impl ProcessResponseConsumeBody for PrefetchFetch {
         set_fetch_controller(&self.element, None);
 
         // 1. If response is a network error, fire an event named error at el.
-        if response.is_network_error() {
+        if response.describe().is_network_error() {
             fire_an_event(&self.element, "error");
         }
         // 2. Otherwise, fire an event named load at el.
@@ -805,7 +823,7 @@ fn preload(vm: &Vm, options: &mut LinkProcessingOptions, process_response: Optio
     let request = create_a_link_request(options);
 
     // 4. If request is null, then return.
-    let Some(request) = request else {
+    let Some(mut request) = request else {
         return;
     };
 
@@ -819,13 +837,13 @@ fn preload(vm: &Vm, options: &mut LinkProcessingOptions, process_response: Optio
 
     // 8. If options's document is null, then set request's initiator type to "early hint".
     if options.document.is_none() {
-        request.set_initiator_type(InitiatorType::EarlyHint);
+        request.initiator_type = Some(InitiatorType::EarlyHint);
     }
     // AD-HOC: Otherwise, set request's initiator type to "link", as the default fetch and process the linked resource
     //         steps do. Without an initiator type, the preload is never reported to Resource Timing, but other engines
     //         report it with an initiatorType of "link". Fetch then reports the timing itself once the body is read.
     else {
-        request.set_initiator_type(InitiatorType::Link);
+        request.initiator_type = Some(InitiatorType::Link);
     }
 
     // 9. Let controller be null.
@@ -845,7 +863,7 @@ fn preload(vm: &Vm, options: &mut LinkProcessingOptions, process_response: Optio
     };
     let controller = fetch(
         &options.environment,
-        &request,
+        &materialize(&request),
         &FetchAlgorithms {
             body_intent: BodyIntent::ConsumeForCallback,
             process_response_consume_body: Some(ProcessResponseConsumeBodySteps::new(vm, steps)),
@@ -968,7 +986,7 @@ fn modulepreload(vm: &Vm, options: &LinkProcessingOptions) {
 }
 
 /// https://html.spec.whatwg.org/multipage/semantics.html#extract-links-from-headers
-fn extract_links_from_headers(headers: &CppHeaderList, response_url: &Url) -> Vec<Link> {
+fn extract_links_from_headers(headers: &(impl HeaderListView + ?Sized), response_url: &Url) -> Vec<Link> {
     // 1. Let links be a new list.
     let mut links = Vec::new();
 
@@ -1022,22 +1040,21 @@ pub enum LinkHeaderPhase {
 ///
 /// # Safety
 ///
-/// `response_header_list` must be a header list that the caller hands over a reference to, and `response_url` a valid
-/// URL.
+/// `response_url` must be a valid URL.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn web_html_process_link_headers(
     document: &LentCppCell<cpp_class::Document>,
-    response_header_list: *mut c_void,
+    response_header_list: ak::Span<'_, FfiHeader<'_>>,
     response_url: &RustUrl,
     phase: LinkHeaderPhase,
 ) {
+    let response_header_list = header_list_from_ffi(&response_header_list);
     // SAFETY: Guaranteed by the caller.
-    let (response_header_list, response_url) =
-        unsafe { (CppHeaderList::adopt(response_header_list), response_url.to_url()) };
+    let response_url = unsafe { response_url.to_url() };
     process_link_headers(
         document.vm(),
         &CppDocument::from_lent(document),
-        &response_header_list,
+        &*response_header_list.borrow(),
         &response_url,
         phase,
     );
@@ -1047,7 +1064,7 @@ pub unsafe extern "C" fn web_html_process_link_headers(
 pub(crate) fn process_link_headers(
     vm: &Vm,
     document: &CppDocument,
-    response_header_list: &CppHeaderList,
+    response_header_list: &(impl HeaderListView + ?Sized),
     response_url: &Url,
     phase: LinkHeaderPhase,
 ) {

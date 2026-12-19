@@ -18,6 +18,7 @@ use libaudio_rust::playback_group_id::PlaybackGroupId;
 use libcore_rust::core_event_loop::OwnedCoreEventLoop;
 use libipc_rust::wire::{Endpoint, EndpointMessage, SyncMessage, Utf8String};
 use libipc_rust::{ConnectionClosed, Dispatcher};
+use libmedia_rust::media_source_extensions::MAXIMUM_SOURCE_BUFFERS_PER_PLAYBACK_SESSION;
 use libmedia_rust::media_support::MediaSupport;
 use libmedia_rust::playback_mode::PlaybackMode;
 use libmedia_rust::playback_states::playback_state::PlaybackState;
@@ -460,6 +461,63 @@ fn requests_for_a_track_that_a_session_does_not_have_change_nothing_but_the_appl
 }
 
 #[test]
+fn a_video_sink_handle_that_is_reserved_again_is_misbehavior() {
+    let _installed_decoders = install_decoders();
+    let server = Server::create();
+    let (_, controller_peer) = server.connect_controller();
+    let (_, mut renderer) = server.connect_renderer(&controller_peer);
+
+    create_playback_session(&renderer, 1);
+    renderer.post(messages::CreateMediaStream { stream_id: 2 });
+    renderer.post(messages::AddMediaStreamSource {
+        session_id: 1,
+        stream_id: 2,
+    });
+    let data = read_test_file("vp9_in_webm.webm");
+    renderer.post(messages::SetMediaStreamExpectedSize {
+        stream_id: 2,
+        size: data.len() as u64,
+    });
+    renderer.post(messages::AddMediaStreamChunk {
+        stream_id: 2,
+        offset: 0,
+        data,
+    });
+    renderer.post(messages::CloseMediaStream { stream_id: 2 });
+    let video_track = renderer.wait_for(&server.event_loop, |message| match message {
+        ClientMessage::PlaybackSessionMediaSourceAdded(added) => Some(added.video_tracks[0].clone()),
+        ClientMessage::PlaybackSessionMediaStreamSourceFailed(failed) => {
+            panic!("The source failed: {}", failed.error.description())
+        }
+        _ => None,
+    });
+
+    let handle = VideoSinkHandle::new(u64::MAX - 1);
+    renderer.post(messages::ReserveVideoSink {
+        session_id: 1,
+        seek_request_id: 1,
+        track_identifier: video_track.identifier() as u64,
+        handle,
+        resume_ended_playback: false,
+    });
+    renderer.wait_for(&server.event_loop, |message| match message {
+        ClientMessage::PlaybackSessionStateChanged(changed) if changed.applied_seek_request_id == 1 => Some(()),
+        _ => None,
+    });
+    assert!(PlaybackManager::video_sink_handle_is_registered(handle));
+
+    renderer.post(messages::ReserveVideoSink {
+        session_id: 1,
+        seek_request_id: 2,
+        track_identifier: video_track.identifier() as u64,
+        handle,
+        resume_ended_playback: false,
+    });
+    renderer.wait_until_closed(&server.event_loop);
+    assert_eq!(take_termination_status(), Some(0));
+}
+
+#[test]
 fn eviction_requested_synchronously_answers_with_the_published_state() {
     let server = Server::create();
     let (_, controller_peer) = server.connect_controller();
@@ -501,6 +559,107 @@ fn eviction_requested_synchronously_answers_with_the_published_state() {
         );
         assert!(response.state.is_none());
     }
+}
+
+#[test]
+fn a_playback_session_beyond_the_limit_fails() {
+    let server = Server::create();
+    let (_, controller_peer) = server.connect_controller();
+    let (client_id, mut renderer) = server.connect_renderer(&controller_peer);
+
+    let refused_session_id = MAXIMUM_PLAYBACK_SESSIONS_PER_CLIENT as u64 + 1;
+    for session_id in 1..=refused_session_id {
+        create_playback_session(&renderer, session_id);
+    }
+    let refused = renderer.wait_for(&server.event_loop, |message| match message {
+        ClientMessage::PlaybackSessionRefused(refused) => Some(refused.session_id),
+        _ => None,
+    });
+    assert_eq!(refused, refused_session_id);
+    let connection = find_connection(client_id).unwrap();
+    assert!(connection.find_playback_session(refused_session_id).is_none());
+
+    // A session that goes away makes room for another.
+    renderer.post(messages::DestroyPlaybackSession { session_id: 1 });
+    create_playback_session(&renderer, refused_session_id + 1);
+    let time_limit = TimeLimit::start();
+    while connection.find_playback_session(refused_session_id + 1).is_none() {
+        assert!(!time_limit.has_passed());
+        server.pump();
+    }
+    assert!(renderer.connection.is_open());
+}
+
+#[test]
+fn a_source_buffer_beyond_the_limit_is_misbehavior() {
+    let server = Server::create();
+    let (_, controller_peer) = server.connect_controller();
+    let (client_id, mut renderer) = server.connect_renderer(&controller_peer);
+
+    create_playback_session(&renderer, 1);
+    let last_source_buffer_id = MAXIMUM_SOURCE_BUFFERS_PER_PLAYBACK_SESSION as u64;
+    for source_buffer_id in 1..=last_source_buffer_id {
+        renderer.post(messages::CreateSourceBuffer {
+            session_id: 1,
+            source_buffer_id,
+        });
+    }
+
+    // A source buffer that goes away makes room for another.
+    renderer.post(messages::DestroySourceBuffer {
+        session_id: 1,
+        source_buffer_id: 1,
+    });
+    renderer.post(messages::CreateSourceBuffer {
+        session_id: 1,
+        source_buffer_id: last_source_buffer_id + 1,
+    });
+    let time_limit = TimeLimit::start();
+    let connection = find_connection(client_id).unwrap();
+    while connection
+        .find_playback_session(1)
+        .and_then(|session| session.source_buffer_published_state(last_source_buffer_id + 1))
+        .is_none()
+    {
+        assert!(!time_limit.has_passed());
+        server.pump();
+    }
+    assert!(renderer.connection.is_open());
+
+    renderer.post(messages::CreateSourceBuffer {
+        session_id: 1,
+        source_buffer_id: last_source_buffer_id + 2,
+    });
+    renderer.wait_until_closed(&server.event_loop);
+}
+
+#[test]
+fn a_source_from_a_media_stream_beyond_the_limit_fails() {
+    let server = Server::create();
+    let (_, controller_peer) = server.connect_controller();
+    let (client_id, mut renderer) = server.connect_renderer(&controller_peer);
+
+    let refused_stream_id = MAXIMUM_MEDIA_STREAMS_PER_CLIENT as u64 + 1;
+    for stream_id in 1..=refused_stream_id {
+        renderer.post(messages::CreateMediaStream { stream_id });
+    }
+    create_playback_session(&renderer, 1);
+    renderer.post(messages::AddMediaStreamSource {
+        session_id: 1,
+        stream_id: refused_stream_id,
+    });
+    let failed_stream_id = renderer.wait_for(&server.event_loop, |message| match message {
+        ClientMessage::PlaybackSessionMediaStreamSourceFailed(failed) => {
+            assert_eq!(failed.session_id, 1);
+            Some(failed.stream_id)
+        }
+        _ => None,
+    });
+    assert_eq!(failed_stream_id, refused_stream_id);
+    let connection = find_connection(client_id).unwrap();
+    assert!(connection.find_media_stream(refused_stream_id - 1).is_some());
+    assert!(connection.find_media_stream(refused_stream_id).is_none());
+    assert!(renderer.connection.is_open());
 }
 
 fn shared_buffer_holding(data: &[u8]) -> AnonymousBuffer {
@@ -585,6 +744,59 @@ fn audio_data_larger_than_any_array_buffer_fails_to_decode() {
     });
     assert_eq!(failure.request_id, 7);
     assert_eq!(failure.error.category(), DecoderErrorCategory::Memory);
+}
+
+#[test]
+fn empty_audio_data_fails_to_decode() {
+    let server = Server::create();
+    let (_, controller_peer) = server.connect_controller();
+    let (_, mut renderer) = server.connect_renderer(&controller_peer);
+
+    let Ok(empty) = AnonymousBuffer::create(0) else {
+        return;
+    };
+    renderer.post(messages::DecodeAudioData {
+        request_id: 8,
+        data: empty,
+        output_sample_rate: 8000,
+    });
+    let failure = renderer.wait_for(&server.event_loop, |message| match message {
+        ClientMessage::AudioDataDecodeFailed(failure) => Some(failure),
+        _ => None,
+    });
+    assert_eq!(failure.request_id, 8);
+    assert_eq!(failure.error.category(), DecoderErrorCategory::Corrupted);
+    assert!(renderer.connection.is_open());
+}
+
+#[test]
+fn an_empty_media_stream_chunk_is_misbehavior() {
+    let server = Server::create();
+    let (_, controller_peer) = server.connect_controller();
+    let (_, mut renderer) = server.connect_renderer(&controller_peer);
+
+    renderer.post(messages::CreateMediaStream { stream_id: 1 });
+    renderer.post(messages::AddMediaStreamChunk {
+        stream_id: 1,
+        offset: 0,
+        data: Vec::new(),
+    });
+    renderer.wait_until_closed(&server.event_loop);
+}
+
+#[test]
+fn a_media_stream_chunk_ending_past_the_largest_byte_offset_is_misbehavior() {
+    let server = Server::create();
+    let (_, controller_peer) = server.connect_controller();
+    let (_, mut renderer) = server.connect_renderer(&controller_peer);
+
+    renderer.post(messages::CreateMediaStream { stream_id: 1 });
+    renderer.post(messages::AddMediaStreamChunk {
+        stream_id: 1,
+        offset: u64::MAX - 1,
+        data: vec![1, 2],
+    });
+    renderer.wait_until_closed(&server.event_loop);
 }
 
 fn demux_video_frames(

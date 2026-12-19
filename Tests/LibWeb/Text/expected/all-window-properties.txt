@@ -568,6 +568,7 @@ SpeechGrammar
 SpeechGrammarList
 SpeechRecognition
 SpeechRecognitionAlternative
+SpeechRecognitionErrorEvent
 SpeechRecognitionEvent
 SpeechRecognitionPhrase
 SpeechRecognitionResult
@@ -699,6 +700,9 @@ uniqueID
 uniqueLocalhostHostname
 uniqueTestHostname
 webkitRTCPeerConnection
+webkitSpeechGrammarList
+webkitSpeechRecognition
+webkitSpeechRecognitionEvent
 webkitURL
 wheelTargetToString
 withCollectedWrapper

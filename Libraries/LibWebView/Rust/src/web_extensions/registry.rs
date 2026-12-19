@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use liburl_rust::url::{ExtensionFlavor, is_double_dot_path_segment, is_single_dot_path_segment};
 use serde_json::{Map, Value};
@@ -282,7 +283,7 @@ pub struct Extension {
     pub manifest: Manifest,
     /// The manifest as a JSON object, with its messages filled in, for runtime.getManifest().
     pub manifest_json: Map<String, Value>,
-    pub messages: LocalizedMessages,
+    pub messages: Arc<LocalizedMessages>,
     pub content_scripts: Vec<ContentScript>,
     /// The file of user_scripts.api_script, read with the files of the content scripts.
     pub user_script_api_script: Option<ContentScriptFile>,
@@ -662,7 +663,7 @@ impl Extension {
             result => result.map_err(uuid_error)?,
         };
 
-        let messages = load_messages(&files, default_locale.as_deref(), ui_locale, &uuid)?;
+        let messages = Arc::new(load_messages(&files, default_locale.as_deref(), ui_locale, &uuid)?);
         let mut value = Value::Object(object);
         manifest::localize(&mut value, &|text| messages.localize(text)).map_err(LoadError::InvalidManifest)?;
         let Value::Object(object) = value else {
@@ -679,7 +680,7 @@ impl Extension {
             for (kind, paths) in [("js", &entry.js), ("css", &entry.css)] {
                 for (file_index, path) in paths.iter().enumerate() {
                     let key = format!("content_scripts[{index}].{kind}[{file_index}]");
-                    let resource = resolve_file(&files, path, &key)?;
+                    let resource = resolve_file(&files, path, &key)?.localized(&messages);
                     let length = resource.reader.length();
                     total_length = total_length.saturating_add(length);
                     if total_length > MAX_CONTENT_SCRIPT_BYTES {
@@ -925,7 +926,7 @@ impl Extension {
                 return Err(ResourcePathError::NotFound);
             }
         }
-        let resource = self.files.resolve(url_path)?;
+        let resource = self.files.resolve(url_path)?.localized(&self.messages);
         if access == ResourceAccess::WebAccessibleOnly && !self.is_web_accessible(&resource.relative_path, requester) {
             return Err(ResourcePathError::NotFound);
         }
@@ -953,6 +954,7 @@ pub struct ExtensionRegistry {
     installed_load_errors: HashMap<String, LoadError>,
     /// Where each extension that loaded was loaded from, by ID, so that it can load again from there.
     load_sources: HashMap<String, LoadSource>,
+    new_tab_pages: Vec<(String, Option<String>)>,
     ui_locale: String,
     /// The directory with the storage of each extension, by UUID, next to the file of UUIDs.
     storage_root: Option<PathBuf>,
@@ -1150,6 +1152,7 @@ impl ExtensionRegistry {
             loaded_installed: HashMap::new(),
             installed_load_errors: HashMap::new(),
             load_sources: HashMap::new(),
+            new_tab_pages: Vec::new(),
             ui_locale: ui_locale.to_owned(),
             storage_root: extensions_directory.map(|parent| parent.join("Storage")),
             installed,
@@ -1238,6 +1241,16 @@ impl ExtensionRegistry {
         };
         let is_installed = matches!(source, LoadSource::Installed);
         self.load_sources.insert(extension.id.clone(), source);
+        if let Some(path) = &extension.manifest.new_tab_page {
+            let page = super::popup::popup_file_url_path(&extension, path)
+                .ok()
+                .map(|path| format!("{}{path}", extension.base_url().trim_end_matches('/')));
+            if let Some((_, url)) = self.new_tab_pages.iter_mut().find(|(id, _)| id == &extension.id) {
+                *url = page;
+            } else {
+                self.new_tab_pages.push((extension.id.clone(), page));
+            }
+        }
         browser_settings::did_load(&extension.id);
         let mut extension = extension;
         if extension.manifest.incognito_not_allowed {
@@ -1371,7 +1384,24 @@ impl ExtensionRegistry {
         })
     }
 
+    pub fn new_tab_page(&self) -> Option<&str> {
+        self.new_tab_pages
+            .iter()
+            .filter_map(|(id, url)| Some((id, url.as_deref()?)))
+            .max_by_key(|(id, _)| {
+                if self.is_loaded_from_installed_package(id) {
+                    self.installed_entry(id).map_or(0, |entry| entry.install_time)
+                } else {
+                    u64::MAX
+                }
+            })
+            .map(|(_, url)| url)
+    }
+
     pub fn did_unload(&mut self, id: &str) {
+        if let Some((_, url)) = self.new_tab_pages.iter_mut().find(|(key, _)| key == id) {
+            *url = None;
+        }
         browser_settings::did_unload(id);
         self.private_browsing_refused.remove(id);
         self.loaded_versions.remove(id);
@@ -1390,6 +1420,7 @@ impl ExtensionRegistry {
         self.toolbar_pins.set_pinned(id, true)?;
         self.session_grants.remove(id);
         self.session_private_browsing.remove(id);
+        self.new_tab_pages.retain(|(key, _)| key != id);
         forget_with(
             &mut self.uuids,
             self.storage_root.as_ref(),
@@ -2468,6 +2499,76 @@ mod tests {
     }
 
     #[test]
+    fn style_sheets_are_read_with_the_messages_in_them() {
+        let directory = full_extension();
+        let sheet =
+            r#"a { b: url(moz-extension://__MSG_@@extension_id__/c.svg); d: "__MSG_extName__ __MSG_unknown__" }"#;
+        directory.write("cs.css", sheet);
+        directory.write("public/SHEET.CSS", sheet);
+        directory.write("public/sheet.txt", sheet);
+        directory.write("id.css", "__MSG_@@extension_id__");
+        let latin = b"a::before { content: \"\xe9\" }";
+        std::fs::write(directory.path.join("public/latin.css"), latin).unwrap();
+        let latin_without_message = b"a::before { content: \"\xe9 __MSG_unknown__ __MSG_\" }";
+        std::fs::write(directory.path.join("public/latin-unknown.css"), latin_without_message).unwrap();
+        let latin_with_message = b"@charset \"windows-1252\"; a::before { content: \"\xe9 __MSG_@@extension_id__\" }";
+        std::fs::write(directory.path.join("public/latin-id.css"), latin_with_message).unwrap();
+        let extension = registry().load(&directory.path).unwrap();
+
+        let localized = format!(r#"a {{ b: url(moz-extension://{UUID}/c.svg); d: "American __MSG_unknown__" }}"#);
+        assert_eq!(extension.content_scripts[0].css[0].contents, localized);
+        let web = ResourceAccess::WebAccessibleOnly;
+        assert_eq!(
+            extension.read_resource("/public/SHEET.CSS", web).unwrap().contents,
+            localized.as_bytes()
+        );
+        assert_eq!(
+            extension.read_resource("/public/sheet.txt", web).unwrap().contents,
+            sheet.as_bytes()
+        );
+        assert_eq!(
+            extension.read_resource("/public/latin.css", web).unwrap().contents,
+            latin
+        );
+        assert_eq!(
+            extension
+                .read_resource("/public/latin-unknown.css", web)
+                .unwrap()
+                .contents,
+            latin_without_message
+        );
+        assert_eq!(
+            extension.read_resource("/public/latin-id.css", web).unwrap().contents,
+            [
+                b"@charset \"windows-1252\"; a::before { content: \"\xe9 ".as_slice(),
+                UUID.as_bytes(),
+                b"\" }"
+            ]
+            .concat()
+        );
+        let located = extension
+            .locate_resource("/public/latin-unknown.css", ResourceAccess::All)
+            .unwrap();
+        let ResourceSource::File(reader) = located.source else {
+            panic!("the style sheet is a file");
+        };
+        assert_eq!(
+            reader.read_at_most(latin_without_message.len() as u64).unwrap(),
+            latin_without_message
+        );
+
+        let located = extension.locate_resource("/id.css", ResourceAccess::All).unwrap();
+        let ResourceSource::File(reader) = located.source else {
+            panic!("the style sheet is a file");
+        };
+        assert_eq!(reader.read_at_most(UUID.len() as u64).unwrap(), UUID.as_bytes());
+        assert_eq!(
+            reader.read_at_most(UUID.len() as u64 - 1).unwrap_err(),
+            ResourcePathError::TooLarge
+        );
+    }
+
+    #[test]
     fn no_file_of_the_package_takes_the_path_of_the_generated_background_page() {
         let directory = extension_directory(
             r#"{ "manifest_version": 2, "name": "T", "version": "1",
@@ -2904,6 +3005,96 @@ mod tests {
     const INSTALLED_V2: &str = r#"{ "manifest_version": 2, "name": "Installed", "version": "2",
         "browser_specific_settings": { "gecko": { "id": "installed@example.com" } },
         "permissions": ["storage"] }"#;
+
+    #[test]
+    fn a_new_tab_page_must_exist_in_the_package() {
+        let directory = extension_directory(
+            r#"{ "manifest_version": 3, "name": "Tabs", "version": "1",
+                 "chrome_url_overrides": { "newtab": "page.txt" } }"#,
+        );
+        let mut registry = registry();
+        let extension = registry.load(&directory.path).unwrap();
+        assert_eq!(registry.new_tab_page(), None);
+        registry.did_unload(&extension.id);
+        directory.write("page.txt", "Tab");
+        let extension = registry.load_again(&extension.id).unwrap();
+        assert_eq!(
+            registry.new_tab_page().unwrap(),
+            format!("{}page.txt", extension.base_url())
+        );
+        registry.did_unload(&extension.id);
+        directory.write(
+            "manifest.json",
+            r#"{ "manifest_version": 3, "name": "Tabs", "version": "2" }"#,
+        );
+        registry.load_again(&extension.id).unwrap();
+        assert_eq!(registry.new_tab_page(), None);
+    }
+
+    #[test]
+    fn disabling_and_removing_an_installed_new_tab_page_restores_the_next_one() {
+        let profile = TemporaryDirectory::new("profile");
+        let downloads = TemporaryDirectory::new("downloads");
+        let mut registry = profile_registry(&profile);
+        let mut install = |name, time| {
+            let path = write_package(
+                &downloads,
+                name,
+                r#"{ "manifest_version": 2, "name": "Tabs", "version": "1",
+                     "chrome_url_overrides": { "newtab": "manifest.json" } }"#,
+            );
+            let (request, _) = registry.begin_install(&path).unwrap();
+            registry.answer_install(request, true, time).unwrap().unwrap().0
+        };
+        let first = install("first.xpi", 10);
+        let second = install("second.xpi", 20);
+        let second_url = format!("{}manifest.json", registry.load_installed(&second).unwrap().base_url());
+        let first_url = format!("{}manifest.json", registry.load_installed(&first).unwrap().base_url());
+        assert_eq!(registry.new_tab_page(), Some(second_url.as_str()));
+        assert_eq!(
+            registry.set_installed_enabled(&second, false).unwrap(),
+            InstalledChange::UnloadNow
+        );
+        registry.did_unload(&second);
+        assert_eq!(registry.new_tab_page(), Some(first_url.as_str()));
+        assert_eq!(
+            registry.set_installed_enabled(&second, true).unwrap(),
+            InstalledChange::LoadNow
+        );
+        registry.load_installed(&second).unwrap();
+        assert_eq!(registry.new_tab_page(), Some(second_url.as_str()));
+        assert_eq!(registry.remove_installed(&second).unwrap(), InstalledChange::UnloadNow);
+        registry.did_unload(&second);
+        registry.remove_installed(&second).unwrap();
+        assert_eq!(registry.new_tab_page(), Some(first_url.as_str()));
+    }
+
+    #[test]
+    fn reloading_an_installed_new_tab_page_keeps_the_choice_between_equal_install_times() {
+        let profile = TemporaryDirectory::new("profile");
+        let downloads = TemporaryDirectory::new("downloads");
+        let mut registry = profile_registry(&profile);
+        let mut install = |name| {
+            let path = write_package(
+                &downloads,
+                name,
+                r#"{ "manifest_version": 2, "name": "Tabs", "version": "1",
+                     "chrome_url_overrides": { "newtab": "manifest.json" } }"#,
+            );
+            let (request, _) = registry.begin_install(&path).unwrap();
+            registry.answer_install(request, true, 10).unwrap().unwrap().0
+        };
+        let ids = [install("first.xpi"), install("second.xpi")];
+        for id in &ids {
+            registry.load_installed(id).unwrap();
+        }
+        let chosen = registry.new_tab_page().unwrap().to_owned();
+        for id in &ids {
+            registry.did_unload(id);
+            registry.load_installed(id).unwrap();
+            assert_eq!(registry.new_tab_page(), Some(chosen.as_str()));
+        }
+    }
 
     // NB: The registry owns the profile, as the browser does that runs with a UI, until it is prepared otherwise.
     fn profile_registry(profile: &TemporaryDirectory) -> ExtensionRegistry {

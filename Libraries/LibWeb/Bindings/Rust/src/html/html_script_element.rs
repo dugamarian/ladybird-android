@@ -24,7 +24,7 @@ use crate::trusted_types::trusted_script_url::TrustedScriptURLOrUSVString;
 use crate::trusted_types::trusted_type_policy::{TrustedTypeName, get_trusted_type_compliant_string_for_script};
 
 fn async_attribute() -> ReflectedAttribute {
-    ReflectedAttribute::short("async").expect("async is a short string")
+    const { ReflectedAttribute::new("async") }
 }
 
 fn async_name() -> Utf16String {
@@ -32,7 +32,7 @@ fn async_name() -> Utf16String {
 }
 
 fn src_attribute() -> ReflectedAttribute {
-    ReflectedAttribute::short("src").expect("src is a short string")
+    const { ReflectedAttribute::new("src") }
 }
 
 /// https://html.spec.whatwg.org/multipage/scripting.html#dom-script-async
@@ -105,8 +105,9 @@ pub(crate) fn src(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<Tr
     // 1. Let element be the result of running this's get the element.
     // 2. Let contentAttributeValue be the result of running this's get the content attribute.
     // SAFETY: The node is a live element, and the bindings run on the main thread.
-    let content_attribute_value =
-        unsafe { libweb_rust::dom::attributes::element_get_attribute(this.cell(), &Utf16String::from_ascii(b"src")) };
+    let content_attribute_value = unsafe {
+        libweb_rust::dom::attributes::element_get_attribute_by_fly_name(this.cell(), &ak::fly_string!("src"))
+    };
 
     // 3. If contentAttributeValue is null, then return the empty string.
     // 4. Let urlString be the result of encoding-parsing-and-serializing a URL given contentAttributeValue, relative to

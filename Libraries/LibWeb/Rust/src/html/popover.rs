@@ -54,8 +54,8 @@ use crate::stage::MainThread;
 
 crate::stage::main_thread_ffi_entries!(without_host);
 
-/// The popover attribute, a short string, which is its own interned string.
-const POPOVER: usize = ak::utf16_short_string_raw("popover").expect("popover is a short string");
+/// The raw word of the interned string of the popover attribute.
+const POPOVER: usize = ak::fly_string_raw!("popover");
 
 /// A state of the popover attribute other than the No Popover state.
 /// https://html.spec.whatwg.org/multipage/popover.html#attr-popover
@@ -93,7 +93,7 @@ fn popover_value_to_state(value: Option<Utf16StringUnits<'_>>) -> Option<Popover
 /// The state of the popover attribute of `element`, or none for the No Popover state.
 pub fn popover_attribute_state(main_thread: &MainThread<'_>, element: NodeRef) -> Option<PopoverAttributeState> {
     let element = element.read(main_thread).as_element()?;
-    popover_value_to_state(attribute(element, "popover").map(|value| value.units()))
+    popover_value_to_state(attribute(element, ak::fly_string_raw!("popover")).map(|value| value.units()))
 }
 
 /// What a popover was opened as.

@@ -626,6 +626,7 @@ impl FcRunCacheStore {
             {
                 let first = sizer.arc_shallow(held);
                 if first != 0 {
+                    bytes += held.result.outcome.rare.as_deref().map_or(0, size_of_val);
                     entry(held, sizer);
                 }
                 bytes += first;
@@ -1214,7 +1215,7 @@ mod tests {
         let mut root = fragment_tree::FragmentLink::for_test(Node::new(0, 1)).fragment;
         std::sync::Arc::get_mut(&mut root)
             .expect("a fresh fragment is not shared")
-            .children = vec![fragment_tree::FragmentLink::for_test(Node::new(1, 1))];
+            .children = Box::new([fragment_tree::FragmentLink::for_test(Node::new(1, 1))]);
         fragment_tree::RunRootFragment::propagating_nothing(root)
     }
 

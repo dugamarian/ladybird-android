@@ -8,10 +8,9 @@
 //! https://dom.spec.whatwg.org/#eventtarget-event-listener-list
 //!
 //! An event listener is a DOM::DOMEventListener, a cell C++ allocates and fills, whose fields Rust reads in place
-//! through [`EventListenerFields`], which mirrors their layout. A target that ever had a listener keeps its list in an
-//! [`EventListenerList`]: the listeners as compressed pointers in a buffer Rust allocates, grows and frees, which is the
-//! first field of the target's DOM::EventTarget::Data, which C++ allocates the first time the target needs it. Rust
-//! visits every listener of the list as the target's edges are visited, see EventTargetDataField.
+//! through [`EventListenerFields`], which mirrors their layout. The listener list lives in the target's
+//! [`EventTargetData`](super::event_target::EventTargetData). Rust visits every listener of the list as the
+//! target's edges are visited, see EventTargetDataField.
 //!
 //! The listeners a dispatch runs for a target are a clone of the list, taken before any of them runs. The clone lives
 //! on the stack, in chunks of up to CLONED_LISTENERS_CHUNK references to the start of each listener's cell, which the
@@ -29,6 +28,7 @@ use core::ops::ControlFlow;
 use core::ptr::NonNull;
 
 use libgc_api::member::write_barrier;
+use smallvec::SmallVec;
 
 use super::dispatch;
 use super::event_handlers::is_one_of;
@@ -43,15 +43,11 @@ use super::node::heap_region_base;
 use super::node_class::NodeClassId;
 use super::node_core::NodePointer;
 use super::node_ref::NodeRef;
-use super::raw_buffer::RawBuffer;
 use super::strings::BorrowedString;
+use super::trace::member_cell_address;
 use crate::stage::MainThread;
 
 crate::stage::main_thread_ffi_entries!(without_host);
-
-/// Where DOM::IDLEventListener keeps its GC::Ref<WebIDL::CallbackType>, in bytes from the start of its cell, which
-/// IDLEventListener.cpp asserts.
-pub const IDL_EVENT_LISTENER_CALLBACK_OFFSET: usize = 16;
 
 /// Where WebIDL::CallbackType keeps the compressed pointer to the object of its callback, in bytes from the start of its
 /// cell, which the bindings crate asserts where it defines the cell (bindings/callback.rs).
@@ -67,13 +63,6 @@ pub struct EventListenerCell {
     _owned_by_cpp: PhantomData<(*mut u8, PhantomPinned)>,
 }
 
-/// A DOM::IDLEventListener as C++ allocates it, which C++ sees as that class.
-#[repr(C)]
-pub struct IdlEventListenerCell {
-    _opaque: UnsafeCell<[u8; 0]>,
-    _owned_by_cpp: PhantomData<(*mut u8, PhantomPinned)>,
-}
-
 /// The fields of a DOM::DOMEventListener, laid out as C++ declares them after the cell's header, which
 /// DOMEventListener.cpp asserts. Rust reads them, and sets only the removed flag.
 /// https://dom.spec.whatwg.org/#concept-event-listener
@@ -83,7 +72,7 @@ pub struct EventListenerFields {
     /// The EVENT_LISTENER_* flags, which are the embedder flags of the cell.
     flags: Cell<u8>,
     _embedder_type_id: [u8; 2],
-    /// The GC::Member<DOM::IDLEventListener> of the listener's callback, 0 for null.
+    /// The GC::Member<WebIDL::CallbackType> of the listener's callback, 0 for null.
     /// https://dom.spec.whatwg.org/#event-listener-callback
     callback: Cell<u32>,
     /// https://dom.spec.whatwg.org/#event-listener-signal
@@ -161,49 +150,27 @@ impl EventListenerFields {
     /// are compared, or none if it is null.
     #[inline(always)]
     fn callback_identity(&self) -> Option<NonZeroU32> {
-        let compressed = NonZeroU32::new(self.callback.get())?;
-        let idl_event_listener = decompress(NodePointer::from_compressed(compressed.get()));
         // SAFETY: The listener keeps its callback alive.
-        Some(unsafe { idl_event_listener_callback_identity(idl_event_listener.cast()) })
+        member_cell_address(self.callback.get()).map(|callback| unsafe { callback_identity(callback) })
     }
-}
 
-impl EventListenerFields {
-    /// The WebIDL::CallbackType of the listener's callback, which is not null for a listener in a list.
     /// https://dom.spec.whatwg.org/#event-listener-callback
     #[inline(always)]
     pub(super) fn callback_type(&self) -> NonNull<c_void> {
-        let compressed = NonZeroU32::new(self.callback.get()).expect("a listener in a list has a callback");
-        let idl_event_listener = decompress(NodePointer::from_compressed(compressed.get()));
-        // SAFETY: The listener keeps its IDLEventListener alive, which keeps its CallbackType alive, at the offset that
-        //         IDLEventListener.cpp asserts.
-        unsafe {
-            *idl_event_listener
-                .as_ptr()
-                .cast::<u8>()
-                .add(IDL_EVENT_LISTENER_CALLBACK_OFFSET)
-                .cast::<NonNull<c_void>>()
-        }
+        member_cell_address(self.callback.get()).expect("a listener in a list has a callback")
     }
 }
 
-/// The compressed pointer of the JS object of the callback of `idl_event_listener`.
+/// The compressed pointer of the JS object of `callback`.
 ///
 /// # Safety
 ///
-/// `idl_event_listener` must be a live DOM::IDLEventListener.
+/// `callback` must be a live WebIDL::CallbackType.
 #[inline(always)]
-unsafe fn idl_event_listener_callback_identity(idl_event_listener: NonNull<IdlEventListenerCell>) -> NonZeroU32 {
-    // SAFETY: Guaranteed by the caller. The offsets are those IDLEventListener.cpp and the bindings assert, and an IDLEventListener keeps
-    //         its CallbackType alive, which keeps its object.
-    unsafe {
-        let callback_type = *idl_event_listener
-            .as_ptr()
-            .byte_add(IDL_EVENT_LISTENER_CALLBACK_OFFSET)
-            .cast::<*const u8>();
-        let object = *callback_type.add(CALLBACK_TYPE_CALLBACK_OFFSET).cast::<u32>();
-        NonZeroU32::new(object).expect("a callback has an object")
-    }
+unsafe fn callback_identity(callback: NonNull<c_void>) -> NonZeroU32 {
+    // SAFETY: The callback keeps its object alive at the offset the bindings assert.
+    let object = unsafe { *callback.as_ptr().byte_add(CALLBACK_TYPE_CALLBACK_OFFSET).cast::<u32>() };
+    NonZeroU32::new(object).expect("a callback has an object")
 }
 
 /// A listener, as a function that crosses to C++ takes or returns it: C++ sees it as a raw pointer, which every ABI
@@ -253,12 +220,9 @@ impl EventListenerRef {
     }
 }
 
-/// The event listener list of an event target, laid out as C++ reads it: the listeners as
-/// GC::Member<DOM::DOMEventListener>s in a buffer Rust allocates, as many as the size, with room for the capacity. Only
-/// Rust writes it, and traces every listener of it as the target's edges are visited. C++ has Rust free the buffer as
-/// it destroys the target's data.
-#[repr(transparent)]
-pub struct EventListenerList(RawBuffer<EventListenerMember>);
+/// Keep the first four listeners in the target's data. Each takes one compressed pointer.
+#[derive(Default)]
+pub(super) struct EventListenerList(UnsafeCell<SmallVec<[EventListenerMember; 4]>>);
 
 /// A field that holds a listener, laid out as C++'s GC::Member<DOM::DOMEventListener>.
 #[repr(transparent)]
@@ -302,27 +266,22 @@ unsafe impl libgc_api::Trace for EventListenerList {
 }
 
 impl EventListenerList {
-    /// A list that never had a listener.
-    pub(super) const fn new() -> Self {
-        Self(RawBuffer::new())
-    }
-
-    /// The size of the buffer of the list.
     pub(super) fn external_memory_size(&self) -> usize {
-        self.0.capacity() * size_of::<EventListenerMember>()
+        // SAFETY: See pointers().
+        crate::heap_size::small_vec_bytes(unsafe { &*self.0.get() })
     }
 
     #[inline(always)]
     fn len(&self) -> usize {
-        self.0.len()
+        self.pointers().len()
     }
 
-    /// The compressed pointers of the listeners, read for as long as the list is borrowed, during which nothing may
-    /// call into C++.
+    /// The compressed pointers of the listeners. No call into C++ or script
+    /// may occur while the slice is borrowed.
     #[inline(always)]
     fn pointers(&self) -> &[EventListenerMember] {
-        // SAFETY: Nothing grows or frees the buffer while the list is borrowed.
-        unsafe { self.0.as_slice() }
+        // SAFETY: Only push() and remove() change the list. Neither runs during a borrow.
+        unsafe { &*self.0.get() }
     }
 
     #[inline(always)]
@@ -346,34 +305,17 @@ impl EventListenerList {
     }
 
     fn push(&self, listener: EventListenerRef) {
-        let size = self.len();
-        self.0.reserve(size + 1, 4);
-        let compressed = listener.compressed().get();
-        // SAFETY: The buffer has room for one more listener past the `size` it holds.
-        unsafe {
-            let slot = self.0.as_ptr().add(size);
-            slot.write(EventListenerMember(Cell::new(0)));
-            write_barrier((*slot).0.as_ptr(), compressed);
-            (*slot).0.set(compressed);
-            // NB: The listener counts, and so the target traces it, only once it is written.
-            self.0.set_len(size + 1);
-        }
+        // SAFETY: See pointers(). Neither growing the vector nor setting
+        // the member runs script or visits the target's edges.
+        let listeners = unsafe { &mut *self.0.get() };
+        let index = listeners.len();
+        listeners.push(EventListenerMember::null());
+        listeners[index].set(Some(listener));
     }
 
     fn remove(&self, index: usize) {
-        let size = self.len();
-        assert!(index < size);
-        // SAFETY: The buffer holds `size` listeners, which move down by one onto `index`.
-        unsafe {
-            let items = self.0.as_ptr();
-            core::ptr::copy(items.add(index + 1), items.add(index), size - index - 1);
-            self.0.set_len(size - 1);
-        }
-    }
-
-    /// Frees the buffer, which leaves the list empty.
-    pub(super) fn free(&self) {
-        self.0.free();
+        // SAFETY: See pointers().
+        unsafe { (*self.0.get()).remove(index) };
     }
 }
 
@@ -605,10 +547,13 @@ pub(super) fn contains_matching_event_listener(
     callback: NonNull<c_void>,
     capture: bool,
 ) -> bool {
-    listener_list(&target).is_some_and(|list| {
-        list.position_of_match(type_raw, Some(callback_object_identity(callback)), capture)
-            .is_some()
-    })
+    target
+        .core()
+        .may_have_listeners(event_type_summary_bit(type_raw), capture)
+        && listener_list(&target).is_some_and(|list| {
+            list.position_of_match(type_raw, Some(callback_object_identity(callback)), capture)
+                .is_some()
+        })
 }
 
 /// Whether the event listener list of `target` holds a listener whose type is one of `types`.
@@ -838,7 +783,7 @@ pub unsafe extern "C" fn rust_dom_append_event_listener(target: &EventTargetCell
 pub unsafe extern "C" fn rust_dom_remove_matching_event_listener(
     target: &EventTargetCell,
     type_raw: usize,
-    callback: Option<&IdlEventListenerCell>,
+    callback: Option<NonNull<c_void>>,
     capture: bool,
 ) {
     // SAFETY: Guaranteed by the caller.
@@ -846,7 +791,7 @@ pub unsafe extern "C" fn rust_dom_remove_matching_event_listener(
     // SAFETY: The target is live.
     let target = unsafe { EventTargetRef::from_cell(target, &main_thread) };
     // SAFETY: The callback is live.
-    let callback = callback.map(|callback| unsafe { idl_event_listener_callback_identity(NonNull::from(callback)) });
+    let callback = callback.map(|callback| unsafe { callback_identity(callback) });
     remove_matching_event_listener(&mut main_thread, target, type_raw, callback, capture);
 }
 

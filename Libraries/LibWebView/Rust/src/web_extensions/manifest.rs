@@ -147,6 +147,7 @@ pub struct ContentScriptEntry {
     pub world: ContentScriptWorld,
     pub all_frames: bool,
     pub match_about_blank: bool,
+    pub match_origin_as_fallback: bool,
 }
 
 /// The options page: options_ui, or options_page, which always opens in a tab.
@@ -481,6 +482,7 @@ pub struct Manifest {
     pub commands: Vec<Command>,
     pub content_scripts: Vec<ContentScriptEntry>,
     pub options_ui: Option<OptionsUi>,
+    pub new_tab_page: Option<String>,
     pub permissions: Permissions,
     /// The host permissions that only content scripts give, which keep_approved_hosts() may take away again.
     content_script_hosts: Vec<String>,
@@ -522,6 +524,7 @@ const MODELED_KEYS: &[&str] = &[
     "content_scripts",
     "options_ui",
     "options_page",
+    "chrome_url_overrides",
     "permissions",
     "optional_permissions",
     "host_permissions",
@@ -838,6 +841,7 @@ impl Manifest {
             commands: read_commands(&reader)?,
             content_scripts: read_content_scripts(&reader, &mut warnings)?,
             options_ui: read_options_ui(&reader)?,
+            new_tab_page: read_new_tab_page(&reader)?,
             permissions,
             content_script_hosts: Vec::new(),
             optional_permissions,
@@ -1206,6 +1210,8 @@ fn read_content_scripts(reader: &Reader<'_>, warnings: &mut Vec<String>) -> Resu
                     ));
                 }
             };
+            let match_origin_as_fallback = entry.boolean("match_origin_as_fallback")?;
+            let match_about_blank = entry.boolean("match_about_blank")?.unwrap_or(false);
             let content_script = ContentScriptEntry {
                 matches,
                 exclude_matches: entry.string_list("exclude_matches")?.unwrap_or_default(),
@@ -1216,7 +1222,8 @@ fn read_content_scripts(reader: &Reader<'_>, warnings: &mut Vec<String>) -> Resu
                 run_at,
                 world,
                 all_frames: entry.boolean("all_frames")?.unwrap_or(false),
-                match_about_blank: entry.boolean("match_about_blank")?.unwrap_or(false),
+                match_about_blank: match_about_blank && match_origin_as_fallback.is_none(),
+                match_origin_as_fallback: match_origin_as_fallback.unwrap_or(false),
             };
             if content_script.js.is_empty() && content_script.css.is_empty() {
                 warnings.push(format!("{path}: Has no \"js\" or \"css\" files, so it is not used"));
@@ -1246,6 +1253,23 @@ fn read_user_scripts(reader: &Reader<'_>) -> Result<Option<UserScripts>> {
     Ok(Some(UserScripts {
         api_script: user_scripts.string("api_script")?,
     }))
+}
+
+fn read_new_tab_page(reader: &Reader<'_>) -> Result<Option<String>> {
+    let Some(overrides) = reader.object("chrome_url_overrides")? else {
+        return Ok(None);
+    };
+    let Some(page) = overrides.string("newtab")? else {
+        return Ok(None);
+    };
+    // A value that names no file of the extension leaves the new tab page as it is, and the extension still loads.
+    let Ok(path) = super::popup::popup_url_path_of(&page) else {
+        return Ok(None);
+    };
+    if super::resource_path::decode_url_path(path.split(['?', '#']).next().unwrap_or_default()).is_err() {
+        return Ok(None);
+    }
+    Ok(Some(path))
 }
 
 fn read_options_ui(reader: &Reader<'_>) -> Result<Option<OptionsUi>> {
@@ -1904,11 +1928,66 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_newtab_overrides_a_browser_page() {
+        let manifest = manifest_v3(r#""chrome_url_overrides": {"bookmarks": "b.html", "history": "h.html"}"#).unwrap();
+        assert_eq!(manifest.new_tab_page, None);
+        let manifest = parse(
+            r#"{ "manifest_version": 2, "name": "T", "version": "1",
+                 "chrome_url_overrides": { "newtab": "./pages/a.txt?q=a#top", "history": "h.html" } }"#,
+        )
+        .unwrap();
+        assert_eq!(manifest.new_tab_page.as_deref(), Some("/pages/a.txt?q=a#top"));
+    }
+
+    #[test]
+    fn a_new_tab_override_that_names_no_package_path_is_ignored() {
+        for value in [
+            r#""""#,
+            r#""https://example.org/tab.html""#,
+            r#""//example.org/tab.html""#,
+            r#""../tab.html""#,
+            r#""a/%2e%2E/tab.html""#,
+            r#""a%2fb.html""#,
+            r#""about:newtab""#,
+        ] {
+            let keys = format!(r#""chrome_url_overrides": {{"newtab": {value}}}"#);
+            assert_eq!(manifest_v3(&keys).unwrap().new_tab_page, None, "{value}");
+        }
+        assert_eq!(
+            manifest_v3(r#""chrome_url_overrides": {"newtab": 42}"#)
+                .unwrap_err()
+                .key,
+            "chrome_url_overrides.newtab"
+        );
+        assert_eq!(
+            manifest_v3(r#""chrome_url_overrides": []"#).unwrap_err().key,
+            "chrome_url_overrides"
+        );
+    }
+
     fn manifest_v3(keys: &str) -> Result<Manifest> {
         let separator = if keys.is_empty() { "" } else { "," };
         parse(&format!(
             r#"{{ "manifest_version": 3, "name": "T", "version": "1"{separator} {keys} }}"#
         ))
+    }
+
+    #[test]
+    fn manifest_origin_fallback_takes_precedence_over_blank_matching() {
+        let manifest = manifest_v3(
+            r#""content_scripts": [
+                { "matches": ["https://a.example/*"], "js": ["a.js"], "match_origin_as_fallback": true },
+                { "matches": ["https://a.example/*"], "js": ["b.js"], "match_origin_as_fallback": false,
+                  "match_about_blank": true }
+            ]"#,
+        )
+        .unwrap();
+        let entries = &manifest.content_scripts;
+        assert!(entries[0].match_origin_as_fallback);
+        assert!(!entries[0].match_about_blank);
+        assert!(!entries[1].match_origin_as_fallback);
+        assert!(!entries[1].match_about_blank);
     }
 
     #[test]

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/AllOf.h>
 #include <AK/Hex.h>
 #include <LibCore/ArgsParser.h>
 #include <LibCore/BrowserVersion.h>
@@ -112,6 +113,7 @@
 #    include <LibFileSystem/FileSystem.h>
 #    include <LibIPC/HandleBroker.h>
 #    include <LibWebView/MediaSessionPlatformBackendWindows.h>
+#    include <UI/Qt/CaptureAuthorizerWindows.h>
 #    include <UI/Qt/DefaultBrowserWindows.h>
 #    include <UI/Qt/SpellCheckerWindows.h>
 #endif
@@ -330,16 +332,17 @@ public:
 
 static constexpr int new_window_cascade_offset = 32;
 
-#if defined(AK_OS_MACOS)
-static bool has_visible_browser_window()
+static Vector<BrowserWindow*> visible_browser_windows_active_first(BrowserWindow* active_window)
 {
+    Vector<BrowserWindow*> windows;
+    if (active_window && active_window->isVisible())
+        windows.append(active_window);
     for (auto* widget : QApplication::topLevelWidgets()) {
-        if (as_if<BrowserWindow>(widget) && widget->isVisible())
-            return true;
+        if (auto* window = as_if<BrowserWindow>(widget); window && window != active_window && window->isVisible())
+            windows.append(window);
     }
-    return false;
+    return windows;
 }
-#endif
 
 // Whether this process is a browser by now, rather than a launch that may still hand over to another browser and end.
 static bool s_browser_has_started = false;
@@ -431,8 +434,13 @@ public:
         auto handled = QApplication::event(event);
 
 #if defined(AK_OS_MACOS)
-        if (event_type == QEvent::ApplicationActivate && !has_visible_browser_window())
-            application.open_new_window(WebView::IsPrivate::No);
+        if (event_type == QEvent::ApplicationActivate) {
+            auto windows = visible_browser_windows_active_first(application.active_window_if_any());
+            if (windows.is_empty())
+                application.open_new_window(WebView::IsPrivate::No);
+            else if (all_of(windows, [](auto* window) { return window->isMinimized(); }))
+                windows.first()->bring_to_front();
+        }
 #endif
 
         return handled;
@@ -636,6 +644,7 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
     m_default_browser = make<DefaultBrowserLinux>(move(desktop_id));
 #elif defined(AK_OS_WINDOWS)
     m_spell_checker = create_platform_spell_checker();
+    m_capture_authorizer = make<CaptureAuthorizerWindows>();
     m_default_browser = make<DefaultBrowserWindows>();
 #endif
 
@@ -1742,17 +1751,19 @@ WindowConfiguration Application::configuration_for_new_window() const
 void Application::open_new_tab()
 {
     if (!m_active_window) {
-        new_window({ Application::settings().new_tab_page_url() });
+        open_new_window(WebView::IsPrivate::No);
         return;
     }
 
     m_active_window->open_new_tab();
 }
 
-void Application::open_new_window(WebView::IsPrivate is_private)
+BrowserWindow& Application::open_new_window(WebView::IsPrivate is_private)
 {
     // FIXME: Create a new tab page specific to private windows.
-    new_window({ Application::settings().new_tab_page_url() }, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private);
+    return new_window({}, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private, {}, ShowWindow::Yes, {}, [](BrowserWindow& window) {
+        window.open_new_tab();
+    });
 }
 
 void Application::restart_private_browsing_session()
@@ -1849,7 +1860,7 @@ void Application::cancel_private_session_restart()
 void Application::focus_location_editor()
 {
     if (!m_active_window) {
-        new_window({ Application::settings().new_tab_page_url() });
+        open_new_window(WebView::IsPrivate::No);
         return;
     }
 
@@ -1955,18 +1966,6 @@ void Application::open_file()
     }
 
     m_active_window->open_file();
-}
-
-static Vector<BrowserWindow*> visible_browser_windows_active_first(BrowserWindow* active_window)
-{
-    Vector<BrowserWindow*> windows;
-    if (active_window && active_window->isVisible())
-        windows.append(active_window);
-    for (auto* widget : QApplication::topLevelWidgets()) {
-        if (auto* window = as_if<BrowserWindow>(widget); window && window != active_window && window->isVisible())
-            windows.append(window);
-    }
-    return windows;
 }
 
 // The windows that a quit asks and closes. The browser window that the user looked at last is asked first.
@@ -2320,9 +2319,6 @@ void Application::do_window_request(WebView::WindowRequest const& request, Funct
             configuration.maximized = false;
         }
         auto is_popup = request.is_popup ? BrowserWindow::IsPopupWindow::Yes : BrowserWindow::IsPopupWindow::No;
-        auto urls = request.urls;
-        if (!tab && urls.is_empty())
-            urls.append(Application::settings().new_tab_page_url());
         auto arrange = [&](QWidget& new_window) {
             if (has_bounds)
                 set_window_frame(new_window, request);
@@ -2347,9 +2343,11 @@ void Application::do_window_request(WebView::WindowRequest const& request, Funct
                 return;
             }
         }
-        auto& new_window = this->new_window(tab ? Vector<URL::URL> {} : urls, configuration, is_popup, is_private, {}, ShowWindow::Yes, {}, [&](BrowserWindow& new_window) {
+        auto& new_window = this->new_window(tab ? Vector<URL::URL> {} : request.urls, configuration, is_popup, is_private, {}, ShowWindow::Yes, {}, [&](BrowserWindow& new_window) {
             if (tab)
                 window->move_tab_to_window(window->tab_index(tab), new_window, 0);
+            else if (request.urls.is_empty())
+                new_window.open_new_tab();
             arrange(new_window);
         });
 
@@ -2735,7 +2733,7 @@ void Application::display_update_check_result(WebView::UpdateCheckResult::Kind k
     auto window_for_result = [this]() -> BrowserWindow& {
         if (auto* window = active_window_if_any())
             return *window;
-        return new_window({ Application::settings().new_tab_page_url() }, configuration_for_new_window());
+        return open_new_window(WebView::IsPrivate::No);
     };
 
     switch (kind) {

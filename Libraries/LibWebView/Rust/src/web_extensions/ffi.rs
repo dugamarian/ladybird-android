@@ -133,7 +133,10 @@ pub unsafe extern "C" fn web_extensions_registry_destroy(registry: *mut Extensio
 /// `bytes` must lend the bytes of a path for the call.
 unsafe fn path_of(bytes: FfiBytes) -> std::path::PathBuf {
     // SAFETY: The caller lends the bytes.
-    let bytes = unsafe { bytes.as_slice() };
+    path_of_bytes(unsafe { bytes.as_slice() })
+}
+
+fn path_of_bytes(bytes: &[u8]) -> std::path::PathBuf {
     // NB: A path need not be UTF-8, as on Linux, where any bytes but NUL may name a file.
     #[cfg(unix)]
     return std::path::Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes)).to_path_buf();
@@ -240,6 +243,11 @@ pub unsafe extern "C" fn web_extensions_registry_did_deliver_install_event(
         let id = unsafe { id.to_string_lossy() };
         registry.did_deliver_install_event(&id).is_ok()
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn web_extensions_registry_new_tab_page(registry: &ExtensionRegistry) -> FfiBytes {
+    abort_on_panic(|| FfiBytes::from_slice(registry.new_tab_page().unwrap_or_default().as_bytes()))
 }
 
 fn ffi_extension_of(registry: &ExtensionRegistry, extension: Extension) -> *mut FfiExtension {
@@ -1352,6 +1360,7 @@ pub enum FfiAnswerKind {
     LaunchWebAuthFlow,
     RequestPermissions,
     RemovePermissions,
+    ConnectNative,
 }
 
 /// # Safety
@@ -1952,10 +1961,20 @@ pub unsafe extern "C" fn web_extensions_extension_cookie_changed(
 /// last call, see browser_settings::take_changed().
 ///
 /// # Safety
-/// `on_setting` must be safe to call with `ctx`.
+/// The URL and owner ID must lend their bytes for the call, and `on_setting` must be safe to call with `ctx`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn web_extensions_take_changed_settings(ctx: *mut c_void, on_setting: OnString) {
+pub unsafe extern "C" fn web_extensions_take_changed_settings(
+    page: FfiBytes,
+    owner: FfiBytes,
+    ctx: *mut c_void,
+    on_setting: OnString,
+) {
     abort_on_panic(|| {
+        // SAFETY: The caller lends the URL and extension ID for the call.
+        let (page, owner) = unsafe { (page.to_string_lossy(), owner.to_string_lossy()) };
+        if browser_settings::update_new_tab_page(page, owner) {
+            report(ctx, on_setting, "browserSettings.newTabPageOverride");
+        }
         for setting in browser_settings::take_changed() {
             report(ctx, on_setting, &setting);
         }
@@ -2007,7 +2026,8 @@ pub struct FfiUserSettings {
 /// `ctx`. A StorageChanged answer has no bytes if nothing changed. The port ID is that of PostPortMessage and
 /// DisconnectPort, and 0 for any other answer. `is_content_script` says whether the request comes from a content script,
 /// in the process of a web page, as the Hub knows from the process that sent it. `user_settings` may be null, and must
-/// lend its bytes for the call otherwise.
+/// lend its bytes for the call otherwise. `native_messaging_directories` has the paths of the directories with the
+/// manifests of native messaging hosts, with a NUL after each.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn web_extensions_extension_handle_api_request(
     extension: &mut FfiExtension,
@@ -2019,10 +2039,17 @@ pub unsafe extern "C" fn web_extensions_extension_handle_api_request(
     arguments_json: FfiBytes,
     user_settings: *const FfiUserSettings,
     system_languages: FfiBytes,
+    native_messaging_directories: FfiBytes,
     ctx: *mut c_void,
     on_answer: unsafe extern "C" fn(ctx: *mut c_void, kind: FfiAnswerKind, port_id: u64, string: FfiBytes),
 ) {
     abort_on_panic(|| {
+        // SAFETY: The caller lends the bytes.
+        let native_messaging_directories: Vec<_> = unsafe { native_messaging_directories.as_slice() }
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .map(path_of_bytes)
+            .collect();
         // SAFETY: The caller lends the bytes.
         let (namespace, function, arguments_json, system_languages) = unsafe {
             (
@@ -2077,6 +2104,7 @@ pub unsafe extern "C" fn web_extensions_extension_handle_api_request(
             user_settings: user_settings.as_ref(),
             system_languages: &system_languages,
             uninstall_url: Some(&mut extension.uninstall_url),
+            native_messaging_directories: &native_messaging_directories,
         };
         let answer = api::handle_request(context, &namespace, &function, &arguments_json);
         let (kind, port_id, string) = match answer {
@@ -2105,6 +2133,7 @@ pub unsafe extern "C" fn web_extensions_extension_handle_api_request(
             api::Answer::LaunchWebAuthFlow(json) => (FfiAnswerKind::LaunchWebAuthFlow, 0, json),
             api::Answer::RequestPermissions(json) => (FfiAnswerKind::RequestPermissions, 0, json),
             api::Answer::RemovePermissions(json) => (FfiAnswerKind::RemovePermissions, 0, json),
+            api::Answer::ConnectNative(json) => (FfiAnswerKind::ConnectNative, 0, json),
         };
         // SAFETY: The caller passes a callback for `ctx`.
         unsafe { on_answer(ctx, kind, port_id, FfiBytes::from_slice(string.as_bytes())) };
@@ -3998,6 +4027,7 @@ pub unsafe extern "C" fn web_extensions_extension_content_scripts_of_document(
     extension: &FfiExtension,
     url: FfiBytes,
     principal_url: FfiBytes,
+    fallback_url: FfiBytes,
     is_top_level: bool,
     ctx: *mut c_void,
     on_file: unsafe extern "C" fn(
@@ -4012,8 +4042,15 @@ pub unsafe extern "C" fn web_extensions_extension_content_scripts_of_document(
 ) {
     abort_on_panic(|| {
         // SAFETY: The caller lends the bytes.
-        let (url, principal_url) = unsafe { (url.to_string_lossy(), principal_url.to_string_lossy()) };
+        let (url, principal_url, fallback_url) = unsafe {
+            (
+                url.to_string_lossy(),
+                principal_url.to_string_lossy(),
+                fallback_url.to_string_lossy(),
+            )
+        };
         let principal_url = (!principal_url.is_empty()).then_some(principal_url.as_str());
+        let fallback_url = (!fallback_url.is_empty()).then_some(fallback_url.as_str());
         let has_user_scripts = core::cell::Cell::new(false);
         // NB: The files of a user script come one after another, and only the first one has its metadata, so that it
         //     is sent once.
@@ -4055,6 +4092,7 @@ pub unsafe extern "C" fn web_extensions_extension_content_scripts_of_document(
             &extension.extension.content_scripts,
             &url,
             principal_url,
+            fallback_url,
             is_top_level,
             |injection, world, file| report_file(injection, world, None, file),
         );
@@ -4062,11 +4100,12 @@ pub unsafe extern "C" fn web_extensions_extension_content_scripts_of_document(
             registered.for_each_file_of_document(
                 &url,
                 principal_url,
+                fallback_url,
                 is_top_level,
-                |match_about_blank| {
+                |effective_url, match_about_blank| {
                     extension
                         .tabs
-                        .may_inject_into(&url, principal_url, match_about_blank, None)
+                        .may_inject_into(effective_url, principal_url, match_about_blank, None)
                 },
                 &mut report_file,
             );

@@ -17,6 +17,7 @@ use libaudio_rust::sample_specification::SampleSpecification;
 use libipc_rust::transport::Transport;
 use libipc_rust::wire::Utf16String;
 use libmedia_rust::codec_id::CodecID;
+use libmedia_rust::demuxer::{DemuxerTrackReader, ScanStateChangeHandler};
 use libmedia_rust::frame_flags::FrameFlags;
 use libmedia_rust::incrementally_populated_stream::IncrementallyPopulatedStream;
 use libmedia_rust::video_decoder_registry::VideoDecoderSet;
@@ -406,6 +407,100 @@ fn media_source_removed_while_being_added_is_abandoned() {
     assert!(event_loop.pump_until(|| added_again.get(), Duration::from_seconds(2)));
     assert!(!settled.get());
     assert_eq!(manager.audio_tracks().len(), 1);
+}
+
+// A demuxer that reports the realtime start time it is given, and otherwise reads through another demuxer.
+struct RealtimeStartDemuxer {
+    inner: Arc<dyn Demuxer>,
+    start_time_realtime: Option<UnixDateTime>,
+}
+
+impl Demuxer for RealtimeStartDemuxer {
+    fn create_context_for_track(&self, track: &Track) -> DecoderErrorOr<Box<dyn DemuxerTrackReader>> {
+        self.inner.create_context_for_track(track)
+    }
+
+    fn get_tracks_for_type(&self, track_type: TrackType) -> DecoderErrorOr<Vec<Track>> {
+        self.inner.get_tracks_for_type(track_type)
+    }
+
+    fn get_preferred_track_for_type(&self, track_type: TrackType) -> DecoderErrorOr<Option<Track>> {
+        self.inner.get_preferred_track_for_type(track_type)
+    }
+
+    fn name(&self) -> String {
+        self.inner.name()
+    }
+
+    fn select_fast_seek_target_for_track(&self, track: &Track, target: Duration, mode: SeekMode) -> Duration {
+        self.inner.select_fast_seek_target_for_track(track, target, mode)
+    }
+
+    fn duration_of_track(&self, track: &Track) -> DecoderErrorOr<Duration> {
+        self.inner.duration_of_track(track)
+    }
+
+    fn total_duration(&self) -> DecoderErrorOr<Duration> {
+        self.inner.total_duration()
+    }
+
+    fn start_time_realtime(&self) -> Option<UnixDateTime> {
+        self.start_time_realtime
+    }
+
+    fn earliest_possible_position(&self) -> Duration {
+        self.inner.earliest_possible_position()
+    }
+
+    fn scan_state(&self) -> Arc<DemuxerScanState> {
+        self.inner.scan_state()
+    }
+
+    fn set_scan_state_change_handler(&self, event_loop: EventLoopHandle, handler: Option<ScanStateChangeHandler>) {
+        self.inner.set_scan_state_change_handler(event_loop, handler);
+    }
+}
+
+fn add_source_with_realtime_start(
+    event_loop: &ManuallyPumpedEventLoop,
+    manager: &PlaybackManager,
+    path: &str,
+    start_time_realtime: Option<UnixDateTime>,
+) -> Arc<dyn Demuxer> {
+    let demuxer: Arc<dyn Demuxer> = Arc::new(RealtimeStartDemuxer {
+        inner: create_test_demuxer(&load_test_file(path)),
+        start_time_realtime,
+    });
+    let (source_added, promise) = resolution_flag();
+    manager.add_media_source_from_demuxer(&demuxer, promise);
+    assert!(event_loop.pump_until(|| source_added.get(), Duration::from_seconds(2)));
+    demuxer
+}
+
+// The realtime start time comes from the first source that reports one. Sources added later do not replace it.
+#[test]
+fn the_first_realtime_start_time_of_the_added_sources_is_kept() {
+    let _installed_decoders = install_decoders();
+    install_video_decoders(vec![VideoDecoderSet::Registrations(ffmpeg_video_decoders())]);
+    let event_loop = ManuallyPumpedEventLoop::create();
+    let manager = create_manager(&event_loop, PlaybackMode::Default);
+    let first_start_time = UnixDateTime::from_seconds_since_epoch(1_000_000);
+    let second_start_time = UnixDateTime::from_seconds_since_epoch(2_000_000);
+
+    add_source_with_realtime_start(
+        &event_loop,
+        &manager,
+        "Ogg/sine_opus_1005ms.ogg",
+        Some(first_start_time),
+    );
+    assert_eq!(manager.start_time_realtime(), Some(first_start_time));
+
+    let source_without_start_time = add_source_with_realtime_start(&event_loop, &manager, "vp9_in_webm.webm", None);
+    assert_eq!(manager.start_time_realtime(), Some(first_start_time));
+
+    manager.remove_media_source(&*source_without_start_time);
+    add_source_with_realtime_start(&event_loop, &manager, "vp9_in_webm.webm", Some(second_start_time));
+    assert_eq!(manager.start_time_realtime(), Some(first_start_time));
 }
 
 // Live media plays in real time whether or not any of it arrives.
@@ -890,8 +985,12 @@ struct VideoPlayback {
 
 impl VideoPlayback {
     fn create() -> Self {
+        Self::create_with_audio_output_factory(AudioOutputFactory::create_null())
+    }
+
+    fn create_with_audio_output_factory(audio_output_factory: Arc<AudioOutputFactory>) -> Self {
         let event_loop = ManuallyPumpedEventLoop::create();
-        let manager = create_manager(&event_loop, PlaybackMode::Default);
+        let manager = PlaybackManager::create(event_loop.handle(), audio_output_factory, PlaybackMode::Default);
         let added_tracks = Rc::new(RefCell::new(None));
         {
             let added_tracks = added_tracks.clone();
@@ -1174,6 +1273,29 @@ fn an_unticked_track_ends_at_its_verified_end_time() {
     assert_eq!(manager.current_time(), manager.duration());
 }
 
+// A duration from the owner that is before the end of the track's last frame ends the track when playback reaches it.
+#[test]
+fn an_unticked_track_ends_at_a_duration_before_its_verified_end_time() {
+    let (playback, _, edge) = VideoPlayback::create_with_edge(false);
+    let manager = &playback.manager;
+    let end_time = verified_end_time(&playback);
+    let duration = end_time - Duration::from_milliseconds(20);
+    manager.set_duration(duration);
+    manager.start();
+    manager.seek(duration - Duration::from_milliseconds(100), SeekMode::Accurate);
+    edge.report(PipelineStatus::HaveData);
+    assert_eq!(manager.state(), PlaybackState::Paused);
+
+    manager.play();
+    assert_eq!(manager.state(), PlaybackState::Playing);
+    assert!(
+        playback
+            .event_loop
+            .pump_until(|| manager.state() == PlaybackState::Ended, Duration::from_seconds(2))
+    );
+    assert_eq!(manager.current_time(), duration);
+}
+
 // A status the sink can no longer change keeps the end of the track to the sink, so no timer ends playback early.
 #[test]
 fn an_unticked_track_whose_sink_reports_an_error_does_not_end() {
@@ -1211,6 +1333,25 @@ fn video_sinks_hear_of_the_clock_resuming_when_the_rate_leaves_zero_while_playin
     manager.set_playback_rate(0.0);
     manager.set_playback_rate(1.0);
     assert!(!edge.take_events().contains(&EdgeEvent::ClockResumed));
+}
+
+// Video sinks do not hear of the clock resuming while playback is starting, because the clock is paused until Playing.
+#[test]
+fn video_sinks_do_not_hear_of_the_clock_resuming_while_playback_is_starting() {
+    let (playback, _, edge) = VideoPlayback::create_with_edge(true);
+    let manager = &playback.manager;
+    manager.start();
+    manager.play();
+    assert_eq!(manager.state(), PlaybackState::Starting);
+    edge.take_events();
+
+    manager.set_playback_rate(0.0);
+    manager.set_playback_rate(1.0);
+    assert!(!edge.take_events().contains(&EdgeEvent::ClockResumed));
+
+    edge.report(PipelineStatus::HaveData);
+    assert_eq!(manager.state(), PlaybackState::Playing);
+    assert!(edge.take_events().contains(&EdgeEvent::ClockResumed));
 }
 
 // The settled flag is computed before the handler runs, so the state change that settles playback carries it, and the
@@ -1275,6 +1416,38 @@ fn a_reserved_handle_enables_a_track_before_its_sink_is_attached() {
 
     PlaybackManagerVideoEdgeRegistry.release_video_edge(handle, &replacement.pump);
     assert!(!manager.track_is_enabled(&playback.track));
+}
+
+#[test]
+fn disabling_a_handle_of_another_manager_leaves_it_registered() {
+    let (playback, handle, edge) = VideoPlayback::create_with_edge(false);
+    assert_eq!(edge.take_events(), [EdgeEvent::Ticking(false)]);
+
+    let other_playback = VideoPlayback::create();
+    other_playback.manager.disable_video_sink_by_handle(handle);
+    PlaybackManager::set_video_sink_ticking(handle, true);
+    assert_eq!(edge.take_events(), [EdgeEvent::Ticking(true)]);
+    assert!(playback.manager.track_is_enabled(&playback.track));
+}
+
+#[test]
+fn a_track_enabled_again_waits_for_its_new_sink_to_have_data() {
+    let (playback, handle, edge) = VideoPlayback::create_with_edge(true);
+    let manager = &playback.manager;
+    manager.start();
+    edge.report(PipelineStatus::HaveData);
+    assert_eq!(manager.state(), PlaybackState::Paused);
+
+    manager.disable_video_sink_by_handle(handle);
+    let handle = manager.reserve_video_sink_handle(&playback.track);
+    manager.seek(Duration::zero(), SeekMode::Accurate);
+    playback.pump();
+    assert_eq!(manager.state(), PlaybackState::Seeking);
+
+    PlaybackManager::set_video_sink_ticking(handle, true);
+    let edge = ScriptedVideoEdge::attach(handle);
+    edge.report(PipelineStatus::HaveData);
+    assert_eq!(manager.state(), PlaybackState::Paused);
 }
 
 // An owner that has not observed the end has a track change resume playback as if it never ended.
@@ -1363,6 +1536,64 @@ fn an_audio_output_that_fails_to_open_disables_audio() {
 
     manager.disable_an_audio_track(&track);
     assert_eq!(manager.state(), PlaybackState::Ended);
+}
+
+// A source with audio that is added during playback starts its audio sink at once, and an output that fails to open
+// as it starts leaves playback going without audio.
+#[test]
+fn an_audio_output_that_fails_to_open_during_playback_disables_audio() {
+    let _installed_decoders = install_decoders();
+    let failing_output_factory = AudioOutputFactory::create(Box::new(|_, _, _, completion| {
+        completion(Err(Error::from_string_literal("The output could not be opened")));
+    }));
+    let playback = VideoPlayback::create_with_audio_output_factory(failing_output_factory);
+    let manager = &playback.manager;
+    let handle = manager.reserve_video_sink_handle(&playback.track);
+    PlaybackManager::set_video_sink_ticking(handle, true);
+    let edge = ScriptedVideoEdge::attach(handle);
+    start_playing(&edge, manager);
+
+    let (source_added, promise) = resolution_flag();
+    add_stream(manager, &load_test_file("Ogg/sine_opus_1005ms.ogg"), promise);
+    assert!(
+        playback
+            .event_loop
+            .pump_until(|| source_added.get(), Duration::from_seconds(2))
+    );
+    assert_eq!(manager.state(), PlaybackState::Playing);
+    assert!(manager.inner.borrow().core.audio_disabled_reason.is_some());
+    let time_reader = manager.inner.borrow().core.time_reader.clone();
+    assert!(time_reader.time_state(MonotonicTime::now()).is_advancing);
+}
+
+// A clock that replaces the playback's clock runs only while playback is playing, not from when the owner asks to play.
+#[test]
+fn a_clock_set_before_playback_is_playing_waits_for_it() {
+    let _installed_decoders = install_decoders();
+    let event_loop = ManuallyPumpedEventLoop::create();
+    let manager = create_manager(&event_loop, PlaybackMode::Default);
+    let (source_added, promise) = resolution_flag();
+    add_stream(&manager, &load_test_file("Ogg/sine_opus_1005ms.ogg"), promise);
+    assert!(event_loop.pump_until(|| source_added.get(), Duration::from_seconds(2)));
+    let track = manager.audio_tracks()[0].clone();
+    manager.play();
+    manager.enable_an_audio_track(&track, ResumeEndedPlayback::No);
+    let clock_is_advancing = || {
+        let time_reader = manager.inner.borrow().core.time_reader.clone();
+        time_reader.time_state(MonotonicTime::now()).is_advancing
+    };
+
+    manager
+        .inner
+        .borrow_mut()
+        .handle_audio_output_error(Error::from_string_literal("The output could not be opened"));
+    assert_eq!(manager.state(), PlaybackState::Starting);
+    assert!(manager.is_playing());
+    assert!(!clock_is_advancing());
+
+    manager.start();
+    assert_eq!(manager.state(), PlaybackState::Playing);
+    assert!(clock_is_advancing());
 }
 
 // A checkpoint taken when a read unblocks leaves playback unsettled while a waiting sink has yet to report past it. A

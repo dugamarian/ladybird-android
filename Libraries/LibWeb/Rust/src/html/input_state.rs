@@ -32,7 +32,6 @@ use crate::dom::node::NodeCell;
 use crate::dom::node_ref::NodeRef;
 use crate::dom::rooted_nodes::RootedNodes;
 use crate::dom::strings::StringField;
-use crate::dom::strings::units_equal_ascii;
 use crate::editing::history::forget_steps_for;
 use crate::html::color_well;
 use crate::html::constraint_validation::VALIDITY_STOP_AT_FIRST;
@@ -270,12 +269,13 @@ pub(crate) fn facts(type_state: u8) -> u32 {
 pub(crate) fn supports_a_picker(main_thread: &MainThread<'_>, input: NodeRef) -> bool {
     let facts = facts(type_state(input));
     facts & INPUT_FACT_SUPPORTS_A_PICKER != 0
-        || (facts & INPUT_FACT_DATA_LIST_SUGGESTIONS != 0 && has_attribute(as_element(main_thread, input), "list"))
+        || (facts & INPUT_FACT_DATA_LIST_SUGGESTIONS != 0
+            && has_attribute(as_element(main_thread, input), ak::fly_string_raw!("list")))
 }
 
 /// The value of the value content attribute of `input` in no namespace, or the empty string where it has none.
 fn value_attribute(main_thread: &MainThread<'_>, input: NodeRef) -> ak::Utf16String {
-    attribute_in_no_namespace(as_element(main_thread, input), "value")
+    attribute_in_no_namespace(as_element(main_thread, input), ak::fly_string_raw!("value"))
         .map_or_else(ak::Utf16String::default, StringField::to_utf16_string)
 }
 
@@ -287,10 +287,13 @@ fn value_and_checked_attributes(main_thread: &MainThread<'_>, input: NodeRef) ->
     let mut has_checked_attribute = false;
     for attribute in as_element(main_thread, input).attributes() {
         let name = attribute.name();
-        if value.is_none() && name.namespace().is_none() && units_equal_ascii(name.local_name().units(), "value") {
+        if value.is_none()
+            && name.namespace().is_none()
+            && name.local_name().raw_identity() == ak::fly_string_raw!("value")
+        {
             value = Some(attribute.value());
         }
-        if !has_checked_attribute && units_equal_ascii(name.as_string().units(), "checked") {
+        if !has_checked_attribute && name.as_string().raw_identity() == ak::fly_string_raw!("checked") {
             has_checked_attribute = true;
         }
     }
@@ -327,7 +330,7 @@ pub(crate) fn value(main_thread: &mut MainThread<'_>, input: NodeRef) -> ak::Utf
     if facts & INPUT_FACT_VALUE_MODE_DEFAULT_ON == 0 {
         return value_attribute(main_thread, input);
     }
-    attribute(as_element(main_thread, input), "value")
+    attribute(as_element(main_thread, input), ak::fly_string_raw!("value"))
         .map_or_else(|| ak::Utf16String::from_ascii(b"on"), StringField::to_utf16_string)
 }
 
@@ -419,7 +422,7 @@ pub(crate) fn set_relevant_value(main_thread: &mut MainThread<'_>, input: NodeRe
     core.replace_value(new_value);
 
     // AD-HOC: Changing the value may change which validity pseudo-classes match.
-    if core.value() != old_value {
+    if core.value != old_value {
         hooks::invalidate_style_after_validity_change(main_thread, input);
     }
 
@@ -455,7 +458,7 @@ pub(crate) fn set_value(
         //    the element has a text entry cursor position, move the text entry cursor position to the end of the text
         //    control, unselecting any selected text and resetting the selection direction to "none".
         // NB: The cursor moves as the new value shows, see html/input_shadow_tree.rs.
-        let changed = core.value() != old_value;
+        let changed = core.value != old_value;
         drop(old_value);
         if !changed && date_time_fields::has_fields(input) {
             // NB: Setting the value replaces what the user typed into the date and time fields, even when the value
@@ -486,7 +489,7 @@ pub(crate) fn set_value(
     // https://html.spec.whatwg.org/multipage/input.html#dom-input-value-default
     // https://html.spec.whatwg.org/multipage/input.html#dom-input-value-default-on
     // On setting, set the value of the element's value content attribute to the new value.
-    let local_name = ak::Utf16FlyString::from_utf8("value");
+    let local_name = ak::fly_string!("value");
     crate::dom::attributes::set_an_attribute_value(main_thread, input, local_name.raw_identity(), value, 0, 0);
     Ok(())
 }
@@ -508,7 +511,7 @@ pub(crate) fn set_value_binding(
 fn reset_checkedness(main_thread: &mut MainThread<'_>, input: NodeRef) {
     // set the checkedness of the element to true if the element has a checked content attribute and false if it does
     // not,
-    let checked = has_attribute(as_element(main_thread, input), "checked");
+    let checked = has_attribute(as_element(main_thread, input), ak::fly_string_raw!("checked"));
     set_checkedness_to_attribute(main_thread, input, checked);
 }
 
@@ -619,7 +622,7 @@ fn reset_algorithm_of(main_thread: &mut MainThread<'_>, input: NodeRef, reset_in
     let sanitized_value = sanitize_value(main_thread, input, core.value());
     core.replace_value(sanitized_value);
 
-    let changed = core.value() != old_value;
+    let changed = core.value != old_value;
     if !without_user_interface {
         // NB: Resetting the value also forgets what the user typed into the date and time fields.
         date_time_fields::forget_shown_value(input);
@@ -664,7 +667,7 @@ pub(crate) fn clear_algorithm(main_thread: &mut MainThread<'_>, input: NodeRef) 
     // changes caused by the user (and thus, e.g. do cause input events to fire).
     input_interaction::user_interaction_did_change_input_value(main_thread, input, UserInputValue::NotTyped);
 
-    let changed = core.value() != old_value;
+    let changed = core.value != old_value;
     // NB: Clearing the value also forgets what the user typed into the date and time fields.
     date_time_fields::forget_shown_value(input);
     input_shadow_tree::show_reset_value(main_thread, input, changed);
@@ -717,12 +720,12 @@ pub(crate) fn optional_value(main_thread: &MainThread<'_>, input: NodeRef) -> Op
     debug_assert_eq!(type_state(input), INPUT_TYPE_STATE_SUBMIT_BUTTON);
     // https://html.spec.whatwg.org/multipage/input.html#submit-button-state-(type=submit):concept-fe-optional-value
     // The element's optional value is the value of the element's value attribute, if there is one; otherwise null.
-    attribute(as_element(main_thread, input), "value").map(StringField::to_utf16_string)
+    attribute(as_element(main_thread, input), ak::fly_string_raw!("value")).map(StringField::to_utf16_string)
 }
 
 /// The value of the attribute of `element` whose name is `name`, limited to only non-negative numbers, or -1 where it
 /// has none.
-pub(crate) fn non_negative_attribute(element: Element<'_>, name: &str) -> i64 {
+pub(crate) fn non_negative_attribute(element: Element<'_>, name: usize) -> i64 {
     attribute(element, name)
         .and_then(|value| parse_non_negative_integer_units(value.units()))
         .filter(|&value| value <= 2147483647)
@@ -737,7 +740,8 @@ pub(crate) fn is_mutable(main_thread: &MainThread<'_>, input: NodeRef, facts: u3
     // The readonly attribute is a boolean attribute that controls whether or not the user can edit the form control.
     // When specified, the element is not mutable.
     !is_disabled_form_control(main_thread, input)
-        && !(facts & INPUT_FACT_READONLY_APPLIES != 0 && has_attribute(as_element(main_thread, input), "readonly"))
+        && !(facts & INPUT_FACT_READONLY_APPLIES != 0
+            && has_attribute(as_element(main_thread, input), ak::fly_string_raw!("readonly")))
 }
 
 /// https://html.spec.whatwg.org/multipage/input.html#file-upload-state-(type%3Dfile)%3Asuffering-from-being-missing
@@ -746,7 +750,7 @@ pub(crate) fn file_upload_suffering_from_being_missing(main_thread: &mut MainThr
     // If the element is required and the list of selected files is empty, then the element is suffering from being
     // missing.
     type_state(input) == INPUT_TYPE_STATE_FILE_UPLOAD
-        && has_attribute(as_element(main_thread, input), "required")
+        && has_attribute(as_element(main_thread, input), ak::fly_string_raw!("required"))
         && hooks::selected_file_count(main_thread, input) == 0
 }
 
@@ -768,7 +772,7 @@ pub(crate) fn validity_flags(main_thread: &MainThread<'_>, input: NodeRef, wante
         flags |= VALIDITY_VALUE_MISSING;
     }
 
-    if wanted & VALIDITY_VALUE_MISSING != 0 && has_attribute(element, "required") {
+    if wanted & VALIDITY_VALUE_MISSING != 0 && has_attribute(element, ak::fly_string_raw!("required")) {
         // https://html.spec.whatwg.org/multipage/input.html#checkbox-state-(type%3Dcheckbox)%3Asuffering-from-being-missing
         // If the element is required and its checkedness is false, then the element is suffering from being missing.
         if type_state == INPUT_TYPE_STATE_CHECKBOX && !core.has(INPUT_CHECKED) {
@@ -800,7 +804,7 @@ pub(crate) fn validity_flags(main_thread: &MainThread<'_>, input: NodeRef, wante
     // value is greater than the element's maximum allowed value length, then the element is suffering from being too
     // long.
     if wanted & VALIDITY_TOO_LONG != 0 {
-        let maximum_length = non_negative_attribute(element, "maxlength");
+        let maximum_length = non_negative_attribute(element, ak::fly_string_raw!("maxlength"));
         if maximum_length >= 0 && length > maximum_length {
             flags |= VALIDITY_TOO_LONG;
         }
@@ -812,7 +816,7 @@ pub(crate) fn validity_flags(main_thread: &MainThread<'_>, input: NodeRef, wante
     // the length of the element's API value is less than the element's minimum allowed value length, then the element
     // is suffering from being too short.
     if wanted & VALIDITY_TOO_SHORT != 0 && !(wanted & VALIDITY_STOP_AT_FIRST != 0 && flags != 0) {
-        let minimum_length = non_negative_attribute(element, "minlength");
+        let minimum_length = non_negative_attribute(element, ak::fly_string_raw!("minlength"));
         if minimum_length >= 0 && length != 0 && length < minimum_length {
             flags |= VALIDITY_TOO_SHORT;
         }

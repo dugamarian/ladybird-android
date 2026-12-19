@@ -217,7 +217,7 @@ private:
     virtual void view_enqueue_mouse_event(u64 view_id, u64 input_id, Web::MouseEvent event) override;
     virtual void view_enqueue_drag_event(u64 view_id, u64 input_id, Web::DragEvent event) override;
     virtual void view_enqueue_pinch_event(u64 view_id, Web::PinchEvent event) override;
-    virtual void view_load(u64 view_id, URL::URL url, Web::Bindings::NavigationHistoryBehavior history_behavior) override;
+    virtual void view_load(u64 view_id, Optional<URL::URL> url, Web::Bindings::NavigationHistoryBehavior history_behavior) override;
     virtual void view_load_html(u64 view_id, ByteString html) override;
     virtual void view_find_in_page(u64 view_id, Utf16String query, AK::CaseSensitivity case_sensitivity) override;
     virtual void view_set_window_position(u64 view_id, Gfx::IntPoint position) override;
@@ -276,7 +276,7 @@ private:
     virtual void view_find_in_page_end(u64 view_id) override;
     virtual void view_report_website_issue(u64 view_id) override;
     virtual void view_request_accessibility_tree(u64 view_id) override;
-    virtual void view_perform_accessibility_action(u64 view_id, i64 node_id, String action, Optional<double> value) override;
+    virtual void view_perform_accessibility_action(u64 view_id, i64 node_id, String action, WebView::AccessibilityActionValue value) override;
     virtual void view_clear_node_picker(u64 view_id) override;
     virtual void view_node_picker_hover(u64 view_id, Web::DevicePixelPoint position) override;
     virtual void view_node_picker_pick(u64 view_id, Web::DevicePixelPoint position) override;
