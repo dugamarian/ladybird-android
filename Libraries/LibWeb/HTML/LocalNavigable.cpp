@@ -18,6 +18,7 @@
 #include <AK/Utf16StringBuilder.h>
 #include <AK/Variant.h>
 #include <LibCompositing/RustFFI.h>
+#include <LibCore/AndroidTrace.h>
 #include <LibCore/Timer.h>
 #include <LibFetch/ContentSecurityPolicy/Directives/DirectiveOperations.h>
 #include <LibFetch/Fetch/Fetching/Checks.h>
@@ -4750,6 +4751,9 @@ bool LocalNavigable::take_recording_in_flight_in(TakeIn take_in)
 {
     if (!m_recording_in_flight)
         return true;
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Core::AndroidTrace trace { "Ladybird.JoinRecording", take_in == TakeIn::Wait };
+#endif
     GC::Ref<DOM::Document> document = m_recording_in_flight->document;
     auto* host = document->layout_node_arena().host();
     bool presented_other_scroll_offsets = false;

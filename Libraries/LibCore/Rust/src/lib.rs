@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#[cfg(ladybird_android_frame_tracing)]
+pub mod android_trace;
 pub mod anonymous_buffer;
 pub mod args_parser;
 pub mod core_event_loop;

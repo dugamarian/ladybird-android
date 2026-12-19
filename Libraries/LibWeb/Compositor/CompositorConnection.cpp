@@ -11,6 +11,7 @@
 #include <AK/Mutex.h>
 #include <AK/NeverDestroyed.h>
 #include <LibCompositing/CanvasColorSpace.h>
+#include <LibCore/AndroidTrace.h>
 #include <LibCore/AnonymousBuffer.h>
 #include <LibCore/ElapsedTimer.h>
 #include <LibCore/Environment.h>
@@ -552,6 +553,9 @@ Compositing::WheelEventAnswer CompositorConnection::take_wheel_event_from_main_t
     if (!can_send_message_to_compositor())
         return {};
 
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Core::AndroidTrace trace { "Ladybird.ScrollIPCSync" };
+#endif
     auto response = send_sync_but_allow_failure<Messages::CompositorWebContentServer::TakeWheelEventFromMainThread>(context_id, event.clone_without_browser_data(), operation_tracking, routing);
     if (!response) {
         did_lose_compositor();
@@ -565,6 +569,9 @@ Compositing::WheelEventAnswer CompositorConnection::wheel_event_let_through(Web:
     if (!can_send_message_to_compositor())
         return {};
 
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Core::AndroidTrace trace { "Ladybird.ScrollIPCSync" };
+#endif
     auto response = send_sync_but_allow_failure<Messages::CompositorWebContentServer::WheelEventLetThrough>(context_id, step, operation_tracking);
     if (!response) {
         did_lose_compositor();
@@ -650,6 +657,9 @@ Compositing::PendingAsyncScrollUpdates CompositorConnection::take_pending_async_
     // compositor's state as of this instant asks for what it has not pushed yet, and first merges
     // the pushes that arrived ahead of that answer but were not dispatched during the wait.
     if (freshness == Compositing::AsyncScrollUpdateFreshness::FromCompositor && can_send_message_to_compositor()) {
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+        Core::AndroidTrace trace { "Ladybird.ScrollIPCSync" };
+#endif
         auto response = send_sync_but_allow_failure<Messages::CompositorWebContentServer::TakePendingAsyncScrollUpdates>(context_id);
         // The pushes that arrived ahead of the answer and the answer itself are publications of the
         // same queue; they merge in the order the compositor published them, whatever order the
@@ -813,6 +823,12 @@ void CompositorConnection::request_rendering_update()
 
 void CompositorConnection::rendering_opportunity(Web::CompositorContextId context_id, i64 frame_time_nanoseconds, double frame_interval_milliseconds, double display_interval_milliseconds, Compositing::RenderingOpportunityFrameTime frame_time_kind)
 {
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    if (ATrace_isEnabled()) {
+        ATrace_setCounter("Ladybird.Page", context_id.value());
+        ATrace_setCounter("Ladybird.VSyncNs", frame_time_nanoseconds);
+    }
+#endif
     for (auto& navigable : Web::HTML::all_local_navigables()) {
         if (!navigable.is_local_root() || !navigable.has_compositor_context())
             continue;

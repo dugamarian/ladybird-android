@@ -934,6 +934,13 @@ impl ContextPresenting {
 
     /// Queues a frame, which takes the place of any frame queued before it.
     pub fn queue_present_frame(&mut self, pending_frame: PendingFrame) {
+        #[cfg(ladybird_android_frame_tracing)]
+        if self.presents_to_client {
+            if self.pending_present_frame.is_some() {
+                libcore_rust::count_trace_event!(c"Ladybird.ReplacedFrames");
+            }
+            libcore_rust::android_trace::counter(c"Ladybird.PendingFrames", 1);
+        }
         self.frame_generation += 1;
         self.pending_present_frame = Some(pending_frame);
     }
@@ -1112,10 +1119,30 @@ impl ContextPresenting {
     }
 
     pub fn take_pending_present_frame_if_unblocked(&mut self) -> Option<PendingFrame> {
+        #[cfg(ladybird_android_frame_tracing)]
+        if self.presents_to_client && self.pending_present_frame.is_some() && libcore_rust::android_trace::enabled() {
+            use libcore_rust::android_trace::counter;
+            counter(
+                c"Ladybird.Rendering",
+                i64::from(self.backing_stores.is_rendering() || self.frame_without_store_in_flight),
+            );
+            counter(
+                c"Ladybird.NoFreeStore",
+                i64::from(!self.backing_stores.has_available_store()),
+            );
+            counter(
+                c"Ladybird.WaitingForStack",
+                i64::from(self.is_waiting_for_stack_preparation()),
+            );
+        }
         if self.is_present_blocked() {
             return None;
         }
         self.pending_present_frame_scheduled = false;
+        #[cfg(ladybird_android_frame_tracing)]
+        if self.presents_to_client && self.pending_present_frame.is_some() {
+            libcore_rust::android_trace::counter(c"Ladybird.PendingFrames", 0);
+        }
         self.pending_present_frame.take()
     }
 
@@ -1290,6 +1317,10 @@ impl ContextPresenting {
                         Self::log_stack_preparation_wait(reason, if plan_is_pending { "plan" } else { "keys" });
                     }
                     self.pending_present_frame = Some(pending_frame);
+                    #[cfg(ladybird_android_frame_tracing)]
+                    if self.presents_to_client {
+                        libcore_rust::android_trace::counter(c"Ladybird.PendingFrames", 1);
+                    }
                     return None;
                 }
             }
@@ -1349,6 +1380,14 @@ impl ContextPresenting {
                 &rects_painted_straight,
                 true,
             );
+            #[cfg(ladybird_android_frame_tracing)]
+            if self.presents_to_client && !painted_rect.is_empty() {
+                if painted_rect.contains_rect(rect_of_size(size_of(pending_frame.viewport_rect))) {
+                    libcore_rust::count_trace_event!(c"Ladybird.FullRepaints");
+                } else {
+                    libcore_rust::count_trace_event!(c"Ladybird.PartialRepaints");
+                }
+            }
             // The other stores miss all of what this one now holds.
             if painted_rect != repaint_rect {
                 damage_rect = rect_of_size(size_of(pending_frame.viewport_rect));

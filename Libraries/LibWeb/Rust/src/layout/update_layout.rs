@@ -958,6 +958,8 @@ fn seal_clock_round(main_thread: &MainThread, document_host: &DocumentHost, read
 impl LayoutRoundJob {
     /// Runs the round over `state`, and resolves what it owes the host as it ends.
     pub(crate) fn run(self, state: &mut ArenaHandle) -> LayoutRoundAnswer {
+        #[cfg(ladybird_android_frame_tracing)]
+        let _trace = libcore_rust::android_trace::section(c"Ladybird.Layout");
         let work = OwedHostWork::default();
         let viewport_size = (self.facts.viewport_inline_size_raw, self.facts.viewport_block_size_raw);
         let mut answer = self.run_with(state, &work);

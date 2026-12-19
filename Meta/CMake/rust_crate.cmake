@@ -421,6 +421,9 @@ function(_rust_crate_common_setup)
 
     # rustc itself links the crates of the other target directories.
     set(rustc_target_flags "${RUSTC_TARGET_FLAGS}")
+    if (ANDROID AND LADYBIRD_ANDROID_FRAME_TRACING)
+        string(APPEND rustc_target_flags " --cfg=ladybird_android_frame_tracing")
+    endif()
     if (RUSTC_TARGET_LTO_FLAGS AND NOT ARG_TARGET_DIR)
         string(APPEND rustc_target_flags " ${RUSTC_TARGET_LTO_FLAGS}")
     endif()
@@ -437,7 +440,7 @@ function(_rust_crate_common_setup)
         list(APPEND cargo_env "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true")
     endif()
 
-    if (LADYBIRD_GENERATE_SYMBOL_FILES)
+    if (LADYBIRD_GENERATE_SYMBOL_FILES OR (ANDROID AND LADYBIRD_ANDROID_FRAME_TRACING))
         list(APPEND cargo_env "CARGO_PROFILE_RELEASE_DEBUG=line-tables-only")
     endif()
 

@@ -20,6 +20,7 @@
 #include <LibCompositing/CanvasColorSpace.h>
 #include <LibCompositing/DisplayList/RegisteredImageFrames.h>
 #include <LibCompositing/RustFFI.h>
+#include <LibCore/AndroidTrace.h>
 #include <LibCore/AnonymousBuffer.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Platform/ThreadQoS.h>
@@ -1468,8 +1469,17 @@ void CompositorState::finish_gpu_work()
 
 u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
 {
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Core::AndroidTrace trace { "Ladybird.SubmitFrame" };
+#endif
     auto token = m_next_gpu_work_token++;
     m_gpu_work_in_flight.set(token);
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    if (ATrace_isEnabled()) {
+        ATrace_setCounter("Ladybird.FrameToken", token);
+        ATrace_setCounter("Ladybird.GPUWorkInFlight", m_gpu_work_in_flight.size());
+    }
+#endif
     auto& event_loop = Core::EventLoop::current();
     auto did_finish = [self = NonnullRefPtr { *this }, &event_loop, token] {
         if (self->m_frame_being_submitted == token)
@@ -1483,6 +1493,10 @@ u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
     if (surface) {
         int acquire_fence = -1;
         surface->flush_and_submit_async(move(did_finish), &acquire_fence);
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+        if (ATrace_isEnabled())
+            ATrace_setCounter("Ladybird.HasAcquireFence", acquire_fence >= 0);
+#endif
         if (acquire_fence >= 0)
             m_acquire_fences.set(token, IPC::File::adopt_fd(acquire_fence));
     }
@@ -1499,6 +1513,10 @@ u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
 void CompositorState::gpu_work_finished(u64 token)
 {
     m_gpu_work_in_flight.remove(token);
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    if (ATrace_isEnabled())
+        ATrace_setCounter("Ladybird.GPUWorkInFlight", m_gpu_work_in_flight.size());
+#endif
     if (m_gpu_work_in_flight.is_empty() && m_gpu_completion_timer)
         m_gpu_completion_timer->stop();
     RustFFI::compositor_core_gpu_work_finished(m_core, token, now_nanoseconds());
@@ -1595,6 +1613,9 @@ void CompositorState::schedule_gpu_completion_check()
 
 void CompositorState::check_gpu_completions()
 {
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Core::AndroidTrace trace { "Ladybird.PollGPU" };
+#endif
     if (m_gpu_work_in_flight.is_empty()) {
         if (m_gpu_completion_timer)
             m_gpu_completion_timer->stop();

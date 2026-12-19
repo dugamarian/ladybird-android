@@ -380,6 +380,8 @@ impl StyleJobAnswer {
 impl StyleJob {
     /// Runs the job on `engine`, the engine of the document it was sent for.
     pub(crate) fn run(self, engine: &mut StyleEngine) -> StyleJobAnswer {
+        #[cfg(ladybird_android_frame_tracing)]
+        let _trace = libcore_rust::android_trace::section(c"Ladybird.StyleRecalculation");
         // What an installation the host never took, as one a flush threw away made, has the main thread do is not this
         // transaction's.
         for record in engine.take_installation().pinned_records {

@@ -633,6 +633,8 @@ impl BackingStores {
     }
 
     pub fn acquire_render_target(&mut self) -> Option<(i32, Rc<PaintingSurface>)> {
+        #[cfg(ladybird_android_frame_tracing)]
+        let _trace = libcore_rust::android_trace::section(c"Ladybird.BufferAcquire");
         assert!(
             self.rendering_store_index.is_none(),
             "one store is rendered into at a time"

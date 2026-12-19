@@ -10,6 +10,7 @@
 #include "RemoteViewAndroid.h"
 #include <AK/AllOf.h>
 #include <AK/CharacterTypes.h>
+#include <LibCore/AndroidTrace.h>
 #include <LibIPC/File.h>
 #include <LibURL/Parser.h>
 #include <LibURL/PublicSuffixData.h>
@@ -294,6 +295,9 @@ LADYBIRD_JNI(void, nativePinch, JNIEnv*, jobject, jlong instance, jfloat focus_x
 // in WebViewImplementation.kt.
 LADYBIRD_JNI(void, nativeScrollGesture, JNIEnv*, jobject, jlong instance, jint phase, jfloat x, jfloat y, jfloat raw_x, jfloat raw_y, jfloat delta_x, jfloat delta_y)
 {
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    Core::AndroidTrace trace { "Ladybird.ScrollInput" };
+#endif
     auto gesture_phase = Web::ScrollGesturePhase::Ongoing;
     if (phase == 1)
         gesture_phase = Web::ScrollGesturePhase::Ended;

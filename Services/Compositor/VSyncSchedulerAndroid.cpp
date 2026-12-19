@@ -7,7 +7,9 @@
 #include <AK/Atomic.h>
 #include <AK/AtomicRefCounted.h>
 #include <AK/NonnullRefPtr.h>
+#include <Compositor/AndroidFrameTime.h>
 #include <Compositor/VSyncScheduler.h>
+#include <LibCore/AndroidTrace.h>
 #include <LibCore/EventLoop.h>
 #include <android/choreographer.h>
 #include <android/looper.h>
@@ -39,15 +41,28 @@ public:
     bool callback_posted { false };
 };
 
-static void choreographer_frame_callback(int64_t, void* data)
+static void choreographer_frame_callback([[maybe_unused]] int64_t vsync_ns, void* data)
 {
     auto& state = *static_cast<ChoreographerState*>(data);
     state.callback_posted = false;
-    auto frame_time = MonotonicTime::now();
+    auto callback_time = MonotonicTime::now();
+    auto frame_time = callback_time;
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    if (ATrace_isEnabled()) {
+        auto previous = state.most_recent_tick_time_nanoseconds.load();
+        if (previous)
+            ATrace_setCounter("Ladybird.TickIntervalNs", frame_time.nanoseconds() - previous);
+        ATrace_setCounter("Ladybird.CallbackDelayNs", callback_time.nanoseconds() - android_frame_time_ns(vsync_ns, callback_time.nanoseconds()));
+    }
+#endif
     state.most_recent_tick_time_nanoseconds.store(frame_time.nanoseconds());
     if (!state.tick_requested.exchange(false))
         return;
     state.event_loop.deferred_invoke([state = NonnullRefPtr { state }, frame_time] {
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+        if (ATrace_isEnabled())
+            ATrace_setCounter("Ladybird.TickAgeNs", (MonotonicTime::now() - frame_time).to_nanoseconds());
+#endif
         if (state->valid.load())
             state->tick_callback(frame_time);
     });

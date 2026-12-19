@@ -35,6 +35,8 @@ impl CompositorCore {
         operation_tracking: AsyncScrollOperationTracking,
         now: MonotonicTime,
     ) -> ContextUpdateResult {
+        #[cfg(ladybird_android_frame_tracing)]
+        let _trace = libcore_rust::android_trace::section(c"Ladybird.ScrollUpdate");
         let gesture_id = context.borrow().wheel_gesture_id();
         let listener_context_id = context.borrow().wheel_event_listener_context().unwrap_or(context_id);
         let listener_context = if listener_context_id == context_id {

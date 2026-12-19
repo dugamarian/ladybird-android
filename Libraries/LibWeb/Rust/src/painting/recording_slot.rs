@@ -283,6 +283,8 @@ impl RecordingJob {
     /// Records the frame with `inputs`, and presents it where the job has a presentation and runs beside the host
     /// with `presenting`. It takes no main thread token, so nothing it calls can reach the host.
     fn run(self, inputs: RecordingInputs, presenting: Option<&mut Presenting>) -> RecordingAnswer {
+        #[cfg(ladybird_android_frame_tracing)]
+        let _trace = libcore_rust::android_trace::section(c"Ladybird.Paint");
         let Self {
             frame,
             rows_version,
@@ -512,6 +514,8 @@ pub(crate) fn record_frame(
     trace_recordings: bool,
     inputs: RecordingInputs,
 ) -> (PendingRecording, Option<PendingRecordingTrace>) {
+    #[cfg(ladybird_android_frame_tracing)]
+    let _trace = libcore_rust::android_trace::section(c"Ladybird.DisplayListGeneration");
     let RecorderState {
         published_recording,
         published_recording_count,
