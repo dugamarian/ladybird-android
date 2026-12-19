@@ -7,6 +7,10 @@ explains how releases are made.
 
 ## Unreleased
 
+### Changed
+- Under its icon, and in Android's settings, the app is called "Vedalia · Ladybird for Android", so that searching for
+  Ladybird finds it.
+
 ## 0.4.0.1 (2026-12-19)
 
 ### Added

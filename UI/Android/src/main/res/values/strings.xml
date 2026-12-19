@@ -2,8 +2,9 @@
     <string name="app_name">Vedalia</string>
     <!-- What the app is, under its name on the new tab page: a name, so the same in every language. -->
     <string name="app_name_subtitle" translatable="false">(Ladybird for Android)</string>
-    <!-- The name under the icon, and in Android's settings: the full one, so that searching for Ladybird finds it. -->
-    <string name="app_label" translatable="false">Vedalia (Ladybird for Android)</string>
+    <!-- The name under the icon, and in Android's settings: the full one, so that searching for Ladybird finds it. Launchers
+         find an app by the start of a word of its name, so "Ladybird" stands without a bracket before it. -->
+    <string name="app_label" translatable="false">Vedalia · Ladybird for Android</string>
     <string name="tagline">A truly independent web browser</string>
     <string name="url_edit_default">Search or type a web address</string>
     <!-- The address bar's hint, short enough to fit beside the toolbar's buttons. -->
