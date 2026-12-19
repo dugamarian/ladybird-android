@@ -147,21 +147,29 @@ LADYBIRD_JNI_STATIC(jobjectArray, nativeSearchEngineNames, JNIEnv* env, jobject)
 }
 
 // NB: The desktop one names no phone, or sites that look for "Android" serve their pages for phones all the same.
-static StringView user_agent_for(bool mobile)
+// NB: The engine's own token goes in after the platform, as in Web::default_user_agent. Bot checks such as
+//     Cloudflare's Turnstile weigh the User-Agent against what the page's scripts see; a browser that calls itself
+//     plain Chrome but does not behave like it fails the check, and the challenge reloads itself without end.
+//     Sites that break on the token are listed with hide_Ladybird in WebCompat.json.
+static String user_agent_for(bool mobile)
 {
-    return *WebView::user_agents.get(mobile ? "Chrome Android Mobile"sv : "Chrome Linux Desktop"sv);
+    auto chrome = *WebView::user_agents.get(mobile ? "Chrome Android Mobile"sv : "Chrome Linux Desktop"sv);
+    auto end_of_platform = chrome.find(") "sv);
+    VERIFY(end_of_platform.has_value());
+    return MUST(String::formatted("{}) {}/{} {}", chrome.substring_view(0, *end_of_platform), ENGINE_NAME, BROWSER_VERSION,
+        chrome.substring_view(*end_of_platform + 2)));
 }
 
 LADYBIRD_JNI_STATIC(jstring, nativeUserAgent, JNIEnv*, jobject, jboolean mobile)
 {
     JavaEnvironment jenv(global_vm);
-    return jenv.jstring_from_ak_string(MUST(String::from_utf8(user_agent_for(mobile))));
+    return jenv.jstring_from_ak_string(user_agent_for(mobile));
 }
 
 // The user agent is the browser's, not a tab's, so this changes it for every tab.
 LADYBIRD_JNI_STATIC(void, nativeSetMobileUserAgent, JNIEnv*, jobject, jboolean mobile)
 {
-    HubConnection::the().async_set_user_agent_string(MUST(String::from_utf8(user_agent_for(mobile))));
+    HubConnection::the().async_set_user_agent_string(user_agent_for(mobile));
 }
 
 // Forgets the cookies and site storage of private tabs. Called when the last private tab closes.
