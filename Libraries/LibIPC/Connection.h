@@ -129,6 +129,24 @@ public:
         return nullptr;
     }
 
+    // Posts a request without waiting for its response, which the callback gets on this thread once it has arrived, in
+    // turn with the other messages from the peer. The callback gets none if the request cannot be sent, or if the
+    // connection shuts down or goes away first. The peer answers requests in the order they came, so a response is the
+    // one to the earliest request of its type still unanswered, whether that request is waited for or not.
+    // NB: Responses have no ID, so a connection that gave up waiting for a response must not be used for this either.
+    template<typename RequestType, typename... Args>
+    void post_request_with_response(Function<void(OwnPtr<typename RequestType::ResponseType>)> on_response, Args&&... args)
+    {
+        using ResponseType = typename RequestType::ResponseType;
+        post_request_with_response_impl(RequestType(forward<Args>(args)...), ResponseType::ENDPOINT_MAGIC, ResponseType::static_message_id(), [on_response = move(on_response)](OwnPtr<Message> response) mutable {
+            if (!response) {
+                on_response(nullptr);
+                return;
+            }
+            on_response(response.template release_nonnull<ResponseType>());
+        });
+    }
+
     // Waits for a message from the peer and handles none of the others meanwhile, which stay queued in order. None if
     // the deadline passes first, or the peer goes away.
     template<typename MessageType>
@@ -168,6 +186,10 @@ protected:
 
     ErrorOr<void> post_sync_request(Message const&);
     ErrorOr<void> post_sync_request(MessageBuffer&);
+    void post_request_with_response_impl(Message const& request, u32 response_endpoint_magic, i32 response_message_id, Function<void(OwnPtr<Message>)> on_response);
+    size_t count_pending_responses(u32 endpoint_magic, i32 message_id) const;
+    Function<void(OwnPtr<Message>)> take_pending_response(u32 endpoint_magic, i32 message_id, size_t responses_ahead);
+    void fail_pending_responses();
     OwnPtr<IPC::Message> wait_for_specific_endpoint_message_impl(u32 endpoint_magic, int message_id, MayCancel = MayCancel::No, Optional<MonotonicTime> deadline = {});
     void wait_for_transport_to_become_readable(Optional<MonotonicTime> deadline = {});
     enum class PeerEOF {
@@ -193,6 +215,14 @@ protected:
     Vector<OwnPtr<Message>> m_unprocessed_messages;
     Vector<Span<OwnPtr<Message>>> m_dispatching_message_batches;
     Function<bool(Message const&)> m_is_message_ready;
+
+    // The requests posted with post_request_with_response() that have no response yet, in the order they were posted.
+    struct PendingResponse {
+        u32 endpoint_magic { 0 };
+        i32 message_id { 0 };
+        Function<void(OwnPtr<Message>)> on_response;
+    };
+    Vector<PendingResponse> m_pending_responses;
 
     u32 m_local_endpoint_magic { 0 };
     bool m_dispatch_paused { false };

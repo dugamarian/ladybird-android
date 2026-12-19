@@ -64,6 +64,61 @@ private:
     u32 m_magic { TEST_MAGIC };
 };
 
+constexpr u32 PEER_MAGIC = TEST_MAGIC + 1;
+constexpr int REQUEST_MESSAGE_ID = 5;
+constexpr int RESPONSE_MESSAGE_ID = 6;
+
+// A response from the peer's endpoint. Its sequence number tells which request it answers.
+class TestResponse final : public IPC::Message {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    static constexpr u32 ENDPOINT_MAGIC = PEER_MAGIC;
+    static i32 static_message_id() { return RESPONSE_MESSAGE_ID; }
+
+    explicit TestResponse(u64 sequence)
+        : m_sequence(sequence)
+    {
+    }
+
+    u32 endpoint_magic() const override { return ENDPOINT_MAGIC; }
+    int message_id() const override { return RESPONSE_MESSAGE_ID; }
+    StringView message_name() const override { return "TestResponse"sv; }
+
+    u64 sequence() const { return m_sequence; }
+
+    ErrorOr<IPC::MessageBuffer> encode() const override
+    {
+        IPC::MessageBuffer buffer;
+        u32 id = RESPONSE_MESSAGE_ID;
+        TRY(buffer.append_data(reinterpret_cast<u8 const*>(&id), sizeof(id)));
+        return buffer;
+    }
+
+private:
+    u64 m_sequence { 0 };
+};
+
+// A request to the peer's endpoint, which the peer answers with a TestResponse.
+class TestRequest final : public IPC::Message {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    using ResponseType = TestResponse;
+
+    u32 endpoint_magic() const override { return PEER_MAGIC; }
+    int message_id() const override { return REQUEST_MESSAGE_ID; }
+    StringView message_name() const override { return "TestRequest"sv; }
+
+    ErrorOr<IPC::MessageBuffer> encode() const override
+    {
+        IPC::MessageBuffer buffer;
+        u32 id = REQUEST_MESSAGE_ID;
+        TRY(buffer.append_data(reinterpret_cast<u8 const*>(&id), sizeof(id)));
+        return buffer;
+    }
+};
+
 class CountingStub final : public IPC::Stub {
 public:
     u32 magic() const override { return TEST_MAGIC; }
@@ -322,6 +377,134 @@ TEST_CASE(shutdown_discards_pending_messages_from_all_batches)
     connection->handle_messages();
 
     EXPECT_EQ(dispatched, (Vector<int> { OTHER_MESSAGE_ID, shutdown_message_id }));
+}
+
+TEST_CASE(posted_requests_get_their_responses_in_turn)
+{
+    Core::EventLoop loop;
+    auto pair = TRY_OR_FAIL(IPC::Transport::create_paired());
+    CountingStub stub;
+    auto connection = TestConnection::construct(stub, move(pair.local));
+    Vector<ByteString> events;
+    stub.on_message = [&](IPC::Message const&) { events.append("message"sv); };
+    for (auto name : Array { "first"sv, "second"sv }) {
+        connection->post_request_with_response<TestRequest>([&events, name](OwnPtr<TestResponse> response) {
+            events.append(ByteString::formatted("{} got {}", name, response ? response->sequence() : 0));
+        });
+    }
+
+    connection->inject_unprocessed_message(make<TestResponse>(1));
+    connection->inject_unprocessed_message(make<TestMessage>(OTHER_MESSAGE_ID));
+    connection->inject_unprocessed_message(make<TestResponse>(2));
+    // Nothing asked for this one.
+    connection->inject_unprocessed_message(make<TestResponse>(3));
+    connection->handle_messages();
+
+    EXPECT_EQ(events, (Vector<ByteString> { "first got 1"sv, "message"sv, "second got 2"sv }));
+}
+
+TEST_CASE(waiting_for_a_response_passes_over_those_owed_to_posted_requests)
+{
+    Core::EventLoop loop;
+    auto pair = TRY_OR_FAIL(IPC::Transport::create_paired());
+    CountingStub stub;
+    auto connection = TestConnection::construct(stub, move(pair.local));
+    Optional<u64> posted_request_response;
+    connection->post_request_with_response<TestRequest>([&](OwnPtr<TestResponse> response) {
+        if (response)
+            posted_request_response = response->sequence();
+    });
+
+    // The peer answers in turn: the posted request first, and then the one waited for.
+    connection->inject_unprocessed_message(make<TestResponse>(1));
+    connection->inject_unprocessed_message(make<TestResponse>(2));
+    auto waited = connection->call_wait_for_specific_endpoint_message_impl(PEER_MAGIC, RESPONSE_MESSAGE_ID, TestConnection::MayCancel::No, MonotonicTime::now() + AK::Duration::from_seconds(1));
+    EXPECT(waited);
+    if (waited)
+        EXPECT_EQ(static_cast<TestResponse const&>(*waited).sequence(), 2u);
+    EXPECT(!posted_request_response.has_value());
+
+    connection->handle_messages();
+    EXPECT_EQ(posted_request_response, 1u);
+}
+
+TEST_CASE(waiting_in_a_handler_leaves_the_responses_owed_to_posted_requests_in_its_batch)
+{
+    Core::EventLoop loop;
+    auto pair = TRY_OR_FAIL(IPC::Transport::create_paired());
+    CountingStub stub;
+    auto connection = TestConnection::construct(stub, move(pair.local));
+    Optional<u64> posted_request_response;
+    Optional<u64> waited_response;
+    connection->post_request_with_response<TestRequest>([&](OwnPtr<TestResponse> response) {
+        if (response)
+            posted_request_response = response->sequence();
+    });
+    stub.on_message = [&](IPC::Message const& message) {
+        if (message.message_id() != OTHER_MESSAGE_ID)
+            return;
+        auto waited = connection->call_wait_for_specific_endpoint_message_impl(PEER_MAGIC, RESPONSE_MESSAGE_ID, TestConnection::MayCancel::No, MonotonicTime::now() + AK::Duration::from_seconds(1));
+        if (waited)
+            waited_response = static_cast<TestResponse const&>(*waited).sequence();
+        EXPECT(!posted_request_response.has_value());
+    };
+
+    connection->inject_unprocessed_message(make<TestMessage>(OTHER_MESSAGE_ID));
+    connection->inject_unprocessed_message(make<TestResponse>(1));
+    connection->inject_unprocessed_message(make<TestResponse>(2));
+    connection->handle_messages();
+
+    EXPECT_EQ(waited_response, 2u);
+    EXPECT_EQ(posted_request_response, 1u);
+}
+
+TEST_CASE(a_nested_dispatch_hands_a_response_to_the_request_it_answers)
+{
+    Core::EventLoop loop;
+    auto pair = TRY_OR_FAIL(IPC::Transport::create_paired());
+    CountingStub stub;
+    auto connection = TestConnection::construct(stub, move(pair.local));
+    Vector<ByteString> answers;
+    for (auto name : Array { "first"sv, "second"sv }) {
+        connection->post_request_with_response<TestRequest>([&answers, name](OwnPtr<TestResponse> response) {
+            answers.append(ByteString::formatted("{} got {}", name, response ? response->sequence() : 0));
+        });
+    }
+    stub.on_message = [&](IPC::Message const& message) {
+        if (message.message_id() != OTHER_MESSAGE_ID)
+            return;
+        // The second response arrives while the first still awaits dispatch in the outer batch.
+        connection->inject_unprocessed_message(make<TestResponse>(2));
+        connection->handle_messages();
+    };
+
+    connection->inject_unprocessed_message(make<TestMessage>(OTHER_MESSAGE_ID));
+    connection->inject_unprocessed_message(make<TestResponse>(1));
+    connection->handle_messages();
+
+    EXPECT_EQ(answers, (Vector<ByteString> { "second got 2"sv, "first got 1"sv }));
+}
+
+TEST_CASE(posted_requests_hear_from_the_event_loop_that_a_connection_shut_down)
+{
+    Core::EventLoop loop;
+    auto pair = TRY_OR_FAIL(IPC::Transport::create_paired());
+    CountingStub stub;
+    auto connection = TestConnection::construct(stub, move(pair.local));
+    size_t call_count = 0;
+    bool got_a_response = false;
+    connection->post_request_with_response<TestRequest>([&](OwnPtr<TestResponse> response) {
+        ++call_count;
+        got_a_response = response != nullptr;
+    });
+
+    connection->shutdown();
+    EXPECT_EQ(call_count, 0u);
+
+    while (loop.pump(Core::EventLoop::WaitMode::PollForEvents) != 0)
+        ;
+    EXPECT_EQ(call_count, 1u);
+    EXPECT(!got_a_response);
 }
 
 TEST_CASE(anonymous_buffer_size_uses_64_bits)

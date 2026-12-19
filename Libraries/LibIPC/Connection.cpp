@@ -10,6 +10,7 @@
 #include <AK/ScopeGuard.h>
 #include <AK/TemporaryChange.h>
 #include <AK/Vector.h>
+#include <LibCore/EventLoop.h>
 #include <LibIPC/Connection.h>
 #include <LibIPC/Message.h>
 #include <LibIPC/Stub.h>
@@ -60,7 +61,10 @@ ConnectionBase::ConnectionBase(IPC::Stub& local_stub, NonnullOwnPtr<Transport> t
     });
 }
 
-ConnectionBase::~ConnectionBase() = default;
+ConnectionBase::~ConnectionBase()
+{
+    fail_pending_responses();
+}
 
 bool ConnectionBase::is_open() const
 {
@@ -100,6 +104,58 @@ ErrorOr<void> ConnectionBase::post_sync_request(MessageBuffer& request)
     if (result.is_error() && !is_open())
         did_find_transport_closed_during_sync_request();
     return result;
+}
+
+void ConnectionBase::post_request_with_response_impl(Message const& request, u32 response_endpoint_magic, i32 response_message_id, Function<void(OwnPtr<Message>)> on_response)
+{
+    VERIFY(m_owner_thread_id.is_current_thread());
+    if (auto result = post_message(request); result.is_error()) {
+        // NB: The caller hears of the failure as it would of a response: from the event loop, once it has gone on.
+        Core::deferred_invoke([on_response = move(on_response)] mutable { on_response(nullptr); });
+        return;
+    }
+    m_pending_responses.append({ response_endpoint_magic, response_message_id, move(on_response) });
+}
+
+size_t ConnectionBase::count_pending_responses(u32 endpoint_magic, i32 message_id) const
+{
+    size_t count = 0;
+    for (auto const& pending : m_pending_responses) {
+        if (pending.endpoint_magic == endpoint_magic && pending.message_id == message_id)
+            ++count;
+    }
+    return count;
+}
+
+Function<void(OwnPtr<Message>)> ConnectionBase::take_pending_response(u32 endpoint_magic, i32 message_id, size_t responses_ahead)
+{
+    for (size_t i = 0; i < m_pending_responses.size(); ++i) {
+        auto& pending = m_pending_responses[i];
+        if (pending.endpoint_magic != endpoint_magic || pending.message_id != message_id)
+            continue;
+        if (responses_ahead > 0) {
+            --responses_ahead;
+            continue;
+        }
+        return m_pending_responses.take(i).on_response;
+    }
+    return {};
+}
+
+void ConnectionBase::fail_pending_responses()
+{
+    if (m_pending_responses.is_empty())
+        return;
+    auto pending_responses = move(m_pending_responses);
+    // NB: A process whose event loop is gone has no one left to tell.
+    if (!Core::EventLoop::is_running())
+        return;
+    // NB: The callers hear of it from the event loop, so that none of them runs inside the shutdown that it may have
+    //     started itself.
+    Core::deferred_invoke([pending_responses = move(pending_responses)] mutable {
+        for (auto& pending : pending_responses)
+            pending.on_response(nullptr);
+    });
 }
 
 void ConnectionBase::did_find_transport_closed_during_sync_request()
@@ -180,6 +236,7 @@ void ConnectionBase::shutdown()
         for (auto& message : batch)
             message.clear();
     }
+    fail_pending_responses();
 
     die();
 }
@@ -259,7 +316,20 @@ void ConnectionBase::handle_messages()
         if (!message)
             continue;
         if (message->endpoint_magic() != m_local_endpoint_magic) {
-            message.clear();
+            // A response that nothing waits for answers a request posted with post_request_with_response(), if any.
+            // NB: A nested dispatch can get to a response before an older one of its type, which still awaits dispatch
+            //     in an outer batch, and which answers an older request.
+            size_t responses_ahead = 0;
+            for (auto outer_batch : m_dispatching_message_batches.span().slice(0, m_dispatching_message_batches.size() - 1)) {
+                for (auto& older_message : outer_batch) {
+                    if (older_message && older_message->endpoint_magic() == message->endpoint_magic() && older_message->message_id() == message->message_id())
+                        ++responses_ahead;
+                }
+            }
+            if (auto on_response = take_pending_response(message->endpoint_magic(), message->message_id(), responses_ahead))
+                on_response(move(message));
+            else
+                message.clear();
             continue;
         }
 
@@ -370,19 +440,30 @@ OwnPtr<IPC::Message> ConnectionBase::wait_for_specific_endpoint_message_impl(u32
             canceller->set_transport_waited_on(nullptr);
     };
 
+    // NB: The peer answers requests in turn, so the first responses of this type to arrive answer the requests posted
+    //     with post_request_with_response() before the one waited for. Those stay where they are, for handle_messages()
+    //     to hand over in turn. Nothing can post another meanwhile, as this thread waits here.
+    auto const responses_owed_to_earlier_requests = count_pending_responses(endpoint_magic, message_id);
+
     auto take_matching_message = [&]() -> OwnPtr<IPC::Message> {
+        auto responses_to_pass_over = responses_owed_to_earlier_requests;
+        auto is_awaited_message = [&](OwnPtr<IPC::Message> const& message) {
+            if (!message || message->endpoint_magic() != endpoint_magic || message->message_id() != message_id)
+                return false;
+            if (responses_to_pass_over == 0)
+                return true;
+            --responses_to_pass_over;
+            return false;
+        };
         // A handler can wait while older messages still await dispatch in its batch, which they're taken out of here.
         for (auto batch : m_dispatching_message_batches) {
             for (auto& message : batch) {
-                if (message && message->endpoint_magic() == endpoint_magic && message->message_id() == message_id)
+                if (is_awaited_message(message))
                     return message.release_nonnull();
             }
         }
         for (size_t i = 0; i < m_unprocessed_messages.size(); ++i) {
-            auto& message = m_unprocessed_messages[i];
-            if (message->endpoint_magic() != endpoint_magic)
-                continue;
-            if (message->message_id() == message_id)
+            if (is_awaited_message(m_unprocessed_messages[i]))
                 return m_unprocessed_messages.take(i);
         }
         return {};
