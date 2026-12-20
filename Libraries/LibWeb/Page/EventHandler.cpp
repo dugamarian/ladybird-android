@@ -3322,7 +3322,10 @@ bool EventHandler::dispatch_touch_event(PointerState& pointer, DOM::Node& target
         event->set_cancelable(has_non_passive_listener);
     }
 
-    return original_target->dispatch_event(event);
+    auto allowed = original_target->dispatch_event(event);
+    if (!allowed && name.is_one_of(UIEvents::EventNames::touchstart, UIEvents::EventNames::touchmove))
+        m_touch_event_cancelled = true;
+    return allowed;
 }
 
 // Whether a mouse press is going on in this document or in a same-process document nested in it.
@@ -3349,8 +3352,19 @@ bool EventHandler::has_pointer_capture_in_subtree(i32 pointer_id) const
     return child && child->event_handler().has_pointer_capture_in_subtree(pointer_id);
 }
 
-// https://w3c.github.io/pointerevents/#firing-events-using-the-pointerevent-interface
+// A UI that scrolls by the drag of a finger does so unless the page cancels the touch's touchstart or touchmove, as
+// YouTube's progress bar does to seek: it learns of it as the result of the input.
 EventResult EventHandler::handle_pointer_event(Web::MouseEvent const& input, CSSPixelPoint visual_viewport_position, CSSPixelPoint screen_position, Optional<RemoteInputEventTarget>* remote_target)
+{
+    TemporaryChange touch_event_cancelled { m_touch_event_cancelled, false };
+    auto result = dispatch_pointer_input(input, visual_viewport_position, screen_position, remote_target);
+    if (result == EventResult::Handled && m_touch_event_cancelled)
+        return EventResult::Cancelled;
+    return result;
+}
+
+// https://w3c.github.io/pointerevents/#firing-events-using-the-pointerevent-interface
+EventResult EventHandler::dispatch_pointer_input(Web::MouseEvent const& input, CSSPixelPoint visual_viewport_position, CSSPixelPoint screen_position, Optional<RemoteInputEventTarget>* remote_target)
 {
     auto const* properties = input.pointer_data.ptr();
     VERIFY(properties && properties->pointer_type != PointerType::Mouse);

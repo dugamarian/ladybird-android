@@ -280,6 +280,7 @@ private:
     GC::Ref<DOM::Event> create_pointer_event(PointerState&, DOM::Node&, Utf16FlyString const&, MouseEventCoordinates const&, CSSPixelPoint screen_position, i16 button, CSSPixelPoint movement = {}) const;
     void update_pointer_hover(Layout::BegunRead const&, PointerState&, GC::Ptr<DOM::Node>, MouseEventCoordinates const&, CSSPixelPoint screen_position);
     bool dispatch_touch_event(PointerState&, DOM::Node&, Utf16FlyString const&, MouseEventCoordinates const&, CSSPixelPoint screen_position);
+    EventResult dispatch_pointer_input(Web::MouseEvent const&, CSSPixelPoint, CSSPixelPoint screen_position, Optional<RemoteInputEventTarget>* remote_target);
     bool has_pointer_capture_in_subtree(i32 pointer_id) const;
     bool mouse_press_began_in_subtree() const;
     PointerState const* pointer_state(i32 pointer_id) const;
@@ -408,6 +409,8 @@ private:
     // them at.
     Optional<i64> m_visual_animation_sample_time_nanoseconds;
     bool m_handling_outdated_input { false };
+    // Set when the page cancels the touchstart or touchmove of the pointer input being handled.
+    bool m_touch_event_cancelled { false };
     // The UI process's id of the input event being handled, or 0.
     u64 m_handling_input_event_id { 0 };
     CSSPixelPoint m_last_known_mouse_screen_position;
