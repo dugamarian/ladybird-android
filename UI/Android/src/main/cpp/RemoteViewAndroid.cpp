@@ -15,6 +15,7 @@
 #include <LibGfx/SharedImageBuffer.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibURL/Parser.h>
+#include <LibWebCommon/CSS/SystemColor.h>
 #include <LibWebView/URL.h>
 #include <android/native_window.h>
 #include <string.h>
@@ -141,6 +142,9 @@ void RemoteViewAndroid::set_websites_prefer_dark(bool prefer_dark)
     if (s_websites_prefer_dark == prefer_dark)
         return;
     s_websites_prefer_dark = prefer_dark;
+    // NB: A window that shows no frame of its page yet shows the canvas color of the new color scheme.
+    for (auto& entry : s_views)
+        entry.value->present();
     auto* hub = HubConnection::the_if_connected();
     if (!hub)
         return;
@@ -637,11 +641,21 @@ void RemoteViewAndroid::did_accept_presented_backing_store()
     call_java(s_methods.invalidate_layout);
 }
 
-// Has fill_row write the frame's opaque pixels into the first `columns` of each of its first `rows`, and makes the rest
-// white.
+// Where no frame of the page covers the window, as before a new tab's first frame, the window shows the canvas color
+// that pages are painted on: white, or in dark mode the dark that they are darkened to, so that a page that opens in
+// dark mode doesn't flash white first. The color is RGBA in memory, 0xAABBGGRR as a little-endian u32.
+static u32 window_fill_rgba()
+{
+    auto color = Web::CSS::SystemColor::canvas(s_websites_prefer_dark ? Web::CSS::PreferredColorScheme::Dark : Web::CSS::PreferredColorScheme::Light);
+    return 0xFF000000u | (static_cast<u32>(color.blue()) << 16) | (static_cast<u32>(color.green()) << 8) | color.red();
+}
+
+// Has fill_row write the frame's opaque pixels into the first `columns` of each of its first `rows`, and fills in the
+// rest, see window_fill_rgba().
 template<typename FillRow>
 static void fill_rgba_rows(u8* destination, size_t destination_pitch, int width, int height, int rows, int columns, FillRow fill_row)
 {
+    auto fill = window_fill_rgba();
     for (int y = 0; y < height; ++y) {
         auto* out = reinterpret_cast<u32*>(destination + y * destination_pitch);
         int x = 0;
@@ -650,7 +664,7 @@ static void fill_rgba_rows(u8* destination, size_t destination_pitch, int width,
             x = columns;
         }
         for (; x < width; ++x)
-            out[x] = 0xFFFFFFFFu;
+            out[x] = fill;
     }
 }
 

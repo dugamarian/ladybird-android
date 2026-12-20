@@ -7,6 +7,9 @@ explains how releases are made.
 
 ## Unreleased
 
+### Fixed
+- In dark mode, a page that opens in a new tab is dark while it loads, rather than white.
+
 ## 0.4.1.3 (2026-12-20)
 
 ### Added
