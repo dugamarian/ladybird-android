@@ -65,10 +65,24 @@ void WebContentPage::did_submit_autofill_form(Web::HTML::AutofillForm form)
         view().on_autofill_form_submit(*form_of_site);
 }
 
-void WebContentPage::did_change_scrolled_to_top(bool scrolled_to_top, bool scroll_gesture_went_elsewhere)
+void WebContentPage::did_change_scrolled_to_top(bool scrolled_to_top)
 {
     if (displays_tab() && view().on_scrolled_to_top_change)
-        view().on_scrolled_to_top_change(scrolled_to_top, scroll_gesture_went_elsewhere);
+        view().on_scrolled_to_top_change(scrolled_to_top);
+}
+
+void WebContentPage::did_route_scroll_gesture_in_compositor(u64 event_id, bool goes_to_the_page)
+{
+    if (displays_tab()) {
+        view().did_route_scroll_gesture_in_compositor({}, event_id, goes_to_the_page);
+        return;
+    }
+
+    // The view displaying the tab handed the event down; it hears where the gesture goes.
+    if (auto display_page = traversable().display_page(); display_page) {
+        if (display_page->is_open() && display_page.ptr() != this)
+            display_page->did_route_scroll_gesture_in_compositor(event_id, goes_to_the_page);
+    }
 }
 
 void WebContentPage::did_change_top_bar_color(Gfx::Color color)

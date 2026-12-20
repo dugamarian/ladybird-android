@@ -3419,7 +3419,6 @@ void LocalNavigable::adopt_pending_async_scroll_offsets(Compositing::AsyncScroll
         if (updates)
             web_navigable_scrolling_adopt_async_scroll_updates(scrolling(), scroll_facts(*this), *updates);
     });
-    report_whether_scrolled_to_top(false);
 }
 
 // NB: The scroll updates are taken ahead of this navigable's own smooth scrolls, which take nothing from the
@@ -3430,7 +3429,6 @@ void LocalNavigable::run_scrolls_for_rendering_update()
         if (updates || has_scrolling_work(ScrollingWork::RunsScrollsForRenderingUpdate))
             web_navigable_scrolling_run_scrolls_for_rendering_update(scrolling(), scroll_facts(*this), updates);
     });
-    report_whether_scrolled_to_top(false);
 }
 
 void LocalNavigable::note_wheel_event(bool notes_phase, Web::ScrollGesturePhase phase, Compositing::SnapSelectionStrategy::Type intent)

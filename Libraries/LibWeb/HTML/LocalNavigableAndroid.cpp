@@ -16,43 +16,15 @@
 
 namespace Web::HTML {
 
-// A page that is scrolled to its top refreshes when pulled down, but a frame or a scrollable box in it that is not at
-// its own top scrolls up instead, such as the article that Google News shows in a frame below its own bar. The
-// compositor latches the gesture to whatever it scrolls, which is the viewport when the page itself is pulled down.
-// NB: A gesture that went into a frame of another process latches a scroller of that frame's document, whose id may
-//     happen to match the viewport's here. That pull then refreshes the page, as all of them did before.
-static bool scroll_gesture_went_elsewhere(LocalNavigable const& navigable)
-{
-    auto latched_scroller = navigable.wheel_latched_scroller();
-    if (!latched_scroller.has_value())
-        return false;
-    if (latched_scroller->kind != Web::AsyncScrollNodeKind::Viewport && latched_scroller->kind != Web::AsyncScrollNodeKind::VisualViewport)
-        return true;
-    auto document = navigable.active_document();
-    return !document || latched_scroller->node_id != document->unique_id();
-}
-
 void LocalNavigable::report_whether_scrolled_to_top(bool even_if_unchanged)
 {
     if (!is_top_level_traversable())
         return;
     bool scrolled_to_top = m_viewport_scroll_offset.y() < 1;
-    bool went_elsewhere = scroll_gesture_went_elsewhere(*this);
-    if (!even_if_unchanged && scrolled_to_top == m_reported_scrolled_to_top && went_elsewhere == m_reported_scroll_gesture_went_elsewhere)
+    if (!even_if_unchanged && scrolled_to_top == m_reported_scrolled_to_top)
         return;
     m_reported_scrolled_to_top = scrolled_to_top;
-    m_reported_scroll_gesture_went_elsewhere = went_elsewhere;
-    page().client().page_did_change_scrolled_to_top(scrolled_to_top, went_elsewhere);
-}
-
-// The UI hears where each gesture went as soon as the compositor routed its first step, even if it went where the one
-// before went, so that a pull down that scrolls a frame up never refreshes the page.
-void LocalNavigable::report_where_wheel_gesture_went(Optional<u64> wheel_gesture_id)
-{
-    bool starts_gesture = wheel_gesture_id.has_value() && wheel_gesture_id != m_reported_wheel_gesture_id;
-    if (starts_gesture)
-        m_reported_wheel_gesture_id = wheel_gesture_id;
-    report_whether_scrolled_to_top(starts_gesture);
+    page().client().page_did_change_scrolled_to_top(scrolled_to_top);
 }
 
 void LocalNavigable::note_viewport_gesture(CSSPixelPoint previous_offset)

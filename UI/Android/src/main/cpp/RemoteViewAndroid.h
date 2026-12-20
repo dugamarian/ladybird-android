@@ -111,7 +111,10 @@ public:
     void did_change_url(URL::URL const&);
     void did_change_favicon(Optional<Gfx::ShareableBitmap> const&);
     void did_change_theme_color(Gfx::Color);
-    void did_change_scrolled_to_top(bool scrolled_to_top, bool scroll_gesture_went_elsewhere);
+    void did_change_scrolled_to_top(bool);
+    // Whether the touch scroll gesture that the input is part of goes to the page itself, rather than to a frame or a box
+    // in it.
+    void did_route_scroll_gesture(u64 input_id, bool goes_to_the_page);
     void did_change_top_bar_color(Gfx::Color);
     void did_change_address_bar_visibility(bool);
     void did_change_input_method_state();
@@ -191,6 +194,9 @@ private:
     bool m_input_method_enabled { false };
     Utf16String m_input_method_type;
     u64 m_next_input_id { 1 };
+    // The touch scroll gesture in progress, or the last one, starts with this input.
+    u64 m_first_input_id_of_scroll_gesture { 0 };
+    bool m_scroll_gesture_is_open { false };
 
     // Frames the GPU painted are shown in their backing stores themselves. The others are copied into the window.
     SurfaceControlPresenter m_surface_control_presenter;

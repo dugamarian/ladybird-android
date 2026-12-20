@@ -1876,4 +1876,104 @@ mod tests {
             ));
         }
     }
+
+    fn touch_scroll_step(scroll_gesture_phase: ScrollGesturePhase) -> MouseEvent {
+        MouseEvent {
+            r#type: MouseEventType::MouseWheel,
+            position: DevicePixelPoint { x: 50, y: 50 },
+            screen_position: DevicePixelPoint { x: 50, y: 50 },
+            button: MouseButton::None,
+            buttons: MouseButton::None,
+            modifiers: KeyModifier::Mod_None,
+            wheel_delta_x: 0.0,
+            wheel_delta_y: if scroll_gesture_phase == ScrollGesturePhase::Ongoing {
+                -10.0
+            } else {
+                0.0
+            },
+            wheel_tick_120ths_x: 0.0,
+            wheel_tick_120ths_y: 0.0,
+            wheel_delta_precision: WheelDeltaPrecision::Precise,
+            scroll_gesture_phase,
+            click_count: 0,
+            async_scroll_performed_default_action: false,
+            id: 1,
+            scrollbar_dragged_by_compositor: None,
+            pointer_data: PointerInputData { properties: None },
+            wheel_gesture_mark: None,
+            locked_pointer_movement: None,
+            scroll_flick: None,
+        }
+    }
+
+    #[test]
+    fn a_touch_scroll_gesture_goes_to_the_page_by_its_viewport_or_with_nothing_to_scroll() {
+        let mut test = WheelTest::new(AsyncScrollNodeKind::Viewport);
+        let now = MonotonicTime::from_nanoseconds(1_000_000_000);
+        test.context
+            .note_wheel_event_from_ui(&touch_scroll_step(ScrollGesturePhase::Ongoing), now);
+        let gesture_id = test.context.wheel_gesture_id();
+        assert!(gesture_id.is_some());
+
+        // Until the gesture is routed, nobody hears where it goes.
+        assert_eq!(test.context.take_unreported_wheel_gesture_route(None), None);
+        assert_eq!(
+            test.context
+                .take_unreported_wheel_gesture_route(Some(InputRoutingDecision::BlockingWheelEventListeners)),
+            None
+        );
+
+        test.context.wheel_gesture_routing.latch(
+            scroller_of_kind(AsyncScrollNodeKind::Viewport),
+            ScrollGesturePhase::Ongoing,
+            gesture_id,
+        );
+        assert_eq!(test.context.take_unreported_wheel_gesture_route(None), Some(true));
+        // Each route of a gesture is told once.
+        assert_eq!(
+            test.context
+                .take_unreported_wheel_gesture_route(Some(InputRoutingDecision::ContinuedLatch)),
+            None
+        );
+
+        // The page let through a gesture that it held up, which went on to a frame nested in it.
+        test.context.wheel_gesture_routing.latch_to_nested_context(
+            CompositorContextId(2),
+            None,
+            ScrollGesturePhase::Ongoing,
+            gesture_id,
+        );
+        assert_eq!(test.context.take_unreported_wheel_gesture_route(None), Some(false));
+
+        // A page with nothing to scroll takes the next gesture, which is told of even if it goes where an earlier one did.
+        test.context
+            .note_wheel_event_from_ui(&touch_scroll_step(ScrollGesturePhase::Ended), now);
+        for _ in 0..2 {
+            test.context
+                .note_wheel_event_from_ui(&touch_scroll_step(ScrollGesturePhase::Ongoing), now);
+            assert_ne!(test.context.wheel_gesture_id(), gesture_id);
+            assert_eq!(
+                test.context
+                    .take_unreported_wheel_gesture_route(Some(InputRoutingDecision::NoScrollTarget)),
+                Some(true)
+            );
+            test.context
+                .note_wheel_event_from_ui(&touch_scroll_step(ScrollGesturePhase::Ended), now);
+        }
+    }
+
+    #[test]
+    fn a_touch_scroll_gesture_that_scrolls_a_box_does_not_go_to_the_page() {
+        let mut test = WheelTest::new(AsyncScrollNodeKind::Element);
+        let now = MonotonicTime::from_nanoseconds(1_000_000_000);
+        test.context
+            .note_wheel_event_from_ui(&touch_scroll_step(ScrollGesturePhase::Ongoing), now);
+        let gesture_id = test.context.wheel_gesture_id();
+        test.context.wheel_gesture_routing.latch(
+            scroller_of_kind(AsyncScrollNodeKind::Element),
+            ScrollGesturePhase::Ongoing,
+            gesture_id,
+        );
+        assert_eq!(test.context.take_unreported_wheel_gesture_route(None), Some(false));
+    }
 }

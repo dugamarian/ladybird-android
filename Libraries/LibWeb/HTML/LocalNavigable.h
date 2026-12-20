@@ -308,7 +308,6 @@ public:
 
     // What the Android port added, in LocalNavigableAndroid.cpp.
     void report_whether_scrolled_to_top(bool even_if_unchanged);
-    void report_where_wheel_gesture_went(Optional<u64> wheel_gesture_id);
     void note_viewport_gesture(CSSPixelPoint previous_offset);
     void report_viewport_bars(Layout::BegunRead const&, DOM::Document&, PaintConfig const&);
     // The navigation hands its URL off to external software, so it doesn't abort the active document.
@@ -564,8 +563,6 @@ private:
     CSSPixelPoint m_viewport_scroll_offset;
     // The Android port's.
     bool m_reported_scrolled_to_top { true };
-    bool m_reported_scroll_gesture_went_elsewhere { false };
-    Optional<u64> m_reported_wheel_gesture_id;
     Optional<Gfx::Color> m_reported_top_bar_color;
     CSSPixels m_address_bar_scroll_distance;
     Optional<bool> m_reported_address_bar_visibility;

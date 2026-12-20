@@ -39,9 +39,18 @@ void View::forward_android_callbacks_to_ui()
             ui->async_view_autofill_form_submit(view_id(), form);
     };
 
-    on_scrolled_to_top_change = [this](bool scrolled_to_top, bool scroll_gesture_went_elsewhere) {
+    on_scrolled_to_top_change = [this](bool scrolled_to_top) {
         if (auto* ui = ConnectionFromUI::the())
-            ui->async_view_scrolled_to_top_change(view_id(), scrolled_to_top, scroll_gesture_went_elsewhere);
+            ui->async_view_scrolled_to_top_change(view_id(), scrolled_to_top);
+    };
+
+    on_scroll_gesture_route = [this](Web::MouseEvent const& event, bool goes_to_the_page) {
+        // NB: Input that the Hub came up with itself, such as WebDriver's, is nothing the UI knows about.
+        auto input_id = ConnectionFromUI::input_id_of(event.browser_data.ptr());
+        if (!input_id.has_value())
+            return;
+        if (auto* ui = ConnectionFromUI::the())
+            ui->async_view_scroll_gesture_route(view_id(), *input_id, goes_to_the_page);
     };
 
     on_top_bar_color_change = [this](Gfx::Color color) {

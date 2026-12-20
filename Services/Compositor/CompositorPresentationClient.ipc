@@ -23,4 +23,8 @@ endpoint CompositorPresentationClient
     [RustSender] did_not_dispatch_input_event(Web::CompositorContextId context_id, u64 event_id) =|
     [RustSender] did_dispatch_input_event(Web::CompositorContextId context_id, u64 event_id, bool performed_default_action) =|
     [RustSender] did_update_compositor_layers(Web::CompositorContextId context_id, Compositing::CompositorLayersDescription layers) =|
+    // Where the touch scroll gesture of the input event goes, once the compositor knows, and again if that changes: to the
+    // page itself, which is its viewport or nothing that scrolls, or else to a frame nested in it or to a scrollable box
+    // in it. A UI pulls to refresh the page for the first only.
+    [RustSender] did_route_scroll_gesture(Web::CompositorContextId context_id, u64 event_id, bool goes_to_the_page) =|
 }

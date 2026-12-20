@@ -41,6 +41,7 @@ static struct {
     jmethodID on_top_bar_color_change;
     jmethodID on_address_bar_visibility_change;
     jmethodID on_scrolled_to_top_change;
+    jmethodID on_scroll_gesture_route;
     jmethodID on_focused_editable_change;
     jmethodID on_autofill_form;
     jmethodID on_no_autofill_form;
@@ -92,7 +93,8 @@ void RemoteViewAndroid::cache_java_methods(JNIEnv* env, jclass clazz)
     s_methods.on_page_background_color_change = get("onPageBackgroundColorChange", "(I)V");
     s_methods.on_top_bar_color_change = get("onTopBarColorChange", "(I)V");
     s_methods.on_address_bar_visibility_change = get("onAddressBarVisibilityChange", "(Z)V");
-    s_methods.on_scrolled_to_top_change = get("onScrolledToTopChange", "(ZZ)V");
+    s_methods.on_scrolled_to_top_change = get("onScrolledToTopChange", "(Z)V");
+    s_methods.on_scroll_gesture_route = get("onScrollGestureRoute", "(Z)V");
     s_methods.on_focused_editable_change = get("onFocusedEditableChange", "(ZLjava/lang/String;)V");
     s_methods.on_autofill_form = get("onAutofillForm", "(JJLjava/lang/String;Ljava/lang/String;[J[Ljava/lang/String;[IIZ)V");
     s_methods.on_no_autofill_form = get("onNoAutofillForm", "()V");
@@ -530,6 +532,10 @@ void RemoteViewAndroid::scroll_gesture_step(float x, float y, float screen_x, fl
         .wheel_delta_precision = Web::WheelDeltaPrecision::Precise,
         .scroll_gesture_phase = Web::ScrollGesturePhase::Ongoing,
     };
+    if (!m_scroll_gesture_is_open) {
+        m_scroll_gesture_is_open = true;
+        m_first_input_id_of_scroll_gesture = m_next_input_id;
+    }
     HubConnection::the().async_view_enqueue_mouse_event(m_view_id, m_next_input_id++, event);
 }
 
@@ -543,6 +549,7 @@ void RemoteViewAndroid::end_scroll_gesture(float x, float y, float screen_x, flo
         .scroll_gesture_phase = Web::ScrollGesturePhase::Ended,
         .scroll_flick = flick,
     };
+    m_scroll_gesture_is_open = false;
     HubConnection::the().async_view_enqueue_mouse_event(m_view_id, m_next_input_id++, event);
 }
 
@@ -862,9 +869,17 @@ void RemoteViewAndroid::did_change_favicon(Optional<Gfx::ShareableBitmap> const&
     env.get()->DeleteLocalRef(pixels);
 }
 
-void RemoteViewAndroid::did_change_scrolled_to_top(bool scrolled_to_top, bool scroll_gesture_went_elsewhere)
+void RemoteViewAndroid::did_change_scrolled_to_top(bool scrolled_to_top)
 {
-    call_java(s_methods.on_scrolled_to_top_change, static_cast<jboolean>(scrolled_to_top), static_cast<jboolean>(scroll_gesture_went_elsewhere));
+    call_java(s_methods.on_scrolled_to_top_change, static_cast<jboolean>(scrolled_to_top));
+}
+
+void RemoteViewAndroid::did_route_scroll_gesture(u64 input_id, bool goes_to_the_page)
+{
+    // NB: Where an earlier gesture went no longer matters once the finger started another one.
+    if (input_id < m_first_input_id_of_scroll_gesture)
+        return;
+    call_java(s_methods.on_scroll_gesture_route, static_cast<jboolean>(goes_to_the_page));
 }
 
 void RemoteViewAndroid::did_change_top_bar_color(Gfx::Color color)

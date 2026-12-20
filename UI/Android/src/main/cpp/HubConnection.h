@@ -103,7 +103,8 @@ private:
     virtual void view_loading_state_change(u64, bool) override;
     virtual void view_favicon_change(u64, Optional<Gfx::ShareableBitmap>, Optional<URL::URL>, Vector<URL::URL>) override;
     virtual void view_theme_color_change(u64, Gfx::Color) override;
-    virtual void view_scrolled_to_top_change(u64, bool, bool) override;
+    virtual void view_scrolled_to_top_change(u64, bool) override;
+    virtual void view_scroll_gesture_route(u64, u64, bool) override;
     virtual void view_top_bar_color_change(u64, Gfx::Color) override;
     virtual void view_address_bar_visibility_change(u64, bool) override;
     virtual void view_input_method_state_change(u64) override;

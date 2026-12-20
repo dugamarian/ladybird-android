@@ -445,6 +445,8 @@ pub struct ContextState {
     // The boxes that the keys held since none was have scrolled, whose gesture lasts until the last of them is released.
     boxes_scrolled_by_held_keys: Vec<AsyncScrollNodeStableID>,
     wheel_gesture_routing: WheelGestureRouting,
+    // Where the presentation last heard that a wheel gesture goes: the gesture, and whether to the page itself.
+    reported_wheel_gesture_route: Option<(Option<u64>, bool)>,
     smooth_scroll_animations: Vec<ActiveSmoothScrollAnimation>,
     // The smooth scroll that a press beside the thumb of the captured scrollbar started.
     scrollbar_press_scroll_operation: Option<AsyncScrollOperationID>,
@@ -556,6 +558,7 @@ impl ContextState {
             keyboard_scroll_controller: Default::default(),
             boxes_scrolled_by_held_keys: Default::default(),
             wheel_gesture_routing: WheelGestureRouting::new(wheel_gesture_id_allocator),
+            reported_wheel_gesture_route: Default::default(),
             smooth_scroll_animations: Default::default(),
             scrollbar_press_scroll_operation: Default::default(),
             scrollbar_paging: Default::default(),
@@ -733,6 +736,40 @@ impl ContextState {
     }
     pub fn wheel_latched_scroller(&self) -> Option<AsyncScrollNodeStableID> {
         self.wheel_gesture_routing.latched_scroller()
+    }
+    // Whether the wheel gesture in progress goes to the page itself, which is its viewport or nothing that scrolls, rather
+    // than to a context nested in this one or to a scrollable box. Unknown while the gesture waits for the wheel event
+    // listeners of a page to let it through, or for anything else that keeps it from being routed yet.
+    fn wheel_gesture_goes_to_the_page(&self, routing_decision: Option<InputRoutingDecision>) -> Option<bool> {
+        let routing = &self.wheel_gesture_routing;
+        if routing.has_latch_for_gesture(routing.gesture_id()) {
+            if routing.nested_context_of_latch().is_some() {
+                return Some(false);
+            }
+            return routing.latched_scroller().map(|scroller| {
+                matches!(
+                    scroller.kind,
+                    AsyncScrollNodeKind::Viewport | AsyncScrollNodeKind::VisualViewport
+                )
+            });
+        }
+        match routing_decision? {
+            InputRoutingDecision::NoScrollTarget | InputRoutingDecision::NoScrollNode => Some(true),
+            _ => None,
+        }
+    }
+    // Where the wheel gesture in progress goes, if the presentation has yet to hear it.
+    pub fn take_unreported_wheel_gesture_route(
+        &mut self,
+        routing_decision: Option<InputRoutingDecision>,
+    ) -> Option<bool> {
+        let goes_to_the_page = self.wheel_gesture_goes_to_the_page(routing_decision)?;
+        let route = (self.wheel_gesture_id(), goes_to_the_page);
+        if self.reported_wheel_gesture_route == Some(route) {
+            return None;
+        }
+        self.reported_wheel_gesture_route = Some(route);
+        Some(goes_to_the_page)
     }
     pub fn forget_wheel_latch_of_gesture(&mut self, gesture_id: u64) {
         self.wheel_gesture_routing.clear_latch_of_gesture(gesture_id);
