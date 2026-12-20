@@ -52,6 +52,14 @@ elseif (NOT DEFINED CACHE{RUST_TARGET_TRIPLE})
     set(RUST_TARGET_TRIPLE "${host_triple}" CACHE INTERNAL "Rust target triple")
 endif()
 
+# The programs that the build runs, which build_rust_binary() builds for the machine that builds when cross-compiling.
+if (NOT DEFINED CACHE{RUST_HOST_TRIPLE})
+    execute_process(COMMAND "${RUST_RUSTC}" -vV OUTPUT_VARIABLE rustc_verbose)
+    string(REGEX MATCH "host: ([^\n]+)" _ "${rustc_verbose}")
+    string(STRIP "${CMAKE_MATCH_1}" host_triple)
+    set(RUST_HOST_TRIPLE "${host_triple}" CACHE INTERNAL "Rust host triple")
+endif()
+
 function(rust_llvm_major_version result_var)
     execute_process(
         COMMAND "${RUST_RUSTC}" -vV

@@ -282,7 +282,7 @@ function(generate_rust_ffi_headers)
 endfunction()
 
 # build_rust_binary(MANIFEST_PATH path/to/Cargo.toml CRATE_NAME name BINARY_NAME name OUTPUT_PATH_VAR var
-#                   [IMPORT_LIBRARIES target...] [WITHOUT_UNREACHED_CXX_SYMBOLS])
+#                   [IMPORT_LIBRARIES target...] [WITHOUT_UNREACHED_CXX_SYMBOLS] [RUNS_DURING_BUILD])
 #
 # Builds a Rust binary crate target using cargo and exposes the copied binary path through OUTPUT_PATH_VAR.
 # IMPORT_LIBRARIES names the C++ libraries that the crates of the binary link by name on Windows when they are DLLs,
@@ -290,8 +290,15 @@ endfunction()
 # WITHOUT_UNREACHED_CXX_SYMBOLS is for a binary that links crates whose C++ symbols it defines only where its code
 # reaches them. The Unix linkers drop the code that names the others before they look for them, and MSVC has to be
 # told to go on without them.
+# RUNS_DURING_BUILD is for a program that the build itself runs. When cross-compiling, as for Android, it is built for
+# the machine that builds, with that machine's own compilers, as the target's programs can't run there.
 function(build_rust_binary)
-    cmake_parse_arguments(PARSE_ARGV 0 ARG "WITHOUT_UNREACHED_CXX_SYMBOLS" "MANIFEST_PATH;CRATE_NAME;BINARY_NAME;OUTPUT_NAME;OUTPUT_PATH_VAR" "FEATURES;IMPORT_LIBRARIES")
+    cmake_parse_arguments(PARSE_ARGV 0 ARG "WITHOUT_UNREACHED_CXX_SYMBOLS;RUNS_DURING_BUILD" "MANIFEST_PATH;CRATE_NAME;BINARY_NAME;OUTPUT_NAME;OUTPUT_PATH_VAR" "FEATURES;IMPORT_LIBRARIES")
+
+    set(for_host "")
+    if (ARG_RUNS_DURING_BUILD AND CMAKE_CROSSCOMPILING)
+        set(for_host FOR_HOST)
+    endif()
 
     if (NOT ARG_OUTPUT_NAME)
         set(ARG_OUTPUT_NAME "${ARG_BINARY_NAME}")
@@ -302,6 +309,7 @@ function(build_rust_binary)
         CRATE_NAME ${ARG_CRATE_NAME}
         TARGET_DIR "${CMAKE_BINARY_DIR}/cargo/binaries/${ARG_BINARY_NAME}"
         BINARY
+        ${for_host}
     )
 
     set(cargo_feature_flags "")
@@ -410,7 +418,14 @@ endfunction()
 
 # Shared cargo setup for Rust build and test targets.
 function(_rust_crate_common_setup)
-    cmake_parse_arguments(PARSE_ARGV 0 ARG "BINARY" "MANIFEST_PATH;CRATE_NAME;TARGET_DIR;LIBRARY_TARGET_DIR" "")
+    cmake_parse_arguments(PARSE_ARGV 0 ARG "BINARY;FOR_HOST" "MANIFEST_PATH;CRATE_NAME;TARGET_DIR;LIBRARY_TARGET_DIR" "")
+
+    # FOR_HOST builds for the machine that builds, with its default compilers and linker, and none of the target's flags.
+    if (ARG_FOR_HOST)
+        set(rust_triple "${RUST_HOST_TRIPLE}")
+    else()
+        set(rust_triple "${RUST_TARGET_TRIPLE}")
+    endif()
 
     set(manifest_path "${CMAKE_CURRENT_SOURCE_DIR}/${ARG_MANIFEST_PATH}")
 
@@ -421,7 +436,7 @@ function(_rust_crate_common_setup)
     endwhile()
 
     # Build the uppercased and underscored variants of the target triple.
-    string(REPLACE "-" "_" target_underscore "${RUST_TARGET_TRIPLE}")
+    string(REPLACE "-" "_" target_underscore "${rust_triple}")
     string(TOUPPER "${target_underscore}" target_upper)
 
     # Determine the cargo profile and output directory name.
@@ -443,7 +458,7 @@ function(_rust_crate_common_setup)
         set(cargo_target_dir "${CMAKE_BINARY_DIR}/cargo/build")
         set(cargo_job_pool JOB_POOL cargo)
     endif()
-    set(cargo_output_dir "${cargo_target_dir}/${RUST_TARGET_TRIPLE}/${cargo_profile_dir}")
+    set(cargo_output_dir "${cargo_target_dir}/${rust_triple}/${cargo_profile_dir}")
 
     # Build environment variables for cargo.
     if (ANDROID)
@@ -453,18 +468,24 @@ function(_rust_crate_common_setup)
         set(cargo_c_compiler "${CMAKE_C_COMPILER}")
         set(cargo_cxx_compiler "${CMAKE_CXX_COMPILER}")
     endif()
-    set(cargo_env
-        "CC_${target_underscore}=${cargo_c_compiler}"
-        "CXX_${target_underscore}=${cargo_cxx_compiler}"
-        "CARGO_BUILD_RUSTC=${RUST_RUSTC}"
-    )
+    if (ARG_FOR_HOST)
+        set(cargo_env "CARGO_BUILD_RUSTC=${RUST_RUSTC}")
+    else()
+        set(cargo_env
+            "CC_${target_underscore}=${cargo_c_compiler}"
+            "CXX_${target_underscore}=${cargo_cxx_compiler}"
+            "CARGO_BUILD_RUSTC=${RUST_RUSTC}"
+        )
+    endif()
 
-    if (ARG_BINARY)
+    if (ARG_FOR_HOST)
+        set(rustc_target_flags "-Dwarnings")
+    elseif (ARG_BINARY)
         set(rustc_target_flags "${RUSTC_BINARY_TARGET_FLAGS}")
     else()
         set(rustc_target_flags "${RUSTC_TARGET_FLAGS}")
     endif()
-    if (ANDROID AND LADYBIRD_ANDROID_FRAME_TRACING)
+    if (ANDROID AND LADYBIRD_ANDROID_FRAME_TRACING AND NOT ARG_FOR_HOST)
         string(APPEND rustc_target_flags " --cfg=ladybird_android_frame_tracing")
     endif()
 
@@ -510,7 +531,7 @@ function(_rust_crate_common_setup)
 
     # On Windows, rustc invokes the linker directly with MSVC-style flags, so we must not override it with a
     # compiler driver like clang-cl.
-    if (NOT WIN32)
+    if (NOT WIN32 AND NOT ARG_FOR_HOST)
         list(APPEND cargo_env
             "CARGO_TARGET_${target_upper}_LINKER=${cargo_c_compiler}"
             "AR_${target_underscore}=${CMAKE_AR}"
@@ -525,7 +546,7 @@ function(_rust_crate_common_setup)
     endif()
 
     set(cargo_common_flags
-        "--target=${RUST_TARGET_TRIPLE}"
+        "--target=${rust_triple}"
         --package ${ARG_CRATE_NAME}
         --manifest-path "${manifest_path}"
         --target-dir "${cargo_target_dir}"
