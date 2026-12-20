@@ -10,7 +10,6 @@
 #pragma once
 
 #include <AK/Utf16View.h>
-#include <LibRegex/ECMAScriptRegex.h>
 #include <LibWeb/DOM/DocumentLoadEventDelayer.h>
 #include <LibWeb/DOM/Text.h>
 #include <LibWeb/Export.h>
@@ -70,7 +69,6 @@ class WEB_API HTMLInputElement final
 public:
     virtual ~HTMLInputElement() override;
 
-    virtual CSS::ElementBoxKind box_kind() const override;
     virtual void set_being_activated(bool) override;
 
     enum class TypeAttributeState : u8 {
@@ -168,9 +166,6 @@ public:
     virtual void removed_from(IsSubtreeRoot, DOM::Node* old_ancestor, DOM::Node& old_root) override;
     virtual void moved_from(IsSubtreeRoot, GC::Ptr<DOM::Node> old_ancestor) override;
 
-    // NB: libweb_rust calls this as the form owner changes, see Rust/src/html/form_owner.rs.
-    void form_owner_changed();
-
     // NB: libweb_rust runs this as step 4 of the type change steps, see Rust/src/html/input_attributes.rs. Answers
     //     whether the element needs its shadow tree made again, which libweb_rust does.
     bool input_type_changed(TypeAttributeState new_state);
@@ -184,8 +179,6 @@ public:
     bool has_type_fact(u32 fact) const { return has_type_fact(type_state(), fact); }
 
     bool selection_or_range_applies() const { return has_type_fact(DOM::RustFFI::INPUT_FACT_SELECTION_APPLIES); }
-    bool pattern_applies() const { return has_type_fact(DOM::RustFFI::INPUT_FACT_PATTERN_APPLIES); }
-    bool multiple_applies() const { return has_type_fact(DOM::RustFFI::INPUT_FACT_MULTIPLE_APPLIES); }
     bool required_applies() const { return has_type_fact(DOM::RustFFI::INPUT_FACT_REQUIRED_APPLIES); }
     bool checked_applies() const { return has_type_fact(DOM::RustFFI::INPUT_FACT_CHECKED_APPLIES); }
     // NB: Out of line, since WebContent asks it too, and the LibWeb DLL on Windows does not export the type facts.
@@ -197,10 +190,7 @@ public:
 
     // ^FormAssociatedTextControlElement
     virtual HTMLElement& text_control_to_html_element() override { return *this; }
-    virtual GC::Ptr<DOM::Element> text_control_scroll_container() override { return m_text_input_parts ? static_cast<DOM::Element*>(m_text_input_parts->parts.inner_text_element.ptr()) : nullptr; }
-
-    // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#definitions
-    bool suffering_from_a_pattern_mismatch() const;
+    virtual GC::Ptr<DOM::Element const> text_control_scroll_container() const override { return m_text_input_parts ? static_cast<DOM::Element*>(m_text_input_parts->parts.inner_text_element.ptr()) : nullptr; }
 
     virtual bool is_mutable() const override;
 
@@ -278,8 +268,6 @@ private:
     bool accept_highlighted_suggestion();
 
     GC::Ptr<DecodedImageData> image_data() const;
-
-    Optional<regex::ECMAScriptRegex> compiled_pattern_regular_expression() const;
 };
 
 }

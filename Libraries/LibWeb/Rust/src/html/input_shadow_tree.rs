@@ -18,7 +18,7 @@ use core::ptr::NonNull;
 
 use crate::css::property_metadata::property_id;
 use crate::css::style::element_facts::{ELEMENT_FACTS_BOX_KIND, record_element_facts};
-use crate::dom::element::as_element;
+use crate::dom::element::{Element, as_element};
 use crate::dom::element_core::INPUT_TYPE_STATE_BUTTON;
 use crate::dom::element_core::INPUT_TYPE_STATE_CHECKBOX;
 use crate::dom::element_core::INPUT_TYPE_STATE_COLOR;
@@ -203,6 +203,11 @@ fn part(member: &NodeMember) -> Option<NodeRef> {
     unsafe { NodeRef::from_member(member) }
 }
 
+/// Whether `node` is the button that clears `input`, a search field, which is its ::-webkit-search-cancel-button.
+pub(crate) fn is_search_clear_button(input: NodeRef, node: NodeRef) -> bool {
+    shadow_parts(input).and_then(|parts| part(&parts.search_clear_button)) == Some(node)
+}
+
 fn set_part(member: &NodeMember, node: Option<NodeRef>) {
     member.set(node.map(NodeRef::pointer));
 }
@@ -225,18 +230,23 @@ fn create_element_with(
     main_thread: &mut MainThread<'_>,
     input: NodeRef,
     name: CreatedElementName,
-    attributes: &[(&str, &str)],
+    attributes: &[(usize, &str)],
 ) -> NodeRef {
     let element = create_element(main_thread, input, name);
     for (name, value) in attributes {
-        set_attribute_value(main_thread, element, name, ak::Utf16String::from_utf8(value));
+        set_attribute_value(main_thread, element, *name, ak::Utf16String::from_utf8(value));
     }
     element
 }
 
 /// A new div element with the style attribute `style`.
 fn styled_div(main_thread: &mut MainThread<'_>, input: NodeRef, style: &str) -> NodeRef {
-    create_element_with(main_thread, input, CreatedElementName::Div, &[("style", style)])
+    create_element_with(
+        main_thread,
+        input,
+        CreatedElementName::Div,
+        &[(ak::fly_string_raw!("style"), style)],
+    )
 }
 
 fn associate(main_thread: &mut MainThread<'_>, element: NodeRef, pseudo_element: ShadowHostPseudoElement) {
@@ -245,12 +255,17 @@ fn associate(main_thread: &mut MainThread<'_>, element: NodeRef, pseudo_element:
 
 /// Gives `element` the style attribute `style`, where it has another.
 fn set_style(main_thread: &mut MainThread<'_>, element: NodeRef, style: &str) {
-    if attribute(as_element(main_thread, element), "style")
+    if attribute(as_element(main_thread, element), ak::fly_string_raw!("style"))
         .is_some_and(|current| units_equal_ascii(current.units(), style))
     {
         return;
     }
-    set_attribute_value(main_thread, element, "style", ak::Utf16String::from_utf8(style));
+    set_attribute_value(
+        main_thread,
+        element,
+        ak::fly_string_raw!("style"),
+        ak::Utf16String::from_utf8(style),
+    );
 }
 
 /// An svg element with the style `style` and the view box `view_box`, holding a path that `fill` fills, with the style
@@ -268,17 +283,32 @@ fn append_icon(
         input,
         CreatedElementName::Svg,
         &[
-            ("style", style),
-            ("xmlns", "http://www.w3.org/2000/svg"),
-            ("viewBox", view_box),
+            (ak::fly_string_raw!("style"), style),
+            (ak::fly_string_raw!("xmlns"), "http://www.w3.org/2000/svg"),
+            (ak::fly_string_raw!("viewBox"), view_box),
         ],
     );
     append(main_thread, parent, icon);
-    let path = create_element_with(main_thread, input, CreatedElementName::SvgPath, &[("fill", fill)]);
+    let path = create_element_with(
+        main_thread,
+        input,
+        CreatedElementName::SvgPath,
+        &[(ak::fly_string_raw!("fill"), fill)],
+    );
     if let Some(path_style) = path_style {
-        set_attribute_value(main_thread, path, "style", ak::Utf16String::from_utf8(path_style));
+        set_attribute_value(
+            main_thread,
+            path,
+            ak::fly_string_raw!("style"),
+            ak::Utf16String::from_utf8(path_style),
+        );
     }
-    set_attribute_value(main_thread, path, "d", ak::Utf16String::from_utf8(d));
+    set_attribute_value(
+        main_thread,
+        path,
+        ak::fly_string_raw!("d"),
+        ak::Utf16String::from_utf8(d),
+    );
     append(main_thread, icon, path);
 }
 
@@ -303,7 +333,7 @@ pub(crate) fn create_shadow_tree_if_needed(main_thread: &mut MainThread<'_>, inp
         }
         INPUT_TYPE_STATE_FILE_UPLOAD => create_file_input_shadow_tree(main_thread, input),
         INPUT_TYPE_STATE_IMAGE_BUTTON => {
-            if image_button_shows_alternative_text(main_thread, input) {
+            if image_button_shows_alternative_text(as_element(main_thread, input)) {
                 create_image_button_alt_text_shadow_tree(main_thread, input);
             }
         }
@@ -364,6 +394,19 @@ pub(crate) fn type_changed(
     }
 }
 
+/// Write the value before updating the selection, whose offsets refer to this text. The decorations are
+/// updated later with the rest of the shadow tree.
+fn set_value_text(main_thread: &mut MainThread<'_>, input: NodeRef, value: &ak::Utf16String) {
+    let mut text = text_node(&input);
+    if text.is_none() && !value.is_empty() {
+        ensure_text_node(main_thread, input);
+        text = text_node(&input);
+    }
+    if let Some(text) = text {
+        set_text_node_data(main_thread, text, value);
+    }
+}
+
 /// Has `input`, whose value a script just set, show it: its text node, its selection and its shadow tree.
 /// `value_changed` says whether the value changed.
 pub(crate) fn show_value_set_by_script(main_thread: &mut MainThread<'_>, input: NodeRef, value_changed: bool) {
@@ -374,13 +417,7 @@ pub(crate) fn show_value_set_by_script(main_thread: &mut MainThread<'_>, input: 
     hooks::invalidate_style_after_validity_change(main_thread, input);
 
     let value = text_control_core(&input).value();
-    if !value.is_empty() {
-        ensure_text_node(main_thread, input);
-    }
-    // NB: The decorations that go with the value are updated with the shadow tree below.
-    if let Some(text_node) = text_node(&input) {
-        set_text_node_data(main_thread, text_node, &value);
-    }
+    set_value_text(main_thread, input, &value);
 
     // NB: The relevant value is read from the text node — so, this has to come after the text node is updated.
     relevant_value_was_changed(main_thread, input);
@@ -407,13 +444,7 @@ pub(crate) fn show_value_set_by_script(main_thread: &mut MainThread<'_>, input: 
 /// changed.
 pub(crate) fn show_reset_value(main_thread: &mut MainThread<'_>, input: NodeRef, value_changed: bool) {
     let value = text_control_core(&input).value();
-    if !value.is_empty() {
-        ensure_text_node(main_thread, input);
-    }
-    // NB: The decorations that go with the value are updated with the shadow tree below.
-    if let Some(text_node) = text_node(&input) {
-        set_text_node_data(main_thread, text_node, &value);
-    }
+    set_value_text(main_thread, input, &value);
 
     // NB: The relevant value is read from the text node — so, this has to come after the text node is updated.
     if value_changed {
@@ -431,12 +462,12 @@ fn shows_placeholder(main_thread: &mut MainThread<'_>, input: NodeRef) -> bool {
     if facts(type_state(input)) & INPUT_FACT_PLACEHOLDER_APPLIES == 0 {
         return false;
     }
-    has_attribute(as_element(main_thread, input), "placeholder")
+    has_attribute(as_element(main_thread, input), ak::fly_string_raw!("placeholder"))
 }
 
 /// https://html.spec.whatwg.org/multipage/input.html#attr-input-placeholder
 fn placeholder(main_thread: &MainThread<'_>, input: NodeRef) -> ak::Utf16String {
-    let Some(placeholder) = attribute(as_element(main_thread, input), "placeholder") else {
+    let Some(placeholder) = attribute(as_element(main_thread, input), ak::fly_string_raw!("placeholder")) else {
         return ak::Utf16String::default();
     };
     // The attribute, if specified, must have a value that contains no U+000A LINE FEED (LF) or U+000D CARRIAGE RETURN (CR) characters.
@@ -468,8 +499,8 @@ fn update_text_decorations(main_thread: &mut MainThread<'_>, input: NodeRef, pla
     if let Some(button) = shadow_parts(input).and_then(|parts| part(&parts.search_clear_button)) {
         if text_control_core(&input).value.units().is_empty() {
             set_style(main_thread, button, HIDDEN_TEXT_INPUT_DECORATION_STYLE);
-        } else if has_attribute(as_element(main_thread, button), "style") {
-            remove_attribute(main_thread, button, "style");
+        } else if has_attribute(as_element(main_thread, button), ak::fly_string_raw!("style")) {
+            remove_attribute(main_thread, button, &ak::fly_string!("style"));
         }
     }
 
@@ -521,7 +552,7 @@ fn update_placeholder_style(main_thread: &mut MainThread<'_>, input: NodeRef, pl
 }
 
 fn button_label(main_thread: &mut MainThread<'_>, input: NodeRef) -> ak::Utf16String {
-    if let Some(label) = attribute(as_element(main_thread, input), "value") {
+    if let Some(label) = attribute(as_element(main_thread, input), ak::fly_string_raw!("value")) {
         return label.to_utf16_string();
     }
     match type_state(input) {
@@ -584,7 +615,7 @@ pub(crate) fn handle_maxlength_attribute(main_thread: &mut MainThread<'_>, input
     if let Some(text_node) = text_node(&input)
         && facts(type_state(input)) & INPUT_FACT_MAXLENGTH_APPLIES != 0
     {
-        let max_length = non_negative_attribute(as_element(main_thread, input), "maxlength");
+        let max_length = non_negative_attribute(as_element(main_thread, input), ak::fly_string_raw!("maxlength"));
         text_node.set_text_max_length(main_thread, u32::try_from(max_length).ok());
     }
 }
@@ -629,7 +660,10 @@ fn create_button_input_shadow_tree(main_thread: &mut MainThread<'_>, input: Node
         main_thread,
         input,
         CreatedElementName::Span,
-        &[("style", "display: inline-block; pointer-events: none;")],
+        &[(
+            ak::fly_string_raw!("style"),
+            "display: inline-block; pointer-events: none;",
+        )],
     );
     let label = button_label(main_thread, input);
     let text = create_text(main_thread, input, label);
@@ -711,7 +745,10 @@ fn create_text_input_shadow_tree(main_thread: &mut MainThread<'_>, input: NodeRe
             main_thread,
             input,
             CreatedElementName::Button,
-            &[("type", "button"), ("aria-label", "Clear search")],
+            &[
+                (ak::fly_string_raw!("type"), "button"),
+                (ak::fly_string_raw!("aria-label"), "Clear search"),
+            ],
         );
         set_part(&shadow_parts.search_clear_button, Some(button));
         append(main_thread, element, button);
@@ -759,7 +796,7 @@ fn create_text_input_shadow_tree(main_thread: &mut MainThread<'_>, input: NodeRe
                 main_thread,
                 input,
                 CreatedElementName::Button,
-                &[("style", STEPPER_BUTTON_STYLE_WHEN_VISIBLE)],
+                &[(ak::fly_string_raw!("style"), STEPPER_BUTTON_STYLE_WHEN_VISIBLE)],
             );
             set_part(member, Some(button));
             append_icon(
@@ -822,7 +859,9 @@ fn create_placeholder_element_if_needed(main_thread: &mut MainThread<'_>, input:
     let Some(parts) = text_input_parts(input) else {
         return;
     };
-    if parts.placeholder_element.get().is_some() || !has_attribute(as_element(main_thread, input), "placeholder") {
+    if parts.placeholder_element.get().is_some()
+        || !has_attribute(as_element(main_thread, input), ak::fly_string_raw!("placeholder"))
+    {
         return;
     }
 
@@ -1008,7 +1047,7 @@ pub(crate) fn suggestions_source_element(main_thread: &MainThread<'_>, input: No
     // The suggestions source element is the first element in the tree in tree order to have an ID equal to the value of the list attribute,
     // if that element is a datalist element. If there is no list attribute, or if there is no element with that ID,
     // or if the first element with that ID is not a datalist element, then there is no suggestions source element.
-    let list = attribute(as_element(main_thread, input), "list")?;
+    let list = attribute(as_element(main_thread, input), ak::fly_string_raw!("list"))?;
     let root = input.root();
     let mut current = Some(root);
     while let Some(node) = current {
@@ -1035,7 +1074,7 @@ fn update_slider_ticks(main_thread: &mut MainThread<'_>, input: NodeRef) {
     let mut positions = Vec::new();
     let is_native = !hooks::input_step(main_thread, input, InputStep::ComputedAppearanceIsNone, false);
     if is_native
-        && has_attribute(as_element(main_thread, input), "list")
+        && has_attribute(as_element(main_thread, input), ak::fly_string_raw!("list"))
         && let Some(data_list) = suggestions_source_element(main_thread, input)
     {
         let type_state = type_state(input);
@@ -1119,7 +1158,7 @@ fn refresh_data_list_suggestions(main_thread: &mut MainThread<'_>, input: NodeRe
     if text_control_core(&input).has(INPUT_PICKER_IS_OPEN)
         && facts(type_state(input)) & INPUT_FACT_DATA_LIST_SUGGESTIONS != 0
     {
-        let step = if has_attribute(as_element(main_thread, input), "list") {
+        let step = if has_attribute(as_element(main_thread, input), ak::fly_string_raw!("list")) {
             InputStep::ShowDataListSuggestions
         } else {
             InputStep::CloseDataListSuggestions
@@ -1132,12 +1171,15 @@ fn refresh_data_list_suggestions(main_thread: &mut MainThread<'_>, input: NodeRe
 /// [...] a button whose content is the element's alternative text.
 /// INTEROP: Without an alt attribute, other engines fall back to the value attribute, most of them to the title attribute
 ///          before it, and then to a "Submit" label, so that an image button without an image still renders as a button.
-fn image_button_alternative_text(main_thread: &MainThread<'_>, input: NodeRef) -> ak::Utf16String {
-    let element = as_element(main_thread, input);
-    ["alt", "title", "value"]
-        .into_iter()
-        .find_map(|name| attribute(element, name))
-        .map_or_else(|| ak::Utf16String::from_ascii(b"Submit"), StringField::to_utf16_string)
+fn image_button_alternative_text(element: Element<'_>) -> ak::Utf16String {
+    [
+        ak::fly_string_raw!("alt"),
+        ak::fly_string_raw!("title"),
+        ak::fly_string_raw!("value"),
+    ]
+    .into_iter()
+    .find_map(|name| attribute(element, name))
+    .map_or_else(|| ak::Utf16String::from_ascii(b"Submit"), StringField::to_utf16_string)
 }
 
 /// https://html.spec.whatwg.org/multipage/rendering.html#images-3
@@ -1149,8 +1191,8 @@ fn image_button_renders_as_alt_text(input: NodeRef) -> bool {
 
 /// Whether `input`, an image button, shows its alternative text in its shadow tree, rather than its image in an image
 /// box.
-fn image_button_shows_alternative_text(main_thread: &MainThread<'_>, input: NodeRef) -> bool {
-    image_button_renders_as_alt_text(input) && !image_button_alternative_text(main_thread, input).is_empty()
+pub(super) fn image_button_shows_alternative_text(input: Element<'_>) -> bool {
+    image_button_renders_as_alt_text(input.node().into()) && !image_button_alternative_text(input).is_empty()
 }
 
 fn create_image_button_alt_text_shadow_tree(main_thread: &mut MainThread<'_>, input: NodeRef) {
@@ -1160,7 +1202,7 @@ fn create_image_button_alt_text_shadow_tree(main_thread: &mut MainThread<'_>, in
     // Keep the wrapper from introducing a block or a bidi isolate so the fallback behaves as ordinary phrasing content.
     let wrapper = styled_div(main_thread, input, "display: inline; unicode-bidi: normal;");
     let parts = ensure_shadow_parts(main_thread, input);
-    let alternative_text = image_button_alternative_text(main_thread, input);
+    let alternative_text = image_button_alternative_text(as_element(main_thread, input));
     let text = create_text(main_thread, input, alternative_text);
     set_part(&parts.image_button_alt_text_node, Some(text));
     append(main_thread, wrapper, text);
@@ -1188,7 +1230,7 @@ fn update_image_button_alt_text_shadow_tree(main_thread: &mut MainThread<'_>, in
         return;
     }
 
-    let alternative_text = image_button_alternative_text(main_thread, input);
+    let alternative_text = image_button_alternative_text(as_element(main_thread, input));
     if type_state(input) != INPUT_TYPE_STATE_IMAGE_BUTTON
         || !image_button_renders_as_alt_text(input)
         || alternative_text.is_empty()
@@ -1217,7 +1259,7 @@ fn create_file_input_shadow_tree(main_thread: &mut MainThread<'_>, input: NodeRe
         main_thread,
         input,
         CreatedElementName::Label,
-        &[("style", "padding-left: 4px;")],
+        &[(ak::fly_string_raw!("style"), "padding-left: 4px;")],
     );
     set_part(&parts.file_label, Some(label));
 
@@ -1275,7 +1317,7 @@ pub(crate) fn update_file_input_shadow_tree(main_thread: &mut MainThread<'_>, in
         return;
     };
 
-    let files_label = if has_attribute(as_element(main_thread, input), "multiple") {
+    let files_label = if has_attribute(as_element(main_thread, input), ak::fly_string_raw!("multiple")) {
         "files"
     } else {
         "file"
@@ -1299,19 +1341,6 @@ pub(crate) fn update_file_input_shadow_tree(main_thread: &mut MainThread<'_>, in
     replace_all_text(main_thread, label, &label_text);
 
     hooks::input_step(main_thread, input, InputStep::RecordReplacedContentInput, false);
-}
-
-/// Whether `input`, an image button, shows its alternative text rather than its image, for C++, which works out the
-/// box it asks for from that.
-///
-/// # Safety
-///
-/// The element must be a live input element, and the call must be made on the main thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_html_input_image_button_shows_alternative_text(input: &NodeCell) -> bool {
-    // SAFETY: Guaranteed by the caller.
-    let (main_thread, input) = unsafe { main_thread_and_node(input) };
-    image_button_shows_alternative_text(&main_thread, input)
 }
 
 /// Runs `step` for the shadow tree of `input`, for C++. `needs_shadow_tree` says, for ComputedPropertiesChanged, whether

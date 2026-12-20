@@ -26,12 +26,19 @@ endpoint MediaClient
     playback_session_state_changed(u64 session_id, u64 applied_seek_request_id, Media::PlaybackState state, bool is_playing, Media::AvailableData available_data, bool playback_state_is_settled, AK::Duration current_time) =|
     playback_session_media_stream_scan_state_changed(u64 session_id, u64 stream_id, Media::DemuxerScanState scan_state) =|
     playback_session_error(u64 session_id, Media::DecoderError error) =|
+    playback_session_refused(u64 session_id, Media::DecoderError error) =|
     playback_session_video_resized(u64 session_id, Media::VideoSinkHandle handle, u32 width, u32 height) =|
 
     playback_session_live_source_added(u64 session_id, u64 source_id, Media::Track track) =|
     playback_session_live_source_failed(u64 session_id, u64 source_id, Media::DecoderError error) =|
     // The video that the source is given can't be decoded until it includes a keyframe.
     playback_session_live_source_keyframe_needed(u64 session_id, u64 source_id) =|
+    // The server has its own copy of the picture, or has dropped it, and the renderer may write to its buffer again.
+    // Every picture is answered, unless the connection is lost first.
+    live_video_picture_taken(u64 picture_id) =|
+
+    // An encoder sends its frames in order. It may drop a picture to meet its bitrate.
+    video_encoder_frame_encoded(u64 encoder_id, bool is_keyframe, MonotonicTime captured_at, ByteBuffer data) =|
 
     source_buffer_duration_received(u64 session_id, u64 source_buffer_id, double duration) =|
     source_buffer_first_initialization_segment_received(u64 session_id, u64 source_buffer_id, Vector<Media::Track> audio_tracks, Vector<Media::Track> video_tracks, Vector<Media::Track> text_tracks) =|

@@ -6,10 +6,8 @@
 
 #pragma once
 
-#include <AK/Array.h>
 #include <AK/Optional.h>
 #include <AK/Utf16String.h>
-#include <LibWeb/CSS/MediaFeatureID.h>
 #include <LibWeb/ComputedValuesRustFFI.h>
 #include <LibWeb/Export.h>
 #include <LibWeb/Forward.h>
@@ -20,20 +18,23 @@ namespace Web::CSS {
 class MediaEnvironmentSnapshot {
 public:
     explicit MediaEnvironmentSnapshot(DOM::Document const&);
+    // The environment of a page that runs scripts and that nothing else is known of yet: for the queries that ask no
+    // more than that, as those of the user agent style sheets do.
+    static MediaEnvironmentSnapshot of_a_page_with_scripting();
 
     Parser::ValueParserFFI::FfiMediaEnvironment ffi_environment(Parser::ValueParserFFI::FfiSteadyViewport* steady_viewport) const
     {
         return {
-            .values = m_values.data(),
-            .value_count = m_values.size(),
+            .features = m_features.has_value() ? &*m_features : nullptr,
             .length_resolution_context = m_length_resolution_context.has_value() ? &*m_length_resolution_context : nullptr,
             .steady_viewport = steady_viewport,
         };
     }
 
 private:
-    static_assert(media_feature_count == to_underlying(MediaFeatureID::Width) + 1);
-    Array<Parser::ValueParserFFI::FfiMediaFeatureValue, media_feature_count> m_values {};
+    MediaEnvironmentSnapshot() = default;
+
+    Optional<Parser::ValueParserFFI::MediaFeatureEnvironment> m_features;
     Optional<ComputedValuesFFI::FfiLengthResolutionContext> m_length_resolution_context;
 };
 

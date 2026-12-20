@@ -4,14 +4,13 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-use crate::ffi::decoder_error_category_from_ffi;
 use libaudio_rust::channel_map::ChannelMap;
 use libmedia_rust::codec_id::CodecID;
 use libmedia_rust::color::coding_independent_code_points::{
     CodingIndependentCodePoints, color_primaries_from_code_point, matrix_coefficients_from_code_point,
     transfer_characteristics_from_code_point, video_full_range_flag_from_code_point,
 };
-use libmedia_rust::decoder_error::DecoderError;
+use libmedia_rust::decoder_error::{DecoderError, DecoderErrorCategory};
 use std::mem::{MaybeUninit, offset_of};
 use std::ptr::NonNull;
 
@@ -34,43 +33,38 @@ struct CppSystemFFmpeg {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum FFmpegStatus {
     Success,
+    // AVERROR(EAGAIN).
     TryAgain,
+    // AVERROR_EOF.
     EndOfFile,
+    // AVERROR(EINVAL).
     InvalidArgument,
+    // AVERROR(ENOMEM).
     OutOfMemory,
+    // Any other FFmpeg error.
     OtherError,
     DecoderNotFound,
     CodecContextAllocationFailed,
     CodecOpenFailed,
+    // A step of the shim failed, for the reason given by its category and message.
     Failed,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FFmpegResult {
-    status: u8,
-    category: u8,
+    status: FFmpegStatus,
+    category: DecoderErrorCategory,
     error_code: i32,
     message: ak::Span<'static, u8>,
 }
 
 impl FFmpegResult {
     pub fn status(&self) -> FFmpegStatus {
-        match self.status {
-            0 => FFmpegStatus::Success,
-            1 => FFmpegStatus::TryAgain,
-            2 => FFmpegStatus::EndOfFile,
-            3 => FFmpegStatus::InvalidArgument,
-            4 => FFmpegStatus::OutOfMemory,
-            5 => FFmpegStatus::OtherError,
-            6 => FFmpegStatus::DecoderNotFound,
-            7 => FFmpegStatus::CodecContextAllocationFailed,
-            8 => FFmpegStatus::CodecOpenFailed,
-            9 => FFmpegStatus::Failed,
-            _ => unreachable!(),
-        }
+        self.status
     }
 
     pub fn error_code(&self) -> i32 {
@@ -80,10 +74,7 @@ impl FFmpegResult {
     // The error of a result whose status is Failed.
     pub fn to_decoder_error(self) -> DecoderError {
         assert!(self.status() == FFmpegStatus::Failed);
-        DecoderError::with_description(
-            decoder_error_category_from_ffi(self.category),
-            String::from_utf8_lossy(self.message.as_slice()),
-        )
+        DecoderError::with_description(self.category, String::from_utf8_lossy(self.message.as_slice()))
     }
 }
 
@@ -112,6 +103,7 @@ pub struct FFmpegPacket<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum FFmpegPixelFormat {
     Unsupported,
     YUV420P,
@@ -144,37 +136,6 @@ pub enum FFmpegPixelFormat {
     NV12,
 }
 
-const PIXEL_FORMATS: [FFmpegPixelFormat; 28] = [
-    FFmpegPixelFormat::Unsupported,
-    FFmpegPixelFormat::YUV420P,
-    FFmpegPixelFormat::YUV422P,
-    FFmpegPixelFormat::YUV444P,
-    FFmpegPixelFormat::YUVJ420P,
-    FFmpegPixelFormat::YUVJ422P,
-    FFmpegPixelFormat::YUVJ444P,
-    FFmpegPixelFormat::GBRP,
-    FFmpegPixelFormat::GRAY8,
-    FFmpegPixelFormat::YUVA420P,
-    FFmpegPixelFormat::YUVA422P,
-    FFmpegPixelFormat::YUVA444P,
-    FFmpegPixelFormat::YUV420P10,
-    FFmpegPixelFormat::YUV422P10,
-    FFmpegPixelFormat::YUV444P10,
-    FFmpegPixelFormat::GBRP10,
-    FFmpegPixelFormat::GRAY10,
-    FFmpegPixelFormat::YUVA420P10,
-    FFmpegPixelFormat::YUVA422P10,
-    FFmpegPixelFormat::YUVA444P10,
-    FFmpegPixelFormat::YUV420P12,
-    FFmpegPixelFormat::YUV422P12,
-    FFmpegPixelFormat::YUV444P12,
-    FFmpegPixelFormat::GBRP12,
-    FFmpegPixelFormat::GRAY12,
-    FFmpegPixelFormat::YUVA422P12,
-    FFmpegPixelFormat::YUVA444P12,
-    FFmpegPixelFormat::NV12,
-];
-
 #[repr(C)]
 pub struct FFmpegVideoFrame {
     pub plane_data: [*const u8; 4],
@@ -183,7 +144,7 @@ pub struct FFmpegVideoFrame {
     pub height: i32,
     pub presentation_timestamp: i64,
     pub ffmpeg_pixel_format: i32,
-    pixel_format: u8,
+    pixel_format: FFmpegPixelFormat,
     color_primaries: u8,
     transfer_characteristics: u8,
     matrix_coefficients: u8,
@@ -192,7 +153,7 @@ pub struct FFmpegVideoFrame {
 
 impl FFmpegVideoFrame {
     pub fn pixel_format(&self) -> FFmpegPixelFormat {
-        PIXEL_FORMATS[usize::from(self.pixel_format)]
+        self.pixel_format
     }
 
     pub fn coding_independent_code_points(&self) -> CodingIndependentCodePoints {
@@ -206,6 +167,7 @@ impl FFmpegVideoFrame {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum FFmpegSampleFormat {
     Unsupported,
     U8,
@@ -225,22 +187,13 @@ pub struct FFmpegAudioFrame {
     pub first_plane_line_size: i32,
     pub frame_count: i32,
     pub presentation_timestamp: i64,
-    sample_format: u8,
+    sample_format: FFmpegSampleFormat,
     pub is_planar: bool,
 }
 
 impl FFmpegAudioFrame {
     pub fn sample_format(&self) -> FFmpegSampleFormat {
-        match self.sample_format {
-            0 => FFmpegSampleFormat::Unsupported,
-            1 => FFmpegSampleFormat::U8,
-            2 => FFmpegSampleFormat::S16,
-            3 => FFmpegSampleFormat::S32,
-            4 => FFmpegSampleFormat::Float,
-            5 => FFmpegSampleFormat::Double,
-            6 => FFmpegSampleFormat::S64,
-            _ => unreachable!(),
-        }
+        self.sample_format
     }
 }
 
@@ -270,6 +223,7 @@ unsafe extern "C" {
     fn ladybird_media_ffmpeg_library_is_bundled(library: *const CppFFmpegFunctions) -> bool;
     fn ladybird_media_ffmpeg_library_version(library: *const CppFFmpegFunctions) -> u32;
     fn ladybird_media_ffmpeg_library_has_decoder(library: *const CppFFmpegFunctions, codec_id: CodecID) -> bool;
+    fn ladybird_media_ffmpeg_library_uses_openh264(library: *const CppFFmpegFunctions) -> bool;
     fn ladybird_media_ffmpeg_decodes_h265_alpha_layers() -> bool;
 
     fn ladybird_media_ffmpeg_decoder_create(
@@ -354,6 +308,11 @@ impl FFmpegLibrary {
     pub fn has_decoder(self, codec_id: CodecID) -> bool {
         // SAFETY: An FFmpegLibrary only comes from this module, from a library that stays loaded while it is used.
         unsafe { ladybird_media_ffmpeg_library_has_decoder(self.0.as_ptr(), codec_id) }
+    }
+
+    pub fn uses_openh264(self) -> bool {
+        // SAFETY: An FFmpegLibrary only comes from this module, from a library that stays loaded while it is used.
+        unsafe { ladybird_media_ffmpeg_library_uses_openh264(self.0.as_ptr()) }
     }
 }
 

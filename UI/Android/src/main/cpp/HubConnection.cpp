@@ -477,6 +477,13 @@ void HubConnection::view_request_prompt(u64 view_id, Utf16String message, Utf16S
     FOR_VIEW(view_id, did_request_prompt(message, default_value));
 }
 
+void HubConnection::view_request_authentication(u64 view_id, u64 request_id, URL::URL, bool)
+{
+    // NB: The app has no dialog for HTTP authentication yet. A navigation that gets no credentials shows the 401 response
+    //     of the server, as it did before the Hub asked for them, rather than waiting for an answer under a covered page.
+    async_view_authentication_closed(view_id, request_id, {}, {});
+}
+
 void HubConnection::view_request_select_dropdown(u64 view_id, u64 request_id, Gfx::IntRect, float, Vector<Web::HTML::SelectItem> items)
 {
     FOR_VIEW(view_id, did_request_select_dropdown(request_id, items));

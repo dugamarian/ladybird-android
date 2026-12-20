@@ -18,6 +18,7 @@ use core::ptr::NonNull;
 use std::collections::HashMap;
 
 use ak::{FastHasher, Utf16FlyString};
+use libjs_rust::api::NAMES;
 use libjs_rust::api::{
     Attribute, DirectGetter, DirectGetterFunction, ErrorKind, ErrorType, FunctionObject, Gc, GcRefCell, HostFunction,
     HostObject, HostObjectAllocator, JS_HOST_CLASS_FUNCTION, JS_HOST_CLASS_HAS_CONSTRUCTOR,
@@ -34,7 +35,6 @@ use crate::bindings::interface::{
 };
 use crate::bindings::realm_data::{RealmData, realm_data, wrapper_world_of};
 use crate::bindings::world_boundary::verify_value_is_of_world_of_realm;
-use crate::html::location_internal_methods::initialize_location_object;
 #[cfg(web_idl_bindings)]
 use crate::html::structured_serialize::cpp::is_exposed;
 
@@ -679,9 +679,6 @@ pub(crate) enum WrapperCreation {
     WithOwnShape,
     /// As the wrapper of a [Global] interface, which is created once per realm, with a shape of its own.
     Global,
-    /// As the wrapper of a Location object, with a shape of its own, which the steps that set up a new Location object
-    /// then run on.
-    Location,
 }
 
 /// The host class of the wrappers of an interface implemented in C++, and how the bindings create them.
@@ -752,10 +749,6 @@ pub(crate) unsafe fn create_wrapper_of_cpp_interface(
         }
     };
     define_unforgeable_members(vm, realm, wrapper.upcast(), interface_name);
-    if creation == WrapperCreation::Location {
-        // SAFETY: The wrapper is the live wrapper of a Location object that was just created.
-        unsafe { initialize_location_object(wrapper.as_ptr().cast()) };
-    }
     wrapper
 }
 
@@ -800,7 +793,7 @@ fn create_interface_prototype_object_and_interface_object(vm: &Vm, realm: Gc<Rea
 
     prototype.define_direct_property(
         vm,
-        &vm.names.constructor,
+        &NAMES.constructor,
         Value::from_object(constructor),
         PropertyAttributes::new(Attribute::WRITABLE | Attribute::CONFIGURABLE),
     );
@@ -841,12 +834,12 @@ fn create_legacy_factory_function(
     }
     .upcast::<Object>();
     let configurable = PropertyAttributes::new(Attribute::CONFIGURABLE);
-    function.define_direct_property(vm, &vm.names.length, Value::from_i32(definition.length), configurable);
+    function.define_direct_property(vm, &NAMES.length, Value::from_i32(definition.length), configurable);
     let name_value = Value::from_string(PrimitiveString::create_from_fly_string(vm, &name));
-    function.define_direct_property(vm, &vm.names.name, name_value, configurable);
+    function.define_direct_property(vm, &NAMES.name, name_value, configurable);
     function.define_direct_property(
         vm,
-        &vm.names.prototype,
+        &NAMES.prototype,
         Value::from_object(prototype),
         PropertyAttributes::new(0),
     );

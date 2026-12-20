@@ -174,6 +174,7 @@ public:
     friend WEBVIEW_API NonnullRefPtr<FetchController> fetch(BrowsingSession&, NonnullRefPtr<Web::Fetch::Infrastructure::Request>, NonnullRefPtr<NetworkLoader>, ResponseBody, ManualRedirects, FetchAlgorithms);
 
     Web::Fetch::Infrastructure::FetchTimingInfo const& timing_info() const { return m_fetch_params->timing_info(); }
+    String const& blob_content_script_precursor() const { return m_blob_content_script_precursor; }
     Optional<Web::FileAPI::SerializedBlobURLEntry> const& blob_url_entry() const { return m_fetch_params->blob_url_entry(); }
 
     // What the process populating the navigation's document reports the response's completion to WebDriver BiDi with.
@@ -187,6 +188,8 @@ public:
     void accept_redirect_as_final();
     void abandon_redirect();
     void cancel();
+    // Another fetch of the loader goes on for the requester, so this fetch no longer closes it.
+    void hand_over_requester() { m_network_loader = nullptr; }
 
 private:
     class EventSink;
@@ -199,6 +202,7 @@ private:
     void resolve_redirect(Web::Fetch::Engine::Command::ResolveRedirect::Resolution);
 
     WeakPtr<BrowsingSession> m_session;
+    String m_blob_content_script_precursor;
     NonnullRefPtr<Web::Fetch::Infrastructure::FetchParams> m_fetch_params;
     Web::Fetch::Engine::FetchId m_fetch_id;
     FetchAlgorithms m_algorithms;

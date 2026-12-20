@@ -23,7 +23,7 @@ use crate::debug::REQUESTSERVER_DEBUG;
 use crate::dns::Resolver;
 use crate::ipc_types::{
     HTTP_Cookie_SameSiteContext, HTTP_Cookie_SameSiteStatus, HTTP_Header, HTTP_NetworkIsolationKey,
-    RequestServer_RequestType, RequestServer_SiteBinding, Requests_NetworkError, request_client,
+    RequestServer_RequestType, RequestServer_SiteBinding, Requests_NetworkError, request_client, request_server,
     request_server_control_client,
 };
 use crate::network_guards::{CausedBy, LocalNetworkGuard};
@@ -170,6 +170,8 @@ pub struct Client {
     /// Set once the client sends something a well-behaved client never would. Nothing it sent after that is handled.
     pub has_misbehaved: Cell<bool>,
     pub site_binding: RequestServer_SiteBinding,
+    pub host_probe_in_flight: Cell<bool>,
+    pub queued_host_probe: Cell<Option<request_server::messages::ProbeHost>>,
     pub is_private: bool,
     /// The multi handle that the requests of the client run in.
     pub multi: Rc<Multi>,
@@ -184,6 +186,8 @@ pub struct Client {
     pub revalidation_requests: RefCell<HashMap<u64, RequestRef>>,
     next_revalidation_request_id: Cell<u64>,
     pub pending_known_hsts_host_lookups: RefCell<HashSet<u64>>,
+    pub pending_authentication_entry_lookups: RefCell<HashSet<u64>>,
+    pub pending_prompts_for_credentials: RefCell<HashSet<u64>>,
     /// Counts the requests that the client starts in one go, for the wire-activity logging.
     pub request_bursts: BurstCounter,
 
@@ -244,6 +248,8 @@ impl Client {
             transport: Arc::new(transport),
             has_misbehaved: Cell::new(false),
             site_binding,
+            host_probe_in_flight: Cell::new(false),
+            queued_host_probe: Cell::new(None),
             is_private,
             multi,
             websocket_multi,
@@ -254,6 +260,8 @@ impl Client {
             revalidation_requests: RefCell::default(),
             next_revalidation_request_id: Cell::new(0),
             pending_known_hsts_host_lookups: RefCell::default(),
+            pending_authentication_entry_lookups: RefCell::default(),
+            pending_prompts_for_credentials: RefCell::default(),
             request_bursts: BurstCounter::default(),
             websockets: RefCell::default(),
             pending_websockets: RefCell::default(),
@@ -518,6 +526,8 @@ impl Client {
             url: cookie_context.url.clone(),
             partition_context: cookie_context.partition_context.clone(),
             same_site_context: cookie_context.same_site_context,
+            wants_authorization: false,
+            authentication_entry_id: None,
         };
         if !server.post_to_control(message) {
             return self.fail_pending_websocket(

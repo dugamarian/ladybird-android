@@ -1462,9 +1462,11 @@ impl<'pass> formatting_context::FormattingContextAlgorithm<'pass> for GridFormat
             formatting_context::ChildLayoutResult {
                 automatic_content_block_size: self.automatic_content_block_size(),
                 baselines: self.derived_baselines_of_root_box(),
-                in_flow_children_margin_box_block_extent: self.in_flow_items_margin_box_block_extent,
                 ..formatting_context::ChildLayoutResult::default()
-            },
+            }
+            .with_rare(|rare| {
+                rare.in_flow_children_margin_box_block_extent = self.in_flow_items_margin_box_block_extent;
+            }),
             input.root_cells,
         )
         .with_root_payload(root_payload)
@@ -1667,7 +1669,7 @@ impl<'pass> GridFormattingContext<'pass> {
             keeps_replaced_size_under_normal_alignment: facts.is_replaced_box()
                 && (!facts.is_replaced_box_with_children() || facts.is_svg_svg_box()),
             is_table_wrapper,
-            is_scroll_container: facts.is_scroll_container(),
+            is_scroll_container: facts.has_scrollable_overflow_for_sizing(),
             children_are_inline: facts.children_are_inline(),
             uses_button_layout: facts.uses_button_layout(),
             is_text_input: facts.is_text_input(),
@@ -4476,7 +4478,7 @@ impl<'pass> GridFormattingContext<'pass> {
         //     as they do when they're placed. Where an item's baseline depends on its size, the items share the
         //     baselines they have at the size of each kind of contribution, and each contribution takes the shim of its
         //     kind.
-        let group_index = |item: &GridItem| 2 * item.column.max(0) as usize + self.item_column_baseline_group(*item);
+        let group_index = |item: &GridItem| self.item_column_baseline_group_index(*item);
         let mut shared_baselines: Vec<Option<ColumnBaseline>> = vec![None; 2 * self.columns.len().max(1)];
         for (item, baseline) in self.items.iter().zip(&baselines) {
             let Some(baseline) = *baseline else {
@@ -4524,50 +4526,84 @@ impl<'pass> GridFormattingContext<'pass> {
     /// finds it once the item is laid out in its area.
     fn column_baseline_for_track_sizing(&self, item: GridItem) -> ColumnBaseline {
         let metrics = self.cells_of(item);
-        let collapsed = metrics.uses_collapsing_borders_model;
         // https://drafts.csswg.org/css-align-3/#synthesize-baseline
         // NB: In a horizontal container, an item in a horizontal writing mode synthesizes its baseline in the Column
         //     axis at the left edge of its border box, which its left margin puts there.
         if !self.run.pass.frame.is_transposed() && !self.item_establishes_orthogonal_flow(item) {
-            return ColumnBaseline::uniform(metrics.margin_left + item.extra_margin_left);
+            return ColumnBaseline::uniform(if self.item_column_baseline_faces_right(item) {
+                metrics.margin_right + item.extra_margin_right
+            } else {
+                metrics.margin_left + item.extra_margin_left
+            });
         }
+        let faces_right = self.item_column_baseline_faces_right(item);
+        let min_content_contribution = self.min_content_contribution(item, Axis::Column);
         let max_content_contribution = self.max_content_contribution(item, Axis::Column);
-        let sizing = self.sizing();
-        if sizing.establishes_orthogonal_flow(item.box_) {
-            // NB: The item's baselines lie across its content box, as wide as its contribution, less its margins,
-            //     borders and padding, as placing the item lays it out.
-            let content_block_size = max_content_contribution
-                - item.extra_margin_left
-                - item.extra_margin_right
-                - metrics.margin_left
-                - metrics.margin_right
-                - metrics.border_box_left(collapsed)
-                - metrics.border_box_right(collapsed);
-            if let Some(baseline) = sizing
-                .orthogonal_flow_baselines(
-                    item.box_,
-                    self.intrinsic_contribution_constraints(item, Axis::Column),
-                    content_block_size.max(CssPixels::default()),
-                )
-                .and_then(|baselines| baselines.first)
-            {
-                return ColumnBaseline::uniform(
-                    item.extra_margin_left + metrics.margin_left + metrics.border_box_left(collapsed) + baseline,
-                );
-            }
+        if let Some(from_left) =
+            self.measured_column_baseline_from_left_for_track_sizing(item, max_content_contribution)
+        {
+            // NB: The distance of a baseline from the side it faces does not depend on the width of the item, so the
+            //     one measured at its max-content contribution holds for its min-content contribution too.
+            return ColumnBaseline::uniform(if faces_right {
+                max_content_contribution - from_left
+            } else {
+                from_left
+            });
         }
         // https://drafts.csswg.org/css-align-3/#synthesize-baseline
-        // NB: An item in vertical-lr synthesizes its baseline at the left edge of its border box, its line-under edge.
-        if self.item_line_under_is_left(item) {
-            return ColumnBaseline::uniform(item.extra_margin_left + metrics.margin_left);
-        }
-        // NB: Other items synthesize their baselines at the right edge of their border boxes, which each contribution
-        //     ends, less their right margins.
+        // NB: An item in vertical-lr or vertical-rl synthesizes its baseline at the left edge of its border box, its
+        //     line-under edge, which its left margin puts there. Other items synthesize their baselines at the right
+        //     edge of their border boxes, which each contribution ends, less their right margins. An item whose
+        //     baseline faces the right side of its grid area measures it from there.
+        let start_edges = item.extra_margin_left + metrics.margin_left;
         let end_edges = item.extra_margin_right + metrics.margin_right;
-        ColumnBaseline {
-            min_content: self.min_content_contribution(item, Axis::Column) - end_edges,
-            max_content: max_content_contribution - end_edges,
+        match (self.item_line_under_is_left(item), faces_right) {
+            (true, false) => ColumnBaseline::uniform(start_edges),
+            (true, true) => ColumnBaseline {
+                min_content: min_content_contribution - start_edges,
+                max_content: max_content_contribution - start_edges,
+            },
+            (false, false) => ColumnBaseline {
+                min_content: min_content_contribution - end_edges,
+                max_content: max_content_contribution - end_edges,
+            },
+            (false, true) => ColumnBaseline::uniform(end_edges),
         }
+    }
+
+    /// The distance from the left side of the item's grid area to the alignment baseline in the Column axis that it
+    /// has across its content, if any, as the item is laid out for its max-content contribution to the columns.
+    fn measured_column_baseline_from_left_for_track_sizing(
+        &self,
+        item: GridItem,
+        max_content_contribution: CssPixels,
+    ) -> Option<CssPixels> {
+        let metrics = self.cells_of(item);
+        let collapsed = metrics.uses_collapsing_borders_model;
+        let sizing = self.sizing();
+        if !sizing.establishes_orthogonal_flow(item.box_) {
+            return None;
+        }
+        // NB: The item's baselines lie across its content box, as wide as its contribution, less its margins, borders
+        //     and padding, as placing the item lays it out.
+        let content_block_size = max_content_contribution
+            - item.extra_margin_left
+            - item.extra_margin_right
+            - metrics.margin_left
+            - metrics.margin_right
+            - metrics.border_box_left(collapsed)
+            - metrics.border_box_right(collapsed);
+        let baseline = sizing
+            .orthogonal_flow_baselines(
+                item.box_,
+                self.intrinsic_contribution_constraints(item, Axis::Column),
+                content_block_size.max(CssPixels::default()),
+            )
+            .and_then(|baselines| match self.item_column_baseline_set(item) {
+                formatting_context::BaselineSet::First => baselines.first,
+                formatting_context::BaselineSet::Last => baselines.last,
+            })?;
+        Some(item.extra_margin_left + metrics.margin_left + metrics.border_box_left(collapsed) + baseline)
     }
 
     /// The baseline of each item that baseline-aligns in its row, by its index, as it is laid out for its contribution
@@ -4911,6 +4947,31 @@ impl<'pass> GridFormattingContext<'pass> {
         if self.node_is_subgridded(node, axis) {
             return SelfAlignment {
                 position: SelfPosition::Stretch,
+                ..alignment
+            };
+        }
+        // https://drafts.csswg.org/css-align-3/#baseline-values
+        // NB: In the Column axis, a baseline-aligned item starts at the side of its grid area that its baseline
+        //     faces, where its fallback alignment, safe self-start, puts it, and where its baseline-sharing group
+        //     aligns.
+        // NB: An item aligned by its last baseline computes to its fallback alignment, safe self-end, so only its computed
+        //     value says it aligns by that baseline. It too starts at the side its baseline faces.
+        let aligns_by_last_baseline = axis.is_column()
+            && self.justify_self_aligns_columns_in_horizontal_frame()
+            && SelfKeyword::justify_self_is_last_baseline(*style, Some(*self.container_style));
+        if (alignment.position == SelfPosition::Baseline || aligns_by_last_baseline)
+            && axis.is_column()
+            && self.justify_self_aligns_columns_in_horizontal_frame()
+        {
+            let baseline_set = if aligns_by_last_baseline {
+                formatting_context::BaselineSet::Last
+            } else {
+                formatting_context::BaselineSet::First
+            };
+            let faces_right = self.node_column_baseline_faces_right(node, baseline_set);
+            return SelfAlignment {
+                position: SelfPosition::Edge(AxisEdge::low_side_if(!faces_right)),
+                safety: OverflowSafety::Safe,
                 ..alignment
             };
         }
@@ -6275,10 +6336,10 @@ impl<'pass> GridFormattingContext<'pass> {
         // https://drafts.csswg.org/css-grid-2/#auto-margins
         // Auto margins in either axis absorb positive free space prior to alignment via the box alignment properties,
         // thereby disabling the effects of any self-alignment properties in that axis.
-        let style = self.item_style(item);
-        if style.margin_top().is_auto() || style.margin_bottom().is_auto() {
+        if self.item_has_auto_margin_in_rows(item) {
             return false;
         }
+        let style = self.item_style(item);
         // https://drafts.csswg.org/css-grid-2/#row-align
         // If baseline alignment is specified on a grid item whose size in that axis depends on the size of an
         // intrinsically-sized track (whose size is therefore dependent on both the item’s size and baseline alignment,
@@ -6303,11 +6364,21 @@ impl<'pass> GridFormattingContext<'pass> {
         })
     }
 
+    fn item_has_auto_margin_in_rows(&self, item: GridItem) -> bool {
+        let style = self.item_style(item);
+        style.margin_top().is_auto() || style.margin_bottom().is_auto()
+    }
+
     // NB: In a frame whose horizontal axis is vertical in the physical plane, the horizontal Column axis aligns items
     //     by their baselines too: items in an orthogonal flow by their own, which lie across that axis, and other
     //     items by synthesized ones.
     fn item_participates_in_column_baseline_alignment(&self, item: GridItem) -> bool {
-        if self.columns_are_reversed || self.item_alignment(item, Axis::Column).position != SelfPosition::Baseline {
+        // FIXME: Track sizing in grid lanes shares the baselines of the items by the column they start in, so the items of
+        //        a grid lanes container with reversed columns don't share theirs yet.
+        if self.item_specified_column_baseline_set(item).is_none()
+            || (self.columns_are_reversed
+                && (self.lanes.is_some() || !self.justify_self_aligns_columns_in_horizontal_frame()))
+        {
             return false;
         }
         let style = self.item_style(item);
@@ -6319,21 +6390,95 @@ impl<'pass> GridFormattingContext<'pass> {
             || style.max_width().contains_percentage())
     }
 
-    /// The baseline-sharing group of the item in the Column axis of a horizontal container: 0 for the items whose
-    /// baselines face the start of the axis, and 1 for those whose block flow runs against it.
+    /// Whether justify-self aligns the items in the Column axis, and that axis is horizontal in the physical plane.
+    fn justify_self_aligns_columns_in_horizontal_frame(&self) -> bool {
+        !self.run.pass.frame.is_transposed()
+            && !self.grid_axes_are_transposed
+            && !self.is_grid_lanes_stacking_axis(Axis::Column)
+    }
+
+    /// The baseline set the item aligns by in the Column axis, if it is baseline-aligned there.
+    fn item_specified_column_baseline_set(&self, item: GridItem) -> Option<formatting_context::BaselineSet> {
+        if self.is_grid_lanes_stacking_axis(Axis::Column) {
+            return (self.item_alignment(item, Axis::Column).position == SelfPosition::Baseline)
+                .then_some(formatting_context::BaselineSet::First);
+        }
+        if self.node_is_subgridded(item.box_, Axis::Column) {
+            return None;
+        }
+        let style = self.item_style(item);
+        let (keyword, _) = self.select_grid_axis(
+            Axis::Column,
+            SelfKeyword::justify_self_of(*style, Some(*self.container_style)),
+            SelfKeyword::align_self_of(*style, Some(*self.container_style)),
+        );
+        if keyword == SelfKeyword::Baseline {
+            return Some(formatting_context::BaselineSet::First);
+        }
+        // https://drafts.csswg.org/css-align-3/#baseline-values
+        // NB: Last baseline computes to its fallback alignment, safe self-end, which puts the item at the side of its
+        //     grid area that its last baseline faces, so only its computed value says it aligns by that baseline.
+        (self.justify_self_aligns_columns_in_horizontal_frame()
+            && SelfKeyword::justify_self_is_last_baseline(*style, Some(*self.container_style)))
+        .then_some(formatting_context::BaselineSet::Last)
+    }
+
+    fn item_column_baseline_set(&self, item: GridItem) -> formatting_context::BaselineSet {
+        self.item_specified_column_baseline_set(item)
+            .unwrap_or(formatting_context::BaselineSet::First)
+    }
+
+    /// Whether the alignment baseline of `baseline_set` of `node` in the Column axis faces the right side of its grid
+    /// area, so that the node aligns by it at that side.
     /// https://drafts.csswg.org/css-align-3/#baseline-sharing-group
     /// Boxes share a baseline-sharing group if they have compatible baseline alignment preferences (i.e. the baseline
     /// that is either explicitly or implicitly requested): [...] If they have opposite block flow directions, they are
     /// compatible if one specifies first and the other last baseline alignment.
-    fn item_column_baseline_group(&self, item: GridItem) -> usize {
-        use crate::css::css_enums::writing_mode;
-        let opposes_the_axis = !self.run.pass.frame.is_transposed()
-            && self.item_establishes_orthogonal_flow(item)
-            && matches!(
-                self.item_style(item).writing_mode(),
+    fn node_column_baseline_faces_right(&self, node: Node, baseline_set: formatting_context::BaselineSet) -> bool {
+        if !self.justify_self_aligns_columns_in_horizontal_frame() {
+            return false;
+        }
+        // NB: An item in a vertical writing mode has its first baseline at its block-start side, and its last at its
+        //     block-end side. Other items synthesize their baselines at the start of the axis.
+        let first_faces_right = if self.sizing().establishes_orthogonal_flow(node) {
+            matches!(
+                self.style(node).writing_mode(),
                 writing_mode::VERTICAL_RL | writing_mode::SIDEWAYS_RL
-            );
-        usize::from(opposes_the_axis)
+            )
+        } else {
+            self.columns_are_reversed
+        };
+        first_faces_right != (baseline_set == formatting_context::BaselineSet::Last)
+    }
+
+    fn item_column_baseline_faces_right(&self, item: GridItem) -> bool {
+        self.node_column_baseline_faces_right(item.box_, self.item_column_baseline_set(item))
+    }
+
+    /// The index of the baseline-sharing group of the item in the Column axis: two for each column, one for the items
+    /// whose baselines face the left side of their grid areas, and one for those whose baselines face the right side.
+    /// An item that spans several columns shares a baseline with the items in the column at the side its baseline
+    /// faces.
+    fn item_column_baseline_group_index(&self, item: GridItem) -> usize {
+        use crate::css::css_enums::writing_mode;
+        let first_column = item.column.max(0) as usize;
+        if !self.justify_self_aligns_columns_in_horizontal_frame() {
+            let opposes_the_axis = !self.run.pass.frame.is_transposed()
+                && self.item_establishes_orthogonal_flow(item)
+                && matches!(
+                    self.item_style(item).writing_mode(),
+                    writing_mode::VERTICAL_RL | writing_mode::SIDEWAYS_RL
+                );
+            return 2 * first_column + usize::from(opposes_the_axis);
+        }
+        let faces_right = self.item_column_baseline_faces_right(item);
+        let last_column = first_column + item.column_span.max(1) - 1;
+        let column = if faces_right != self.columns_are_reversed {
+            last_column
+        } else {
+            first_column
+        };
+        2 * column + usize::from(faces_right)
     }
 
     /// The distance from the start of the item's grid area to its alignment baseline in the Column axis, as the item is
@@ -6341,39 +6486,53 @@ impl<'pass> GridFormattingContext<'pass> {
     fn item_column_baseline(&self, item: GridItem) -> CssPixels {
         let metrics = self.cells_of(item);
         let collapsed = metrics.uses_collapsing_borders_model;
+        let faces_right = self.item_column_baseline_faces_right(item);
         // https://drafts.csswg.org/css-align-3/#synthesize-baseline
         // NB: In a horizontal container, an item in a horizontal writing mode has no baseline in the Column axis. It
         //     synthesizes one at the line-under edge of its border box in the writing mode of the items it shares a
         //     baseline with, which is the start of the axis.
         if !self.run.pass.frame.is_transposed() && !self.item_establishes_orthogonal_flow(item) {
-            return metrics.margin_left + item.extra_margin_left;
+            return if faces_right {
+                metrics.margin_right + item.extra_margin_right
+            } else {
+                metrics.margin_left + item.extra_margin_left
+            };
         }
         let margin_box_left = item.extra_margin_left + metrics.margin_left + metrics.border_box_left(collapsed);
+        let border_box_right = margin_box_left + metrics.content_inline_size() + metrics.border_box_right(collapsed);
+        let baseline_set = self.item_column_baseline_set(item);
         let baseline = self
             .sizing()
             .establishes_orthogonal_flow(item.box_)
             .then(|| {
                 self.laid_out_item(item)
                     .orthogonal_flow_baselines
-                    .and_then(|baselines| baselines.first)
+                    .and_then(|baselines| match baseline_set {
+                        formatting_context::BaselineSet::First => baselines.first,
+                        formatting_context::BaselineSet::Last => baselines.last,
+                    })
             })
             .flatten();
-        match baseline {
+        let from_left = match baseline {
             Some(baseline) => margin_box_left + baseline,
             // https://drafts.csswg.org/css-align-3/#synthesize-baseline
             // NB: The alphabetic baseline is synthesized from the line-under edge of the border box, which is the left
-            //     edge of an item in vertical-lr.
+            //     edge of an item in vertical-lr or vertical-rl.
             None if self.item_line_under_is_left(item) => item.extra_margin_left + metrics.margin_left,
-            None => margin_box_left + metrics.content_inline_size() + metrics.border_box_right(collapsed),
+            None => border_box_right,
+        };
+        if !faces_right {
+            return from_left;
         }
+        border_box_right + metrics.margin_right + item.extra_margin_right - from_left
     }
 
-    /// Whether the item establishes a vertical-lr orthogonal flow in a horizontal container, so that the line-under edge
-    /// of its border box is its left edge, at the start of the Column axis.
+    /// Whether the item establishes an orthogonal flow in a horizontal container whose line-under edge is the left edge
+    /// of its border box. That is every vertical writing mode but sideways-lr, whose lines face the other way.
     fn item_line_under_is_left(&self, item: GridItem) -> bool {
         !self.run.pass.frame.is_transposed()
             && self.item_establishes_orthogonal_flow(item)
-            && self.item_style(item).writing_mode() == writing_mode::VERTICAL_LR
+            && self.item_style(item).writing_mode() != writing_mode::SIDEWAYS_LR
     }
 
     // https://drafts.csswg.org/css-align-3/#baseline-values
@@ -6581,8 +6740,6 @@ impl<'pass> GridFormattingContext<'pass> {
         let mut shared_baselines = Vec::<Option<CssPixels>>::new();
         let mut shared_last_baselines = Vec::<Option<CssPixels>>::new();
         let mut shared_column_baselines = Vec::<Option<CssPixels>>::new();
-        let track_index =
-            |position: i32| usize::try_from(position).expect("a placed grid item starts at a track of its grid");
         let share_baseline = |shared_baselines: &mut Vec<Option<CssPixels>>, track: usize, baseline: CssPixels| {
             if shared_baselines.len() <= track {
                 shared_baselines.resize(track + 1, None);
@@ -6602,7 +6759,7 @@ impl<'pass> GridFormattingContext<'pass> {
             if self.item_participates_in_column_baseline_alignment(item) {
                 share_baseline(
                     &mut shared_column_baselines,
-                    2 * track_index(item.column) + self.item_column_baseline_group(item),
+                    self.item_column_baseline_group_index(item),
                     self.item_column_baseline(item),
                 );
             }
@@ -6631,10 +6788,14 @@ impl<'pass> GridFormattingContext<'pass> {
                 offset.y += shift;
             }
             if self.item_participates_in_column_baseline_alignment(item) {
-                offset.x += shared_column_baselines
-                    [2 * track_index(item.column) + self.item_column_baseline_group(item)]
-                .unwrap()
+                let shift = shared_column_baselines[self.item_column_baseline_group_index(item)].unwrap()
                     - self.item_column_baseline(item);
+                // NB: An item whose baseline faces the right side of its grid area moves away from that side.
+                if self.item_column_baseline_faces_right(item) {
+                    offset.x -= shift;
+                } else {
+                    offset.x += shift;
+                }
             }
             self.place_item(item, placed_item, offset, fragment_arrival);
         }
@@ -6844,7 +7005,10 @@ impl<'pass> GridFormattingContext<'pass> {
                 self.items
                     .iter()
                     .filter(|item| {
-                        item.row == 0 && self.item_alignment(**item, Axis::Row).position == SelfPosition::Baseline
+                        // NB: Auto margins disable the effects of self-alignment, baseline alignment included.
+                        item.row == 0
+                            && self.item_alignment(**item, Axis::Row).position == SelfPosition::Baseline
+                            && !self.item_has_auto_margin_in_rows(**item)
                     })
                     .min_by_key(row_major_order)
             })
@@ -7276,7 +7440,7 @@ impl<'pass> GridFormattingContext<'pass> {
         //       and that, as in most other layout models, the absolutely-positioned child has no effect on the size of
         //       the containing block or layout of its contents.
         let static_position_alignment = |child: Node, axis: Axis| {
-            let alignment = self.item_alignment_of(child, axis);
+            let alignment = self.abspos_item_alignment_of(child, axis);
             match alignment.position {
                 SelfPosition::Edge(edge) => edge,
                 _ => alignment.container_start,
@@ -7284,7 +7448,7 @@ impl<'pass> GridFormattingContext<'pass> {
         };
         // NB: A safe alignment falls back to the start of the grid area where the child overflows it.
         let static_position_safe_fallback = |child: Node, axis: Axis| {
-            let alignment = self.item_alignment_of(child, axis);
+            let alignment = self.abspos_item_alignment_of(child, axis);
             (alignment.safety == OverflowSafety::Safe).then_some(alignment.container_start)
         };
         let (horizontal_axis, vertical_axis) = if self.grid_axes_are_transposed {
@@ -7344,12 +7508,26 @@ impl<'pass> GridFormattingContext<'pass> {
         }
     }
 
+    fn abspos_item_alignment_of(&self, node: Node, axis: Axis) -> SelfAlignment {
+        let style = self.style(node);
+        let alignment = self.item_alignment_of(node, axis);
+        let is_last_baseline = self.select_grid_axis(
+            axis,
+            SelfKeyword::justify_self_is_last_baseline(*style, Some(*self.container_style)),
+            SelfKeyword::align_self_is_last_baseline(*style, Some(*self.container_style)),
+        );
+        if is_last_baseline {
+            return alignment.with_last_baseline_fallback();
+        }
+        alignment
+    }
+
     /// The placement of an absolutely positioned item in its grid area. Normal and stretch alignment do not stretch
     /// such an item, so they align it to the start of its area, as for an unstretched in-flow item.
     fn abspos_item_placement(&self, node: Node, axis: Axis) -> abspos_inputs::AxisPlacement {
         abspos_inputs::AxisPlacement {
             mode: abspos_inputs::AbsposAxisMode::InsetFromRect,
-            alignment: Some(AbsposAxisAlignment::Grid(self.item_alignment_of(node, axis))),
+            alignment: Some(AbsposAxisAlignment::Grid(self.abspos_item_alignment_of(node, axis))),
         }
     }
 

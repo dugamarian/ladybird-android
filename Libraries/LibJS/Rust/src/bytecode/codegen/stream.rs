@@ -274,14 +274,9 @@ impl Stream {
     /// goes through a low temporary and a `MovWide`, and instructions are in their final form afterwards.
     /// The temporaries come right after the reserved registers, and everything else moves up to make room.
     fn spill_wide_slots(&mut self, frame: FrameLayout, new_constant_indices: &[u32]) -> FrameLayout {
-        let head_size = u32_from_usize(self.head.bytes.len());
-        let mut bytes = core::mem::take(&mut self.head.bytes);
-        bytes.extend_from_slice(&self.current.bytes);
-        let mut noted: Vec<OperandPosition> = self.head.operand_positions.clone();
-        noted.extend(self.current.operand_positions.iter().map(|position| OperandPosition {
-            offset: position.offset + head_size,
-            ..*position
-        }));
+        let code = &mut self.current;
+        let mut bytes = core::mem::take(&mut code.bytes);
+        let mut noted = core::mem::take(&mut code.operand_positions);
         noted.sort_unstable_by_key(|position| position.offset);
         let (instructions, fields) = spilled_instructions(&bytes, &noted, frame, new_constant_indices);
         let fields_of = |instruction: &SpilledInstruction| &fields[instruction.fields.clone()];
@@ -355,8 +350,8 @@ impl Stream {
             Some(edit) => offset + edit.after,
             None => offset,
         };
-        for position in &mut self.current.label_positions {
-            let offset = *position + head_size;
+        for position in &mut code.label_positions {
+            let offset = *position;
             *position = match edit_of(offset) {
                 Some(edit) if offset < edit.at + edit.length => offset + edit.copy,
                 Some(edit) => offset + edit.after,
@@ -365,58 +360,29 @@ impl Stream {
         }
         for label in &mut self.labels {
             if *label != UNBOUND {
-                *label = start_of(*label + head_size);
+                *label = start_of(*label);
             }
         }
-        for change in &mut self.handler_changes {
-            change.0 = start_of(change.0 + head_size);
+        for change in &mut code.handler_changes {
+            change.0 = start_of(change.0);
         }
         // NB: The source entries are in order, so the edit of each one is at or after the edit of the one before.
         let mut next_edit = 0;
-        let source_entries: Vec<_> = self
-            .head
-            .source_entries
-            .iter()
-            .copied()
-            .chain(
-                self.current
-                    .source_entries
-                    .iter()
-                    .map(|&(offset, source)| (offset + head_size, source)),
-            )
-            .map(|(offset, source)| {
-                while edits.get(next_edit).is_some_and(|edit| edit.at <= offset) {
-                    next_edit += 1;
-                }
-                let start = match next_edit.checked_sub(1).map(|index| &edits[index]) {
-                    Some(edit) if edit.at == offset => offset + edit.before,
-                    Some(edit) => offset + edit.after,
-                    None => offset,
-                };
-                (start, source)
-            })
-            .collect();
-        let strict_ranges: Vec<_> = self
-            .head
-            .strict_ranges
-            .iter()
-            .copied()
-            .chain(self.current.strict_ranges.iter().map(|range| StrictRange {
-                start_offset: range.start_offset + head_size,
-                end_offset: range.end_offset + head_size,
-            }))
-            .map(|range| StrictRange {
-                start_offset: start_of(range.start_offset),
-                end_offset: start_of(range.end_offset),
-            })
-            .collect();
-        let binding_names = [&*self.head.binding_names, &*self.current.binding_names].concat();
-        self.head.clear();
-        self.current.bytes = result;
-        self.current.operand_positions.clear();
-        self.current.source_entries = source_entries;
-        self.current.binding_names = binding_names;
-        self.current.strict_ranges = strict_ranges;
+        for (offset, _) in &mut code.source_entries {
+            while edits.get(next_edit).is_some_and(|edit| edit.at <= *offset) {
+                next_edit += 1;
+            }
+            *offset = match next_edit.checked_sub(1).map(|index| &edits[index]) {
+                Some(edit) if edit.at == *offset => *offset + edit.before,
+                Some(edit) => *offset + edit.after,
+                None => *offset,
+            };
+        }
+        for range in &mut code.strict_ranges {
+            range.start_offset = start_of(range.start_offset);
+            range.end_offset = start_of(range.end_offset);
+        }
+        code.bytes = result;
         FrameLayout {
             register_count: frame.register_count + temporaries,
             ..frame
@@ -538,7 +504,42 @@ const _: () = {
     assert!(size_of::<MovWide>() == 9);
 };
 
+fn shift_labels(labels: &mut [u32], distance: usize) {
+    for label in labels {
+        if *label != UNBOUND {
+            *label += u32_from_usize(distance);
+        }
+    }
+}
+
 impl Segment {
+    fn append(&mut self, other: &Self) {
+        let start = u32_from_usize(self.bytes.len());
+        self.bytes.extend_from_slice(&other.bytes);
+        self.operand_positions
+            .extend(other.operand_positions.iter().map(|position| OperandPosition {
+                offset: position.offset + start,
+                ..*position
+            }));
+        self.label_positions
+            .extend(other.label_positions.iter().map(|position| position + start));
+        self.strict_ranges
+            .extend(other.strict_ranges.iter().map(|range| range.shifted(start)));
+        self.source_entries.extend(
+            other
+                .source_entries
+                .iter()
+                .map(|&(offset, source)| (offset + start, source)),
+        );
+        self.binding_names.extend_from_slice(&other.binding_names);
+        self.handler_changes.extend(
+            other
+                .handler_changes
+                .iter()
+                .map(|&(offset, handler)| (offset + start, handler)),
+        );
+    }
+
     /// The end of the segment was cut off, and what comes next must not count as part of a strict range.
     fn clamp_last_strict_range(&mut self) {
         let end_offset = u32_from_usize(self.bytes.len());
@@ -629,19 +630,7 @@ pub(super) struct ScopeEnvironment {
     pub(super) held: HeldRegisters,
 }
 
-/// Where the body starts in everything that grows along the way.
-#[derive(Clone, Copy)]
-struct BodyStart {
-    offset: u32,
-    operand_positions: usize,
-    label_positions: usize,
-    strict_ranges: usize,
-    source_entries: usize,
-    binding_names: usize,
-    labels: usize,
-    handler_changes: usize,
-}
-
+/// Code that is emitted on its own, whose offsets count from its start until `Stream::join_segments()`.
 #[derive(Default)]
 pub(super) struct Segment {
     bytes: Vec<u8>,
@@ -654,7 +643,11 @@ pub(super) struct Segment {
     last_source_offset: Option<SourceOffset>,
     /// See `ExecutableData::binding_names()`.
     binding_names: Vec<IdentifierTableIndex>,
+    /// Where the handler changes, in order.
+    handler_changes: Vec<(u32, Option<Handler>)>,
     last_destination: Option<LastDestination>,
+    last_jump: Option<LastJump>,
+    last_comparison: Option<LastComparison>,
     dead: bool,
 }
 
@@ -667,7 +660,10 @@ impl Segment {
         self.source_entries.clear();
         self.last_source_offset = None;
         self.binding_names.clear();
+        self.handler_changes.clear();
         self.last_destination = None;
+        self.last_jump = None;
+        self.last_comparison = None;
         self.dead = false;
     }
 }
@@ -767,9 +763,12 @@ pub struct Stream {
     current: Segment,
     /// What comes before everything else, for code that finds out as it goes what has to happen at the start.
     head: Segment,
-    /// What comes at the start of a body that has code for its parameters in front of it, and where that is.
+    /// The code of the parameters, once `current` is the code of a body that is apart from them.
+    parameters: Segment,
+    /// What comes at the start of such a body.
     body_head: Segment,
-    body_start: Option<BodyStart>,
+    /// The first label of such a body.
+    first_body_label: Option<usize>,
     labels: Vec<u32>,
     label_is_referenced: Vec<bool>,
     number_of_arguments: u32,
@@ -784,8 +783,6 @@ pub struct Stream {
     first_temporary: u32,
     next_temporary: u32,
     temporary_count: u32,
-    last_jump: Option<LastJump>,
-    last_comparison: Option<LastComparison>,
     has_resolved_this: bool,
     /// Whether `this` got resolved in code that everything else comes after.
     has_resolved_this_for_good: bool,
@@ -797,8 +794,6 @@ pub struct Stream {
     /// Reused by copy_from_stack().
     spare_local_copies: Vec<(Operand, Operand)>,
     handler: Option<Handler>,
-    /// Where the handler changes, in order, as offsets of the main segment.
-    handler_changes: Vec<(u32, Option<Handler>)>,
     /// One per active `Control::Finalizer`, innermost last.
     finallies: Vec<Finally>,
     /// What an anonymous function about to come up takes as its name, which nothing in its rows says.
@@ -811,14 +806,18 @@ pub struct Stream {
 
 impl Stream {
     pub(super) fn bytecode_capacity(&self) -> usize {
-        self.current.bytes.capacity() + self.head.bytes.capacity() + self.body_head.bytes.capacity()
+        [&self.current, &self.head, &self.parameters, &self.body_head]
+            .map(|segment| segment.bytes.capacity())
+            .iter()
+            .sum()
     }
 
     pub(super) fn clear(&mut self) {
         self.current.clear();
         self.head.clear();
+        self.parameters.clear();
         self.body_head.clear();
-        self.body_start = None;
+        self.first_body_label = None;
         self.labels.clear();
         self.label_is_referenced.clear();
         self.number_of_arguments = 0;
@@ -828,17 +827,30 @@ impl Stream {
         self.values.clear();
         self.controls.clear();
         self.object_literal_keys.clear();
-        self.last_jump = None;
-        self.last_comparison = None;
         self.has_resolved_this = false;
         self.has_resolved_this_for_good = false;
         self.has_left_entry = false;
         self.handler = None;
-        self.handler_changes.clear();
         self.finallies.clear();
         self.pending_function_name = None;
         self.pending_computed_class_name = None;
         self.completion = None;
+    }
+
+    /// Puts all segments after each other, so that offsets count from the start of the code.
+    fn join_segments(&mut self) {
+        // NB: Only the labels of the parameters and the body get relocated.
+        debug_assert!(self.head.label_positions.is_empty() && self.body_head.label_positions.is_empty());
+        let mut body_labels = 0;
+        if let Some(first_body_label) = self.first_body_label {
+            shift_labels(&mut self.labels[..first_body_label], self.head.bytes.len());
+            self.head.append(&self.parameters);
+            self.head.append(&self.body_head);
+            body_labels = first_body_label;
+        }
+        shift_labels(&mut self.labels[body_labels..], self.head.bytes.len());
+        self.head.append(&self.current);
+        std::mem::swap(&mut self.current, &mut self.head);
     }
 
     #[inline(always)]
@@ -848,8 +860,8 @@ impl Stream {
     }
 
     fn begin_block(&mut self) {
-        self.last_jump = None;
-        self.last_comparison = None;
+        self.current.last_jump = None;
+        self.current.last_comparison = None;
         self.current.last_destination = None;
         self.note_control_flow();
     }
@@ -871,7 +883,7 @@ impl Generator<'_> {
     /// Emits what has to happen at the start of the code of the body.
     pub(super) fn in_head(&mut self, emit: impl FnOnce(&mut Self)) {
         let stream = &mut self.context.stream;
-        if stream.body_start.is_none() {
+        if stream.first_body_label.is_none() {
             self.in_function_head(emit);
             return;
         }
@@ -915,80 +927,9 @@ impl Generator<'_> {
     /// The code of the parameters ended here, and from now on `in_head()` is about what comes right after that.
     pub(super) fn begin_body_head(&mut self) {
         let stream = &mut self.context.stream;
-        stream.body_start = Some(BodyStart {
-            offset: u32_from_usize(stream.current.bytes.len()),
-            operand_positions: stream.current.operand_positions.len(),
-            label_positions: stream.current.label_positions.len(),
-            strict_ranges: stream.current.strict_ranges.len(),
-            source_entries: stream.current.source_entries.len(),
-            binding_names: stream.current.binding_names.len(),
-            labels: stream.labels.len(),
-            handler_changes: stream.handler_changes.len(),
-        });
-        stream.last_jump = None;
-        stream.last_comparison = None;
-        stream.current.last_destination = None;
-    }
-
-    /// Everything from the start of the body on moves over for what comes at the start of the body.
-    fn insert_body_head(&mut self) {
-        let stream = &mut self.context.stream;
-        let Some(start) = stream.body_start.take() else {
-            return;
-        };
-        let head = std::mem::take(&mut stream.body_head);
-        // NB: Only the labels of the body get relocated.
-        debug_assert!(head.label_positions.is_empty());
-        let size = u32_from_usize(head.bytes.len());
-        if size == 0 {
-            stream.body_head = head;
-            return;
-        }
-        let current = &mut stream.current;
-        current
-            .bytes
-            .splice(start.offset as usize..start.offset as usize, head.bytes.iter().copied());
-        for position in &mut current.operand_positions[start.operand_positions..] {
-            position.offset += size;
-        }
-        for position in &mut current.label_positions[start.label_positions..] {
-            *position += size;
-        }
-        for range in &mut current.strict_ranges[start.strict_ranges..] {
-            *range = range.shifted(size);
-        }
-        for entry in &mut current.source_entries[start.source_entries..] {
-            entry.0 += size;
-        }
-        current
-            .operand_positions
-            .extend(head.operand_positions.iter().map(|position| OperandPosition {
-                offset: position.offset + start.offset,
-                ..*position
-            }));
-        current.strict_ranges.splice(
-            start.strict_ranges..start.strict_ranges,
-            head.strict_ranges.iter().map(|range| range.shifted(start.offset)),
-        );
-        current.source_entries.splice(
-            start.source_entries..start.source_entries,
-            head.source_entries
-                .iter()
-                .map(|&(offset, source)| (offset + start.offset, source)),
-        );
-        current.binding_names.splice(
-            start.binding_names..start.binding_names,
-            head.binding_names.iter().copied(),
-        );
-        for label in &mut stream.labels[start.labels..] {
-            if *label != UNBOUND {
-                *label += size;
-            }
-        }
-        for change in &mut stream.handler_changes[start.handler_changes..] {
-            change.0 += size;
-        }
-        stream.body_head = head;
+        std::mem::swap(&mut stream.current, &mut stream.parameters);
+        stream.current.dead = stream.parameters.dead;
+        stream.first_body_label = Some(stream.labels.len());
     }
 
     /// The registers that the code before the temporaries uses stay out of the way of the temporaries.
@@ -1125,9 +1066,9 @@ impl Generator<'_> {
         let stream = &mut self.context.stream;
         stream.handler = handler;
         let offset = u32_from_usize(stream.current.bytes.len());
-        match stream.handler_changes.last_mut() {
+        match stream.current.handler_changes.last_mut() {
             Some(last) if last.0 == offset => last.1 = handler,
-            _ => stream.handler_changes.push((offset, handler)),
+            _ => stream.current.handler_changes.push((offset, handler)),
         }
         // NB: The offset has to stay where it is, and whatever is in the handler's range may never run.
         stream.begin_block();
@@ -1637,7 +1578,7 @@ impl Generator<'_> {
     pub(super) fn bind_label(&mut self, label: Label) {
         let stream = &mut self.context.stream;
         let segment = &mut stream.current;
-        if let Some(jump) = stream.last_jump
+        if let Some(jump) = segment.last_jump
             && jump.target == label
             && jump.end as usize == segment.bytes.len()
         {
@@ -1665,7 +1606,7 @@ impl Generator<'_> {
         let label_position_count = u32_from_usize(stream.current.label_positions.len());
         self.put(op::Jump { target });
         let stream = &mut self.context.stream;
-        stream.last_jump = Some(LastJump {
+        stream.current.last_jump = Some(LastJump {
             start,
             end: u32_from_usize(stream.current.bytes.len()),
             target,
@@ -1677,7 +1618,7 @@ impl Generator<'_> {
     #[inline(always)]
     fn take_last_comparison(&mut self, condition: Operand) -> Option<Comparison> {
         let stream = &mut self.context.stream;
-        let comparison = stream.last_comparison?;
+        let comparison = stream.current.last_comparison?;
         if comparison.dst != condition || comparison.end as usize != stream.current.bytes.len() {
             return None;
         }
@@ -1687,7 +1628,7 @@ impl Generator<'_> {
             .current
             .operand_positions
             .truncate(comparison.operand_position_count as usize);
-        stream.last_comparison = None;
+        stream.current.last_comparison = None;
         stream.current.last_destination = None;
         Some(comparison.comparison)
     }
@@ -2055,17 +1996,12 @@ impl Generator<'_> {
                 super_constructor,
                 arguments,
             });
-            generator.put(op::BindThisFromSuperCall { result: dst });
+            generator.bind_this_from_super_call(dst);
         });
     }
 
     /// `super(...)` without spread arguments, whose arguments are on top of the stack above the super constructor.
     pub(super) fn super_call_with_operands(&mut self, argument_count: usize) {
-        if argument_count > MAX_OPERAND_LIST_LENGTH {
-            self.array(argument_count);
-            self.super_call();
-            return;
-        }
         self.with_operands(argument_count, |generator, arguments| {
             let (super_constructor, first_temporary) = generator.pop_operand();
             let call_feedback = generator.next_call_feedback();
@@ -2076,7 +2012,7 @@ impl Generator<'_> {
                     super_constructor,
                     arguments,
                 });
-                generator.put(op::BindThisFromSuperCall { result: dst });
+                generator.bind_this_from_super_call(dst);
             });
         });
     }
@@ -2169,6 +2105,15 @@ impl Generator<'_> {
         true
     }
 
+    /// A temporary for an array of `elements`, whose registers start at `first_temporary`.
+    fn temporary_for_array(&mut self, elements: &[Operand], first_temporary: u32) -> Operand {
+        // NB: The elements past the first instruction get read after the array is written.
+        if elements.len() <= MAX_OPERAND_LIST_LENGTH {
+            self.release_temporaries_from(first_temporary);
+        }
+        self.temporary()
+    }
+
     /// Puts what `elements` hold in a new array at `dst`, however many there are.
     fn put_new_array(&mut self, dst: Operand, elements: &[Operand]) {
         let (first, rest) = elements.split_at(elements.len().min(MAX_OPERAND_LIST_LENGTH));
@@ -2180,16 +2125,6 @@ impl Generator<'_> {
                 is_spread: false,
             });
         }
-    }
-
-    /// Replaces the `count` values on top of the stack with an array of them, for a list too long for an instruction.
-    fn replace_operands_with_array(&mut self, count: usize) {
-        let first_temporary = self.first_temporary_of_values(count);
-        self.with_operands(count, |generator, operands| {
-            let array = generator.temporary();
-            generator.put_new_array(array, operands);
-            generator.push_result(first_temporary, |generator, dst| generator.emit_mov(dst, array));
-        });
     }
 
     /// What to call on what for the callee on top of the stack, and where its registers start.
@@ -2215,11 +2150,6 @@ impl Generator<'_> {
             });
             return;
         }
-        if argument_count > MAX_OPERAND_LIST_LENGTH {
-            self.replace_operands_with_array(argument_count);
-            self.call_with_array();
-            return;
-        }
         self.with_operands(argument_count, |generator, arguments| {
             let (callee, this_value, first_temporary) = generator.pop_callee();
             let call_feedback = generator.next_call_feedback();
@@ -2234,11 +2164,6 @@ impl Generator<'_> {
     }
 
     pub(super) fn construct(&mut self, argument_count: usize) {
-        if argument_count > MAX_OPERAND_LIST_LENGTH {
-            self.replace_operands_with_array(argument_count);
-            self.construct_with_array();
-            return;
-        }
         self.with_operands(argument_count, |generator, arguments| {
             let (callee, first_temporary) = generator.pop_operand();
             let call_feedback = generator.next_call_feedback();
@@ -2253,11 +2178,6 @@ impl Generator<'_> {
 
     /// A call of the name `eval`, which is a direct eval if that is what the name means by then.
     pub(super) fn direct_eval(&mut self, argument_count: usize) {
-        if argument_count > MAX_OPERAND_LIST_LENGTH {
-            self.replace_operands_with_array(argument_count);
-            self.direct_eval_with_array();
-            return;
-        }
         self.with_operands(argument_count, |generator, arguments| {
             let (callee, this_value, first_temporary) = generator.pop_callee();
             let call_feedback = generator.next_call_feedback();
@@ -2333,11 +2253,12 @@ impl Generator<'_> {
     /// after it get appended to that as they come.
     pub(super) fn array_begin(&mut self, count: usize) {
         let first_temporary = self.first_temporary_of_values(count);
-        let dst = self.temporary();
-        self.with_operands(count, |generator, elements| generator.put_new_array(dst, elements));
-        self.release_temporaries_from(dst.index() + 1);
-        let position = self.current_source_offset;
-        self.push(ValKind::ArrayList { array: dst, position }, first_temporary);
+        self.with_operands(count, |generator, elements| {
+            let dst = generator.temporary_for_array(elements, first_temporary);
+            generator.put_new_array(dst, elements);
+            let position = generator.current_source_offset;
+            generator.push(ValKind::ArrayList { array: dst, position }, first_temporary);
+        });
     }
 
     /// Appends the value on top of the stack to the array below it, or all that it iterates over if `is_spread`.
@@ -2477,7 +2398,7 @@ impl Generator<'_> {
         emit_binary_op(self, operator, dst, lhs, rhs);
         if is_comparison {
             let stream = &mut self.context.stream;
-            stream.last_comparison = Some(LastComparison {
+            stream.current.last_comparison = Some(LastComparison {
                 start,
                 end: u32_from_usize(stream.current.bytes.len()),
                 operand_position_count,
@@ -2788,7 +2709,7 @@ impl Generator<'_> {
                 self.move_value_to(dst, left);
                 self.release_temporaries_from(dst.index() + 1);
                 // NB: The value of a comparison is what the expression gives if it short-circuits.
-                self.context.stream.last_comparison = None;
+                self.context.stream.current.last_comparison = None;
                 self.jump_if_short_circuited(operator, dst, expression.pending);
             }
             BranchResult::Discard | BranchResult::Test => {
@@ -3268,15 +3189,13 @@ impl Generator<'_> {
     /// An array of the `count` values on top of the stack.
     pub(super) fn array(&mut self, count: usize) {
         let first_temporary = self.first_temporary_of_values(count);
-        // NB: The array exists before the elements go in, so that the temporaries of the elements stay as they are.
-        let dst = self.temporary();
         self.with_operands(count, |generator, elements| {
+            let dst = generator.temporary_for_array(elements, first_temporary);
             if elements.is_empty() || !generator.put_primitive_array(dst, elements) {
                 generator.put_new_array(dst, elements);
             }
+            generator.push_value(dst, first_temporary);
         });
-        self.release_temporaries_from(dst.index() + 1);
-        self.push_value(dst, first_temporary);
     }
 
     /// An array of nothing but numbers, booleans, nulls and holes comes with its values.
@@ -3777,7 +3696,7 @@ impl Generator<'_> {
             self.current_source_offset = SourceOffset::NONE;
             self.put(op::End { value });
         }
-        self.insert_body_head();
+        self.context.stream.join_segments();
     }
 
     /// Gives the constants that are used the most the slots that instructions can name.
@@ -3810,10 +3729,10 @@ impl Generator<'_> {
         //     private environment anyway.
         // NB: EnterWithOwnEnvironments binds the this value of sloppy functions too.
         debug_assert!(
-            !self.coerces_this || self.context.stream.head.bytes.first() == Some(&(OpCode::Enter as u8)),
+            !self.coerces_this || self.context.stream.current.bytes.first() == Some(&(OpCode::Enter as u8)),
             "code that binds its this value runs in frames of a function"
         );
-        if let Some(enter) = self.context.stream.head.bytes.first_mut()
+        if let Some(enter) = self.context.stream.current.bytes.first_mut()
             && *enter == OpCode::Enter as u8
         {
             if self.keeps_own_environments {
@@ -3826,12 +3745,7 @@ impl Generator<'_> {
         let mut constant_uses = vec![0u32; self.context.constants.values.len()];
         let stream = &self.context.stream;
         let mut rest_parameter_uses = 0;
-        for position in stream
-            .head
-            .operand_positions
-            .iter()
-            .chain(&stream.current.operand_positions)
-        {
+        for position in &stream.current.operand_positions {
             if position.operand.is_constant() {
                 constant_uses[position.operand.index() as usize] += 1;
             } else if position.operand.is_argument() && Some(position.operand.index()) == stream.rest_parameter {
@@ -3872,14 +3786,10 @@ impl Generator<'_> {
             frame = self.context.stream.spill_wide_slots(frame, &new_constant_indices);
         }
         let stream = &mut self.context.stream;
-        let head = &stream.head;
-        // NB: Only the labels of the segment get relocated.
-        debug_assert!(head.label_positions.is_empty());
-        let segment = &mut stream.current;
-        let head_size = u32_from_usize(head.bytes.len());
+        let segment = &stream.current;
         let mut exception_handlers = Vec::new();
-        for (index, &(start, handler)) in stream.handler_changes.iter().enumerate() {
-            let end = stream
+        for (index, &(start, handler)) in segment.handler_changes.iter().enumerate() {
+            let end = segment
                 .handler_changes
                 .get(index + 1)
                 .map_or(u32_from_usize(segment.bytes.len()), |change| change.0);
@@ -3887,27 +3797,20 @@ impl Generator<'_> {
                 && start != end
             {
                 exception_handlers.push(ExceptionHandler {
-                    start_offset: start + head_size,
-                    end_offset: end + head_size,
-                    handler_offset: stream.labels[handler.label.0 as usize] + head_size,
+                    start_offset: start,
+                    end_offset: end,
+                    handler_offset: stream.labels[handler.label.0 as usize],
                     catches_exception: handler.catches,
                 });
             }
         }
-        let segment_start = u32_from_usize(head.bytes.len());
-        let mut source_map_bytes = Vec::with_capacity((head.source_entries.len() + segment.source_entries.len()) * 3);
+        let mut source_map_bytes = Vec::with_capacity(segment.source_entries.len() * 3);
         encode_source_map(
-            head.source_entries.len() + segment.source_entries.len(),
-            head.source_entries
+            segment.source_entries.len(),
+            segment
+                .source_entries
                 .iter()
-                .copied()
-                .chain(
-                    segment
-                        .source_entries
-                        .iter()
-                        .map(|&(bytecode_offset, source_offset)| (bytecode_offset + segment_start, source_offset)),
-                )
-                .map(|(bytecode_offset, source_offset)| SourceOffsetEntry {
+                .map(|&(bytecode_offset, source_offset)| SourceOffsetEntry {
                     bytecode_offset,
                     source_offset,
                 }),
@@ -3916,44 +3819,28 @@ impl Generator<'_> {
         // SAFETY: The slices and the block end up in an ExecutableData, which drops the slices first.
         let mut block = unsafe {
             SliceBlock::builder(
-                SliceBlock::room_for::<u8>(head.bytes.len() + segment.bytes.len())
+                SliceBlock::room_for::<u8>(segment.bytes.len())
                     + SliceBlock::room_for::<u8>(source_map_bytes.len())
                     + other_tables_size,
             )
         };
-        let mut bytecode = block.slice_from_parts(&head.bytes, &segment.bytes);
-        let head_positions = head
-            .operand_positions
-            .iter()
-            .map(|position| (position.offset, *position));
-        let positions = segment
-            .operand_positions
-            .iter()
-            .map(|position| (position.offset + head_size, *position));
-        for (offset, position) in head_positions.chain(positions) {
+        let mut bytecode = block.copy_of_slice(&segment.bytes);
+        for position in &segment.operand_positions {
             let slot = frame.slot_of(position.operand, &new_constant_indices);
-            bytecode[offset as usize] = u8::try_from(slot).expect("frame slots that instructions name fit in 8 bits");
+            bytecode[position.offset as usize] =
+                u8::try_from(slot).expect("frame slots that instructions name fit in 8 bits");
         }
-        for position in &segment.label_positions {
-            let at = (position + head_size) as usize;
-            let bytes = &mut bytecode[at..at + 4];
+        for &position in &segment.label_positions {
+            let bytes = &mut bytecode[position as usize..position as usize + 4];
             let label = u32::from_ne_bytes((&*bytes).try_into().expect("a label is four bytes"));
-            bytes.copy_from_slice(&(stream.labels[label as usize] + head_size).to_ne_bytes());
+            bytes.copy_from_slice(&stream.labels[label as usize].to_ne_bytes());
         }
-        let source_map = block.slice_of_length(source_map_bytes.len(), source_map_bytes.iter().copied());
-        let strict_ranges = head
-            .strict_ranges
-            .iter()
-            .copied()
-            .chain(segment.strict_ranges.iter().map(|range| range.shifted(head_size)))
-            .collect();
+        let source_map = block.copy_of_slice(&source_map_bytes);
         let assembled = AssembledBytecode {
             bytecode,
-            strict_ranges,
+            strict_ranges: segment.strict_ranges.as_slice().into(),
             source_map,
-            binding_names: [&*head.binding_names, &*segment.binding_names]
-                .concat()
-                .into_boxed_slice(),
+            binding_names: segment.binding_names.as_slice().into(),
             exception_handlers: exception_handlers.into_boxed_slice(),
             number_of_registers: frame.register_count,
             number_of_arguments: stream.number_of_arguments,

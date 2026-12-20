@@ -26,10 +26,10 @@ use super::attribute_parser::{
 use super::path_parser::parse_utf16_path;
 use super::style_references::decode_fragment_identifier;
 use crate::animations::animation::{AnimationHandle, AnimationKind, SmilHolder};
-use crate::animations::bindings_api::parse_easing_function;
+use crate::animations::bindings_api::{parse_easing_function, set_effect_target_element};
 use crate::animations::easing::CompactEasing;
-use crate::animations::effect::{AnimationEffectCell, EffectHandle};
-use crate::animations::ffi::{FfiHostEffect, run_procedure};
+use crate::animations::effect::EffectHandle;
+use crate::animations::ffi::{run_procedure, web_animation_perform_host_effect};
 use crate::animations::keyframes::{
     CompositeOperationOrAuto, KeyframeProperty, KeyframeSet, ProcessedKeyframe, is_animatable_property, key_of_offset,
 };
@@ -70,10 +70,6 @@ use crate::stage::{MainThread, OnMainThread};
 crate::stage::main_thread_ffi_entries!(without_host);
 
 unsafe extern "C" {
-    #[expect(improper_ctypes, reason = "C++ holds the cells of the records opaque, by pointer")]
-    safe fn web_animation_perform_host_effect(effect: &FfiHostEffect);
-    #[expect(improper_ctypes, reason = "C++ holds the cells of the records opaque, by pointer")]
-    fn web_animation_effect_set_target(effect: &AnimationEffectCell, element: &NodeCell, update: bool);
     fn web_svg_geometry_element_equivalent_path_vertices(
         element: NonNull<NodeCell>,
         context: *mut c_void,
@@ -479,11 +475,11 @@ fn current_presentation_time(element: NodeRef) -> f64 {
         })
 }
 
-fn attribute_value<'a>(main_thread: &'a MainThread<'_>, element: NodeRef, name: &str) -> Option<Utf16StringUnits<'a>> {
+fn attribute_value<'a>(main_thread: &'a MainThread<'_>, element: NodeRef, name: usize) -> Option<Utf16StringUnits<'a>> {
     attribute(as_element(main_thread, element), name).map(|value| value.units())
 }
 
-fn attribute_is(main_thread: &MainThread<'_>, element: NodeRef, name: &str, value: &str) -> bool {
+fn attribute_is(main_thread: &MainThread<'_>, element: NodeRef, name: usize, value: &str) -> bool {
     attribute_value(main_thread, element, name).is_some_and(|units| units_equal_ascii(units, value))
 }
 
@@ -514,10 +510,10 @@ pub(crate) fn animation_attribute_change_steps(
     _: Option<BorrowedString>,
     _: bool,
 ) {
-    if units_equal_ascii(name.local_name().units(), "href")
+    if name.local_name().raw_identity() == ak::fly_string_raw!("href")
         && name
             .namespace()
-            .is_none_or(|ns| units_equal_ascii(ns.units(), "http://www.w3.org/1999/xlink"))
+            .is_none_or(|ns| ns.raw_identity() == crate::namespace::XLINK.raw_identity())
     {
         update_animation(main_thread, element);
         return;
@@ -525,28 +521,41 @@ pub(crate) fn animation_attribute_change_steps(
     if name.namespace().is_some() {
         return;
     }
-    let class_names: &[&str] = match element.class_id() {
+    let class_names: &[usize] = match element.class_id() {
         NodeClassId::SVGAnimateElement | NodeClassId::SVGAnimateTransformElement => &[
-            "type",
-            "accumulate",
-            "additive",
-            "by",
-            "calcMode",
-            "from",
-            "keySplines",
-            "keyTimes",
-            "to",
-            "values",
+            ak::fly_string_raw!("type"),
+            ak::fly_string_raw!("accumulate"),
+            ak::fly_string_raw!("additive"),
+            ak::fly_string_raw!("by"),
+            ak::fly_string_raw!("calcMode"),
+            ak::fly_string_raw!("from"),
+            ak::fly_string_raw!("keySplines"),
+            ak::fly_string_raw!("keyTimes"),
+            ak::fly_string_raw!("to"),
+            ak::fly_string_raw!("values"),
         ],
-        NodeClassId::SVGAnimateMotionElement => &["additive", "by", "from", "path", "rotate", "to"],
-        NodeClassId::SVGSetElement => &["to"],
+        NodeClassId::SVGAnimateMotionElement => &[
+            ak::fly_string_raw!("additive"),
+            ak::fly_string_raw!("by"),
+            ak::fly_string_raw!("from"),
+            ak::fly_string_raw!("path"),
+            ak::fly_string_raw!("rotate"),
+            ak::fly_string_raw!("to"),
+        ],
+        NodeClassId::SVGSetElement => &[ak::fly_string_raw!("to")],
         _ => &[],
     };
-    let local_name = name.local_name().units();
-    if ["attributeName", "begin", "dur", "fill", "repeatCount"]
-        .iter()
-        .chain(class_names)
-        .any(|name| units_equal_ascii(local_name, name))
+    let local_name = name.local_name().raw_identity();
+    if [
+        ak::fly_string_raw!("attributeName"),
+        ak::fly_string_raw!("begin"),
+        ak::fly_string_raw!("dur"),
+        ak::fly_string_raw!("fill"),
+        ak::fly_string_raw!("repeatCount"),
+    ]
+    .iter()
+    .chain(class_names)
+    .any(|&name| local_name == name)
     {
         update_animation(main_thread, element);
     }
@@ -560,7 +569,7 @@ pub(crate) fn animation_target_ids_changed(document: NodeRef) {
 
 fn animation_href<'a>(main_thread: &'a MainThread<'_>, element: NodeRef) -> Option<Utf16StringUnits<'a>> {
     let view = as_element(main_thread, element);
-    attribute_in_no_namespace(view, "href")
+    attribute_in_no_namespace(view, ak::fly_string_raw!("href"))
         .or_else(|| xlink_href_value(view))
         .map(|href| href.units())
 }
@@ -608,10 +617,15 @@ fn target_property(main_thread: &MainThread<'_>, element: NodeRef, target: NodeR
         return Some(property_id::TRANSLATE);
     }
     if element.class_id() == NodeClassId::SVGAnimateTransformElement {
-        let name = transform_attribute_name(target);
-        return attribute_is(main_thread, element, "attributeName", name).then_some(property_id::TRANSFORM);
+        let (name, _) = transform_attribute_name(target);
+        return attribute_is(main_thread, element, ak::fly_string_raw!("attributeName"), name)
+            .then_some(property_id::TRANSFORM);
     }
-    let attribute_name = code_units(attribute_value(main_thread, element, "attributeName")?);
+    let attribute_name = code_units(attribute_value(
+        main_thread,
+        element,
+        ak::fly_string_raw!("attributeName"),
+    )?);
 
     // That is, when determining if ‘attributeName’ corresponds to an attribute name or a CSS property name, the
     // implementation must first search through the list of CSS properties for a matching property name.
@@ -629,7 +643,7 @@ fn simple_duration(main_thread: &MainThread<'_>, element: NodeRef) -> f64 {
     //     Specifies the length of the simple duration in presentation time. Value must be greater than 0.
     // NB: An "indefinite" value specifies an indefinite simple duration, SVG ignores a "media" value, and SMIL
     //     Animation ignores a value with any error in its syntax. Each leaves the simple duration indefinite.
-    attribute_value(main_thread, element, "dur")
+    attribute_value(main_thread, element, ak::fly_string_raw!("dur"))
         .and_then(parse_svg_clock_value_in_milliseconds)
         .filter(|duration| *duration > 0.0)
         .unwrap_or(f64::INFINITY)
@@ -638,7 +652,7 @@ fn simple_duration(main_thread: &MainThread<'_>, element: NodeRef) -> f64 {
 // https://svgwg.org/specs/animations/#RepeatCountAttribute
 fn repeat_count(main_thread: &MainThread<'_>, element: NodeRef) -> f64 {
     // Specifies the number of iterations of the animation function. It can have the following attribute values:
-    let Some(repeat_count) = attribute_value(main_thread, element, "repeatCount") else {
+    let Some(repeat_count) = attribute_value(main_thread, element, ak::fly_string_raw!("repeatCount")) else {
         return 1.0;
     };
 
@@ -667,7 +681,7 @@ fn repeat_count(main_thread: &MainThread<'_>, element: NodeRef) -> f64 {
 fn fill_mode(main_thread: &MainThread<'_>, element: NodeRef) -> FillMode {
     // freeze
     //     The animation effect F(t) is defined to freeze the effect value at the last value of the active duration.
-    if attribute_is(main_thread, element, "fill", "freeze") {
+    if attribute_is(main_thread, element, ak::fly_string_raw!("fill"), "freeze") {
         return FillMode::Forwards;
     }
 
@@ -686,10 +700,10 @@ enum Restart {
 // https://svgwg.org/specs/animations/#RestartAttribute
 fn restart(main_thread: &MainThread<'_>, element: NodeRef) -> Restart {
     // NB: SMIL Animation ignores a value with any error in its syntax, which leaves the default value of always.
-    if attribute_is(main_thread, element, "restart", "whenNotActive") {
+    if attribute_is(main_thread, element, ak::fly_string_raw!("restart"), "whenNotActive") {
         return Restart::WhenNotActive;
     }
-    if attribute_is(main_thread, element, "restart", "never") {
+    if attribute_is(main_thread, element, ak::fly_string_raw!("restart"), "never") {
         return Restart::Never;
     }
     Restart::Always
@@ -709,7 +723,7 @@ fn parse_offset_value_in_milliseconds(value: &[u16]) -> Option<f64> {
 // https://svgwg.org/specs/animations/#BeginAttribute
 fn begin_time_from_begin_attribute(main_thread: &MainThread<'_>, element: NodeRef) -> Option<f64> {
     // NB: The initial value is 0s.
-    let Some(begin) = attribute_value(main_thread, element, "begin") else {
+    let Some(begin) = attribute_value(main_thread, element, ak::fly_string_raw!("begin")) else {
         return Some(0.0);
     };
 
@@ -785,7 +799,7 @@ fn easing(text: &str) -> Easing {
 
 fn has_motion_path(main_thread: &MainThread<'_>, element: NodeRef) -> bool {
     element.class_id() == NodeClassId::SVGAnimateMotionElement
-        && (attribute_value(main_thread, element, "path").is_some()
+        && (attribute_value(main_thread, element, ak::fly_string_raw!("path")).is_some()
             || element_state(element).is_some_and(|state| state.referenced_motion_path_vertices.borrow().is_some()))
 }
 
@@ -795,10 +809,13 @@ fn is_additive(main_thread: &MainThread<'_>, element: NodeRef) -> bool {
         return false;
     }
     let has = |name| attribute_value(main_thread, element, name).is_some();
-    if !has_motion_path(main_thread, element) && !has("values") && !has("from") {
-        return !has("to") && has("by");
+    if !has_motion_path(main_thread, element)
+        && !has(ak::fly_string_raw!("values"))
+        && !has(ak::fly_string_raw!("from"))
+    {
+        return !has(ak::fly_string_raw!("to")) && has(ak::fly_string_raw!("by"));
     }
-    attribute_is(main_thread, element, "additive", "sum")
+    attribute_is(main_thread, element, ak::fly_string_raw!("additive"), "sum")
 }
 
 fn update_animation(main_thread: &mut MainThread<'_>, element: NodeRef) {
@@ -914,25 +931,24 @@ fn update_animation(main_thread: &mut MainThread<'_>, element: NodeRef) {
             property_id::D => set.has_additive_keyframe(),
             property_id::STROKE_DASHARRAY => {
                 set.has_additive_keyframe()
-                    || (attribute_value(main_thread, element, "by").is_some()
-                        && attribute_value(main_thread, element, "to").is_none()
-                        && attribute_value(main_thread, element, "values").is_none())
+                    || (attribute_value(main_thread, element, ak::fly_string_raw!("by")).is_some()
+                        && attribute_value(main_thread, element, ak::fly_string_raw!("to")).is_none()
+                        && attribute_value(main_thread, element, ak::fly_string_raw!("values")).is_none())
             }
             _ => false,
         };
         // https://svgwg.org/specs/animations/#AccumulateAttribute
         // This attribute will be ignored if the animation function is specified with only the 'to' attribute.
         let accumulate = element.class_id() != NodeClassId::SVGSetElement
-            && attribute_is(main_thread, element, "accumulate", "sum")
+            && attribute_is(main_thread, element, ak::fly_string_raw!("accumulate"), "sum")
             && (has_motion_path(main_thread, element)
-                || attribute_value(main_thread, element, "values").is_some()
-                || attribute_value(main_thread, element, "from").is_some()
-                || attribute_value(main_thread, element, "to").is_none());
+                || attribute_value(main_thread, element, ak::fly_string_raw!("values")).is_some()
+                || attribute_value(main_thread, element, ak::fly_string_raw!("from")).is_some()
+                || attribute_value(main_thread, element, ak::fly_string_raw!("to")).is_none());
         set.set_smil_source(accumulate, additive, transform);
         record.set_keyframes(Some(Arc::new(set)));
     }
-    // SAFETY: The effect and its target are live.
-    unsafe { web_animation_effect_set_target(&effect, target.cell(), true) };
+    set_effect_target_element(&effect, Some(NonNull::from(target.cell()).cast()), true);
     let animation = AnimationHandle::new(AnimationKind::Smil {
         begin_time,
         animation_element: NonNull::from(element.cell()).cast(),
@@ -1174,7 +1190,7 @@ fn set_keyframes(
 ) -> Vec<ProcessedKeyframe> {
     // Specifies the value for the attribute during the duration of the ‘set’ element. The argument value must match the
     // attribute type.
-    let Some(value) = attribute_value(main_thread, element, "to")
+    let Some(value) = attribute_value(main_thread, element, ak::fly_string_raw!("to"))
         .and_then(|to| parse_presentation_attribute(main_thread, target, property_id, &code_units(to)))
     else {
         return Vec::new();
@@ -1254,7 +1270,7 @@ fn calc_mode(main_thread: &MainThread<'_>, element: NodeRef) -> CalcMode {
     // The default mode is 'linear', however if the attribute does not support linear interpolation (e.g. for strings),
     // the ‘calcMode’ attribute is ignored and discrete interpolation is used.
     // NB: SMIL Animation ignores a value with any error in its syntax, which leaves the default mode.
-    let Some(calc_mode) = attribute_value(main_thread, element, "calcMode") else {
+    let Some(calc_mode) = attribute_value(main_thread, element, ak::fly_string_raw!("calcMode")) else {
         return CalcMode::Linear;
     };
     [
@@ -1346,11 +1362,13 @@ fn parse_key_splines(attribute: &[u16], interval_count: usize) -> Option<Vec<Eas
         .collect()
 }
 
-fn transform_attribute_name(target: NodeRef) -> &'static str {
+fn transform_attribute_name(target: NodeRef) -> (&'static str, usize) {
     match target.class_id() {
-        NodeClassId::SVGPatternElement => "patternTransform",
-        NodeClassId::SVGLinearGradientElement | NodeClassId::SVGRadialGradientElement => "gradientTransform",
-        _ => "transform",
+        NodeClassId::SVGPatternElement => ("patternTransform", ak::fly_string_raw!("patternTransform")),
+        NodeClassId::SVGLinearGradientElement | NodeClassId::SVGRadialGradientElement => {
+            ("gradientTransform", ak::fly_string_raw!("gradientTransform"))
+        }
+        _ => ("transform", ak::fly_string_raw!("transform")),
     }
 }
 
@@ -1362,7 +1380,7 @@ pub(crate) fn transform_attribute_changed(
     let Some(animations) = target.element_animations() else {
         return;
     };
-    if !units_equal_ascii(name, transform_attribute_name(target)) {
+    if !units_equal_ascii(name, transform_attribute_name(target).0) {
         return;
     }
     with_rooted_nodes(main_thread, |main_thread, elements| {
@@ -1396,7 +1414,7 @@ fn synchronize_animated_transform(animation: &AnimationHandle) {
     };
     super::reflected_objects::attribute_changed(
         target,
-        Utf16StringUnits::Ascii(transform_attribute_name(target).as_bytes()),
+        Utf16StringUnits::Ascii(transform_attribute_name(target).0.as_bytes()),
     );
 }
 
@@ -1487,7 +1505,7 @@ fn transform_keyframes(
     target: NodeRef,
 ) -> Option<(TransformAnimation, Vec<ProcessedKeyframe>)> {
     let get = |name| attribute_value(main_thread, element, name);
-    let kind = match get("type") {
+    let kind = match get(ak::fly_string_raw!("type")) {
         None => TRANSFORM_TRANSLATE,
         Some(name) => {
             [
@@ -1504,18 +1522,18 @@ fn transform_keyframes(
     };
 
     let mut to_only = false;
-    let mut values: Vec<Transform> = if let Some(list) = get("values") {
+    let mut values: Vec<Transform> = if let Some(list) = get(ak::fly_string_raw!("values")) {
         split_semicolon_separated_list(&code_units(list))
             .into_iter()
             .map(|item| animation_transform(kind, item))
             .collect::<Option<_>>()?
     } else {
         let zero = Transform { kind, values: [0.0; 6] };
-        let from = match get("from") {
+        let from = match get(ak::fly_string_raw!("from")) {
             Some(from) => animation_transform(kind, &code_units(from))?,
-            None if get("to").is_some() => {
+            None if get(ak::fly_string_raw!("to")).is_some() => {
                 to_only = true;
-                let name = transform_attribute_name(target);
+                let (_, name) = transform_attribute_name(target);
                 let base = attribute_value(main_thread, target, name).and_then(parse_svg_transform);
                 match base.as_ref().and_then(|list| list.first()) {
                     Some(&(base_kind, values)) if base_kind == kind => Transform { kind, values },
@@ -1524,10 +1542,10 @@ fn transform_keyframes(
             }
             None => zero,
         };
-        let to = if let Some(to) = get("to") {
+        let to = if let Some(to) = get(ak::fly_string_raw!("to")) {
             animation_transform(kind, &code_units(to))?
         } else {
-            let mut to = animation_transform(kind, &code_units(get("by")?))?;
+            let mut to = animation_transform(kind, &code_units(get(ak::fly_string_raw!("by"))?))?;
             for (value, start) in to.values.iter_mut().zip(from.values) {
                 *value += start;
             }
@@ -1648,45 +1666,48 @@ fn animate_keyframes(
     // NB: A missing value stands for the underlying value of the attribute or property, which the keyframe effect
     //     takes as its missing start keyframe.
     // If a list of ‘values’ is specified, any ‘from’, ‘to’ and ‘by’ attribute values are ignored.
-    let values: Vec<Option<StyleValueArc>> = if let Some(values) = attribute_value(main_thread, element, "values") {
-        // Parse each value in values using the rules for parsing the attribute identified by the ‘href’, and
-        // ‘attributeName’ attributes.
-        // NB: If any values are not legal, the document fragment is in error, so the animation does not apply.
-        let values = code_units(values);
-        let Some(values) = split_semicolon_separated_list(&values)
-            .into_iter()
-            .map(|item| parse(item).map(Some))
-            .collect()
-        else {
-            return Vec::new();
-        };
-        values
-    } else {
-        // NB: Without a from value, this is a to animation, which animates from the underlying value.
-        let from_value = match attribute_value(main_thread, element, "from") {
-            Some(from) => match parse(&code_units(from)) {
-                Some(from_value) => Some(from_value),
-                None => return Vec::new(),
-            },
-            None => None,
-        };
-        let to_value = if let Some(to) = attribute_value(main_thread, element, "to") {
-            parse(&code_units(to))
-        } else {
-            let Some(by) = attribute_value(main_thread, element, "by").and_then(|by| parse(&code_units(by))) else {
+    let values: Vec<Option<StyleValueArc>> =
+        if let Some(values) = attribute_value(main_thread, element, ak::fly_string_raw!("values")) {
+            // Parse each value in values using the rules for parsing the attribute identified by the ‘href’, and
+            // ‘attributeName’ attributes.
+            // NB: If any values are not legal, the document fragment is in error, so the animation does not apply.
+            let values = code_units(values);
+            let Some(values) = split_semicolon_separated_list(&values)
+                .into_iter()
+                .map(|item| parse(item).map(Some))
+                .collect()
+            else {
                 return Vec::new();
             };
-            if property_id == property_id::STROKE_DASHARRAY
-                && let Some(from) = &from_value
-                && crate::css::animation::dash_array_lengths_differ(from, &by)
-            {
-                Some(by)
+            values
+        } else {
+            // NB: Without a from value, this is a to animation, which animates from the underlying value.
+            let from_value = match attribute_value(main_thread, element, ak::fly_string_raw!("from")) {
+                Some(from) => match parse(&code_units(from)) {
+                    Some(from_value) => Some(from_value),
+                    None => return Vec::new(),
+                },
+                None => None,
+            };
+            let to_value = if let Some(to) = attribute_value(main_thread, element, ak::fly_string_raw!("to")) {
+                parse(&code_units(to))
             } else {
-                add_by_value(property_id, from_value.as_ref(), by)
-            }
+                let Some(by) = attribute_value(main_thread, element, ak::fly_string_raw!("by"))
+                    .and_then(|by| parse(&code_units(by)))
+                else {
+                    return Vec::new();
+                };
+                if property_id == property_id::STROKE_DASHARRAY
+                    && let Some(from) = &from_value
+                    && crate::css::animation::dash_array_lengths_differ(from, &by)
+                {
+                    Some(by)
+                } else {
+                    add_by_value(property_id, from_value.as_ref(), by)
+                }
+            };
+            vec![from_value, to_value]
         };
-        vec![from_value, to_value]
-    };
     value_keyframes(main_thread, element, property_id, values, None)
 }
 
@@ -1715,7 +1736,7 @@ fn value_keyframes(
     // If the simple duration is indefinite, any ‘keyTimes’ specification will be ignored.
     // FIXME: Compute paced offsets for the other attribute types that define a distance.
     let mut key_times = paced_offsets;
-    if let Some(key_times_attribute) = attribute_value(main_thread, element, "keyTimes")
+    if let Some(key_times_attribute) = attribute_value(main_thread, element, ak::fly_string_raw!("keyTimes"))
         && calc_mode != CalcMode::Paced
         && !simple_duration(main_thread, element).is_infinite()
     {
@@ -1737,7 +1758,7 @@ fn value_keyframes(
         // document fragment is in error (see error processing).
         // NB: A missing keySplines attribute is an error too, since there must be one set of control points for each
         //     interval.
-        key_splines = attribute_value(main_thread, element, "keySplines")
+        key_splines = attribute_value(main_thread, element, ak::fly_string_raw!("keySplines"))
             .and_then(|key_splines| parse_key_splines(&code_units(key_splines), values.len() - 1));
         if key_splines.is_none() {
             return Vec::new();
@@ -1879,7 +1900,7 @@ fn motion_rotation(main_thread: &MainThread<'_>, element: NodeRef) -> MotionRota
     //         transformation matrix, it rotates about the transform origin of the target, which is the origin of its
     //         user coordinate system unless the transform-origin property says otherwise, and it replaces any rotate
     //         property of the target.
-    let Some(rotate) = attribute_value(main_thread, element, "rotate") else {
+    let Some(rotate) = attribute_value(main_thread, element, ak::fly_string_raw!("rotate")) else {
         return MotionRotation::default();
     };
 
@@ -1981,7 +2002,7 @@ fn motion_keyframes(main_thread: &MainThread<'_>, element: NodeRef, target: Node
     {
         return keyframes_along_motion_path(main_thread, element, &vertices);
     }
-    if let Some(path) = attribute_value(main_thread, element, "path") {
+    if let Some(path) = attribute_value(main_thread, element, ak::fly_string_raw!("path")) {
         let vertices = parse_utf16_path(&code_units(path), true)
             .map(|path| path_vertices(&path.to_gfx_path()))
             .unwrap_or_default();
@@ -1992,14 +2013,14 @@ fn motion_keyframes(main_thread: &MainThread<'_>, element: NodeRef, target: Node
         attribute_value(main_thread, element, name)
             .map(|value| parse_coordinate_pair_as_translation(main_thread, target, &code_units(value)))
     };
-    let from_translation = match translation_of("from") {
+    let from_translation = match translation_of(ak::fly_string_raw!("from")) {
         Some(None) => return Vec::new(),
         from_translation => from_translation.flatten(),
     };
 
-    let to_translation = match translation_of("to") {
+    let to_translation = match translation_of(ak::fly_string_raw!("to")) {
         Some(to) => to,
-        None => translation_of("by").flatten().and_then(|by| {
+        None => translation_of(ak::fly_string_raw!("by")).flatten().and_then(|by| {
             let Some(from) = &from_translation else {
                 return Some(by);
             };
@@ -2107,7 +2128,7 @@ fn referenced_element(main_thread: &mut MainThread<'_>, mpath: NodeRef) -> Optio
     // FIXME: Resolve references to elements in other documents.
     let href = {
         let view = as_element(main_thread, mpath);
-        attribute_in_no_namespace(view, "href")
+        attribute_in_no_namespace(view, ak::fly_string_raw!("href"))
             .or_else(|| xlink_href_value(view))?
             .to_utf16_string()
     };
@@ -2161,10 +2182,10 @@ pub(crate) fn mpath_attribute_change_steps(
     _: Option<BorrowedString>,
     _: bool,
 ) {
-    if units_equal_ascii(name.local_name().units(), "href")
+    if name.local_name().raw_identity() == ak::fly_string_raw!("href")
         && name
             .namespace()
-            .is_none_or(|namespace| units_equal_ascii(namespace.units(), "http://www.w3.org/1999/xlink"))
+            .is_none_or(|namespace| namespace.raw_identity() == crate::namespace::XLINK.raw_identity())
     {
         motion_path_changed(main_thread, mpath.parent());
     }

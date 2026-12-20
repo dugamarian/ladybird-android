@@ -10,8 +10,11 @@ use crate::ipc_types::{media_client, media_server};
 use crate::promise::Promise;
 use crate::remote_media_stream::RemoteMediaStream;
 use crate::remote_playback_manager::RemotePlaybackManager;
+use crate::remote_video_encoder::RemoteVideoEncoder;
 use ak::error::Error;
 use ak::time::{Duration, MonotonicTime};
+use libaudio_rust::channel_map::ChannelMap;
+use libaudio_rust::limits::audio_sample_rate_is_outside_limits;
 use libcore_rust::anonymous_buffer::AnonymousBuffer;
 use libcore_rust::event_loop_handle::{EventLoopHandle, LoopBoundWeak, Timer};
 use libipc_rust::RequestError;
@@ -20,11 +23,12 @@ use libmedia_rust::codec_id::{CodecID, track_type_from_codec_id};
 use libmedia_rust::decoder_capabilities::DecoderCapabilities;
 use libmedia_rust::decoder_error::{DecoderError, DecoderErrorCategory, DecoderErrorOr};
 use libmedia_rust::gfx::Size;
-use libmedia_rust::limits::{MAX_DEMUXED_VIDEO_FRAME_COUNT, MAXIMUM_MEDIA_DATA_BYTES};
+use libmedia_rust::limits::{MAX_DECODED_AUDIO_BYTE_COUNT, MAX_DEMUXED_VIDEO_FRAME_COUNT, MAXIMUM_MEDIA_DATA_BYTES};
 use libmedia_rust::media_support::MediaSupportInfo;
 use libmedia_rust::playback_states::available_data::AvailableData;
 use libmedia_rust::playback_states::playback_state::PlaybackState;
 use libmedia_rust::track_type::TrackType;
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
@@ -82,6 +86,9 @@ impl DecodedAudioData {
 }
 
 pub type DecodeAudioDataCallback = Box<dyn FnOnce(DecoderErrorOr<DecodedAudioData>)>;
+
+// Keeps the memory of a picture that was sent to the server from changing, until it is dropped.
+pub type HeldPicture = Box<dyn Any>;
 
 pub struct DemuxedVideoFrame {
     pub is_keyframe: bool,
@@ -150,6 +157,9 @@ pub struct Client {
     pending_decoder_capabilities_requests: RefCell<HashMap<u64, Rc<DecoderCapabilitiesPromise>>>,
     media_streams: RefCell<HashMap<u64, Weak<RemoteMediaStream>>>,
     playback_managers: RefCell<HashMap<u64, Weak<RemotePlaybackManager>>>,
+    video_encoders: RefCell<HashMap<u64, Weak<RemoteVideoEncoder>>>,
+    // Pictures that the server reads from shared memory, until it says that it has taken them.
+    held_pictures: RefCell<HashMap<u64, HeldPicture>>,
     idle_timer: RefCell<Option<Timer>>,
 }
 
@@ -215,6 +225,8 @@ impl Client {
                 pending_decoder_capabilities_requests: RefCell::new(HashMap::new()),
                 media_streams: RefCell::new(HashMap::new()),
                 playback_managers: RefCell::new(HashMap::new()),
+                video_encoders: RefCell::new(HashMap::new()),
+                held_pictures: RefCell::new(HashMap::new()),
                 idle_timer: RefCell::new(None),
             }
         })
@@ -299,6 +311,10 @@ impl Client {
         drop(forgotten_client);
 
         let _media_streams = std::mem::take(&mut *self.media_streams.borrow_mut());
+        let video_encoders = std::mem::take(&mut *self.video_encoders.borrow_mut());
+        for encoder in video_encoders.values().filter_map(Weak::upgrade) {
+            encoder.connection_lost();
+        }
         let playback_managers = std::mem::take(&mut *self.playback_managers.borrow_mut());
         for playback_manager in playback_managers.values() {
             if let Some(playback_manager) = playback_manager.upgrade() {
@@ -319,6 +335,8 @@ impl Client {
         for promise in pending_decoder_capabilities_requests.values() {
             promise.reject(Error::from_string_literal("The media server is gone"));
         }
+        let held_pictures = std::mem::take(&mut *self.held_pictures.borrow_mut());
+        drop(held_pictures);
     }
 
     pub fn allocate_id(&self) -> u64 {
@@ -542,7 +560,14 @@ impl Client {
             .and_then(|count| count.checked_mul(size_of::<f32>() as u64));
         let is_malformed = match byte_count {
             None => true,
-            Some(byte_count) => channel_count == 0 || frame_count == 0 || planar_samples.size() < byte_count,
+            Some(byte_count) => {
+                channel_count == 0
+                    || channel_count as usize > ChannelMap::capacity()
+                    || frame_count == 0
+                    || byte_count > MAX_DECODED_AUDIO_BYTE_COUNT as u64
+                    || planar_samples.size() < byte_count
+                    || audio_sample_rate_is_outside_limits(u64::from(sample_rate))
+            }
         };
         if is_malformed {
             callback(Err(DecoderError::with_description(
@@ -566,6 +591,25 @@ impl Client {
         };
         self.update_idle_timer();
         callback(Err(error));
+    }
+
+    // Holds the picture until the server says that it has taken it. A picture that the server can't be told of is let go
+    // of at once.
+    pub(crate) fn post_held_picture<M: EndpointMessage<Endpoint = media_server::Endpoint>>(
+        &self,
+        picture: HeldPicture,
+        message_for: impl FnOnce(u64) -> M,
+    ) {
+        let picture_id = self.allocate_id();
+        self.held_pictures.borrow_mut().insert(picture_id, picture);
+        if self.connection.post(message_for(picture_id)).is_err() {
+            self.live_video_picture_taken(picture_id);
+        }
+    }
+
+    fn live_video_picture_taken(&self, picture_id: u64) {
+        let picture = self.held_pictures.borrow_mut().remove(&picture_id);
+        drop(picture);
     }
 
     pub(crate) fn register_media_stream(&self, stream: &Rc<RemoteMediaStream>) {
@@ -592,9 +636,24 @@ impl Client {
         self.update_idle_timer();
     }
 
+    pub(crate) fn register_video_encoder(&self, encoder: &Rc<RemoteVideoEncoder>) {
+        self.video_encoders
+            .borrow_mut()
+            .insert(encoder.id(), Rc::downgrade(encoder));
+        self.update_idle_timer();
+    }
+
+    pub(crate) fn unregister_video_encoder(&self, encoder_id: u64) {
+        self.video_encoders.borrow_mut().remove(&encoder_id);
+        self.update_idle_timer();
+    }
+
     fn update_idle_timer(&self) {
         let is_idle = || {
-            if !self.media_streams.borrow().is_empty() || !self.playback_managers.borrow().is_empty() {
+            if !self.media_streams.borrow().is_empty()
+                || !self.playback_managers.borrow().is_empty()
+                || !self.video_encoders.borrow().is_empty()
+            {
                 return false;
             }
             if !self.pending_audio_data_decodes.borrow().is_empty() {
@@ -835,6 +894,16 @@ impl media_client::Handler for MessagesFromServer {
         Ok(())
     }
 
+    fn playback_session_refused(
+        &mut self,
+        message: media_client::messages::PlaybackSessionRefused,
+    ) -> Result<(), Misbehavior> {
+        if let Some(playback_manager) = self.client.find_playback_manager(message.session_id) {
+            playback_manager.session_refused(message.error);
+        }
+        Ok(())
+    }
+
     fn playback_session_video_resized(
         &mut self,
         message: media_client::messages::PlaybackSessionVideoResized,
@@ -871,6 +940,30 @@ impl media_client::Handler for MessagesFromServer {
     ) -> Result<(), Misbehavior> {
         if let Some(playback_manager) = self.client.find_playback_manager(message.session_id) {
             playback_manager.live_source_keyframe_needed(message.source_id);
+        }
+        Ok(())
+    }
+
+    fn live_video_picture_taken(
+        &mut self,
+        message: media_client::messages::LiveVideoPictureTaken,
+    ) -> Result<(), Misbehavior> {
+        self.client.live_video_picture_taken(message.picture_id);
+        Ok(())
+    }
+
+    fn video_encoder_frame_encoded(
+        &mut self,
+        message: media_client::messages::VideoEncoderFrameEncoded,
+    ) -> Result<(), Misbehavior> {
+        let encoder = self
+            .client
+            .video_encoders
+            .borrow()
+            .get(&message.encoder_id)
+            .and_then(Weak::upgrade);
+        if let Some(encoder) = encoder {
+            encoder.frame_encoded(message.is_keyframe, message.captured_at, &message.data);
         }
         Ok(())
     }

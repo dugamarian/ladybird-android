@@ -319,6 +319,7 @@ impl SharedFunctionInstanceData {
         let uses_this_from_environment = flags & function_flag::INSIGHT_THIS_FROM_ENVIRONMENT != 0;
         let source_text_offset = index.start[row];
         let source_text_length = index.end[row] - source_text_offset;
+        let uses_this = flags & function_flag::INSIGHT_USES_THIS != 0 || payload.instance_elements.is_some();
         let shared = vm.heap().allocate(|defer| {
             Self::new(
                 defer,
@@ -335,7 +336,7 @@ impl SharedFunctionInstanceData {
         shared.update_can_inline_call();
 
         // Set parsing insights that must be available before lazy compilation.
-        shared.set_uses_this(flags & function_flag::INSIGHT_USES_THIS != 0);
+        shared.set_uses_this(uses_this);
         shared.set_metadata_bit(
             asm_call_metadata::THIS_VALUE_NEEDS_ENVIRONMENT_RESOLUTION,
             uses_this_from_environment,
@@ -433,10 +434,21 @@ impl SharedFunctionInstanceData {
         self.metadata_bit(asm_call_metadata::CAN_INLINE_CALL)
     }
 
+    /// Whether a call of the function, an async function, can run its bytecode in an inline frame, which returns the
+    /// function's promise to its caller (see `ExecutionContext::returns_promise_to_caller`).
+    pub fn can_inline_async_call(&self) -> bool {
+        self.metadata_bit(asm_call_metadata::CAN_INLINE_ASYNC_CALL)
+    }
+
     fn update_can_inline_call(&self) {
+        let has_executable = self.executable.get().is_some();
         self.set_metadata_bit(
             asm_call_metadata::CAN_INLINE_CALL,
-            self.executable.get().is_some() && self.kind() == FunctionKind::Normal && !self.is_class_constructor(),
+            has_executable && self.kind() == FunctionKind::Normal && !self.is_class_constructor(),
+        );
+        self.set_metadata_bit(
+            asm_call_metadata::CAN_INLINE_ASYNC_CALL,
+            has_executable && self.kind() == FunctionKind::Async,
         );
     }
 

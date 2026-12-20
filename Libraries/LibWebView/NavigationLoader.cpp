@@ -237,6 +237,16 @@ bool NavigationLoader::attempt_to_populate_the_history_entrys_document(Canonical
         m_source_origin = source->client_context->origin;
     else if (m_request.source_snapshot_params.fetch_client.has_value())
         m_source_origin = m_request.history_entry.document_state.initiator_origin;
+    // NB: A traversal's source is the document that started the traversal, or the one it leaves, so only the source
+    //     that has the entry's initiator origin tells what stands for that origin when it is opaque.
+    m_creator_origin = m_request.history_entry.document_state.initiator_origin;
+    if (m_creator_origin.has_value() && m_creator_origin->is_opaque()) {
+        auto& precursor = entry.document_state->initiator_content_script_precursor;
+        if (source.has_value() && source->client_context->origin.is_same_origin(*m_creator_origin))
+            precursor = CanonicalDocumentState::InitiatorContentScriptPrecursor { *m_creator_origin, source->content_script_precursor };
+        if (precursor.has_value() && precursor->initiator_origin.is_same_origin(*m_creator_origin))
+            m_creator_content_script_precursor = precursor->precursor;
+    }
     m_population_completion_steps = move(completion_steps);
     m_navigation_params_creation = population_page.start_creating_navigation_params(navigable, m_request, m_expected_ongoing_navigation, source, allow_POST, may_read_local_file, started_in_browser_ui, entry.document_state->held_extension_uuid, [weak_this = make_weak_ptr()](NavigationPopulationResult result) {
         if (weak_this)
@@ -258,6 +268,7 @@ void NavigationLoader::did_create_navigation_params(NavigationPopulationResult r
     auto& navigable = *m_navigable;
 
     m_request.history_entry = creation->take_history_entry();
+    m_page_cover_hold = creation->take_page_cover_hold();
     did_finish_navigation_params_creation(move(result), WebDriverBiDi::navigable_id(navigable));
 
     if (!acquire_response_body_fetched_through(creation->response_body_client(), creation->response_body_request(), creation->same_site_context())) {
@@ -559,6 +570,7 @@ void NavigationLoader::populate_document(Web::HTML::NavigationDocumentContent co
         m_populated_document = placed_or_error.value().document;
         if (!m_document_content->has<Web::HTML::NavigationResponseLoadsADocument>())
             m_populated_document->set_is_the_browsers_own();
+        m_populated_document->set_page_cover_hold(move(m_page_cover_hold));
     }
 
     // Obtaining the page can replace the tab's process, whose change callbacks can cancel the population.
@@ -631,6 +643,7 @@ void NavigationLoader::complete_population(RefPtr<WebContentPage> page)
 void NavigationLoader::cancel()
 {
     m_navigation_params_creation = nullptr;
+    m_page_cover_hold = nullptr;
     if (!m_population_completion_steps)
         return;
     m_population_completion_steps = nullptr;
@@ -639,7 +652,11 @@ void NavigationLoader::cancel()
 
 void NavigationLoader::abandon_populated_document()
 {
-    if (auto document = move(m_populated_document); document && m_navigable)
+    auto document = move(m_populated_document);
+    if (!document)
+        return;
+    document->set_page_cover_hold(nullptr);
+    if (m_navigable)
         m_navigable->abandon_populated_document(*m_document_state, *document);
 }
 

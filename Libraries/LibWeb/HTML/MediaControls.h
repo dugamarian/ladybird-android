@@ -35,7 +35,7 @@ public:
 
     void update_visibility();
     void set_picture_in_picture_window_controls_in_use(bool);
-    void playback_debug_info_reported(NonnullRefPtr<MediaClient::PlaybackDebugInfo>);
+    void playback_debug_info_reported();
 
     // No event announces a change of the seekable ranges alone, so whoever changes them says so.
     void seekable_ranges_changed() { update_timeline(); }
@@ -53,13 +53,13 @@ private:
     };
 
     template<typename T, CallableAs<bool, MediaControls&, T&> Handler>
-    GC::Ref<DOM::IDLEventListener> add_event_listener(EnvironmentSettingsObject&, DOM::EventTarget&, Utf16FlyString const& event_name, ListenOnce, Handler);
+    GC::Ref<WebIDL::CallbackType> add_event_listener(EnvironmentSettingsObject&, DOM::EventTarget&, Utf16FlyString const& event_name, ListenOnce, Handler);
     template<CallableAs<bool, MediaControls&> Handler>
-    GC::Ref<DOM::IDLEventListener> add_event_listener(EnvironmentSettingsObject&, DOM::EventTarget&, Utf16FlyString const& event_name, Handler);
+    GC::Ref<WebIDL::CallbackType> add_event_listener(EnvironmentSettingsObject&, DOM::EventTarget&, Utf16FlyString const& event_name, Handler);
     template<CallableAs<bool, MediaControls&, UIEvents::MouseEventData const&> Handler>
-    GC::Ref<DOM::IDLEventListener> add_event_listener(EnvironmentSettingsObject&, DOM::EventTarget&, Utf16FlyString const& event_name, Handler);
+    GC::Ref<WebIDL::CallbackType> add_event_listener(EnvironmentSettingsObject&, DOM::EventTarget&, Utf16FlyString const& event_name, Handler);
     template<CallableAs<bool, MediaControls&, UIEvents::MouseEventData const&> Handler>
-    GC::Ref<DOM::IDLEventListener> add_event_listener(EnvironmentSettingsObject&, DOM::EventTarget&, Utf16FlyString const& event_name, ListenOnce, Handler);
+    GC::Ref<WebIDL::CallbackType> add_event_listener(EnvironmentSettingsObject&, DOM::EventTarget&, Utf16FlyString const& event_name, ListenOnce, Handler);
 
     void remove_event_listeners();
     void remove_scrubbing_mousemove_listener();
@@ -118,10 +118,10 @@ private:
     struct RegisteredEventListener {
         GC::Weak<DOM::EventTarget> target;
         Utf16FlyString event_name;
-        GC::Weak<DOM::IDLEventListener> listener;
+        GC::Weak<WebIDL::CallbackType> listener;
     };
     Vector<RegisteredEventListener> m_registered_event_listeners;
-    GC::Weak<DOM::IDLEventListener> m_scrubbing_mousemove_listener;
+    GC::Weak<WebIDL::CallbackType> m_scrubbing_mousemove_listener;
     GC::Weak<Window> m_animation_frame_window;
     u32 m_request_animation_frame_id { 0 };
 
@@ -153,7 +153,6 @@ private:
     Optional<i64> m_last_timestamp_duration;
 
     Vector<MediaStatisticsSection> m_statistics_sections;
-    RefPtr<MediaClient::PlaybackDebugInfo> m_playback_debug_info;
     bool m_statistics_refresh_is_held_for_selection { false };
 
     struct BufferedRange {

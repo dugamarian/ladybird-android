@@ -494,6 +494,8 @@ impl LayoutStyle {
             target.justify_self = alignment.justify_self;
             target.align_self_overflow = alignment.align_self_overflow;
             target.justify_self_overflow = alignment.justify_self_overflow;
+            target.align_self_is_last_baseline = alignment.align_self_is_last_baseline;
+            target.justify_self_is_last_baseline = alignment.justify_self_is_last_baseline;
             target.order = alignment.order;
             // https://drafts.csswg.org/css-flexbox-1/#flex-items
             // "In the case of flex items with display: table, the table wrapper box becomes the flex item"
@@ -621,6 +623,15 @@ impl LayoutStyle {
                     });
                 }
                 style.set_overflow(overrides.overflow_x, overrides.overflow_y);
+                style.edit::<MiscInteractionValues>(|target| {
+                    let source = source.group::<MiscInteractionValues>();
+                    target.overscroll_behavior_x = source.overscroll_behavior_x;
+                    target.overscroll_behavior_y = source.overscroll_behavior_y;
+                    target.scrollbar_width = source.scrollbar_width;
+                    target.scroll_snap_axis = source.scroll_snap_axis;
+                    target.scroll_snap_strictness = source.scroll_snap_strictness;
+                    target.scroll_padding = source.scroll_padding.clone();
+                });
             }
             AnonymousStyleKind::InlineStyleWrapper | AnonymousStyleKind::WritingSuggestion => style.set_display(
                 FfiDisplay::outside_and_inside(display_outside::INLINE, display_inside::FLOW, false),

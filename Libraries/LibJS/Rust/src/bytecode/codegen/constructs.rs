@@ -17,6 +17,9 @@ use crate::ast::Name;
 use crate::ast::SyntaxTree;
 use crate::ast::UnaryOp;
 use crate::bytecode::constant_fold::constant_to_string;
+use crate::bytecode::executable_data::InstanceElements;
+use crate::bytecode::executable_data::InstanceField;
+use crate::bytecode::executable_data::InstanceFieldValue;
 use crate::bytecode::executable_data::PendingClassBlueprint;
 use crate::bytecode::executable_data::PendingClassElement;
 use crate::bytecode::executable_data::PendingLiteralValue;
@@ -244,6 +247,7 @@ impl Generator<'_> {
 
         let mut element_keys = Vec::new();
         let mut class_elements = Vec::with_capacity(data.elements.len());
+        let mut instance_elements = InstanceElements::default();
         for (index, element) in data.elements.iter().enumerate() {
             let first_element_row = row;
             row = element.index() + 1;
@@ -259,14 +263,16 @@ impl Generator<'_> {
                 }
                 element_keys.push(operand);
             }
-            class_elements.push(self.pending_class_element(element_data));
+            let class_element = self.pending_class_element(element_data);
+            note_instance_element(&mut instance_elements, &class_element);
+            class_elements.push(class_element);
         }
 
         let constructor_row = match data.constructor {
             Some(constructor) => tree.node_b(constructor),
             None => tree.extra_at(tree.node_b(class) + 4),
         };
-        let constructor_sfd_index = self.register_function_of_class(constructor_row);
+        let constructor_sfd_index = self.register_class_constructor(constructor_row, instance_elements);
         let blueprint_index = u32_from_usize(self.class_blueprints.len());
         self.class_blueprints.push(PendingClassBlueprint {
             name: data.name.map(|name| ak::Utf16String::from(tree.name_text(name))),
@@ -400,6 +406,90 @@ impl Generator<'_> {
         }
     }
 
+    /// Steps 7 to 12 of the evaluation of `super(...)`, for what the super constructor returned.
+    pub(super) fn bind_this_from_super_call(&mut self, result: Operand) {
+        // NB: Other code that calls super() does not know the class.
+        let is_constructor = self.is_derived_constructor();
+        self.put(op::BindThisFromSuperCall {
+            result,
+            initializes_instance_elements: !is_constructor,
+        });
+        if is_constructor && let Some(instance_elements) = self.instance_elements {
+            self.initialize_instance_elements(result, instance_elements);
+        }
+    }
+
+    // 7.3.34 InitializeInstanceElements ( O, constructor ), https://tc39.es/ecma262/#sec-initializeinstanceelements
+    /// The running function is the constructor.
+    pub(super) fn initialize_instance_elements(&mut self, object: Operand, elements: &InstanceElements) {
+        // 1. Let methods be the value of constructor.[[PrivateMethods]].
+        // 2. For each PrivateElement method of methods, do
+        if elements.has_private_methods {
+            // a. Perform ? PrivateMethodOrAccessorAdd(O, method).
+            self.put(op::AddPrivateMethods { object });
+        }
+
+        // 3. Let fields be the value of constructor.[[Fields]].
+        // 4. For each element fieldRecord of fields, do
+        for (index, field) in elements.fields.iter().enumerate() {
+            // a. Perform ? DefineField(O, fieldRecord).
+            self.define_field(object, u32_from_usize(index), field);
+        }
+
+        // 5. Return unused.
+    }
+
+    // 7.3.33 DefineField ( receiver, fieldRecord ), https://tc39.es/ecma262/#sec-definefield
+    fn define_field(&mut self, receiver: Operand, index: u32, field: &InstanceField) {
+        // 1. Let fieldName be fieldRecord.[[Name]].
+        // NB: The instructions below find it at the index.
+
+        // 2. Let initializer be fieldRecord.[[Initializer]].
+        let first_temporary = self.next_temporary();
+        let init_value = match &field.value {
+            // 3. If initializer is not empty, then
+            //    a. Let initValue be ? Call(initializer, receiver).
+            InstanceFieldValue::ResultOfInitializer => {
+                let dst = self.temporary();
+                self.put(op::CallFieldInitializer {
+                    dst,
+                    object: receiver,
+                    index,
+                });
+                dst
+            }
+            InstanceFieldValue::Literal(PendingLiteralValue::Number(number)) => {
+                self.context.constants.add_number(*number)
+            }
+            InstanceFieldValue::Literal(PendingLiteralValue::Boolean(value)) => {
+                self.context.constants.add_boolean(*value)
+            }
+            InstanceFieldValue::Literal(PendingLiteralValue::Null) => self.context.constants.add_null(),
+            InstanceFieldValue::Literal(PendingLiteralValue::String(string)) => {
+                self.context.constants.add_string(string.clone())
+            }
+            // 4. Else, let initValue be undefined.
+            InstanceFieldValue::Undefined => self.context.constants.add_undefined(),
+        };
+
+        // 5. If fieldName is a Private Name, then
+        //    a. Perform ? PrivateFieldAdd(receiver, fieldName, initValue).
+        // 6. Else,
+        //    a. Assert: IsPropertyKey(fieldName) is true.
+        //    b. Perform ? CreateDataPropertyOrThrow(receiver, fieldName, initValue).
+        let cache = self.next_property_lookup_cache();
+        self.put(op::DefineField {
+            object: receiver,
+            index,
+            value: init_value,
+            has_fixed_name: field.has_fixed_name,
+            cache,
+        });
+        self.release_temporaries_from(first_temporary);
+
+        // 7. Return unused.
+    }
+
     /// The initializer of a field, which runs as a function of its own. Its rows come after the rows of the key.
     pub(super) fn sweep_field_initializer(&mut self, field: NodeId) -> Result<(), OutOfStack> {
         let tree = self.tree;
@@ -455,7 +545,7 @@ impl Generator<'_> {
             dst,
             super_constructor,
         });
-        self.put(op::BindThisFromSuperCall { result: dst });
+        self.bind_this_from_super_call(dst);
         self.put(op::Return { value: dst });
     }
 
@@ -497,11 +587,9 @@ impl Generator<'_> {
         }
         self.push_value(dst, first_temporary);
         let mut row = first_row;
-        for (index, element) in elements.iter().enumerate() {
-            if index % 2 == 1 {
-                self.sweep_rows(row, element.index() + 1)?;
-            }
-            row = element.index() + 1;
+        for chunk in elements.iter().step_by(2) {
+            self.sweep_rows(row, chunk.index())?;
+            row = chunk.index() + 1;
         }
         Ok(())
     }
@@ -930,6 +1018,26 @@ impl Generator<'_> {
         })
     }
 
+    /// The `let` or `const` local that each step of a loop can write its value to, as nothing reads it after the loop.
+    fn local_for_loop_values(&mut self, target: LoopTarget) -> Option<Operand> {
+        let LoopTarget::Declared {
+            target,
+            kind: DeclarationKind::Let | DeclarationKind::Const,
+            resource: None,
+            ..
+        } = target
+        else {
+            return None;
+        };
+        if matches!(self.tree.node_tag(target), tag::ARRAY_PATTERN | tag::OBJECT_PATTERN) {
+            return None;
+        }
+        match self.identifier_of(Name(self.tree.node_a(target))) {
+            Identifier::Local { slot, .. } => Some(slot),
+            _ => None,
+        }
+    }
+
     /// Gives `value` to the target of a loop.
     fn assign_to_loop_target(&mut self, target: LoopTarget, value: Operand) -> Result<(), OutOfStack> {
         match target {
@@ -1046,11 +1154,13 @@ impl Generator<'_> {
         let bindings = self.sweep_loop_head(statement, target, position, source)?;
         self.reset_completion();
 
-        let receiver = self.held_register();
+        // NB: Nothing reads the source once the iterator has it.
+        let receiver = source;
         let keys = self.held_register();
         let cursor = self.held_register();
-        // NB: Nothing reads the source once the iterator has it.
-        let value = source;
+        let value = self
+            .local_for_loop_values(target)
+            .unwrap_or_else(|| self.held_register());
         let done = self.held_register();
         let end_label = self.new_label();
         let update_label = self.new_label();
@@ -1110,11 +1220,13 @@ impl Generator<'_> {
         let bindings = self.sweep_loop_head(statement, target, position, source)?;
         self.reset_completion();
 
-        let object = self.held_register();
+        // NB: Nothing reads the source once the iterator has it.
+        let object = source;
         let next = self.held_register();
         let iterator_done = self.held_register();
-        // NB: Nothing reads the source once the iterator has it.
-        let value = source;
+        let value = self
+            .local_for_loop_values(target)
+            .unwrap_or_else(|| self.held_register());
         let cache = self.next_property_lookup_cache();
         self.put(op::GetIterator {
             dst_iterator_object: object,
@@ -1789,6 +1901,26 @@ impl Generator<'_> {
         self.release_held_registers(held);
         Ok(())
     }
+}
+
+/// Adds `element`, the next element of a class, to what the constructor of the class adds to `this`, if it does.
+fn note_instance_element(instance_elements: &mut InstanceElements, element: &PendingClassElement) {
+    if element.is_static {
+        return;
+    }
+    if element.kind != ClassElementKind::Field {
+        instance_elements.has_private_methods |= element.is_private;
+        return;
+    }
+    let value = match &element.literal_value {
+        Some(value) => InstanceFieldValue::Literal(value.clone()),
+        None if element.shared_function_data_index.is_some() => InstanceFieldValue::ResultOfInitializer,
+        None => InstanceFieldValue::Undefined,
+    };
+    instance_elements.fields.push(InstanceField {
+        has_fixed_name: element.identifier.is_some() && !element.is_private,
+        value,
+    });
 }
 
 /// The value of an initializer of a field that is a literal.

@@ -41,7 +41,7 @@ macro_rules! define_id {
 }
 
 pub(crate) mod animations;
-mod atoms;
+pub(crate) mod atoms;
 pub(crate) mod boundary;
 pub mod bridge;
 pub mod cascade;
@@ -114,8 +114,8 @@ pub(crate) mod pipeline;
 mod transition_baselines;
 pub(crate) use atoms::{AtomLease, AtomLeases, ProcessAtoms, process_atoms};
 pub(crate) use computed::{
-    ENGINE_INHERITED_GROUP_COUNT, HoverFrameLease, ReleasedAnimationOverlayRecords, StyleRecordLease, StyleRecordView,
-    ViewLonghands, names_an_uninstalled_record,
+    ENGINE_INHERITED_GROUP_COUNT, HoverFrameLease, StyleRecordLease, StyleRecordView, ViewLonghands,
+    names_an_uninstalled_record,
 };
 pub(crate) use process_style::ProcessStyle;
 pub(crate) use publication::RecordDemand;

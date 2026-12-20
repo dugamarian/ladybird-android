@@ -80,6 +80,7 @@ struct ExtensionAPIAnswer {
         RequestPermissions,
         // The browser takes the permissions, as JSON in the value, away, and the call resolves with true.
         RemovePermissions,
+        ConnectNative,
     };
     Kind kind;
     String value;
@@ -209,6 +210,9 @@ struct ExtensionWebRequest {
     ByteString status_line {};
     ByteString ip {};
     Vector<HTTP::Header> response_headers;
+    // The headers that the server sent with a response that asks for authentication, if listeners of onHeadersReceived
+    // changed them, for onAuthRequired to name the challenge of the server.
+    Optional<Vector<HTTP::Header>> challenge_headers {};
     // Whether the response is one that the HTTP cache stored.
     bool from_cache { false };
     // The tab that the request is for, if any.
@@ -594,7 +598,7 @@ public:
     // The files of the extension's content scripts that go into the document with the URL, if any do. The principal URL
     // is the URL of the document that an about:blank or about:srcdoc document inherits its origin from, if that origin
     // is not opaque.
-    Optional<Web::WebExtensions::ContentScriptsOfExtension> content_scripts_of_document(URL::URL const&, Optional<URL::URL> const& principal_url, bool is_top_level, IsPrivate) const;
+    Optional<Web::WebExtensions::ContentScriptsOfExtension> content_scripts_of_document(URL::URL const&, Optional<URL::URL> const& principal_url, StringView fallback_url, bool is_top_level, IsPrivate) const;
     // Tells this load of the extension apart from its other loads, as each load has a greater serial than those before.
     // An extension that loads again keeps its UUID, but not what was given to it before.
     u64 load_serial() const { return m_load_serial; }

@@ -18,7 +18,6 @@
 use core::cell::OnceCell;
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
-use std::sync::LazyLock;
 
 use libgc_api::Trace;
 
@@ -43,6 +42,7 @@ use crate::css::style::bridge::FfiStateFact;
 use crate::css::style::dom_inputs::record_element_state_changed;
 use crate::dom::node_class::NodeClassId;
 use crate::html::dialog;
+use crate::html::iframe;
 use crate::html::popover;
 use crate::stage::MainThread;
 
@@ -56,18 +56,6 @@ pub enum FullscreenRequestType {
     /// Through the prefixed API, whose events are the prefixed ones.
     WebKit,
 }
-
-/// The names of the fullscreen events, which are too long to be short strings: fullscreenchange, fullscreenerror,
-/// webkitfullscreenchange and webkitfullscreenerror. Only the main thread reads them.
-static FULLSCREEN_EVENT_TYPES: LazyLock<[ak::Utf16FlyString; 4]> = LazyLock::new(|| {
-    [
-        "fullscreenchange",
-        "fullscreenerror",
-        "webkitfullscreenchange",
-        "webkitfullscreenerror",
-    ]
-    .map(ak::Utf16FlyString::from_utf8)
-});
 
 /// The type of a pending fullscreen event.
 #[repr(u8)]
@@ -194,7 +182,7 @@ fn unfullscreen_an_element(main_thread: &mut MainThread<'_>, element: NodeRef) {
     // To unfullscreen an element, unset element’s fullscreen flag and iframe fullscreen flag (if any), and remove from
     // the top layer immediately given element.
     set_fullscreen_flag(main_thread, element, false);
-    hooks::fullscreen_step(main_thread, element, FullscreenStep::UnsetIframeFullscreenFlag, false);
+    iframe::unset_iframe_fullscreen_flag(element);
     top_layer::remove_an_element_from_the_top_layer_immediately(main_thread, element);
 }
 
@@ -325,12 +313,20 @@ fn run_the_fullscreen_steps(main_thread: &mut MainThread<'_>, document: NodeRef)
                 };
 
                 // 2. Fire an event named type, with its bubbles and composed attributes set to true, at target.
-                let event_type = &FULLSCREEN_EVENT_TYPES[match (event_type, request_type) {
-                    (PendingFullscreenEventType::Change, FullscreenRequestType::Standard) => 0,
-                    (PendingFullscreenEventType::Error, FullscreenRequestType::Standard) => 1,
-                    (PendingFullscreenEventType::Change, FullscreenRequestType::WebKit) => 2,
-                    (PendingFullscreenEventType::Error, FullscreenRequestType::WebKit) => 3,
-                }];
+                let event_type = match (event_type, request_type) {
+                    (PendingFullscreenEventType::Change, FullscreenRequestType::Standard) => {
+                        ak::fly_string!("fullscreenchange")
+                    }
+                    (PendingFullscreenEventType::Error, FullscreenRequestType::Standard) => {
+                        ak::fly_string!("fullscreenerror")
+                    }
+                    (PendingFullscreenEventType::Change, FullscreenRequestType::WebKit) => {
+                        ak::fly_string!("webkitfullscreenchange")
+                    }
+                    (PendingFullscreenEventType::Error, FullscreenRequestType::WebKit) => {
+                        ak::fly_string!("webkitfullscreenerror")
+                    }
+                };
                 dispatch::fire_an_event(
                     main_thread,
                     target,
@@ -372,7 +368,7 @@ fn collect_documents_to_unfullscreen(
         };
 
         // 6. If container’s iframe fullscreen flag is set, break.
-        if hooks::fullscreen_step(main_thread, container, FullscreenStep::IframeFullscreenFlagIsSet, false) {
+        if iframe::iframe_fullscreen_flag(container) {
             break;
         }
 

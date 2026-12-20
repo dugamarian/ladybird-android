@@ -271,6 +271,13 @@ mod keys {
             //
             // NB: Offset present-field counts to distinguish absent and empty fields.
             let values = normalize_request_vary_header_values(field_name, request_headers);
+
+            // AD-HOC: RequestServer adds stored credentials after cache lookup, so a request without an `Authorization`
+            //         header cannot be matched against a response that varies on it.
+            if values.is_none() && field_name == b"authorization" {
+                return None;
+            }
+
             hasher.update_with_count(values.as_ref().map_or(0, |values| values.len() + 1));
 
             for value in values.iter().flatten() {
@@ -299,7 +306,10 @@ mod keys {
 pub use keys::{cache_entry_file_name, create_cache_key, create_vary_key, path_for_cache_entry};
 
 /// Calls `callback` with each member of the Vary headers, until it returns false.
-fn for_each_vary_header<'a>(headers: &'a (impl HeaderListView + ?Sized), mut callback: impl FnMut(&'a [u8]) -> bool) {
+pub fn for_each_vary_header<'a>(
+    headers: &'a (impl HeaderListView + ?Sized),
+    mut callback: impl FnMut(&'a [u8]) -> bool,
+) {
     for value in headers.values_of(b"Vary") {
         for header in value.split(|&byte| byte == b',').filter(|header| !header.is_empty()) {
             if !callback(normalize_header_value(header)) {
@@ -450,6 +460,12 @@ pub fn is_cacheable_response(status_code: u32, headers: &(impl HeaderListView + 
 
     // FIXME: Neither the disk cache nor the memory cache handle partial responses yet. So we don't cache them for now.
     if status_code == 206 {
+        return false;
+    }
+
+    // AD-HOC: A response that asks for credentials is not stored. The request that sends the credentials would get the
+    //         stored response otherwise.
+    if status_code == 401 || status_code == 407 {
         return false;
     }
 
@@ -1380,6 +1396,9 @@ mod tests {
         assert!(cacheable(302, &[("Cache-Control", "max-age=1")]));
         assert!(cacheable(302, &[("Cache-Control", "private")]));
         assert!(!cacheable(302, &[("Cache-Control", "max-age")]));
+        assert!(cacheable(403, &[("Cache-Control", "max-age=1")]));
+        assert!(!cacheable(401, &[("Cache-Control", "max-age=1")]));
+        assert!(!cacheable(407, &[("Cache-Control", "max-age=1")]));
         assert!(!cacheable(200, &[("Vary", "*")]));
         assert!(!cacheable(200, &[("Vary", "cookie")]));
         assert!(cacheable(200, &[("Vary", "Accept")]));

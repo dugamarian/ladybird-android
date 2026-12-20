@@ -149,6 +149,7 @@ public:
     ErrorOr<void, String> reload_extension(StringView id);
     // The directory of the extension with the name that tests load, if this browser runs tests.
     virtual Optional<ByteString> test_extension_directory(StringView) const { return {}; }
+    virtual Vector<ByteString> native_messaging_host_directories() const;
     // Loads the extension in the directory as a new one, see ExtensionRegistry::load_with_new_id_for_testing().
     ErrorOr<NonnullRefPtr<Extension>, String> load_extension_with_new_id_for_testing(StringView directory);
     // Loads the extension with the ID again as it loads when the browser starts, but starts its background page only
@@ -202,7 +203,7 @@ public:
     void refresh_extension_sidebars(StringView extension_id);
     void extension_sidebar_opened(u64 view_id);
     bool close_extension_sidebar(u64 window_id, StringView extension_id);
-    void close_extension_sidebar_view(u64 view_id);
+    bool close_extension_sidebar_view(u64 view_id);
     void close_extension_sidebar_for_tab(u64 window_id, u64 tab_id);
     void close_extension_sidebars_in_window(u64 window_id);
     void close_all_extension_sidebars();
@@ -285,6 +286,7 @@ public:
     virtual OwnPtr<ExtensionSidebar> create_extension_sidebar(ViewImplementation&, u64 window_id, String extension_id);
     virtual OwnPtr<ExtensionPopup> create_extension_popup(ViewImplementation& owner_view, String extension_id);
     // An extension was loaded.
+    virtual Vector<String> browser_shortcuts() const { return {}; }
     virtual void extensions_did_change() { }
     // Asks the user whether to install the extension, which the UI answers with answer_extension_install(). A browser
     // without a UI installs nothing.
@@ -401,7 +403,7 @@ public:
     bool another_private_session_is_current(BrowsingSession const&) const;
 
     virtual void notify_webdriver_window_created(String const& handle);
-    void notify_webdriver_window_closed(String const& handle);
+    virtual void notify_webdriver_window_closed(String const& handle);
     void webdriver_browser_connection_died(Badge<WebDriverBrowserConnection>);
     void push_webdriver_session_config(ViewImplementation&);
     void push_webdriver_session_config(WebContentPage&);
@@ -417,10 +419,11 @@ public:
     // Hands the Compositor its end of a video presentation channel for the renderer. False if the renderer has no
     // Compositor connection to pair it with.
     bool connect_video_presentation_to_compositor(WebContentClient&, IPC::TransportHandle compositor_end);
-    ErrorOr<IPC::TransportHandle> connect_new_compositor_canvas_client();
+    void connect_worker_to_compositor(WebWorkerClient&);
     // Counts the Compositor processes that were launched, so that a client can tell which one it is connected to.
     u64 compositor_generation() const { return m_compositor_generation; }
     size_t compositor_restart_count() const { return m_compositor_restart_count; }
+    void set_compositor_stable_uptime_for_testing(AK::Duration uptime) { m_compositor_stable_uptime = uptime; }
     void register_compositor_context(WebContentClient&, Web::CompositorContextId, Optional<Web::PageId> page_id);
     ErrorOr<void> try_register_compositor_context(WebContentClient&, Web::CompositorContextId, Optional<Web::PageId> page_id);
     void update_compositor_viewport(Web::CompositorContextId, Gfx::IntSize viewport_size, double device_pixel_ratio, Compositing::WindowResizingInProgress = Compositing::WindowResizingInProgress::No);
@@ -698,6 +701,7 @@ private:
 
     WebDriverBrowserConnection* webdriver_browser_connection();
 
+    virtual Optional<String> extension_id_for_source(StringView) const override;
     virtual Vector<DevTools::TabDescription> tab_list() const override;
     virtual Vector<DevTools::CSSProperty> css_property_list() const override;
     virtual void navigate_tab(DevTools::TabDescription const&, String const&) const override;
@@ -900,6 +904,7 @@ private:
     OwnPtr<RequestServerManager> m_request_server_manager;
     OwnPtr<ImageDecoderManager> m_image_decoder_manager;
     RefPtr<CompositorClient> m_compositor_client;
+    Vector<WeakPtr<WebWorkerClient>> m_workers_awaiting_compositor;
 
     struct PendingScreenshot {
         WeakPtr<WebContentClient> client;
@@ -932,6 +937,8 @@ private:
     // How often a Compositor that kept crashing without anything left to turn off was relaunched, after longer and longer
     // pauses.
     size_t m_compositor_retry_count { 0 };
+    MonotonicTime m_compositor_launch_time { MonotonicTime::now() };
+    AK::Duration m_compositor_stable_uptime { AK::Duration::from_seconds(60) };
     // Set when the Browser ends a Compositor to relaunch it with other features, which does not count as a crash.
     bool m_compositor_relaunch_is_planned { false };
     RefPtr<Core::Timer> m_compositor_relaunch_timer;
@@ -969,6 +976,15 @@ private:
 
     // The RequestServer clients of the UI process itself, which may use the cookies of any site.
     HashTable<int> m_unrestricted_request_server_clients;
+
+    struct PromptForCredentials {
+        WeakPtr<ViewImplementation> view;
+        Optional<u64> authentication_request;
+    };
+    void prompt_for_credentials(int client_id, u64 prompt_id, ViewImplementation&, NonnullRefPtr<BrowsingSession>, Utf16String top_level_site, URL::URL, ByteString realm, Function<void(Optional<u64> entry_id)> on_complete);
+    void close_prompt_for_credentials(int client_id, u64 prompt_id);
+    // The prompts of each RequestServer client, by the ID the client gave them.
+    HashMap<int, HashMap<u64, PromptForCredentials>> m_prompts_for_credentials;
 
     // Whether a RequestServer client may use cookies in the given context for a request for url.
     bool request_server_client_may_use_cookies_in(int client_id, Optional<HTTP::Cookie::PartitionContext> const&) const;

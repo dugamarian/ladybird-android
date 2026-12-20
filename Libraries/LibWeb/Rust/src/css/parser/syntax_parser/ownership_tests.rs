@@ -128,7 +128,7 @@ fn counter_style_mutation_preserves_names_and_descriptor_snapshots() {
     assert_eq!(rule.name().units(), utf16("初"));
     unsafe {
         let snapshot = |rule: &FfiCounterStyle| {
-            FfiCounterStyle::new(Arc::new(CounterStyleData {
+            FfiCounterStyle::new(crate::css::static_data::StaticArc::new(CounterStyleData {
                 name: rule.name(),
                 descriptors: rule.descriptors(),
             }))
@@ -1119,7 +1119,7 @@ fn media_mutation_preserves_live_owners_and_shared_snapshots() {
         let shared = Box::from_raw(rust_media_list_share(&media));
         assert!(rust_media_list_evaluate(
             &media,
-            crate::css::parser::query_parser::FfiMediaEnvironment::new(&[], None)
+            crate::css::parser::query_parser::FfiMediaEnvironment::new(None, None)
         ));
         assert!(rust_media_list_matches(&retained));
         assert!(!rust_media_list_matches(&shared));

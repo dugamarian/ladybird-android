@@ -65,7 +65,6 @@ use crate::dom::slots::NodeListField;
 use crate::dom::strings::BorrowedString;
 use crate::dom::strings::StringField;
 use crate::dom::strings::units_equal;
-use crate::dom::strings::units_equal_ascii;
 use crate::dom::trace::WrappableMember;
 use crate::html::constraint_validation::is_candidate_for_constraint_validation;
 use crate::html::constraint_validation::satisfies_its_constraints;
@@ -336,7 +335,7 @@ pub(crate) fn attribute_change_steps(
     _value_changed: bool,
 ) {
     if name.namespace().is_none()
-        && units_equal_ascii(name.local_name().units(), "rel")
+        && name.local_name().raw_identity() == ak::fly_string_raw!("rel")
         && let Some(list) = form_core(form).rel_list.get()
     {
         hooks::dom_token_list_attribute_changed(main_thread, list);
@@ -433,13 +432,14 @@ fn no_validate_state(main_thread: &MainThread<'_>, element: NodeRef) -> bool {
     }
 
     // ..., and the element's formnovalidate attribute is present, ...
-    if has_attribute(as_element(main_thread, element), "formnovalidate") {
+    if has_attribute(as_element(main_thread, element), ak::fly_string_raw!("formnovalidate")) {
         return true;
     }
 
     // ... or if the element's form owner's novalidate attribute is present, ...
     // ... and false otherwise.
-    form_owner(element).is_some_and(|form| has_attribute(as_element(main_thread, form), "novalidate"))
+    form_owner(element)
+        .is_some_and(|form| has_attribute(as_element(main_thread, form), ak::fly_string_raw!("novalidate")))
 }
 
 /// The value of the attribute of `element` whose qualified name is `name`, where `element` is a submit button that has
@@ -447,7 +447,7 @@ fn no_validate_state(main_thread: &MainThread<'_>, element: NodeRef) -> bool {
 fn submit_button_override<'a>(
     main_thread: &'a MainThread<'_>,
     element: NodeRef,
-    name: &str,
+    name: usize,
 ) -> Option<&'a StringField> {
     if !is_submit_button(main_thread, element) {
         return None;
@@ -461,11 +461,12 @@ fn action_of(main_thread: &MainThread<'_>, form: NodeRef, element: NodeRef) -> a
     // and has such an attribute, or the value of its form owner's action attribute, if it has one, or else the empty
     // string.
     if is_submit_button(main_thread, element)
-        && let Some(action) = attribute_in_no_namespace(as_element(main_thread, element), "formaction")
+        && let Some(action) =
+            attribute_in_no_namespace(as_element(main_thread, element), ak::fly_string_raw!("formaction"))
     {
         return action.to_utf16_string();
     }
-    attribute_in_no_namespace(as_element(main_thread, form), "action")
+    attribute_in_no_namespace(as_element(main_thread, form), ak::fly_string_raw!("action"))
         .map(StringField::to_utf16_string)
         .unwrap_or_default()
 }
@@ -493,10 +494,10 @@ fn method_of(main_thread: &MainThread<'_>, form: NodeRef, element: NodeRef) -> u
     // state; otherwise, it is the form owner's method attribute's state.
     // NB: formmethod is the same as method, except that it has no missing value default, which is why its state is
     //     only taken where it is present.
-    if let Some(method) = submit_button_override(main_thread, element, "formmethod") {
+    if let Some(method) = submit_button_override(main_thread, element, ak::fly_string_raw!("formmethod")) {
         return method_attribute_to_method_state(method);
     }
-    crate::html::presentational_hints::attribute(as_element(main_thread, form), "method")
+    crate::html::presentational_hints::attribute(as_element(main_thread, form), ak::fly_string_raw!("method"))
         .map_or(FORM_METHOD_GET, method_attribute_to_method_state)
 }
 
@@ -524,10 +525,10 @@ fn encoding_type_of(main_thread: &MainThread<'_>, form: NodeRef, element: NodeRe
     // attribute's state; otherwise, it is the form owner's enctype attribute's state.
     // NB: formenctype is the same as enctype, except that it has no missing value default, which is why its state is
     //     only taken where it is present.
-    if let Some(encoding_type) = submit_button_override(main_thread, element, "formenctype") {
+    if let Some(encoding_type) = submit_button_override(main_thread, element, ak::fly_string_raw!("formenctype")) {
         return encoding_type_attribute_to_encoding_type_state(encoding_type);
     }
-    crate::html::presentational_hints::attribute(as_element(main_thread, form), "enctype")
+    crate::html::presentational_hints::attribute(as_element(main_thread, form), ak::fly_string_raw!("enctype"))
         .map_or(FORM_ENCTYPE_URLENCODED, encoding_type_attribute_to_encoding_type_state)
 }
 
@@ -941,7 +942,7 @@ pub(crate) fn action(main_thread: &mut MainThread<'_>, form: NodeRef) -> ak::Utf
     // The action IDL attribute must reflect the content attribute of the same name, except that on getting, when the
     // content attribute is missing or its value is the empty string, the element's node document's URL must be
     // returned instead.
-    let action = attribute_in_no_namespace(as_element(main_thread, form), "action")
+    let action = attribute_in_no_namespace(as_element(main_thread, form), ak::fly_string_raw!("action"))
         .filter(|action| !action.is_empty())
         .map(StringField::to_utf16_string);
     let Some(action) = action else {
@@ -952,7 +953,7 @@ pub(crate) fn action(main_thread: &mut MainThread<'_>, form: NodeRef) -> ak::Utf
 
 /// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#dom-fs-action
 pub(crate) fn set_action(main_thread: &mut MainThread<'_>, form: NodeRef, value: ak::Utf16String) {
-    let local_name = ak::Utf16FlyString::from_utf8("action");
+    let local_name = ak::fly_string!("action");
     set_an_attribute_value(main_thread, form, local_name.raw_identity(), value, 0, 0);
 }
 
@@ -961,9 +962,12 @@ pub(crate) fn form_action(main_thread: &mut MainThread<'_>, element: NodeRef) ->
     // The formAction IDL attribute must reflect the formaction content attribute, except that on getting, when the
     // content attribute is missing or its value is the empty string, the element's node document's URL must be
     // returned instead.
-    let form_action = crate::html::presentational_hints::attribute(as_element(main_thread, element), "formaction")
-        .filter(|form_action| !form_action.is_empty())
-        .map(StringField::to_utf16_string);
+    let form_action = crate::html::presentational_hints::attribute(
+        as_element(main_thread, element),
+        ak::fly_string_raw!("formaction"),
+    )
+    .filter(|form_action| !form_action.is_empty())
+    .map(StringField::to_utf16_string);
     let Some(form_action) = form_action else {
         return hooks::form_string(main_thread, element.document(), FormString::DocumentUrl).unwrap_or_default();
     };
@@ -972,13 +976,13 @@ pub(crate) fn form_action(main_thread: &mut MainThread<'_>, element: NodeRef) ->
 
 /// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#dom-fs-formaction
 pub(crate) fn set_form_action(main_thread: &mut MainThread<'_>, element: NodeRef, value: ak::Utf16String) {
-    let local_name = ak::Utf16FlyString::from_utf8("formaction");
+    let local_name = ak::fly_string!("formaction");
     set_an_attribute_value(main_thread, element, local_name.raw_identity(), value, 0, 0);
 }
 
 /// The value of the name attribute of `element`, which Element::name() caches in C++.
 pub(super) fn name_attribute<'a>(main_thread: &'a MainThread<'_>, element: NodeRef) -> Option<&'a StringField> {
-    attribute_in_no_namespace(as_element(main_thread, element), "name")
+    attribute_in_no_namespace(as_element(main_thread, element), ak::fly_string_raw!("name"))
 }
 
 /// Whether `element` has an id attribute or a name attribute equal to `name`.

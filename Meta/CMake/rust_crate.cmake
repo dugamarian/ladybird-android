@@ -14,7 +14,10 @@ if (WIN32 AND RUSTC_WRAPPER MATCHES "sccache")
 endif()
 
 # Compiler flags shared by Rust libraries, binaries, and tests.
-set(RUSTC_TARGET_FLAGS -Dwarnings -Csymbol-mangling-version=v0 ${RUSTC_TARGET_CPU_FLAGS} ${RUSTC_TARGET_FRAME_POINTER_FLAGS} ${RUSTC_TARGET_PGO_FLAGS})
+set(RUSTC_TARGET_FLAGS -Dwarnings -Csymbol-mangling-version=v0 ${RUSTC_TARGET_CPU_FLAGS} ${RUSTC_TARGET_FRAME_POINTER_FLAGS})
+if (BUILD_SHARED_LIBS)
+    list(APPEND RUSTC_TARGET_FLAGS --cfg ladybird_shared_libs)
+endif()
 if (LADYBIRD_ENABLE_LTO AND LAGOM_USE_LINKER STREQUAL "lld" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT WIN32)
     # The static libraries of vcpkg are bitcode in such a build, which rustc needs LLD to link.
     list(APPEND RUSTC_TARGET_FLAGS -Clink-arg=-fuse-ld=lld)
@@ -22,17 +25,23 @@ if (LADYBIRD_ENABLE_LTO AND LAGOM_USE_LINKER STREQUAL "lld" AND CMAKE_CXX_COMPIL
         list(APPEND RUSTC_TARGET_FLAGS -Clinker-features=-lld)
     endif()
 endif()
+
+# The binaries of build_rust_binary() link none of the instrumented C++ code, and rustc keeps all of the code of an
+# instrumented binary, which then names the C++ symbols that WITHOUT_UNREACHED_CXX_SYMBOLS leaves out.
+list(JOIN RUSTC_TARGET_FLAGS " " RUSTC_BINARY_TARGET_FLAGS)
+list(APPEND RUSTC_TARGET_FLAGS ${RUSTC_TARGET_PGO_FLAGS})
 list(JOIN RUSTC_TARGET_FLAGS " " RUSTC_TARGET_FLAGS)
 
 # import_rust_crate(MANIFEST_PATH path/to/Cargo.toml CRATE_NAME name [PANIC_UNWIND] [NO_DEFAULT_FEATURES]
 #                   [SEPARATE_TARGET_DIR] [FEATURES feature...] [KEEP_SYMBOLS symbol...]
-#                   [ENVIRONMENT VARIABLE=value...])
+#                   [ENVIRONMENT VARIABLE=value...] [GENERATED_SOURCES file...])
 #
 # Builds a Rust static library crate using cargo and creates an IMPORTED target.
 # MANIFEST_PATH is relative to CMAKE_CURRENT_SOURCE_DIR.
 # NO_DEFAULT_FEATURES builds the crate with only the FEATURES given, without its default ones.
 # SEPARATE_TARGET_DIR builds the crate in a separate target directory, outside the cargo job pool.
 # ENVIRONMENT sets variables in the environment of cargo, for the build script of the crate to read.
+# GENERATED_SOURCES names files the build generates that the crate includes, which have to exist before cargo runs.
 # KEEP_SYMBOLS names entry points that only dlsym() reaches. A link only takes the archive members
 # something references, and a debug build gives a lone function a member of its own, so these have
 # to be asked for or they are left out.
@@ -41,7 +50,7 @@ list(JOIN RUSTC_TARGET_FLAGS " " RUSTC_TARGET_FLAGS)
 # https://github.com/corrosion-rs/corrosion/issues/206
 # https://github.com/corrosion-rs/corrosion/issues/624
 function(import_rust_crate)
-    cmake_parse_arguments(PARSE_ARGV 0 ARG "PANIC_UNWIND;NO_DEFAULT_FEATURES;SEPARATE_TARGET_DIR" "MANIFEST_PATH;CRATE_NAME;FFI_OUTPUT_DIR;FFI_HEADER" "FEATURES;FFI_HEADERS;KEEP_SYMBOLS;ENVIRONMENT")
+    cmake_parse_arguments(PARSE_ARGV 0 ARG "PANIC_UNWIND;NO_DEFAULT_FEATURES;SEPARATE_TARGET_DIR" "MANIFEST_PATH;CRATE_NAME;FFI_OUTPUT_DIR;FFI_HEADER" "FEATURES;FFI_HEADERS;KEEP_SYMBOLS;ENVIRONMENT;GENERATED_SOURCES")
 
     if (NOT ARG_FFI_OUTPUT_DIR)
         set(ARG_FFI_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
@@ -85,7 +94,7 @@ function(import_rust_crate)
         set(depfile "${cargo_output_dir}/lib${ARG_CRATE_NAME}.d")
     endif()
 
-    _rust_crate_build_command(OUTPUT "${output_lib}" DEPFILE "${depfile}")
+    _rust_crate_build_command(OUTPUT "${output_lib}" DEPFILE "${depfile}" GENERATED_SOURCES ${ARG_GENERATED_SOURCES})
 
     set(ffi_output "")
     if (ffi_headers)
@@ -151,7 +160,7 @@ endfunction()
 # The cargo invocation that builds the library of the crate _rust_crate_common_setup() was called for, as the custom
 # command that produces OUTPUT with the dependencies cargo lists in DEPFILE.
 function(_rust_crate_build_command)
-    cmake_parse_arguments(PARSE_ARGV 0 ARG "" "OUTPUT;DEPFILE" "")
+    cmake_parse_arguments(PARSE_ARGV 0 ARG "" "OUTPUT;DEPFILE" "GENERATED_SOURCES")
 
     add_custom_command(
         OUTPUT "${ARG_OUTPUT}"
@@ -169,6 +178,8 @@ function(_rust_crate_build_command)
             "${workspace_dir}/Cargo.lock" "${workspace_dir}/Cargo.toml"
             "${RUST_RUSTC}" "${CMAKE_SOURCE_DIR}/rust-toolchain.toml"
             ${RUST_COMPILER_CACHE_SERVER}
+            "${LADYBIRD_STATIC_FLY_STRINGS}"
+            ${ARG_GENERATED_SOURCES}
         DEPFILE "${ARG_DEPFILE}"
         COMMENT "Building Rust crate ${ARG_CRATE_NAME}"
         ${cargo_job_pool}
@@ -270,11 +281,17 @@ function(generate_rust_ffi_headers)
     add_custom_target(${ARG_CRATE_NAME}-ffi-headers DEPENDS ${ffi_output})
 endfunction()
 
-# build_rust_binary(MANIFEST_PATH path/to/Cargo.toml CRATE_NAME name BINARY_NAME name OUTPUT_PATH_VAR var)
+# build_rust_binary(MANIFEST_PATH path/to/Cargo.toml CRATE_NAME name BINARY_NAME name OUTPUT_PATH_VAR var
+#                   [IMPORT_LIBRARIES target...] [WITHOUT_UNREACHED_CXX_SYMBOLS])
 #
 # Builds a Rust binary crate target using cargo and exposes the copied binary path through OUTPUT_PATH_VAR.
+# IMPORT_LIBRARIES names the C++ libraries that the crates of the binary link by name on Windows when they are DLLs,
+# which the build makes first and whose import libraries the linker then finds.
+# WITHOUT_UNREACHED_CXX_SYMBOLS is for a binary that links crates whose C++ symbols it defines only where its code
+# reaches them. The Unix linkers drop the code that names the others before they look for them, and MSVC has to be
+# told to go on without them.
 function(build_rust_binary)
-    cmake_parse_arguments(PARSE_ARGV 0 ARG "" "MANIFEST_PATH;CRATE_NAME;BINARY_NAME;OUTPUT_NAME;OUTPUT_PATH_VAR" "FEATURES")
+    cmake_parse_arguments(PARSE_ARGV 0 ARG "WITHOUT_UNREACHED_CXX_SYMBOLS" "MANIFEST_PATH;CRATE_NAME;BINARY_NAME;OUTPUT_NAME;OUTPUT_PATH_VAR" "FEATURES;IMPORT_LIBRARIES")
 
     if (NOT ARG_OUTPUT_NAME)
         set(ARG_OUTPUT_NAME "${ARG_BINARY_NAME}")
@@ -284,12 +301,26 @@ function(build_rust_binary)
         MANIFEST_PATH "${ARG_MANIFEST_PATH}"
         CRATE_NAME ${ARG_CRATE_NAME}
         TARGET_DIR "${CMAKE_BINARY_DIR}/cargo/binaries/${ARG_BINARY_NAME}"
+        BINARY
     )
 
     set(cargo_feature_flags "")
     if (ARG_FEATURES)
         list(JOIN ARG_FEATURES "," cargo_features)
         list(APPEND cargo_feature_flags "--features=${cargo_features}")
+    endif()
+
+    # NB: These go to rustc as arguments of their own, so that a directory with a space in its name stays one.
+    set(import_libraries "")
+    set(import_library_flags "")
+    if (WIN32 AND BUILD_SHARED_LIBS)
+        set(import_libraries ${ARG_IMPORT_LIBRARIES})
+        foreach(library IN LISTS import_libraries)
+            list(APPEND import_library_flags "-Lnative=$<TARGET_LINKER_FILE_DIR:${library}>")
+        endforeach()
+    endif()
+    if (MSVC AND ARG_WITHOUT_UNREACHED_CXX_SYMBOLS)
+        list(TRANSFORM cargo_env APPEND " -Clink-arg=/FORCE:UNRESOLVED" REGEX "^CARGO_TARGET_.*_RUSTFLAGS=")
     endif()
 
     set(cargo_binary "${cargo_output_dir}/${ARG_BINARY_NAME}${CMAKE_EXECUTABLE_SUFFIX}")
@@ -308,10 +339,13 @@ function(build_rust_binary)
                 --bin ${ARG_BINARY_NAME}
                 ${cargo_feature_flags}
                 ${cargo_common_flags}
+                ${import_library_flags}
         DEPENDS "${manifest_path}"
             "${workspace_dir}/Cargo.lock" "${workspace_dir}/Cargo.toml"
             "${RUST_RUSTC}" "${CMAKE_SOURCE_DIR}/rust-toolchain.toml"
             ${RUST_COMPILER_CACHE_SERVER}
+            "${LADYBIRD_STATIC_FLY_STRINGS}"
+            ${import_libraries}
         DEPFILE "${depfile}"
         COMMENT "Building Rust binary ${ARG_BINARY_NAME}"
         JOB_POOL cargo
@@ -371,11 +405,12 @@ function(test_rust_crate)
         USES_TERMINAL
         COMMAND_EXPAND_LISTS
     )
+    add_dependencies(${ARG_CRATE_NAME}-test AK)
 endfunction()
 
 # Shared cargo setup for Rust build and test targets.
 function(_rust_crate_common_setup)
-    cmake_parse_arguments(PARSE_ARGV 0 ARG "" "MANIFEST_PATH;CRATE_NAME;TARGET_DIR;LIBRARY_TARGET_DIR" "")
+    cmake_parse_arguments(PARSE_ARGV 0 ARG "BINARY" "MANIFEST_PATH;CRATE_NAME;TARGET_DIR;LIBRARY_TARGET_DIR" "")
 
     set(manifest_path "${CMAKE_CURRENT_SOURCE_DIR}/${ARG_MANIFEST_PATH}")
 
@@ -424,11 +459,16 @@ function(_rust_crate_common_setup)
         "CARGO_BUILD_RUSTC=${RUST_RUSTC}"
     )
 
-    # rustc itself links the crates of the other target directories.
-    set(rustc_target_flags "${RUSTC_TARGET_FLAGS}")
+    if (ARG_BINARY)
+        set(rustc_target_flags "${RUSTC_BINARY_TARGET_FLAGS}")
+    else()
+        set(rustc_target_flags "${RUSTC_TARGET_FLAGS}")
+    endif()
     if (ANDROID AND LADYBIRD_ANDROID_FRAME_TRACING)
         string(APPEND rustc_target_flags " --cfg=ladybird_android_frame_tracing")
     endif()
+
+    # rustc itself links the crates of the other target directories.
     if (RUSTC_TARGET_LTO_FLAGS AND NOT ARG_TARGET_DIR)
         string(APPEND rustc_target_flags " ${RUSTC_TARGET_LTO_FLAGS}")
     endif()
@@ -461,6 +501,11 @@ function(_rust_crate_common_setup)
     if (NOT ARG_TARGET_DIR)
         list(APPEND cargo_env "LADYBIRD_LINKS_AK=1")
     endif()
+    if (Python3_EXECUTABLE)
+        list(APPEND cargo_env "LADYBIRD_PYTHON=${Python3_EXECUTABLE}")
+    endif()
+    # The static fly strings that AK generates, which the ak crate takes in place of generating them itself.
+    list(APPEND cargo_env "LADYBIRD_STATIC_FLY_STRINGS=${LADYBIRD_STATIC_FLY_STRINGS}")
     list(APPEND cargo_env "LLVM_LIBC_INCLUDE_DIR=${LLVM_LIBC_INCLUDE_DIR}/llvm-libc")
 
     # On Windows, rustc invokes the linker directly with MSVC-style flags, so we must not override it with a

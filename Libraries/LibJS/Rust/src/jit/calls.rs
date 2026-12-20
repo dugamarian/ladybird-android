@@ -27,8 +27,8 @@ use crate::bytecode::property_access::{
 use crate::gc::root::MarkedVec;
 use crate::interpreter::runtime_functions::{SlowPathControl, handle_asm_exception};
 use crate::interpreter::slow_paths::calls::{
-    ArgumentStorage, CallType, call_with_spread_of_rest_parameter, execute_call_with_arguments, record_callback,
-    super_call_with_arguments, throw_if_needed_for_call,
+    ArgumentStorage, CallType, call_with_spread_of_rest_parameter, execute_call_with_arguments, field_initializer,
+    record_callback, super_call_with_arguments, throw_if_needed_for_call,
 };
 use crate::interpreter::slow_paths::feedback::record_forwarded_call;
 use crate::interpreter::slow_paths::{self, throw_error};
@@ -272,16 +272,10 @@ fn push_construct_frame(
         vm.bind_this_in_inline_frame(function, callee_frame_ref, Value::from_object(this_argument));
 
         // b. Let initializeResult be Completion(InitializeInstanceElements(thisArgument, F)).
-        let initialize_result = this_argument.initialize_instance_elements(vm, function);
-
         // c. If initializeResult is an abrupt completion, then
-        if let Err(throw) = initialize_result {
-            // i. Remove calleeContext from the execution context stack and restore callerContext as the running execution context.
-            vm.unwind_inline_frame_for_exception();
-
-            // ii. Return ? initializeResult.
-            return Err(handle_asm_exception(vm, site.pc, throw.value()));
-        }
+        //    i. Remove calleeContext from the execution context stack and restore callerContext as the running execution context.
+        //    ii. Return ? initializeResult.
+        // NB: The bytecode of the constructor does this before anything else.
     }
 
     // 7. Let constructorEnv be the LexicalEnvironment of calleeContext.
@@ -410,7 +404,9 @@ fn call_from_jit(
         return None;
     }
     if let Some(function) = value_as_ecmascript_function_object(callee) {
-        if function.can_inline_call() && vm.is_in_current_realm(function.as_function_object_gc()) {
+        if (function.can_inline_call() || function.can_inline_async_call())
+            && vm.is_in_current_realm(function.as_function_object_gc())
+        {
             return Some(call_ecmascript_function_from_jit(
                 vm, site, function, this_value, arguments,
             ));
@@ -715,6 +711,12 @@ pub unsafe extern "C" fn libjs_jit_call(vm: *const Vm, frame: *mut ExecutionCont
             let super_constructor = load(call.super_constructor);
             super_call_from_jit(vm, &site, call.call_feedback, super_constructor, &arguments)
         }
+        _ if opcode == OpCode::CallFieldInitializer as u8 => {
+            let call = instruction!(CallFieldInitializer);
+            let site = site(call.dst, op::CallFieldInitializer::LENGTH);
+            let initializer = Value::from_object(field_initializer(vm, call.index));
+            call_from_jit_or_generic(vm, &site, initializer, load(call.object), &[], 0)
+        }
         _ if opcode == OpCode::CallDirectEval as u8 => {
             let call = instruction!(CallDirectEval);
             let site = site(call.dst, call.length());
@@ -981,6 +983,33 @@ pub unsafe extern "C" fn libjs_jit_finish_direct_call(
     finish_direct_call_frames(vm, frame, &site, status).0
 }
 
+/// `i64 libjs_jit_finish_async_call(VM*, ExecutionContext* frame, ExecutionContext* callee_frame, u64 value)`: finishes
+/// a call of an async function from `frame`, whose JIT code returned `value` from `callee_frame`, the frame the call
+/// stub pushed for it: the function returned the value or awaits it. Pops the callee's frame, and returns a slow path
+/// control word for the call, whose result, the function's promise, is in its destination slot.
+///
+/// # Safety
+///
+/// JIT code calls this with its VM and frame, and the frame it pushed for the call.
+#[jit_abi]
+pub unsafe extern "C" fn libjs_jit_finish_async_call(
+    vm: *const Vm,
+    frame: *mut ExecutionContext,
+    callee_frame: *mut ExecutionContext,
+    value: u64,
+) -> i64 {
+    // SAFETY: JIT code passes live pointers.
+    let vm = unsafe { &*vm };
+    let frame = NonNull::new(frame).expect("JIT code passes its frame");
+    // NB: JIT code makes its frame the running one only where something may see it.
+    vm.set_running_frame_in_current_realm(callee_frame);
+    // NB: The frame may go on in the interpreter before its call returns.
+    vm.running_execution_context_ref().runs_jit_code.set(false);
+    vm.return_promise_from_running_frame(Ok(Value::from_bits(value)));
+    assert_eq!(vm.running_execution_context(), Some(frame));
+    SlowPathControl::continue_at(frame_of(frame).program_counter.get()).0
+}
+
 /// Runs the callee frame of a direct call or construct from JIT code that did not return to it to completion (see
 /// `libjs_jit_finish_direct_call()`), and finishes the call.
 fn finish_direct_call_frames(
@@ -1183,10 +1212,6 @@ pub unsafe extern "C" fn libjs_jit_construct_this(
     // 2. Let kind be F.[[ConstructorKind]].
     // 3. If kind is base, then
     if function.constructor_kind() == ConstructorKind::Base {
-        // NB: InitializeInstanceElements runs in the constructor's frame, which the runtime pushes.
-        if function.has_class_data() && (function.private_methods_count() != 0 || function.fields_count() != 0) {
-            return declined;
-        }
         // a. Let thisArgument be ? OrdinaryCreateFromConstructor(newTarget, "%Object.prototype%").
         // NB: With room for the properties the constructor is known to add.
         let this_argument =

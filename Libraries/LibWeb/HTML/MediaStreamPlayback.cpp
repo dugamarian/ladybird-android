@@ -130,6 +130,7 @@ MediaStreamPlayback::~MediaStreamPlayback()
             subscription.audio_input->on_samples = nullptr;
         if (subscription.video_sink) {
             subscription.video_sink->on_frame = nullptr;
+            subscription.video_sink->on_picture = nullptr;
             subscription.video_sink->on_output_change = nullptr;
         }
     }
@@ -227,7 +228,7 @@ NonnullRefPtr<MediaClient::RemoteLiveSource> MediaStreamPlayback::create_live_so
     auto live_source = maybe_live_source.release_nonnull();
     live_source->on_keyframe_needed = [track = GC::Weak { track }] {
         if (track)
-            track->request_video_key_frame();
+            track->media().request_video_key_frame();
     };
     return live_source;
 }
@@ -263,7 +264,7 @@ void MediaStreamPlayback::subscribe(MediaCapture::MediaStreamTrack& track)
     Subscription subscription { .track = track, .live_source = create_live_source(track) };
     auto live_source = subscription.live_source;
     // An ended track stays in its stream, which is inactive once all of its tracks have ended.
-    subscription.ended_callback_id = track.add_ended_callback([weak_self = make_weak_ptr<MediaStreamPlayback>()] {
+    subscription.ended_callback_id = track.media().add_ended_callback([weak_self = make_weak_ptr<MediaStreamPlayback>()] {
         if (weak_self)
             weak_self->update_active_state();
     });
@@ -282,7 +283,7 @@ void MediaStreamPlayback::subscribe(MediaCapture::MediaStreamTrack& track)
         subscription.audio_sink = sink;
         m_subscriptions.append(move(subscription));
         watch_addition_of_live_source(live_source, track.id());
-        track.add_audio_sink(sink);
+        track.media().add_audio_sink(sink);
         return;
     }
 
@@ -290,24 +291,30 @@ void MediaStreamPlayback::subscribe(MediaCapture::MediaStreamTrack& track)
     sink->on_frame = [live_source](MediaCapture::EncodedVideoFrame const& frame) {
         live_source->push_video_frame(frame.codec_id, frame.is_key_frame, frame.captured_at, frame.data);
     };
+    sink->takes_picture = [](Media::VideoFrame const& picture) {
+        return MediaClient::RemoteLiveSource::takes_picture(picture);
+    };
+    sink->on_picture = [live_source](Media::VideoFrame const& picture, MonotonicTime captured_at, Function<void()> on_released) {
+        live_source->push_video_picture(picture, captured_at, move(on_released));
+    };
     // A disabled track is shown as black by its source in playback, from the frames that its track still gives.
     sink->on_output_change = [live_source, track = GC::Weak { track }] {
         if (track)
-            live_source->set_enabled(track->enabled(), track->video_picture_size());
+            live_source->set_enabled(track->enabled(), track->media().video_picture_size());
     };
     if (!track.enabled())
-        live_source->set_enabled(false, track.video_picture_size());
+        live_source->set_enabled(false, track.media().video_picture_size());
     subscription.video_sink = sink;
     m_subscriptions.append(move(subscription));
     watch_addition_of_live_source(live_source, track.id());
-    track.add_video_sink(sink);
+    track.media().add_video_sink(sink);
 }
 
 void MediaStreamPlayback::unsubscribe(Subscription& subscription)
 {
     auto track = subscription.track.ptr();
     if (track && subscription.ended_callback_id.has_value())
-        track->remove_ended_callback(subscription.ended_callback_id.value());
+        track->media().remove_ended_callback(subscription.ended_callback_id.value());
     detach_sinks_from_track(subscription);
     m_playback_manager.remove_media_source(subscription.live_source);
 }
@@ -317,7 +324,7 @@ void MediaStreamPlayback::detach_sinks_from_track(Subscription& subscription)
     auto track = subscription.track.ptr();
     if (auto sink = move(subscription.audio_sink)) {
         if (track)
-            track->remove_audio_sink(*sink);
+            track->media().remove_audio_sink(*sink);
         else
             sink->deactivate();
     }
@@ -325,9 +332,10 @@ void MediaStreamPlayback::detach_sinks_from_track(Subscription& subscription)
         input->on_samples = nullptr;
     if (auto sink = move(subscription.video_sink)) {
         sink->on_frame = nullptr;
+        sink->on_picture = nullptr;
         sink->on_output_change = nullptr;
         if (track)
-            track->remove_video_sink(*sink);
+            track->media().remove_video_sink(*sink);
     }
 }
 

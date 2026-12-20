@@ -306,6 +306,7 @@ mod tests {
             },
             parent_scroll_node_index: None,
             scrollport_rect: IntRect::new(0, 0, 1000, 2000),
+            page_step: FloatPoint::default(),
             min_scroll_offset: FloatPoint::default(),
             max_scroll_offset,
             is_viewport,

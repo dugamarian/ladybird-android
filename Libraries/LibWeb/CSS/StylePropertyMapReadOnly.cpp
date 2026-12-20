@@ -8,17 +8,16 @@
 #include <LibWeb/CSS/ComputedValues.h>
 #include <LibWeb/CSS/CustomPropertyData.h>
 #include <LibWeb/CSS/CustomPropertyRegistration.h>
-#include <LibWeb/CSS/Parser/Parser.h>
 #include <LibWeb/CSS/PropertyID.h>
 #include <LibWeb/CSS/PropertyNameAndID.h>
 #include <LibWeb/CSS/StylePropertyMap.h>
-#include <LibWeb/CSS/StylePropertyMapReadOnly.h>
 #include <LibWeb/CSS/StyleValues/KeywordStyleValue.h>
 #include <LibWeb/CSS/StyleValues/LengthStyleValue.h>
 #include <LibWeb/CSS/StyleValues/StyleValueList.h>
 #include <LibWeb/CSS/Zoom.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/Element.h>
+#include <LibWeb/ValueParserRustFFI.h>
 
 namespace Web::CSS {
 
@@ -28,7 +27,6 @@ extern "C" {
 
 // Defined in Bindings/Rust/src/css/exports.rs.
 void* web_style_property_map_create(void* declaration);
-void* web_style_property_map_read_only_create(void* element);
 
 // Declared in Bindings/Rust/src/css/style_property_map_read_only.rs.
 u8 web_css_style_map_iterations(void* element, FlatPtr name, void* values, void (*append)(void*, StyleValueData const*));
@@ -36,9 +34,8 @@ bool web_css_style_map_has(void* element, FlatPtr name);
 void web_css_style_map_property_names(void* element, void* names, void (*append)(void*, FlatPtr));
 size_t web_css_style_map_property_count(void* element);
 
-// Declared in Bindings/Rust/src/css/style_property_map.rs.
+// Declared in Bindings/Rust/src/css/typed_om.rs.
 bool web_css_style_map_property_is_list_valued(u16 property_id);
-StyleValueData const* web_css_style_map_parse(void* declaration, u16 property_id, FlatPtr css_text);
 }
 
 // What web_css_style_map_iterations() found, which Bindings/Rust/src/css/style_property_map_read_only.rs reads.
@@ -171,12 +168,6 @@ static RefPtr<StyleValue const> get_style_value(DOM::AbstractElement const& elem
     return nullptr;
 }
 
-GC::Ref<StylePropertyMapReadOnly> StylePropertyMapReadOnly::create_computed_style(DOM::Element& element)
-{
-    auto* map = web_style_property_map_read_only_create(static_cast<GC::Cell*>(&element));
-    return GC::Ref { *static_cast<StylePropertyMapReadOnly*>(map) };
-}
-
 GC::Ref<StylePropertyMap> StylePropertyMap::create(GC::Ref<CSSStyleDeclaration> declaration)
 {
     auto* map = web_style_property_map_create(&declaration->ensure_owner());
@@ -265,18 +256,6 @@ size_t web_css_style_map_property_count(void* raw_element)
 bool web_css_style_map_property_is_list_valued(u16 property_id)
 {
     return property_is_list_valued(static_cast<PropertyID>(property_id));
-}
-
-StyleValueData const* web_css_style_map_parse(void* raw_declaration, u16 property_id, FlatPtr css_text)
-{
-    auto text = Utf16String::adopt_raw(css_text);
-    auto parsing_params = Parser::ParsingParams {};
-    if (raw_declaration) {
-        if (auto owner_node = static_cast<CSSStyleDeclaration*>(static_cast<GC::Cell*>(raw_declaration))->owner_node(); owner_node.has_value())
-            parsing_params = Parser::ParsingParams { owner_node->element().document() };
-    }
-    auto value = parse_css_value(parsing_params, text, static_cast<PropertyID>(property_id));
-    return value ? into_rust(*value) : nullptr;
 }
 
 }

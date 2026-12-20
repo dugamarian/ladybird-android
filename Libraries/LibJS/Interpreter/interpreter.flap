@@ -328,7 +328,7 @@ inline fn store_binding(
     cache: EnvironmentCoordinate
 ) {
     let [environment, binding_index] = walk_environment_chain(cache);
-    environment.binding_values[binding_index] = load(source_operand);
+    store_value_in_cell(environment.binding_values, binding_index, load(source_operand));
     dispatch_next;
 }
 
@@ -398,6 +398,22 @@ inline fn current_vm() -> VM {
     load_vm()
 }
 
+# Properties, elements and bindings all live in cells. Dirty the card of the slot itself, which may be
+# inline in its owner or in a ValueStorage cell. See value_storage::store().
+inline fn store_value_in_cell(values: Sequence<Value>, index: u32, value: Value) {
+    values[index] = value;
+    let mut bits: u64;
+    mov(bits, value);
+    if (bits & SHIFTED_IS_CELL_PATTERN) == SHIFTED_IS_CELL_PATTERN {
+        let vm = current_vm();
+        let base: u64 = alias(values);
+        let slot: u64 = base + alias(index) * SIZEOF_VALUE;
+        let card_table: u64 = vm.card_table;
+        let cards: Sequence<u8> = alias(card_table + (heap_region_offset(slot) >> CARD_SHIFT));
+        cards[0] = 1;
+    }
+}
+
 inline fn primitive_storage_cage_base() -> u64 {
     let vm = current_vm();
     vm.primitive_storage_cage_base
@@ -433,8 +449,29 @@ inline fn return_to_caller(
     let caller_frame = exec_ctx.caller_frame;
     guard caller_frame != 0 else top_level;
     let mut result = return_value;
-    # NB: The frame of a derived constructor returns its this value only for undefined.
     if exec_ctx.caller_is_construct {
+        if exec_ctx.returns_promise_to_caller {
+            let helper_argument = result;
+            let control: i32 = call_helper_with_two_arguments(
+                asm_helper_return_promise_to_caller,
+                current_vm(),
+                helper_argument
+            );
+            guard control >= 0 else @cold {
+                exit;
+            };
+            let promise_vm = current_vm();
+            exec_ctx = promise_vm.running_execution_context;
+            assert(exec_ctx != 0);
+            values = exec_ctx.slots;
+            let promise_executable = exec_ctx.executable;
+            assert(promise_executable != 0);
+            pb = promise_executable.bytecode_data;
+            switch_dispatch_table(promise_executable);
+            pc = exec_ctx.program_counter;
+            goto_handler(pc);
+        }
+        # NB: The frame of a derived constructor returns its this value only for undefined.
         if result is not Value<Object> {
             if exec_ctx.caller_is_derived_construct {
                 if result is Value<Undefined> {
@@ -1042,6 +1079,23 @@ inline fn box_boolean(value: u64) -> Value {
     reinterpret_u64_as_value(bits)
 }
 
+inline fn load_utf16_string_data_code_unit(
+    utf16_data: Utf16StringData,
+    index: u32,
+    out_of_bounds: Label
+) -> u32 {
+    let length = utf16_data.length_in_code_units;
+    guard length > index else out_of_bounds;
+    if utf16_data.flags has UTF16_STRING_DATA_HAS_UTF16_STORAGE {
+        let utf16_storage: Sequence<u16> = alias(utf16_data.string_storage);
+        let code_unit: u32 = alias(utf16_storage[index]);
+        code_unit
+    } else {
+        let code_unit: u32 = alias(utf16_data.string_storage[index]);
+        code_unit
+    }
+}
+
 inline fn load_primitive_string_utf16_code_unit(
     string: PrimitiveString,
     index: u32,
@@ -1063,22 +1117,26 @@ inline fn load_primitive_string_utf16_code_unit(
 
         let short_string_info = string.utf16_short_string_byte_count_and_flag;
         if short_string_info lacks UTF16_SHORT_STRING_FLAG {
-            let length = utf16_data.length_in_code_units;
-            guard length > index else out_of_bounds;
-            if utf16_data.flags has UTF16_STRING_DATA_HAS_UTF16_STORAGE {
-                let utf16_storage: Sequence<u16> = alias(utf16_data.string_storage);
-                let code_unit: u32 = alias(utf16_storage[index]);
+            let code_unit = load_utf16_string_data_code_unit(utf16_data, index, out_of_bounds);
+            code_unit
+        } else {
+            if short_string_info has UTF16_STATIC_STRING_FLAG {
+                # The data of a static string is in AK's table of static strings, at the offset in 8-byte words above
+                # its tag byte, with the layout of the data of a long string.
+                let static_string_word: u64 = alias(utf16_data);
+                let static_string_vm = current_vm();
+                let static_string_data_address: u64 = static_string_vm.utf16_static_string_data
+                    + (static_string_word >> UTF16_STATIC_STRING_OFFSET_SHIFT) * 8;
+                let static_string_data: Utf16StringData = alias(static_string_data_address);
+                let code_unit = load_utf16_string_data_code_unit(static_string_data, index, out_of_bounds);
                 code_unit
             } else {
-                let code_unit: u32 = alias(utf16_data.string_storage[index]);
+                let wide_short_string_info: u32 = alias(short_string_info);
+                let byte_count = wide_short_string_info >> UTF16_SHORT_STRING_BYTE_COUNT_SHIFT_COUNT;
+                guard index < byte_count else out_of_bounds;
+                let code_unit: u32 = alias(string.utf16_short_string_storage[index]);
                 code_unit
             }
-        } else {
-            let wide_short_string_info: u32 = alias(short_string_info);
-            let byte_count = wide_short_string_info >> UTF16_SHORT_STRING_BYTE_COUNT_SHIFT_COUNT;
-            guard index < byte_count else out_of_bounds;
-            let code_unit: u32 = alias(string.utf16_short_string_storage[index]);
-            code_unit
         }
     }
 }
@@ -2099,7 +2157,7 @@ handler DynamicInitializeLexicalBinding(
     };
 
     guard let [environment, binding_index] = walk_cached_environment_chain(cache) else slow;
-    environment.binding_values[binding_index] = load(src);
+    store_value_in_cell(environment.binding_values, binding_index, load(src));
     dispatch_next;
 }
 
@@ -2115,7 +2173,7 @@ handler SetLexicalBinding(
     let [environment, binding_index] = walk_environment_chain(cache);
     let binding_values = environment.binding_values;
     guard binding_values[binding_index] is not Value<Empty> else failure;
-    binding_values[binding_index] = load(src);
+    store_value_in_cell(binding_values, binding_index, load(src));
     dispatch_next;
 }
 
@@ -2138,7 +2196,7 @@ handler DynamicSetLexicalBinding(
     guard let [environment, binding_index] = walk_cached_environment_chain(cache) else failure;
     let binding_values = environment.binding_values;
     guard binding_values[binding_index] is not Value<Empty> else failure;
-    binding_values[binding_index] = load(src);
+    store_value_in_cell(binding_values, binding_index, load(src));
     dispatch_next;
 }
 
@@ -2764,7 +2822,7 @@ handler PutByValue(
         # NB: Addition entries have no slot at their offset.
         guard property_cache.writes_data_property != 0 else try_cache;
         guard object.named_properties[property_cache.property_offset] is not Value<Accessor> else try_cache;
-        object.named_properties[property_cache.property_offset] = load(src);
+        store_value_in_cell(alias(object.named_properties), property_cache.property_offset, load(src));
         dispatch_next;
     };
     guard let Value<Object>(object) = load(base) else slow;
@@ -2786,7 +2844,7 @@ handler PutByValue(
                 # bound the access by the buffer that is really being addressed.
                 guard index < indexed_elements.capacity else slow;
                 record_keyed_feedback(keyed_feedback, KEYED_FEEDBACK_INT32_INDEX_PACKED);
-                indexed_elements[index] = load(src);
+                store_value_in_cell(alias(indexed_elements), index, load(src));
                 dispatch_next;
             },
 
@@ -2797,7 +2855,7 @@ handler PutByValue(
                 guard index < indexed_elements.capacity else try_holey_array_slow;
                 guard indexed_elements[index] is not Value<Empty> else try_holey_array_slow;
                 record_keyed_feedback(keyed_feedback, KEYED_FEEDBACK_INT32_INDEX_HOLEY);
-                indexed_elements[index] = load(src);
+                store_value_in_cell(alias(indexed_elements), index, load(src));
                 dispatch_next;
             },
 
@@ -3031,6 +3089,7 @@ handler GetById(
         native_frame.returns_to_native_caller = false;
         native_frame.runs_jit_code = false;
         native_frame.caller_is_derived_construct = false;
+        native_frame.returns_promise_to_caller = false;
         let undefined_new_target_1: Value = Value<Undefined>;
         native_frame.new_target = undefined_new_target_1;
         let native_pc: u32 = pc;
@@ -3244,14 +3303,14 @@ handler PutById(
         let added: u64 = call_helper_with_two_arguments(asm_try_add_own_property, load(base), entry);
         guard added != 0 else try_cache;
         let slot: PropertyStorage = alias(added);
-        slot[0] = load(src);
+        store_value_in_cell(alias(slot), 0, load(src));
         dispatch_next;
     };
 
     # NB: Addition entries have no slot at their offset.
     guard property_cache.writes_data_property != 0 else add_property(property_cache);
     guard object.named_properties[property_cache.property_offset] is not Value<Accessor> else try_cache;
-    object.named_properties[property_cache.property_offset] = load(src);
+    store_value_in_cell(alias(object.named_properties), property_cache.property_offset, load(src));
     dispatch_next;
 }
 
@@ -3672,7 +3731,7 @@ handler SetGlobal(
         let binding_index = global_cache.environment_binding_index;
         let binding_values = environment.binding_values;
         guard binding_values[binding_index] is not Value<Empty> else slow;
-        binding_values[binding_index] = load(src);
+        store_value_in_cell(binding_values, binding_index, load(src));
         dispatch_next;
     };
 
@@ -3681,7 +3740,7 @@ handler SetGlobal(
     guard global_cache.shape_dictionary_generation == shape.dictionary_generation else try_environment;
     guard global_object.named_properties[global_cache.property_offset] is not Value<Accessor> else slow;
     guard global_cache.writes_data_property != 0 else slow;
-    global_object.named_properties[global_cache.property_offset] = load(src);
+    store_value_in_cell(alias(global_object.named_properties), global_cache.property_offset, load(src));
     dispatch_next;
 }
 
@@ -3774,12 +3833,18 @@ inline fn enter_ecmascript_function_call(
     frame.program_counter = 0;
     # NB: Frames get their id when something first asks (see Vm::frame_id_of()).
     frame.frame_id = 0;
-    # NB: Only frames of code that can yield or await have yield fields, and the runtime makes those.
     frame.caller_is_construct = false;
     frame.frame_initialized = false;
     frame.returns_to_native_caller = false;
     frame.runs_jit_code = false;
     frame.caller_is_derived_construct = false;
+    frame.returns_promise_to_caller = false;
+    # NB: Only frames of code that can yield or await have yield fields, and the runtime makes the others of those.
+    if metadata has SHARED_FUNCTION_INSTANCE_DATA_ASM_CALL_METADATA_CAN_INLINE_ASYNC_CALL {
+        frame.caller_is_construct = true;
+        frame.returns_promise_to_caller = true;
+        frame.yield_continuation = EXECUTION_CONTEXT_NO_YIELD_CONTINUATION;
+    }
     let undefined_new_target_3: Value = Value<Undefined>;
     frame.new_target = undefined_new_target_3;
     frame.caller_frame = exec_ctx;
@@ -3854,6 +3919,7 @@ inline fn call_raw_native_function(
     native_frame.returns_to_native_caller = false;
     native_frame.runs_jit_code = false;
     native_frame.caller_is_derived_construct = false;
+    native_frame.returns_promise_to_caller = false;
     let undefined_new_target_2: Value = Value<Undefined>;
     native_frame.new_target = undefined_new_target_2;
     let [native_pc, after_pc, destination_offset] = call_site_info(actual_argument_count, dst);
@@ -3995,7 +4061,9 @@ handler Call(
         let shared_data = ecmascript_function.shared_data;
         let executable_pointer = shared_data.executable;
         let metadata = shared_data.asm_call_metadata;
-        guard metadata has SHARED_FUNCTION_INSTANCE_DATA_ASM_CALL_METADATA_CAN_INLINE_CALL else slow;
+        if metadata lacks SHARED_FUNCTION_INSTANCE_DATA_ASM_CALL_METADATA_CAN_INLINE_CALL {
+            guard metadata has SHARED_FUNCTION_INSTANCE_DATA_ASM_CALL_METADATA_CAN_INLINE_ASYNC_CALL else slow;
+        }
         guard metadata lacks SHARED_FUNCTION_INSTANCE_DATA_ASM_CALL_METADATA_NEEDS_ENVIRONMENT_OR_THIS_VALUE_RESOLUTION else invoke_interp_inline;
         # NB: A call of an ECMAScript function of another realm is the runtime's,
         #     which changes the current realm. A site's call cache is never linked
@@ -4273,8 +4341,10 @@ handler SuperCallWithForwardedArguments(
     super_constructor: Operand
 ) @cold = call_slow_path(super_call_with_forwarded_arguments);
 
+# `initializes_instance_elements` is false if the instructions that follow do that.
 handler BindThisFromSuperCall(
-    result: Operand
+    result: Operand,
+    initializes_instance_elements: bool
 ) @cold = call_slow_path(bind_this_from_super_call);
 
 handler NewObject(
@@ -4304,7 +4374,7 @@ handler InitObjectLiteralProperty(
     let literal: Object = unbox_object(load(object));
     guard literal.shape == cached_shape else slow;
     let offset: u32 = alias(load(property_offset));
-    literal.named_properties[offset] = load(src);
+    store_value_in_cell(alias(literal.named_properties), offset, load(src));
     dispatch_next;
 }
 
@@ -4518,7 +4588,57 @@ handler PutPrivateById(
 
     guard let Value<Object>(object) = load(base) else slow;
     guard let property_cache = load_private_element_cache(cache, object) else slow;
-    object.named_properties[property_cache.property_offset] = load(src);
+    store_value_in_cell(alias(object.named_properties), property_cache.property_offset, load(src));
+    dispatch_next;
+}
+
+# Adds the [[PrivateMethods]] of the running class constructor to `object`.
+handler AddPrivateMethods(
+    object: Operand
+) @cold = call_slow_path(add_private_methods);
+
+# Calls the initializer of the field at `index` of the running class constructor, with `object` as `this`.
+handler CallFieldInitializer(
+    dst: out Operand,
+    object: Operand,
+    index: u32
+) @cold = call_slow_path(call_field_initializer);
+
+# Defines the field at `index` of the running class constructor on `object`. `has_fixed_name` says whether the field has
+# the same name for every evaluation of the class.
+handler DefineField(
+    object: in Operand,
+    index: u32,
+    value: in Operand,
+    has_fixed_name: bool,
+    cache: PropertyLookupCacheIndex
+) {
+    let slow = || @cold {
+        call_slow_path(define_field);
+    };
+
+    let slow_without_cache = || @cold {
+        call_slow_path(define_field);
+    };
+
+    guard let Value<Object>(receiver) = load(object) else slow;
+    guard let property_cache = load_keyed_property_lookup_cache(cache, slow_without_cache) else slow;
+    let shape = receiver.shape;
+    guard property_cache.shape == shape else slow;
+    assert(property_cache.entry_type == PROPERTY_LOOKUP_CACHE_ENTRY_TYPE_ADD_OWN_PROPERTY);
+    if extract_tag(property_cache.key) == IS_CELL_PATTERN {
+        let constructor: Environment = alias(exec_ctx.function);
+        guard property_cache.key is box_cell(constructor) else slow;
+        # The embedder has a say in what gets private elements.
+        guard receiver.flags lacks OBJECT_FLAG_IS_PLATFORM_OBJECT else slow;
+    }
+
+    # The helper installs the new shape and grows storage if necessary. Neither can collect garbage.
+    let entry: u64 = alias(property_cache);
+    let added: u64 = call_helper_with_two_arguments(asm_try_add_own_property, load(object), entry);
+    guard added != 0 else slow;
+    let slot: PropertyStorage = alias(added);
+    store_value_in_cell(alias(slot), 0, load(value));
     dispatch_next;
 }
 

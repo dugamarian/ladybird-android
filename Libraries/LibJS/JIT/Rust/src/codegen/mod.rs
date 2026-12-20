@@ -692,6 +692,7 @@ impl CodeDump<'_> {
                 (runtime.jit_call, "libjs_jit_call"),
                 (runtime.jit_exit, "libjs_jit_exit"),
                 (runtime.finish_direct_call, "libjs_jit_finish_direct_call"),
+                (runtime.finish_async_call, "libjs_jit_finish_async_call"),
                 (runtime.to_boolean, "asm_helper_to_boolean"),
                 (runtime.strictly_equals, "asm_helper_strictly_equals"),
                 (runtime.heap_region_base, "js_heap_region_base"),
@@ -805,7 +806,10 @@ fn fused_probe_branch(graph: &Graph, allocation: &Allocation, block: BlockId) ->
             },
         ) if graph.constant_value(inputs[1]) == Some(value::EMPTY) => (*if_true, *if_false),
         (
-            Op::ProbeKeyedStore { .. } | Op::ProbePropertyStore { .. } | Op::ProbeGlobalStore { .. },
+            Op::ProbeKeyedStore { .. }
+            | Op::ProbeFieldDefinition { .. }
+            | Op::ProbePropertyStore { .. }
+            | Op::ProbeGlobalStore { .. },
             Op::Branch {
                 condition: BranchCondition::Bool,
                 if_true,
@@ -1110,6 +1114,42 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
         } else {
             self.masm.store_imm64(address, value);
         }
+    }
+
+    /// Stores a value into a cell, including named properties, array elements and environment bindings. Use
+    /// the address of the slot, so a minor collection only reads the changed part of a large storage cell.
+    /// Clobbers the scratch register, which can be part of the address.
+    fn store_value_in_cell(&mut self, slot: &Address, value: Gpr) {
+        self.masm.store64(slot, value);
+        if self.runtime.card_table == 0 {
+            return;
+        }
+        let done = self.masm.new_label();
+        // NB: The cell pattern is a run of high bits, so an unsigned comparison tests all of them at once.
+        //     Compare to the last non-cell to avoid embedding a constant that looks like a tagged cell.
+        let pattern = self.runtime.shifted_is_cell_pattern;
+        debug_assert_eq!(pattern.leading_ones() + pattern.trailing_zeros(), 64);
+        self.masm
+            .branch64_imm(Condition::BelowOrEqual, value, (pattern - 1) as i64, done);
+        self.dirty_card(slot);
+        self.masm.bind(done);
+    }
+
+    /// Dirties the card of a store of a cell pointer, using only the scratch register.
+    fn dirty_card(&mut self, slot: &Address) {
+        if self.runtime.card_table == 0 {
+            return;
+        }
+        let scratch = self.pinned.scratch;
+        self.masm.load_effective_address(scratch, slot);
+        // NB: The region is aligned to its size. Shift off the high bits and the offset within a card.
+        let mask = self.runtime.heap_region_offset_mask;
+        debug_assert_eq!(mask.leading_zeros() + mask.trailing_ones(), 64);
+        let shift = mask.leading_zeros() as u8;
+        self.masm.shl64_imm(scratch, scratch, shift);
+        self.masm.shr64_imm(scratch, scratch, shift + self.runtime.card_shift);
+        self.masm.add64_imm(scratch, scratch, self.runtime.card_table as i64);
+        self.masm.store_imm8(&Address::new(scratch, 0), 1);
     }
 
     /// Compares `lhs` with `value`, like `move_value()`.
@@ -1646,8 +1686,7 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
                         self.runtime.layout.declarative_environment_binding_values as i32,
                     ),
                 );
-                self.masm
-                    .store64(&Address::new(values, checked_i32(8 * u64::from(*index))?), value);
+                self.store_value_in_cell(&Address::new(values, checked_i32(8 * u64::from(*index))?), value);
             }
             Op::BoxCell => {
                 let (output, input) = (self.output(node_id), self.input(node_id, 0));
@@ -2017,7 +2056,7 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
                 let slot = self.global_binding_slot(values, *environment, *index)?;
                 self.masm
                     .branch64_memory_imm(Condition::Equal, &slot, value::EMPTY as i64, exit);
-                self.masm.store64(&slot, self.input(node_id, 0));
+                self.store_value_in_cell(&slot, self.input(node_id, 0));
             }
             Op::LoadAccessorFunction { offset, part } => {
                 let exit = self.exit_site(node_id);
@@ -2056,7 +2095,7 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
                 if let Some(exit) = exit {
                     self.emit_exit_if_accessor(&slot, exit);
                 }
-                self.masm.store64(&slot, self.input(node_id, 1));
+                self.store_value_in_cell(&slot, self.input(node_id, 1));
             }
             Op::AddNamed { offset, shape, .. } => self.emit_add_named(node_id, *offset, *shape)?,
             Op::ShapeSwitch { shapes, targets } => {
@@ -2079,6 +2118,9 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
             Op::ProbeKeyedCache { executable, cache } => self.emit_probe_keyed_cache(node_id, *executable, *cache)?,
             Op::ProbeDirectIndexedGetter => self.emit_direct_indexed_getter(node_id),
             Op::ProbeKeyedStore { executable, cache } => self.emit_probe_keyed_store(node_id, *executable, *cache)?,
+            Op::ProbeFieldDefinition { executable, cache } => {
+                self.emit_probe_field_definition(node_id, *executable, *cache)?;
+            }
             Op::ProbeGlobalCache { cache } => self.emit_probe_global_cache(node_id, *cache)?,
             Op::ProbeHasProperty { own } => self.emit_probe_has_property(node_id, *own),
             Op::ProbeGlobalStore { cache } => self.emit_probe_global_store(node_id, *cache)?,
@@ -2415,12 +2457,13 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
         let storage = self.temp(node_id, 0);
         let cell = self.cell_address_of(node_id, storage, 2);
         let offsets = self.runtime.offsets;
-        self.masm
-            .store_cell32(&Address::new(cell, offsets.object_shape as i32), shape.compressed());
+        let shape_field = Address::new(cell, offsets.object_shape as i32);
+        self.masm.store_cell32(&shape_field, shape.compressed());
+        self.dirty_card(&shape_field);
         self.masm
             .load64(storage, &Address::new(cell, offsets.object_named_properties as i32));
         let slot = self.named_property_address(storage, offset)?;
-        self.masm.store64(&slot, self.input(node_id, 1));
+        self.store_value_in_cell(&slot, self.input(node_id, 1));
         Ok(())
     }
 

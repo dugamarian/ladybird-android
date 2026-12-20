@@ -165,4 +165,14 @@ void LocalNavigable::will_hand_off_navigation_to_external_software(Utf16String c
     m_navigations_handed_off_to_external_software.set(navigation_id);
 }
 
+// INTEROP: Step 25.3 of navigate aborts the active document, but not for a URL with a scheme that isn't a fetch scheme,
+//          which is handed off to external software and never replaces the document. Aborting it would stop its loading
+//          for nothing: a page that tries to open its app while it loads (e.g. Instagram navigating to instagram://)
+//          would lose its scripts and preloads, and never finish loading. Chromium and Gecko hand such a URL off without
+//          stopping the document's loading.
+bool LocalNavigable::take_navigation_handed_off_to_external_software(Utf16String const& navigation_id)
+{
+    return m_navigations_handed_off_to_external_software.remove(navigation_id);
+}
+
 }

@@ -42,7 +42,6 @@ use crate::dom::rare_extras::ensure_rare_extras;
 use crate::dom::rare_extras::rare_extras;
 use crate::dom::slots::NodeListField;
 use crate::dom::strings::BorrowedString;
-use crate::dom::strings::units_equal_ascii;
 use crate::dom::top_layer;
 use crate::html::button;
 use crate::html::button::command_is;
@@ -62,8 +61,8 @@ use crate::stage::MainThread;
 
 crate::stage::main_thread_ffi_entries!(without_host);
 
-/// The open attribute of dialog elements, a short string, which is its own interned string.
-const OPEN: usize = ak::utf16_short_string_raw("open").expect("open is a short string");
+/// The raw word of the interned string of the open attribute of dialog elements.
+const OPEN: usize = ak::fly_string_raw!("open");
 
 /// The state of a dialog element, but for its is modal flag, which is in the class state of its core.
 #[derive(Trace)]
@@ -147,7 +146,7 @@ fn dialog_core(dialog: &NodeRef) -> &DialogCore {
 }
 
 fn has_open_attribute(main_thread: &MainThread<'_>, dialog: NodeRef) -> bool {
-    has_attribute(as_element(main_thread, dialog), "open")
+    has_attribute(as_element(main_thread, dialog), ak::fly_string_raw!("open"))
 }
 
 /// The open dialogs list and the dialog pointerdown target of a document, which its rarer extras keep from the first
@@ -566,7 +565,7 @@ pub(crate) fn closed_by(main_thread: &MainThread<'_>, this: NodeRef) -> ak::Utf1
 /// https://html.spec.whatwg.org/multipage/common-dom-interfaces.html#xattr-reflectsetter
 pub(crate) fn set_closed_by(main_thread: &mut MainThread<'_>, this: NodeRef, value: ak::Utf16String) {
     // NB: closedBy is [ReflectSetter], whose setter steps set the closedby content attribute to the given value.
-    let local_name = ak::Utf16FlyString::from_utf8("closedby");
+    let local_name = ak::fly_string!("closedby");
     set_an_attribute_value(main_thread, this, local_name.raw_identity(), value, 0, 0);
 }
 
@@ -665,7 +664,7 @@ enum ClosedByState {
 
 /// https://html.spec.whatwg.org/multipage/interactive-elements.html#computed-closed-by-state
 fn computed_closed_by_state(main_thread: &MainThread<'_>, dialog: NodeRef) -> ClosedByState {
-    let state = attribute(as_element(main_thread, dialog), "closedby").and_then(|closedby| {
+    let state = attribute(as_element(main_thread, dialog), ak::fly_string_raw!("closedby")).and_then(|closedby| {
         let closedby = closedby.units();
         if equals_ignoring_case(closedby, "any") {
             Some(ClosedByState::Any)
@@ -969,7 +968,7 @@ pub(crate) fn attribute_change_steps(
     }
 
     // 2. If localName is not open, then return.
-    if !units_equal_ascii(name.local_name().units(), "open") {
+    if name.local_name().raw_identity() != ak::fly_string_raw!("open") {
         return;
     }
 

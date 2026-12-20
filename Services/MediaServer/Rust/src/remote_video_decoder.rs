@@ -18,7 +18,9 @@ use libmedia_rust::codec_parameters::{ParsedCodec, normalize_parsed_codec_for_su
 use libmedia_rust::coded_frame::CodedFrame;
 use libmedia_rust::color::color_metadata::ColorMetadata;
 use libmedia_rust::decoder_capabilities::DecoderCapabilities;
-use libmedia_rust::decoder_error::{DecoderError, DecoderErrorCategory, DecoderErrorOr, try_copy_bytes};
+use libmedia_rust::decoder_error::{
+    DecoderError, DecoderErrorCategory, DecoderErrorOr, is_stream_control_flow, try_copy_bytes,
+};
 use libmedia_rust::decoder_selection::MAXIMUM_DECODER_COUNT_IN_SET;
 use libmedia_rust::thread_safe_weakable::{ThreadSafeWeakRef, ThreadSafeWeakable};
 use libmedia_rust::track_type::TrackType;
@@ -38,6 +40,14 @@ use std::thread::ThreadId;
 
 const MINIMUM_RING_SIZE: usize = 4 * 1024 * 1024;
 const MAXIMUM_RING_SIZE: usize = 256 * 1024 * 1024;
+
+fn size_of_ring_to_replace(ring_size: usize, frame_size: usize) -> usize {
+    let mut new_ring_size = ring_size.wrapping_mul(2).max(MINIMUM_RING_SIZE);
+    while new_ring_size < frame_size.wrapping_mul(4) && new_ring_size < MAXIMUM_RING_SIZE {
+        new_ring_size = new_ring_size.wrapping_mul(2);
+    }
+    new_ring_size.min(MAXIMUM_RING_SIZE)
+}
 
 type ServerConnection = Connection<video_decoder_client::Endpoint, video_decoder_server::Endpoint>;
 type ServerDispatcherSlot = DispatcherSlot<video_decoder_client::Endpoint, video_decoder_server::Endpoint>;
@@ -748,6 +758,12 @@ impl video_decoder_client::Handler for Arc<VideoDecoderClientConnection> {
             generation,
             error,
         } = message;
+        if is_stream_control_flow(error.category()) {
+            return Err(self.disconnect_misbehaving_server(
+                "decoder failure",
+                &Error::from_string_literal("Failed with a category that only a media stream reports"),
+            ));
+        }
         self.with_decoder(decoder_id, |state| {
             if generation != state.generation {
                 return CallerWakeup::default();
@@ -835,6 +851,10 @@ impl RemoteVideoDecoder {
         requester: Option<TransportRequester>,
         reporter: Option<UnresponsiveServerReporter>,
     ) {
+        assert!(
+            SERVER_BROKER.lock().unwrap().is_none(),
+            "The server broker is set only once, since a transport request in flight expects its event loop"
+        );
         *SERVER_BROKER.lock().unwrap() = Some(Arc::new(ServerBroker {
             transport_requester: requester,
             unresponsive_server_reporter: reporter,
@@ -1080,10 +1100,7 @@ impl RemoteVideoDecoder {
             Some(offset) => offset,
             None => {
                 // The frames still in the old ring keep it alive on the server until it has consumed them.
-                let mut ring_size = ring_size.wrapping_mul(2).max(MINIMUM_RING_SIZE);
-                while ring_size < data.len().wrapping_mul(4) && ring_size < MAXIMUM_RING_SIZE {
-                    ring_size = ring_size.wrapping_mul(2);
-                }
+                let ring_size = size_of_ring_to_replace(ring_size, data.len());
                 if data.len() > ring_size {
                     return Err(DecoderError::with_description(
                         DecoderErrorCategory::Memory,
@@ -1174,10 +1191,6 @@ impl VideoDecoder for RemoteVideoDecoder {
             self.start_server_decoder()?;
         }
 
-        if let Some(new_codec_configuration) = coded_frame.new_codec_configuration() {
-            self.codec_configuration = try_copy_bytes(new_codec_configuration)?.into_vec();
-        }
-
         let analyzed_frame = self.bitstream_analysis.as_mut().unwrap().analyze(coded_frame)?;
         let frame_to_send = analyzed_frame.restricted_frame.as_ref().unwrap_or(coded_frame);
         let ring_offset = self.write_to_ring(frame_to_send.data())?;
@@ -1185,6 +1198,9 @@ impl VideoDecoder for RemoteVideoDecoder {
         let mut new_codec_configuration = None;
         if let Some(configuration) = frame_to_send.new_codec_configuration() {
             new_codec_configuration = Some(try_copy_bytes(configuration)?.into_vec());
+        }
+        if let Some(configuration) = coded_frame.new_codec_configuration() {
+            self.codec_configuration = try_copy_bytes(configuration)?.into_vec();
         }
 
         let mut state = self.state.mutex.lock().unwrap();

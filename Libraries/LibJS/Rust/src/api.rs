@@ -98,6 +98,7 @@ pub use crate::runtime::boolean_object::BooleanObject;
 pub use crate::runtime::bound_function::BoundFunction;
 pub use crate::runtime::byte_length::ByteLength;
 pub use crate::runtime::canonical_index::CanonicalIndex;
+pub use crate::runtime::common_property_names::NAMES;
 pub use crate::runtime::completion::{Must, Throw, ThrowCompletionOr};
 pub use crate::runtime::console_object::ConsoleObject;
 pub use crate::runtime::data_view::{
@@ -138,6 +139,7 @@ pub use crate::runtime::primitive_string::PrimitiveString;
 pub use crate::runtime::print::{PrintContext, print};
 pub use crate::runtime::promise::{Promise, PromiseState, RejectionOperation, promise_resolve, safe_promise_resolve};
 pub use crate::runtime::promise_capability::{PromiseCapability, new_promise_capability};
+pub use crate::runtime::promise_jobs::PromiseJob;
 pub use crate::runtime::property_attributes::{Attribute, DEFAULT_ATTRIBUTES, PropertyAttributes};
 pub use crate::runtime::property_descriptor::{PropertyDescriptor, from_property_descriptor, to_property_descriptor};
 pub use crate::runtime::property_key::PropertyKey;

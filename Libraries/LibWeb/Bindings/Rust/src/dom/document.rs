@@ -15,7 +15,7 @@ use liburl_rust::origin::{Host, Origin};
 use liburl_rust::{FfiOrigin, FfiUrlHost, Url};
 use libweb_rust::dom::bindings::{
     self as dom_bindings, AdoptNodeError, CollectionFilter, CreateCDATASectionError, CreateElementError,
-    CreateProcessingInstructionError, DocumentBodyColor, DocumentParser, HookException, ImportNodeError,
+    CreateProcessingInstructionError, DocumentBodyColor, DocumentParser, HookException, ImportNodeError, KeptObject,
     OnMainThreadByContract, SetBodyError,
 };
 use libweb_rust::dom::node::NodeCell;
@@ -44,8 +44,8 @@ use crate::bindings::conversions::{
 };
 use crate::bindings::cpp_cell::{CppCell, LentCppCell, WeakCppCell, cpp_class, vm_of_cell};
 use crate::bindings::dom_node::{
-    DomNode, check_validity, dom_exception, hook_exception, kept_collection, validate_and_extract_exception,
-    validity_exception,
+    DomNode, check_validity, dom_exception, hook_exception, kept_collection, kept_object,
+    validate_and_extract_exception, validity_exception,
 };
 use crate::bindings::environment_settings_object::{CppEnvironmentSettingsObject, on_url, relevant_settings_object};
 use crate::bindings::event_target::current_high_resolution_time_of_node_document;
@@ -63,11 +63,13 @@ use crate::dom::node_list::NodeList;
 use crate::dom::range::Range;
 use crate::html::before_unload_event::create_before_unload_event_for_create_event;
 use crate::html::custom_element_registry::CustomElementRegistry;
+use crate::html::dom_string_list::DOMStringList;
 use crate::html::drag_event::DragEvent;
 use crate::html::exports::create_storage_event_for_create_event;
 use crate::html::hash_change_event::create_hash_change_event_for_create_event;
 use crate::html::html_all_collection::HTMLAllCollection;
 use crate::html::html_insertion::is_in_xml_document;
+use crate::html::location::Location;
 use crate::html::message_event::MessageEvent;
 use crate::html::navigable::CppNavigable;
 use crate::html::navigator::maximum_touch_points;
@@ -116,6 +118,7 @@ unsafe extern "C" {
         original_host: *const FfiUrlHost,
     ) -> bool;
     fn web_bindings_document_navigable(document: *mut c_void) -> *mut c_void;
+    fn web_bindings_document_ancestor_origins_list(document: *mut c_void) -> *mut c_void;
     fn web_bindings_document_window(document: *mut c_void) -> *mut c_void;
     fn web_bindings_document_is_fully_active(document: *mut c_void) -> bool;
     fn web_bindings_document_is_allowed_to_use_feature(document: *mut c_void, feature: u8) -> bool;
@@ -342,6 +345,14 @@ impl CppDocument {
         let navigable = unsafe { web_bindings_document_navigable(self.0.as_ptr()) };
         // SAFETY: The navigable is live.
         (!navigable.is_null()).then(|| unsafe { CppNavigable::from_raw(navigable) })
+    }
+
+    /// https://html.spec.whatwg.org/multipage/dom.html#concept-document-ancestor-origins-list
+    pub(crate) fn ancestor_origins_list(&self) -> Option<Ref<DOMStringList>> {
+        // SAFETY: The Document is live, and LibWeb returns null or the live cell of a DOMStringList.
+        let list = unsafe { web_bindings_document_ancestor_origins_list(self.0.as_ptr()) };
+        // SAFETY: As above.
+        (!list.is_null()).then(|| unsafe { cell_from_abi(list) })
     }
 
     /// https://dom.spec.whatwg.org/#concept-document-url
@@ -948,10 +959,8 @@ enum DocumentSetString {
 #[derive(Clone, Copy)]
 #[repr(u8)]
 enum DocumentObject {
-    Implementation = 0,
-    FragmentDirective = 1,
-    Fonts = 2,
-    Selection = 3,
+    Fonts = 0,
+    Selection = 1,
 }
 
 /// The steps of a document without arguments that web_dom_document_run() runs.
@@ -1185,11 +1194,24 @@ fn set_document_string(this: &DomNode, which: DocumentSetString, value: &Utf16St
 }
 
 /// https://dom.spec.whatwg.org/#dom-document-implementation
-pub(crate) fn implementation(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<DOMImplementation>> {
-    // SAFETY: The node is a live document, which keeps its DOMImplementation.
-    let implementation = unsafe { web_dom_document_object(document_ptr(this), DocumentObject::Implementation) };
-    // SAFETY: LibWeb returns the cell of a live DOMImplementation.
-    Ok(unsafe { cell_from_abi(implementation) })
+pub(crate) fn implementation(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<Ref<DOMImplementation>> {
+    Ok(kept_object(this, cx, KeptObject::Implementation, |vm| {
+        // SAFETY: The node is a live document.
+        DOMImplementation::create(vm, unsafe { CppDocument::from_raw(document_ptr(this)) })
+    }))
+}
+
+/// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-document-location
+pub(crate) fn location(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<Option<Ref<Location>>> {
+    // The Document object's location getter steps are to return this's relevant global object's Location object, if this
+    // is fully active, and null otherwise.
+    // SAFETY: The node is a live document.
+    let document = unsafe { CppDocument::from_raw(document_ptr(this)) };
+    if !document.is_fully_active() {
+        return Ok(None);
+    }
+    let window = document.window().expect("a fully active document has a Window");
+    Ok(Some(Location::of_window(cx.vm(), window)))
 }
 
 /// https://dom.spec.whatwg.org/#dom-document-compatmode
@@ -1201,11 +1223,13 @@ pub(crate) fn compat_mode(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdl
 }
 
 /// https://wicg.github.io/scroll-to-text-fragment/#dom-document-fragmentdirective
-pub(crate) fn fragment_directive(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<FragmentDirective>> {
-    // SAFETY: The node is a live document, which keeps its FragmentDirective.
-    let fragment_directive = unsafe { web_dom_document_object(document_ptr(this), DocumentObject::FragmentDirective) };
-    // SAFETY: LibWeb returns the cell of a live FragmentDirective.
-    Ok(unsafe { cell_from_abi(fragment_directive) })
+pub(crate) fn fragment_directive(this: &DomNode, cx: &BrandedCallContext<'_>) -> WebIdlResult<Ref<FragmentDirective>> {
+    Ok(kept_object(
+        this,
+        cx,
+        KeptObject::FragmentDirective,
+        FragmentDirective::create,
+    ))
 }
 
 /// https://html.spec.whatwg.org/multipage/browsers.html#dom-document-domain

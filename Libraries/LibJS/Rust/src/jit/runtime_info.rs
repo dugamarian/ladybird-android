@@ -177,6 +177,7 @@ fn runtime_offsets() -> RuntimeOffsets {
             ExecutionContext,
             caller_is_derived_construct
         )),
+        execution_context_returns_promise_to_caller: offset(offset_of!(ExecutionContext, returns_promise_to_caller)),
         execution_context_new_target: offset(offset_of!(ExecutionContext, new_target)),
         ecmascript_function_environment: offset(ECMASCRIPT_FUNCTION_OBJECT_ENVIRONMENT_OFFSET),
         ecmascript_function_private_environment: offset(offset_of!(
@@ -243,6 +244,9 @@ fn runtime_layout() -> RuntimeLayout {
         primitive_string_inline_storage: offset(offset_of!(InlineString, characters)),
         utf16_short_string_flag: ak::SHORT_STRING_FLAG as u8,
         utf16_short_string_byte_count_shift: ak::SHORT_STRING_BYTE_COUNT_SHIFT as u8,
+        utf16_static_string_tag: ak::STATIC_STRING_TAG as u8,
+        // NB: Filled in by runtime_info().
+        utf16_static_string_data: 0,
         utf16_string_data_flags: offset(offset_of!(ak::Utf16StringDataHeader, flags)),
         utf16_string_data_has_utf16_storage: ak::HAS_UTF16_STORAGE,
         utf16_string_data_storage: offset(size_of::<ak::Utf16StringDataHeader>()),
@@ -495,6 +499,7 @@ pub fn runtime_info(
     layout.keyed_lookup_cache_prototype_chain_validity = keyed_lookup_cache.prototype_chain_validity;
     layout.keyed_lookup_cache_new_shape = keyed_lookup_cache.new_shape;
     layout.single_ascii_character_strings = vm.single_ascii_character_strings_address();
+    layout.utf16_static_string_data = ak::static_string_data_address().expose_provenance() as u64;
     layout.fly_string_cache = vm.fly_string_cache().as_ptr().expose_provenance() as u64;
     layout.key_concatenation_cache = vm.key_concatenation_cache().as_ptr().expose_provenance() as u64;
     layout.numeric_string_cache = vm.numeric_string_cache().as_ptr().expose_provenance() as u64;
@@ -519,6 +524,7 @@ pub fn runtime_info(
         jit_call: jit_function_address!(super::calls::libjs_jit_call),
         call_forwarding_arguments: jit_function_address!(super::calls::libjs_jit_call_forwarding_arguments),
         finish_direct_call: jit_function_address!(super::calls::libjs_jit_finish_direct_call),
+        finish_async_call: jit_function_address!(super::calls::libjs_jit_finish_async_call),
         prepare_construct: jit_function_address!(super::calls::libjs_jit_prepare_construct),
         construct_result_error: jit_function_address!(super::calls::libjs_jit_construct_result_error),
         finish_direct_construct: jit_function_address!(super::calls::libjs_jit_finish_direct_construct),
@@ -566,6 +572,8 @@ pub fn runtime_info(
         array_constructor: CellId::from_address(realm.intrinsics().array_constructor(vm).as_ptr() as u64),
         heap_region_base: vm.head.heap_region_base.get() as u64,
         heap_region_offset_mask: HEAP_REGION_OFFSET_MASK,
+        card_table: vm.head.card_table.get() as u64,
+        card_shift: libgc_api::layout::CARD_SHIFT as u8,
         primitive_storage_cage_base: vm.head.primitive_storage_cage_base.get() as u64,
         shifted_is_cell_pattern: nan_box::SHIFTED_IS_CELL_PATTERN,
         object_flag_is_function: object_flag::IS_FUNCTION,
@@ -605,6 +613,8 @@ fn dynamic_call_layout(vm: &Vm) -> DynamicCallLayout {
         jit_entry_slot_mask: JIT_ENTRY_SLOT_MASK,
         jit_entry_table_owners: offset(JIT_ENTRY_TABLE_OWNERS_OFFSET),
         metadata_can_inline_call: asm_call_metadata::CAN_INLINE_CALL,
+        metadata_can_inline_async_call: asm_call_metadata::CAN_INLINE_ASYNC_CALL,
+        no_yield_continuation: ExecutionContext::NO_YIELD_CONTINUATION,
         metadata_needs_environment_or_this_value_resolution:
             asm_call_metadata::NEEDS_ENVIRONMENT_OR_THIS_VALUE_RESOLUTION,
         metadata_uses_this: asm_call_metadata::USES_THIS,

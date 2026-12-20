@@ -38,11 +38,11 @@ use crate::curl_sys::CURL;
 use crate::debug::{REQUESTSERVER_DEBUG, REQUESTSERVER_WIRE_DEBUG};
 use crate::dns::{self, DnsSettings, Resolver};
 use crate::ipc_types::{
-    HTTP_Cookie_IncludeCredentials, HTTP_Cookie_PartitionContext, HTTP_Header, HTTP_Proxy, HTTP_ProxyType,
-    IPC_TransportHandle, RequestServer_IsPrivate, RequestServer_RequestType, RequestServer_SiteBinding,
-    Requests_CacheAccessBucket, Requests_CacheSizes, Requests_ExportedRequest, Requests_NetworkError,
-    Requests_RequestTimingInfo, URL_URL, request_client, request_server, request_server_control,
-    request_server_control_client,
+    HTTP_Cookie_IncludeCredentials, HTTP_Cookie_PartitionContext, HTTP_Cookie_SameSiteContext,
+    HTTP_Cookie_SameSiteStatus, HTTP_Header, HTTP_NetworkIsolationKey, HTTP_Proxy, HTTP_ProxyType, IPC_TransportHandle,
+    RequestServer_IsPrivate, RequestServer_RequestType, RequestServer_SiteBinding, Requests_CacheAccessBucket,
+    Requests_CacheSizes, Requests_ExportedRequest, Requests_NetworkError, Requests_RequestTimingInfo, URL_URL,
+    request_client, request_server, request_server_control, request_server_control_client,
 };
 use crate::network_guards::{self, CausedBy, LocalNetworkGuard};
 use crate::network_usage::NetworkUsageMonitor;
@@ -254,6 +254,11 @@ fn parse_url(url: &URL_URL) -> Option<Url> {
     liburl_rust::basic_parse(std::str::from_utf8(&url.serialized.0).ok()?, BasicParseOptions::new())
 }
 
+// The Hub process disconnects a peer that sends it a URL that does not parse.
+fn is_http_url(url: &URL_URL) -> bool {
+    parse_url(url).is_some_and(|url| matches!(url.scheme(), "http" | "https"))
+}
+
 fn is_fetchable_url(url: &Url) -> bool {
     if !matches!(url.scheme(), "http" | "https") {
         return false;
@@ -269,6 +274,13 @@ fn are_valid_headers(headers: &[HTTP_Header]) -> bool {
     headers
         .iter()
         .all(|header| is_header_name(&header.name.0) && is_header_value(&header.value.0))
+}
+
+fn cookie_partition_context(key: Option<&HTTP_NetworkIsolationKey>) -> Option<HTTP_Cookie_PartitionContext> {
+    key.map(|key| HTTP_Cookie_PartitionContext {
+        top_level_site: key.top_level_site.clone(),
+        has_cross_site_ancestor: key.has_cross_site_ancestor,
+    })
 }
 
 fn failed_request(request_id: u64, network_error: Requests_NetworkError) -> request_client::messages::RequestFinished {
@@ -668,9 +680,15 @@ impl Server {
                 };
                 let request = requests.borrow().get(&retrieved.request_id).cloned();
                 if let Some(request) = request
-                    && !request
-                        .borrow_mut()
-                        .notify_retrieved_http_cookie(retrieved.cookie_request_id, retrieved.cookie.as_bytes())
+                    && !request.borrow_mut().notify_retrieved_http_cookie(
+                        retrieved.cookie_request_id,
+                        retrieved.cookie.as_bytes(),
+                        retrieved
+                            .authorization
+                            .as_ref()
+                            .map(|authorization| authorization.0.as_slice())
+                            .zip(retrieved.authentication_entry_id),
+                    )
                 {
                     self.control_did_misbehave("Duplicate or unexpected HTTP cookie response");
                 }
@@ -816,6 +834,39 @@ impl Server {
                     .filter(|name| !name.is_empty() && name.len() <= 253);
                 // NB: The receiver is gone if the resolver was dropped in the meantime.
                 let _ = resolution.send(addresses.map(|addresses| (addresses, canonical_name)));
+            }
+            Message::PromptedForCredentials(prompted) => {
+                let Some(client) = self.clients.borrow().get(&prompted.client_id).cloned() else {
+                    return;
+                };
+                // The client may have closed the prompt before the Hub process heard so.
+                if client
+                    .pending_prompts_for_credentials
+                    .borrow_mut()
+                    .remove(&prompted.prompt_id)
+                {
+                    client.post(request_client::messages::PromptedForCredentials {
+                        prompt_id: prompted.prompt_id,
+                        entry_id: prompted.entry_id,
+                    });
+                }
+            }
+            Message::LookedUpAuthenticationEntry(looked_up) => {
+                let Some(client) = self.clients.borrow().get(&looked_up.client_id).cloned() else {
+                    return;
+                };
+                if !client
+                    .pending_authentication_entry_lookups
+                    .borrow_mut()
+                    .remove(&looked_up.lookup_id)
+                {
+                    self.control_did_misbehave("Duplicate or unexpected authentication entry lookup response");
+                    return;
+                }
+                client.post(request_client::messages::LookedUpAuthenticationEntry {
+                    lookup_id: looked_up.lookup_id,
+                    entry_id: looked_up.entry_id,
+                });
             }
             Message::LookedUpKnownHstsHost(looked_up) => {
                 let Some(client) = self.clients.borrow().get(&looked_up.client_id).cloned() else {
@@ -1119,6 +1170,7 @@ impl Server {
                     Request::connect(self, &client, request.request_id, url, request.url, request.cache_level);
                 self.keep_request(&client, request.request_id, connect_request);
             }
+            Message::ProbeHost(request) => self.probe_host(&client, request),
             Message::ResolveHost(request) => {
                 let options = LookupOptions {
                     cache_only: request.cache_only,
@@ -1187,6 +1239,103 @@ impl Server {
                     host: request.host,
                 });
             }
+            Message::LookUpAuthenticationEntry(mut request) => {
+                if !is_http_url(&request.url) {
+                    client.did_misbehave("looked up an authentication entry for a URL that is not an HTTP(S) URL");
+                    return;
+                }
+                if client
+                    .pending_authentication_entry_lookups
+                    .borrow()
+                    .contains(&request.lookup_id)
+                {
+                    client.did_misbehave("reused live authentication entry lookup ID");
+                    return;
+                }
+                let no_entry = request_client::messages::LookedUpAuthenticationEntry {
+                    lookup_id: request.lookup_id,
+                    entry_id: None,
+                };
+                if !self.has_control_connection()
+                    || !self.may_use_credentials_under(&client, request.network_isolation_key.as_mut())
+                {
+                    client.post(no_entry);
+                    return;
+                }
+                client
+                    .pending_authentication_entry_lookups
+                    .borrow_mut()
+                    .insert(request.lookup_id);
+                self.post_to_control(request_server_control_client::messages::LookUpAuthenticationEntry {
+                    client_id: client.id,
+                    lookup_id: request.lookup_id,
+                    url: request.url,
+                    partition_context: cookie_partition_context(request.network_isolation_key.as_ref()),
+                    realm: request.realm,
+                });
+            }
+            Message::PromptForCredentials(mut request) => {
+                if !is_http_url(&request.url) {
+                    client.did_misbehave("prompted for the credentials of a URL that is not an HTTP(S) URL");
+                    return;
+                }
+                if client
+                    .pending_prompts_for_credentials
+                    .borrow()
+                    .contains(&request.prompt_id)
+                {
+                    client.did_misbehave("reused live prompt for credentials ID");
+                    return;
+                }
+                if !self.has_control_connection()
+                    || !self.may_use_credentials_under(&client, request.network_isolation_key.as_mut())
+                {
+                    client.post(request_client::messages::PromptedForCredentials {
+                        prompt_id: request.prompt_id,
+                        entry_id: None,
+                    });
+                    return;
+                }
+                client
+                    .pending_prompts_for_credentials
+                    .borrow_mut()
+                    .insert(request.prompt_id);
+                self.post_to_control(request_server_control_client::messages::PromptForCredentials {
+                    client_id: client.id,
+                    prompt_id: request.prompt_id,
+                    page_id: request.page_id,
+                    url: request.url,
+                    partition_context: cookie_partition_context(request.network_isolation_key.as_ref()),
+                    realm: request.realm,
+                });
+            }
+            Message::ClosePromptForCredentials(request) => {
+                if client
+                    .pending_prompts_for_credentials
+                    .borrow_mut()
+                    .remove(&request.prompt_id)
+                {
+                    self.post_to_control(request_server_control_client::messages::ClosePromptForCredentials {
+                        client_id: client.id,
+                        prompt_id: request.prompt_id,
+                    });
+                }
+            }
+            Message::StoreUrlCredentials(mut request) => {
+                if !is_http_url(&request.url) {
+                    client.did_misbehave("stored the credentials of a URL that is not an HTTP(S) URL");
+                    return;
+                }
+                if !self.may_use_credentials_under(&client, request.network_isolation_key.as_mut()) {
+                    return;
+                }
+                self.post_to_control(request_server_control_client::messages::StoreUrlCredentials {
+                    client_id: client.id,
+                    url: request.url,
+                    partition_context: cookie_partition_context(request.network_isolation_key.as_ref()),
+                    realm: request.realm,
+                });
+            }
             Message::WebsocketConnect(connect) => self.websocket_connect(&client, connect),
             Message::WebsocketSend(send) => {
                 let websocket = client.websockets.borrow().get(&send.websocket_id).cloned();
@@ -1242,6 +1391,66 @@ impl Server {
                 client.did_misbehave("unexpected response");
             }
         }
+    }
+
+    fn probe_host(self: &Rc<Self>, client: &Rc<Client>, request: request_server::messages::ProbeHost) {
+        let host = &request.host.0;
+        if client.site_binding != RequestServer_SiteBinding::Unrestricted
+            || self.process_top_level_site.borrow().is_some()
+            || !self.proxy_configuration.borrow().is_empty()
+            || host.is_empty()
+            || host.len() > 63
+            || host.starts_with(b"-")
+            || host.ends_with(b"-")
+            || !host.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
+        {
+            client.post(request_client::messages::HostResolved {
+                lookup_id: request.lookup_id,
+                addresses: Vec::new(),
+                canonical_name: ByteString(Vec::new()),
+            });
+            return;
+        }
+        if client.host_probe_in_flight.replace(true) {
+            if let Some(superseded) = client.queued_host_probe.replace(Some(request)) {
+                client.post(request_client::messages::HostResolved {
+                    lookup_id: superseded.lookup_id,
+                    addresses: Vec::new(),
+                    canonical_name: ByteString(Vec::new()),
+                });
+            }
+            return;
+        }
+        let host = String::from_utf8(request.host.0).expect("ASCII hostname");
+        let settings = self.dns_settings.borrow().clone();
+        let options = self.lookup_options();
+        let client = Rc::downgrade(client);
+        let server = self.clone();
+        tokio::task::spawn_local(async move {
+            let can_probe =
+                || server.proxy_configuration.borrow().is_empty() && settings == *server.dns_settings.borrow();
+            let answer = if can_probe() {
+                Resolver::probe_host(&server, &settings, &host, options).await
+            } else {
+                None
+            };
+            let Some(client) = client.upgrade() else {
+                return;
+            };
+            client.host_probe_in_flight.set(false);
+            let addresses = answer.filter(|_| can_probe()).unwrap_or_default();
+            client.post(request_client::messages::HostResolved {
+                lookup_id: request.lookup_id,
+                addresses: addresses
+                    .into_iter()
+                    .map(|address| ByteString(address.to_string().into_bytes()))
+                    .collect(),
+                canonical_name: ByteString(host.into_bytes()),
+            });
+            if let Some(next) = client.queued_host_probe.take() {
+                server.probe_host(&client, next);
+            }
+        });
     }
 
     fn websocket_connect(self: &Rc<Self>, client: &Rc<Client>, connect: request_server::messages::WebsocketConnect) {
@@ -1420,6 +1629,23 @@ impl Server {
         Some(exported)
     }
 
+    /// Narrows the key to what the bindings of the client grant, like that of a request.
+    fn may_use_credentials_under(&self, client: &Client, key: Option<&mut HTTP_NetworkIsolationKey>) -> bool {
+        let Some(key) = key else {
+            return true;
+        };
+        if !client.may_use_network_isolation_key(key, self.process_top_level_site.borrow().as_ref()) {
+            return false;
+        }
+        let mut same_site_context = HTTP_Cookie_SameSiteContext {
+            status: HTTP_Cookie_SameSiteStatus::CrossSite,
+            is_top_level_navigation: false,
+            is_safe_method: false,
+        };
+        client.restrict_to_the_grants_of_its_bindings(key, &mut same_site_context);
+        true
+    }
+
     fn start_request(self: &Rc<Self>, client: &Rc<Client>, request: request_server::messages::StartRequest) {
         let request_id = request.request_id;
         self.event_loop_watch.note_event_tick("ipc-start-request");
@@ -1506,6 +1732,7 @@ impl Server {
                     chain_id: request.web_request_chain_id,
                     allows_http_authentication: request.allows_http_authentication,
                 }),
+                authentication_entry_id: request.authentication_entry_id,
             },
         );
         self.keep_request(client, request_id, fetch);
@@ -1649,6 +1876,14 @@ impl Server {
         drop(websockets);
         client.cancel_aia_fetches(self);
         client.pending_known_hsts_host_lookups.borrow_mut().clear();
+        client.pending_authentication_entry_lookups.borrow_mut().clear();
+        // The Hub process only hears that the client is gone once the requests that other clients adopted are over.
+        for prompt_id in client.pending_prompts_for_credentials.borrow_mut().drain() {
+            self.post_to_control(request_server_control_client::messages::ClosePromptForCredentials {
+                client_id,
+                prompt_id,
+            });
+        }
         client.transport.close();
 
         if client.is_private {

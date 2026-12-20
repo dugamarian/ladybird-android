@@ -29,6 +29,8 @@ unsafe extern "C" {
     pub(crate) fn web_bindings_window_associated_document(window: *mut c_void) -> *mut c_void;
     fn web_bindings_window_page_id(window: *mut c_void) -> u64;
     fn web_bindings_window_pdf_viewer_supported(window: *mut c_void) -> bool;
+    fn web_bindings_window_is_webdriver_active(window: *mut c_void) -> bool;
+    fn web_bindings_window_media_devices(window: *mut c_void) -> *mut c_void;
     fn web_bindings_window_has_sticky_activation(window: *mut c_void) -> bool;
     fn web_bindings_window_has_transient_activation(window: *mut c_void) -> bool;
     fn web_bindings_window_consume_user_activation(window: *mut c_void);
@@ -200,6 +202,18 @@ impl CppWindow {
         unsafe { web_bindings_window_pdf_viewer_supported(self.0.as_ptr()) }
     }
 
+    /// https://w3c.github.io/webdriver/#dfn-webdriver-active-flag
+    pub(crate) fn is_webdriver_active(&self) -> bool {
+        // SAFETY: The Window is live.
+        unsafe { web_bindings_window_is_webdriver_active(self.0.as_ptr()) }
+    }
+
+    /// https://w3c.github.io/mediacapture-main/#dom-navigator-mediadevices
+    pub(crate) fn media_devices(&self) -> CppCell {
+        // SAFETY: The Window is live, and LibWeb returns its live MediaDevices.
+        unsafe { CppCell::from_raw(web_bindings_window_media_devices(self.0.as_ptr())) }
+    }
+
     /// https://html.spec.whatwg.org/multipage/interaction.html#sticky-activation
     pub(crate) fn has_sticky_activation(&self) -> bool {
         // SAFETY: The Window is live.
@@ -251,5 +265,12 @@ impl CppWorkerGlobalScope {
     pub(crate) fn is_closing(&self) -> bool {
         // SAFETY: The WorkerGlobalScope is live.
         unsafe { web_bindings_worker_global_scope_is_closing(self.0.as_ptr()) }
+    }
+
+    /// The WorkerGlobalScope as an EventTarget.
+    pub(crate) fn as_event_target(&self) -> CppEventTarget {
+        // SAFETY: The WorkerGlobalScope is live, and is an EventTarget whose cell starts where the WorkerGlobalScope's
+        //         does, as EventTarget is its primary base class.
+        unsafe { CppEventTarget::from_raw(self.0.as_ptr()) }
     }
 }

@@ -772,6 +772,10 @@ QWidget#LadybirdJavaScriptDialogOverlay {{
     background: rgba(0, 0, 0, 56);
 }}
 
+QWidget#LadybirdJavaScriptDialogOverlay[dimsPage="false"] {{
+    background: transparent;
+}}
+
 QFrame#LadybirdJavaScriptDialogPanel {{
     color: {0};
     background: {1};
@@ -968,6 +972,157 @@ QDialog#LadybirdBookmarkDialog QPushButton:focus {{
                surface, recessed, hover, pressed, control_border, accent, text)
         + panel_text_selection_style_sheet({ "QDialog#LadybirdBookmarkDialog QLineEdit", "QDialog#LadybirdBookmarkDialog QComboBox" },
             chrome_text(palette));
+}
+
+// The dialogs about extensions look like a permission prompt. The user chose the extension to install, so the button that
+// installs it is the primary one. An extension asks for more permissions by itself, so those answers are equal.
+QString extension_dialog_style_sheet(QPalette const&)
+{
+    auto const& panel = Theme::panel();
+    auto primary = Theme::primary();
+    // Qt paints the sides and corners of a border one by one, and a translucent color adds up where they meet.
+    auto focus_edge = over(Theme::focus_edge(), panel.surface);
+    return qformatted(R"(
+QFrame#LadybirdExtensionDialog {{
+    color: {0};
+    background: {1};
+    border: 1px solid {2};
+    border-radius: 12px;
+}}
+
+QFrame#LadybirdExtensionDialog QLabel {{
+    color: {3};
+    background: transparent;
+    border: 0;
+    font-size: 13px;
+}}
+
+QFrame#LadybirdExtensionDialog QLabel#LadybirdExtensionDialogTitle {{
+    color: {0};
+    font-size: 15px;
+    font-weight: 600;
+}}
+
+QFrame#LadybirdExtensionDialog QLabel#LadybirdExtensionDialogSubtitle {{
+    color: {4};
+    font-size: 12px;
+}}
+
+QFrame#LadybirdExtensionDialog QLabel#LadybirdExtensionDialogHeading {{
+    color: {0};
+    font-weight: 600;
+}}
+
+/* Breeze fills the rectangle behind the scroll bar, and the padding keeps that clear of the rounded corners. */
+QScrollArea#LadybirdExtensionDialogList {{
+    background: {5};
+    border: 1px solid {6};
+    border-radius: 8px;
+    padding: 3px;
+}}
+
+QScrollArea#LadybirdExtensionDialogList:focus {{
+    border-color: {7};
+}}
+
+QWidget#LadybirdExtensionDialogListViewport,
+QWidget#LadybirdExtensionDialogListContent {{
+    background: transparent;
+    border: 0;
+}}
+
+QToolButton#LadybirdExtensionDialogToggle {{
+    color: {0};
+    background: transparent;
+    border: 0;
+    /* The icon has clear room around it, which would indent it from the text above. */
+    margin-left: -4px;
+    padding: 0;
+    font-size: 13px;
+    font-weight: 500;
+}}
+
+QToolButton#LadybirdExtensionDialogToggle:hover,
+QToolButton#LadybirdExtensionDialogToggle:focus {{
+    text-decoration: underline;
+}}
+
+QCheckBox#LadybirdExtensionDialogCheckBox {{
+    color: {3};
+    background: transparent;
+    font-size: 13px;
+}}
+
+QFrame#LadybirdExtensionDialog QPushButton {{
+    color: {0};
+    background: {8};
+    border: 1px solid transparent;
+    border-radius: 7px;
+    min-height: 26px;
+    padding: 0 13px;
+    font-size: 13px;
+}}
+
+QFrame#LadybirdExtensionDialog QPushButton:hover,
+QFrame#LadybirdExtensionDialog QPushButton:pressed {{
+    background: {9};
+}}
+
+QFrame#LadybirdExtensionDialog QPushButton:focus {{
+    border-color: {7};
+}}
+
+QFrame#LadybirdExtensionDialog QPushButton[primary="true"] {{
+    color: #ffffff;
+    background: {10};
+    font-weight: 500;
+}}
+
+QFrame#LadybirdExtensionDialog QPushButton[primary="true"]:hover {{
+    background: {11};
+}}
+
+QFrame#LadybirdExtensionDialog QPushButton[primary="true"]:pressed {{
+    background: {12};
+}}
+
+/* The color of the other focus rings would not stand out from the primary color. */
+QFrame#LadybirdExtensionDialog QPushButton[primary="true"]:focus {{
+    border-color: {0};
+}}
+
+QFrame#LadybirdExtensionDialog QPushButton:disabled,
+QFrame#LadybirdExtensionDialog QPushButton[primary="true"]:disabled {{
+    color: {4};
+    background: {8};
+}}
+
+QScrollArea#LadybirdExtensionDialogList QScrollBar:vertical {{
+    background: transparent;
+    width: 8px;
+    margin: 1px 0;
+}}
+
+QScrollArea#LadybirdExtensionDialogList QScrollBar::handle:vertical {{
+    background: {4};
+    border-radius: 4px;
+    min-height: 20px;
+}}
+
+QScrollArea#LadybirdExtensionDialogList QScrollBar::add-line:vertical,
+QScrollArea#LadybirdExtensionDialogList QScrollBar::sub-line:vertical {{
+    height: 0;
+}}
+
+QScrollArea#LadybirdExtensionDialogList QScrollBar::add-page:vertical,
+QScrollArea#LadybirdExtensionDialogList QScrollBar::sub-page:vertical {{
+    background: transparent;
+}}
+)",
+        style_sheet_color(panel.text), style_sheet_color(panel.surface), style_sheet_color(over(panel.edge, panel.surface)), style_sheet_color(panel.body),
+        style_sheet_color(panel.muted), style_sheet_color(panel.page), style_sheet_color(panel.separator), style_sheet_color(focus_edge),
+        style_sheet_color(panel.control), style_sheet_color(panel.pressed), style_sheet_color(primary), style_sheet_color(primary.darker(110)),
+        style_sheet_color(primary.darker(122)));
 }
 
 QString report_review_style_sheet(QPalette const& palette)
@@ -2262,6 +2417,20 @@ static void paint_menu_item(QStyleOptionMenuItem const& item, QPainter& painter,
     painter.restore();
 }
 
+static bool is_in_ladybird_menu(QMenu const& menu)
+{
+    if (menu.objectName() == "LadybirdMenu")
+        return true;
+
+    // The menu bar shares these submenus, so only a parent in the open Ladybird menu counts.
+    for (auto* object : menu.menuAction()->associatedObjects()) {
+        auto* parent = qobject_cast<QMenu*>(object);
+        if (parent && parent->isVisible() && is_in_ladybird_menu(*parent))
+            return true;
+    }
+    return false;
+}
+
 class ApplicationStyle final : public QProxyStyle {
 public:
     AK_ALLOC_WITH_KMALLOC;
@@ -2345,8 +2514,12 @@ public:
             return TOOLTIP_DELAY_MS;
         if (hint == SH_ToolTip_FallAsleepDelay)
             return TOOLTIP_GRACE_PERIOD_MS;
-        if (hint == SH_MenuBar_AltKeyNavigation && show_menu_bar_option_available() && widget && widget->objectName() == "LadybirdMenuBar")
-            return true;
+        if (hint == SH_MenuBar_AltKeyNavigation) {
+            if (auto const* menu = qobject_cast<QMenu const*>(widget); menu && is_in_ladybird_menu(*menu))
+                return false;
+            if (show_menu_bar_option_available() && widget && widget->objectName() == "LadybirdMenuBar")
+                return true;
+        }
         if (hint == SH_Menu_Scrollable && is<WidthLimitedMenu>(widget))
             return true;
         if (hint == SH_Menu_SubMenuPopupDelay || hint == SH_Menu_SubMenuSloppyCloseTimeout)

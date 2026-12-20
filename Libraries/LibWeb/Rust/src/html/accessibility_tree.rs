@@ -37,10 +37,11 @@ use crate::html::input_state::{INPUT_FACT_SELECTION_APPLIES, facts, type_state};
 use crate::html::microsyntaxes::{table_cell_column_span, table_cell_row_span};
 use crate::html::presentational_hints::{attribute, equals_ignoring_case};
 use crate::html::radio_button_group::{is_checked, is_indeterminate};
-use crate::html::text_control::{relevant_value, text_control_core};
-use crate::html::{gauges, hyperlink, input, option, table, text_area};
+use crate::html::text_control::{relevant_value, relevant_value_length, text_control_core, text_node};
+use crate::html::{gauges, hyperlink, input, input_shadow_tree, option, table, text_area};
 use crate::layout::inline_content::InlineContent;
 use crate::layout::node_data::NodeSlotId;
+use crate::layout::query::inline_cursor::{CaretPosition, InlineCursor};
 use crate::layout::script_entries::{
     TextRange, text_character_x_positions, text_geometry_sources, text_range_rects, text_visual_lines,
 };
@@ -48,7 +49,7 @@ use crate::layout::text_chunker::GraphemeSegmenter;
 use crate::painting::client_rects::{bounding_client_rect, can_compute_client_rects_without_visual_context_update};
 use crate::painting::paint_read::PaintRead;
 use crate::painting::paintable_data::SELECTION_STATE_FULL;
-use crate::painting::viewport_mapping::{ResolvedViewportMapping, resolved_viewport_mapping};
+use crate::painting::viewport_mapping::{ResolvedViewportMapping, ViewportSpace, resolved_viewport_mapping};
 use crate::render_state::DocumentHost;
 use crate::selection::core::get_selection;
 use crate::stage::MainThread;
@@ -126,14 +127,15 @@ pub struct AccessibilityTextStyleFields {
     pub text_decoration: usize,
 }
 
-/// The character geometry of a text leaf, see WebView::AccessibilityTextGeometry. `character_offsets` holds an x and a
-/// y for each character.
+/// The geometry of a text leaf or control, see WebView::AccessibilityTextGeometry. `character_offsets` holds an x and
+/// a y for each character.
 #[repr(C)]
 pub struct AccessibilityTextGeometryFields<'a> {
     pub character_offsets: ak::Span<'a, i32>,
     pub line_break_character_offsets: ak::Span<'a, i32>,
     pub line_tops: ak::Span<'a, i32>,
     pub line_heights: ak::Span<'a, i32>,
+    pub line_end_x: ak::Span<'a, i32>,
 }
 
 /// The line content of a containing block of a text node, the Layout::RustFFI::InlineContent, and the raw
@@ -158,6 +160,11 @@ pub struct AccessibilityNodeEnd<'a> {
     pub caret_offset: i32,
     pub selection_start: i32,
     pub selection_end: i32,
+    pub has_text_control_range: bool,
+    pub text_control_start_utf16: u32,
+    pub text_control_end_utf16: u32,
+    pub text_control_origin_x: i32,
+    pub text_control_origin_y: i32,
     pub child_ids: ak::Span<'a, i64>,
     pub record_version: u64,
     pub has_geometry_version: bool,
@@ -316,16 +323,16 @@ struct Build<'a, 'b> {
     table_models: HashMap<i64, TableModel>,
 }
 
-fn attribute_value(main_thread: &MainThread<'_>, element: NodeRef, name: &str) -> Option<ak::Utf16String> {
+fn attribute_value(main_thread: &MainThread<'_>, element: NodeRef, name: usize) -> Option<ak::Utf16String> {
     attribute(as_element(main_thread, element), name).map(|value| value.to_utf16_string())
 }
 
-fn has_attribute(main_thread: &MainThread<'_>, element: NodeRef, name: &str) -> bool {
+fn has_attribute(main_thread: &MainThread<'_>, element: NodeRef, name: usize) -> bool {
     attribute(as_element(main_thread, element), name).is_some()
 }
 
 /// Whether `element` has the attribute `name`, and its value is `value`.
-fn attribute_is(main_thread: &MainThread<'_>, element: NodeRef, name: &str, value: &str) -> bool {
+fn attribute_is(main_thread: &MainThread<'_>, element: NodeRef, name: usize, value: &str) -> bool {
     attribute(as_element(main_thread, element), name)
         .is_some_and(|attribute| units_equal_ascii(attribute.units(), value))
 }
@@ -450,11 +457,15 @@ fn table_of_row(row: NodeRef) -> Option<NodeRef> {
 }
 
 fn column_span(main_thread: &MainThread<'_>, cell: NodeRef) -> i32 {
-    table_cell_column_span(attribute(as_element(main_thread, cell), "colspan").map(|value| value.units())) as i32
+    table_cell_column_span(
+        attribute(as_element(main_thread, cell), ak::fly_string_raw!("colspan")).map(|value| value.units()),
+    ) as i32
 }
 
 fn row_span(main_thread: &MainThread<'_>, cell: NodeRef) -> i32 {
-    table_cell_row_span(attribute(as_element(main_thread, cell), "rowspan").map(|value| value.units())) as i32
+    table_cell_row_span(
+        attribute(as_element(main_thread, cell), ak::fly_string_raw!("rowspan")).map(|value| value.units()),
+    ) as i32
 }
 
 /// The offset in the mask of the password `password` that is at `offset` in the password. The mask has one mark for
@@ -513,13 +524,19 @@ fn units_iter(units: Utf16StringUnits<'_>) -> impl Iterator<Item = u16> + '_ {
     (0..units.len()).map(move |index| units.code_unit_at(index))
 }
 
-/// The geometry that a text leaf's characters and lines have.
+/// The geometry of the characters and lines of a text leaf or control.
 #[derive(Default)]
 struct TextGeometry {
     character_offsets: Vec<i32>,
     line_break_character_offsets: Vec<i32>,
     line_tops: Vec<i32>,
     line_heights: Vec<i32>,
+    line_end_x: Vec<i32>,
+}
+
+enum TextGeometryTarget<'a> {
+    Leaf(&'a mut IntRect),
+    Control(CssPixelRect),
 }
 
 impl<'a, 'b> Build<'a, 'b> {
@@ -622,7 +639,7 @@ impl<'a, 'b> Build<'a, 'b> {
     fn is_aria_hidden(&self, element: NodeRef) -> bool {
         let mut node = Some(element);
         while let Some(current) = node {
-            if attribute_is(self.main_thread, current, "aria-hidden", "true") {
+            if attribute_is(self.main_thread, current, ak::fly_string_raw!("aria-hidden"), "true") {
                 return true;
             }
             node = parent_element(current);
@@ -701,7 +718,7 @@ impl<'a, 'b> Build<'a, 'b> {
         // Elements that have an explicit role or a global WAI-ARIA attribute and do not have aria-hidden set to true. (See Excluding Elements in the Accessibility Tree for additional guidance on aria-hidden.)
         // NOTE: The spec says only explicit roles count, but playing around in other browsers, this does not seem to be true in practice (for example button elements are always exposed with their implicit role if none is set)
         //       This issue https://github.com/w3c/aria/issues/1851 seeks clarification on this point
-        let not_aria_hidden = !attribute_is(self.main_thread, element, "aria-hidden", "true");
+        let not_aria_hidden = !attribute_is(self.main_thread, element, ak::fly_string_raw!("aria-hidden"), "true");
         if (role.is_some() || hooks::aria_step(self.main_thread, element, AriaStep::HasGlobalAriaAttribute) != 0)
             && not_aria_hidden
         {
@@ -845,7 +862,8 @@ impl<'a, 'b> Build<'a, 'b> {
                 //     optgroup carries.
                 if node.class_id() == NodeClassId::HTMLSelectElement {
                     let is_excluded = |build: &Self, child: NodeRef| {
-                        build.is_aria_hidden(child) || has_attribute(build.main_thread, child, "hidden")
+                        build.is_aria_hidden(child)
+                            || has_attribute(build.main_thread, child, ak::fly_string_raw!("hidden"))
                     };
                     for child in node.children() {
                         if child.class_id() == NodeClassId::HTMLOptionElement {
@@ -1203,6 +1221,11 @@ impl Build<'_, '_> {
                 caret_offset: -1,
                 selection_start: -1,
                 selection_end: -1,
+                has_text_control_range: false,
+                text_control_start_utf16: 0,
+                text_control_end_utf16: 0,
+                text_control_origin_x: 0,
+                text_control_origin_y: 0,
                 child_ids: ak::Span::default(),
                 record_version: 0,
                 has_geometry_version: true,
@@ -1257,7 +1280,7 @@ impl Build<'_, '_> {
             unsafe { (self.callbacks.begin_node)(sink, node.cell(), keeps_records, &mut is_password) };
         let mut bounds = IntRect::default();
         let mut is_focused = false;
-        let geometry_version;
+        let mut geometry_version;
         if record_version != 0 {
             (bounds, is_focused, geometry_version) = self.volatile_fields(node, sink);
         } else {
@@ -1296,8 +1319,13 @@ impl Build<'_, '_> {
                     if let Some(font) = self.text_style(parent, sink) {
                         let text = data.to_utf16();
                         let row = self.text_row(node);
-                        text_geometry_from_lines =
-                            self.text_geometry(&text, font.as_ref(), row.as_ref(), &mut bounds, sink);
+                        text_geometry_from_lines = self.text_geometry(
+                            &text,
+                            font.as_ref(),
+                            row.as_ref(),
+                            TextGeometryTarget::Leaf(&mut bounds),
+                            sink,
+                        );
                     }
                 }
             }
@@ -1316,7 +1344,25 @@ impl Build<'_, '_> {
             geometry_version = geometry;
         }
 
-        let (caret_offset, selection_start, selection_end) = self.caret_and_selection(node, is_focused, is_password);
+        let is_text_control = match node.class_id() {
+            NodeClassId::HTMLInputElement => {
+                let type_state = type_state(node);
+                facts(type_state) & INPUT_FACT_SELECTION_APPLIES != 0 || type_state == INPUT_TYPE_STATE_EMAIL
+            }
+            NodeClassId::HTMLTextAreaElement => true,
+            _ => false,
+        };
+        let mut control_origin = (0, 0);
+        let has_text_control_range = is_text_control && !is_password;
+        let (text_control_start_utf16, text_control_end_utf16) = if has_text_control_range {
+            geometry_version = self.text_control_geometry(node, bounds, &mut control_origin, sink);
+            let core = text_control_core(&node);
+            (core.selection_start(), core.selection_end())
+        } else {
+            (0, 0)
+        };
+        let (caret_offset, selection_start, selection_end) =
+            self.caret_and_selection(node, is_focused && is_text_control, is_password);
 
         let child_ids: Vec<i64> = children
             .iter()
@@ -1345,6 +1391,11 @@ impl Build<'_, '_> {
             caret_offset,
             selection_start,
             selection_end,
+            has_text_control_range,
+            text_control_start_utf16,
+            text_control_end_utf16,
+            text_control_origin_x: control_origin.0,
+            text_control_origin_y: control_origin.1,
             child_ids: ak::Span::new(&child_ids),
             record_version,
             has_geometry_version: geometry_version.is_some(),
@@ -1356,16 +1407,7 @@ impl Build<'_, '_> {
     }
 
     /// The caret offset of `node`, and the start and end of the selection in it, in characters, or -1.
-    fn caret_and_selection(&mut self, node: NodeRef, is_focused: bool, is_password: bool) -> (i32, i32, i32) {
-        let is_focused_control = is_focused
-            && match node.class_id() {
-                NodeClassId::HTMLInputElement => {
-                    let type_state = type_state(node);
-                    facts(type_state) & INPUT_FACT_SELECTION_APPLIES != 0 || type_state == INPUT_TYPE_STATE_EMAIL
-                }
-                NodeClassId::HTMLTextAreaElement => true,
-                _ => false,
-            };
+    fn caret_and_selection(&mut self, node: NodeRef, is_focused_control: bool, is_password: bool) -> (i32, i32, i32) {
         if is_focused_control {
             let value = relevant_value(self.main_thread, node);
             let text = value.to_utf16();
@@ -1437,26 +1479,34 @@ impl Build<'_, '_> {
         //     the same. Only its bounds are read again: They're viewport-relative, so scrolling moves them.
         let row = self.text_row(node);
         let sources = row.as_ref().and_then(|row| self.text_geometry_sources(row));
-        if let Some(sources) = &sources {
-            let borrowed = sources.borrowed();
-            // SAFETY: The sink and the node are live, and the sources hold their line content.
-            let version =
-                unsafe { (self.callbacks.reuse_text_geometry)(sink, node.cell(), borrowed.as_ptr(), borrowed.len()) };
-            if version != 0 {
-                if let Some(row) = &row
-                    && let Some(own_box) = self.text_bounding_client_rect(row)
-                {
-                    bounds = IntRect::of(own_box);
-                }
-                return (bounds, false, Some(version));
+        if let Some(version) = self.reuse_text_geometry(node, sources.as_ref(), sink) {
+            if let Some(row) = &row
+                && let Some(own_box) = self.text_bounding_client_rect(row)
+            {
+                bounds = IntRect::of(own_box);
             }
+            return (bounds, false, Some(version));
         }
         let text = node.read(self.main_thread).data().to_utf16_string();
-        let from_lines = self.text_geometry(&text.to_utf16(), font.as_ref(), row.as_ref(), &mut bounds, sink);
+        let from_lines = self.text_geometry(
+            &text.to_utf16(),
+            font.as_ref(),
+            row.as_ref(),
+            TextGeometryTarget::Leaf(&mut bounds),
+            sink,
+        );
         let Some(sources) = sources.filter(|_| from_lines) else {
             return (bounds, false, None);
         };
         (bounds, false, self.keep_text_geometry(node, sources, sink))
+    }
+
+    fn reuse_text_geometry(&self, node: NodeRef, sources: Option<&GeometrySources>, sink: *mut c_void) -> Option<u64> {
+        let borrowed = sources?.borrowed();
+        // SAFETY: The sink and the node are live, and the sources hold their line content.
+        let version =
+            unsafe { (self.callbacks.reuse_text_geometry)(sink, node.cell(), borrowed.as_ptr(), borrowed.len()) };
+        (version != 0).then_some(version)
     }
 
     fn keep_text_geometry(&mut self, text: NodeRef, sources: GeometrySources, sink: *mut c_void) -> Option<u64> {
@@ -1535,17 +1585,94 @@ impl Build<'_, '_> {
         Some(font)
     }
 
-    /// Hands `sink` where each character of a text leaf renders, relative to the text's own top-left; where its lines
-    /// break and how tall they are; and, once its lines are known, sets `bounds` to its own box. Any layout can change
-    /// all of that, with nothing changing in the text node itself, so it's computed again on every build of the tree.
-    /// Answers whether the geometry came from the lines layout rendered the text on, rather than from font metrics
-    /// alone.
+    fn text_control_start_caret(&self, row: &TextRow, position: CaretPosition) -> Option<(CssPixelRect, IntRect)> {
+        let mapping = self.viewport_mapping.as_ref()?.mapping();
+        row.host.read_rows(forced_read(), false, |rows| {
+            let caret = InlineCursor::new(rows).caret_rect(position)?;
+            let viewport_rect = mapping.line_content_rect_to_viewport(
+                rows,
+                caret.owner,
+                caret.node,
+                caret.rect,
+                ViewportSpace::LayoutViewport,
+            );
+            Some((caret.rect, IntRect::of(viewport_rect)))
+        })
+    }
+
+    fn text_control_geometry(
+        &mut self,
+        control: NodeRef,
+        bounds: IntRect,
+        origin: &mut (i32, i32),
+        sink: *mut c_void,
+    ) -> Option<u64> {
+        let empty = relevant_value_length(self.main_thread, control) == 0;
+        let text = text_node(&control);
+        let row = text.and_then(|text| self.text_row(text));
+        self.ensure_viewport_mapping();
+        let mut first = row.as_ref().and_then(|row| {
+            self.text_control_start_caret(
+                row,
+                CaretPosition::Text {
+                    text: row.slot,
+                    offset: 0,
+                    downstream: true,
+                },
+            )
+        });
+        if first.is_none() && empty {
+            let container = if control.class_id() == NodeClassId::HTMLInputElement {
+                input_shadow_tree::inner_text_element(control)
+            } else {
+                Some(control)
+            };
+            if let Some(row) = container.and_then(|node| self.text_row(node)) {
+                first = self.text_control_start_caret(&row, CaretPosition::StartOfBox { node: row.slot });
+            }
+        }
+        let Some((caret, viewport)) = first else {
+            return Some(0);
+        };
+        *origin = (viewport.x - bounds.x, viewport.y - bounds.y);
+        if empty {
+            let geometry = TextGeometry {
+                character_offsets: Vec::new(),
+                line_break_character_offsets: vec![0],
+                line_tops: vec![0],
+                line_heights: vec![viewport.height],
+                line_end_x: vec![0],
+            };
+            self.set_text_geometry(&geometry, sink);
+            return Some(viewport.height as u64);
+        }
+        let row = row.as_ref()?;
+        let sources = self.text_geometry_sources(row);
+        if let Some(version) = self.reuse_text_geometry(control, sources.as_ref(), sink) {
+            return Some(version);
+        }
+        let data = text?.read(self.main_thread).data().to_utf16_string();
+        if !self.text_geometry(
+            &data.to_utf16(),
+            None,
+            Some(row),
+            TextGeometryTarget::Control(caret),
+            sink,
+        ) {
+            return None;
+        }
+        self.keep_text_geometry(control, sources?, sink)
+    }
+
+    /// Positions are relative to a text leaf's own bounds or a control's first caret. Scrolling a control moves
+    /// that caret within the control's box, but leaves the character offsets unchanged. Returns true for geometry
+    /// from rendered lines, which the document can keep.
     fn text_geometry(
         &mut self,
         text: &[u16],
         font: Option<&libgfx_rust::font::FontHandle>,
         row: Option<&TextRow>,
-        bounds: &mut IntRect,
+        target: TextGeometryTarget<'_>,
         sink: *mut c_void,
     ) -> bool {
         // NB: Visual lines give the DOM offsets of each rendered line of this text node; the caret rect at a line's
@@ -1566,19 +1693,20 @@ impl Build<'_, '_> {
         if let Some(row) = row
             && let Some(first) = rendered_lines.first()
         {
-            if let Some(own_box) = self.text_bounding_client_rect(row) {
-                *bounds = IntRect::of(own_box);
-            }
-
-            // NB: Positions are relative to the text's own top-left (its leftmost line's left edge and its topmost
-            //     line's top): Caret rects are document-absolute, so the offsets don't move with scrolling, and the
-            //     bounds' top-left is that same point in viewport space, so the bounds' top-left plus an offset is where
-            //     the character is on screen.
-            let (mut origin_x, mut origin_y) = (first.start_caret_rect.x, first.start_caret_rect.y);
-            for line in &rendered_lines {
-                origin_x = origin_x.min(line.start_caret_rect.x);
-                origin_y = origin_y.min(line.start_caret_rect.y);
-            }
+            let (origin_x, origin_y, is_control) = match target {
+                TextGeometryTarget::Control(caret) => (caret.x, caret.y, true),
+                TextGeometryTarget::Leaf(bounds) => {
+                    if let Some(own_box) = self.text_bounding_client_rect(row) {
+                        *bounds = IntRect::of(own_box);
+                    }
+                    let (mut x, mut y) = (first.start_caret_rect.x, first.start_caret_rect.y);
+                    for line in &rendered_lines {
+                        x = x.min(line.start_caret_rect.x);
+                        y = y.min(line.start_caret_rect.y);
+                    }
+                    (x, y, false)
+                }
+            };
 
             // NB: The document-absolute x where each DOM offset's character starts, and where each fragment's text
             //     ends, from the glyph runs layout shaped the text into.
@@ -1680,6 +1808,9 @@ impl Build<'_, '_> {
                         .extend([x.unwrap_or_default() as i32, line_top_y]);
                     character_count += 1;
                 }
+                if is_control {
+                    geometry.line_end_x.push(end_x as i32);
+                }
                 rendered_end = Some((end_x as i32, line_top_y));
             }
             // NB: A trailing run that renders on no line, likewise.
@@ -1693,7 +1824,9 @@ impl Build<'_, '_> {
             self.set_text_geometry(&geometry, sink);
             return true;
         }
-        if font.is_some() {
+        if let TextGeometryTarget::Leaf(bounds) = target
+            && font.is_some()
+        {
             // NB: Without lines, a single line from font metrics.
             geometry.line_break_character_offsets.push(0);
             geometry.line_tops.push(0);
@@ -1714,6 +1847,7 @@ impl Build<'_, '_> {
             line_break_character_offsets: ak::Span::new(&geometry.line_break_character_offsets),
             line_tops: ak::Span::new(&geometry.line_tops),
             line_heights: ak::Span::new(&geometry.line_heights),
+            line_end_x: ak::Span::new(&geometry.line_end_x),
         };
         // SAFETY: The sink is live.
         unsafe { (self.callbacks.set_text_geometry)(sink, &fields) };
@@ -1847,7 +1981,7 @@ impl Build<'_, '_> {
         //     (HTMLHeadingAccessible vs. GroupPosition().level) all make. On any other role aria-level is an author
         //     error and is ignored. A treeitem's depth isn't computed from its nesting yet, as Blink's
         //     HierarchicalLevel() does.
-        let level = match attribute(as_element(self.main_thread, element), "aria-level") {
+        let level = match attribute(as_element(self.main_thread, element), ak::fly_string_raw!("aria-level")) {
             Some(level) => parse_number::<i32>(level.units()),
             // NB: A heading element without an aria-level attribute has the default level of its tag name.
             None if element.class_id() == NodeClassId::HTMLHeadingElement => {
@@ -1874,11 +2008,12 @@ impl Build<'_, '_> {
         //     the AT to judge (AXObject::LiveRegionStatus(), nsAccUtils::SetLiveContainerAttributes()), an attribute
         //     our bridges don't expose. Here the value only decides whether a change is announced, and at which
         //     priority.
-        let live = attribute(as_element(self.main_thread, element), "aria-live").and_then(|live| {
-            ["assertive", "off", "polite"]
-                .into_iter()
-                .find(|&value| units_equal_ascii(live.units(), value))
-        });
+        let live =
+            attribute(as_element(self.main_thread, element), ak::fly_string_raw!("aria-live")).and_then(|live| {
+                ["assertive", "off", "polite"]
+                    .into_iter()
+                    .find(|&value| units_equal_ascii(live.units(), value))
+            });
         // NB: ARIA 1.2 gives alert, log, and status a default aria-live in their Implicit Value for Role entries, and
         //     marquee and timer none. Blink, WebKit, and Gecko all make those two off (GetImplicitAriaLive(),
         //     defaultLiveRegionStatusForRole(), and the eOffLiveAttr rule of their role-map entries), so an update
@@ -1895,7 +2030,7 @@ impl Build<'_, '_> {
 
         // https://www.w3.org/TR/wai-aria-1.2/#aria-disabled
         if is_actually_disabled(self.main_thread, element)
-            || attribute_is(self.main_thread, element, "aria-disabled", "true")
+            || attribute_is(self.main_thread, element, ak::fly_string_raw!("aria-disabled"), "true")
         {
             fields.is_disabled = true;
         }
@@ -2006,11 +2141,15 @@ impl Build<'_, '_> {
                 if !number.is_nan() {
                     fields.details().value_numeric = Some(number);
                 }
-                let parse = |name: &str| {
+                let parse = |name: usize| {
                     attribute(as_element(self.main_thread, element), name)
                         .and_then(|value| parse_number::<f64>(value.units()))
                 };
-                let (minimum, maximum, step) = (parse("min"), parse("max"), parse("step"));
+                let (minimum, maximum, step) = (
+                    parse(ak::fly_string_raw!("min")),
+                    parse(ak::fly_string_raw!("max")),
+                    parse(ak::fly_string_raw!("step")),
+                );
                 if let Some(minimum) = minimum {
                     fields.details().value_minimum = Some(minimum);
                 }
@@ -2028,8 +2167,8 @@ impl Build<'_, '_> {
         // https://www.w3.org/TR/wai-aria-1.2/#aria-selected
         if element.class_id() == NodeClassId::HTMLOptionElement {
             fields.is_selected = option::selectedness(element);
-        } else if has_attribute(self.main_thread, element, "aria-selected") {
-            fields.is_selected = attribute_is(self.main_thread, element, "aria-selected", "true");
+        } else if has_attribute(self.main_thread, element, ak::fly_string_raw!("aria-selected")) {
+            fields.is_selected = attribute_is(self.main_thread, element, ak::fly_string_raw!("aria-selected"), "true");
         }
 
         // NB: A checkbox or radio button carries the state in the host language, which wins over aria-checked. Any
@@ -2046,25 +2185,25 @@ impl Build<'_, '_> {
             } else {
                 CHECKED_STATE_UNCHECKED
             };
-        } else if let Some(state) = self.tristate(element, "aria-checked") {
+        } else if let Some(state) = self.tristate(element, ak::fly_string_raw!("aria-checked")) {
             fields.checked_state = state;
         }
 
         if element.class_id() == NodeClassId::HTMLDetailsElement {
-            fields.expanded_state = if has_attribute(self.main_thread, element, "open") {
+            fields.expanded_state = if has_attribute(self.main_thread, element, ak::fly_string_raw!("open")) {
                 EXPANDED_STATE_EXPANDED
             } else {
                 EXPANDED_STATE_COLLAPSED
             };
-        } else if attribute_is(self.main_thread, element, "aria-expanded", "true") {
+        } else if attribute_is(self.main_thread, element, ak::fly_string_raw!("aria-expanded"), "true") {
             fields.expanded_state = EXPANDED_STATE_EXPANDED;
-        } else if attribute_is(self.main_thread, element, "aria-expanded", "false") {
+        } else if attribute_is(self.main_thread, element, ak::fly_string_raw!("aria-expanded"), "false") {
             fields.expanded_state = EXPANDED_STATE_COLLAPSED;
         }
 
         // NB: Editable/multi-line/read-only for text inputs and textareas and contenteditable.
-        let is_readonly = has_attribute(self.main_thread, element, "readonly");
-        let is_required = has_attribute(self.main_thread, element, "required");
+        let is_readonly = has_attribute(self.main_thread, element, ak::fly_string_raw!("readonly"));
+        let is_required = has_attribute(self.main_thread, element, ak::fly_string_raw!("required"));
         if let Some(input_type) = input_type {
             // NB: Only text-like inputs are "editable"; checkbox/radio/button/submit, etc., are form controls but not
             //     text-editable. AT-SPI2's EDITABLE state refers specifically to text editing.
@@ -2104,36 +2243,47 @@ impl Build<'_, '_> {
         }
 
         // NB: aria-* overrides.
-        if attribute_is(self.main_thread, element, "aria-readonly", "true") {
+        if attribute_is(self.main_thread, element, ak::fly_string_raw!("aria-readonly"), "true") {
             fields.is_read_only = true;
             fields.is_editable = false;
         }
-        if attribute_is(self.main_thread, element, "aria-required", "true") {
+        if attribute_is(self.main_thread, element, ak::fly_string_raw!("aria-required"), "true") {
             fields.is_required = true;
         }
-        if attribute_is(self.main_thread, element, "aria-multiline", "true") {
+        if attribute_is(self.main_thread, element, ak::fly_string_raw!("aria-multiline"), "true") {
             fields.is_multi_line = true;
         }
 
-        if attribute(as_element(self.main_thread, element), "aria-invalid")
-            .is_some_and(|invalid| !invalid.is_empty() && !units_equal_ascii(invalid.units(), "false"))
+        if attribute(
+            as_element(self.main_thread, element),
+            ak::fly_string_raw!("aria-invalid"),
+        )
+        .is_some_and(|invalid| !invalid.is_empty() && !units_equal_ascii(invalid.units(), "false"))
         {
             fields.is_invalid = true;
         }
 
-        if element.class_id() == NodeClassId::HTMLSelectElement && has_attribute(self.main_thread, element, "multiple")
+        if element.class_id() == NodeClassId::HTMLSelectElement
+            && has_attribute(self.main_thread, element, ak::fly_string_raw!("multiple"))
         {
             fields.is_multi_selectable = true;
         }
-        if attribute_is(self.main_thread, element, "aria-multiselectable", "true") {
+        if attribute_is(
+            self.main_thread,
+            element,
+            ak::fly_string_raw!("aria-multiselectable"),
+            "true",
+        ) {
             fields.is_multi_selectable = true;
         }
 
-        if let Some(state) = self.tristate(element, "aria-pressed") {
+        if let Some(state) = self.tristate(element, ak::fly_string_raw!("aria-pressed")) {
             fields.pressed_state = state;
         }
 
-        if let Some(accesskey) = attribute_value(self.main_thread, element, "accesskey").filter(|key| !key.is_empty()) {
+        if let Some(accesskey) =
+            attribute_value(self.main_thread, element, ak::fly_string_raw!("accesskey")).filter(|key| !key.is_empty())
+        {
             fields.details().keybinding = Some(accesskey);
         }
 
@@ -2148,7 +2298,8 @@ impl Build<'_, '_> {
         }
 
         if element.class_id() == NodeClassId::HTMLHtmlElement
-            && let Some(language) = attribute_value(self.main_thread, element, "lang").filter(|lang| !lang.is_empty())
+            && let Some(language) =
+                attribute_value(self.main_thread, element, ak::fly_string_raw!("lang")).filter(|lang| !lang.is_empty())
         {
             fields.details().language = Some(language);
         }
@@ -2158,7 +2309,7 @@ impl Build<'_, '_> {
 
     /// The state that the ARIA attribute `name` of `element` gives: "true", "false" or "mixed", as a checked or pressed
     /// state.
-    fn tristate(&self, element: NodeRef, name: &str) -> Option<u8> {
+    fn tristate(&self, element: NodeRef, name: usize) -> Option<u8> {
         let value = attribute(as_element(self.main_thread, element), name)?;
         [("true", 2), ("false", 1), ("mixed", 3)]
             .into_iter()
@@ -2202,7 +2353,7 @@ impl Build<'_, '_> {
                 }
             }
 
-            if let Some(summary) = attribute_value(main_thread, table, "summary") {
+            if let Some(summary) = attribute_value(main_thread, table, ak::fly_string_raw!("summary")) {
                 details.table_summary = Some(summary);
             }
 
@@ -2221,7 +2372,7 @@ impl Build<'_, '_> {
                     let is_th = cell
                         .element_core()
                         .is_some_and(|core| equals_ignoring_case(core.qualified_name().as_string().units(), "th"));
-                    let scope = attribute(as_element(main_thread, cell), "scope");
+                    let scope = attribute(as_element(main_thread, cell), ak::fly_string_raw!("scope"));
                     let scope_is = |value: &str| scope.is_some_and(|scope| units_equal_ascii(scope.units(), value));
                     let scope_is_empty = scope.is_none_or(|scope| scope.is_empty());
                     if is_th && (scope_is("col") || (scope_is_empty && row_index == 0)) && column_index < max_columns {
@@ -2443,8 +2594,8 @@ fn accessible_text(
         //     even though the option has no layout node. For an option with neither, accessible_name() is unreliable
         //     (the option renders only in a popup), so its label attribute or text stands in.
         NodeClassId::HTMLOptionElement => {
-            if has_attribute(main_thread, element, "aria-label")
-                || has_attribute(main_thread, element, "aria-labelledby")
+            if has_attribute(main_thread, element, ak::fly_string_raw!("aria-label"))
+                || has_attribute(main_thread, element, ak::fly_string_raw!("aria-labelledby"))
             {
                 let name;
                 (name, name_used_title) = accessible_name(main_thread, context, element, true);
@@ -2459,7 +2610,9 @@ fn accessible_text(
             }
         }
         // NB: Like an option, an optgroup only renders inside the popup, so accessible_name() comes back empty.
-        NodeClassId::HTMLOptGroupElement => attribute_value(main_thread, element, "label").unwrap_or_default(),
+        NodeClassId::HTMLOptGroupElement => {
+            attribute_value(main_thread, element, ak::fly_string_raw!("label")).unwrap_or_default()
+        }
         _ => {
             let name;
             (name, name_used_title) = accessible_name(main_thread, context, element, true);

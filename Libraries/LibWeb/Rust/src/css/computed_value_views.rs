@@ -708,6 +708,8 @@ scalar_accessors! {
         align_items_is_last_baseline: bool => align_items_is_last_baseline,
         align_self_is_last_baseline: bool => align_self_is_last_baseline,
         align_content_is_last_baseline: bool => align_content_is_last_baseline,
+        justify_items_is_last_baseline: bool => justify_items_is_last_baseline,
+        justify_self_is_last_baseline: bool => justify_self_is_last_baseline,
         align_content: u8 => align_content,
         justify_content: u8 => justify_content,
         justify_items: u8 => justify_items,
@@ -1575,14 +1577,6 @@ impl<'a> ComputedValuesView<'a> {
         self.font()
             .frozen_font_list
             .list()
-            .expect("layout read a font group that never received a frozen font list")
-    }
-
-    /// A counted reference to the frozen cascade, for a render row that outlives this payload.
-    pub(crate) fn frozen_font_list_ref(self) -> std::sync::Arc<libgfx_rust::font::FrozenFontList> {
-        self.font()
-            .frozen_font_list
-            .to_arc()
             .expect("layout read a font group that never received a frozen font list")
     }
 

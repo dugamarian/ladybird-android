@@ -24,7 +24,6 @@
 #include <LibUnicode/Locale.h>
 #include <LibWeb/Bindings/RustInterface.h>
 #include <LibWeb/Bindings/Wrappable.h>
-#include <LibWeb/CSS/ElementBoxKind.h>
 #include <LibWeb/CSS/Invalidation/ElementStateInvalidator.h>
 #include <LibWeb/CSS/Invalidation/FormControlInvalidator.h>
 #include <LibWeb/CSS/Invalidation/PseudoClassInvalidator.h>
@@ -34,7 +33,6 @@
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/ElementFactory.h>
 #include <LibWeb/DOM/Event.h>
-#include <LibWeb/DOM/IDLEventListener.h>
 #include <LibWeb/DOM/Node.h>
 #include <LibWeb/DOM/ShadowRoot.h>
 #include <LibWeb/DOMURL/DOMURL.h>
@@ -61,6 +59,7 @@
 #include <LibWeb/UIEvents/InputEvent.h>
 #include <LibWeb/UIEvents/InputTypes.h>
 #include <LibWeb/UIEvents/MouseEvent.h>
+#include <LibWeb/WebIDL/CallbackType.h>
 #include <LibWeb/WebIDL/DOMException.h>
 #include <LibWeb/WebIDL/ExceptionOr.h>
 #include <LibWebCommon/HTML/SelectedFile.h>
@@ -195,74 +194,11 @@ void HTMLInputElement::set_being_activated(bool activated)
     }
 }
 
-CSS::ElementBoxKind HTMLInputElement::box_kind() const
-{
-    switch (type_state()) {
-    case TypeAttributeState::Hidden:
-        return CSS::ElementBoxKind::NoBox;
-    // NOTE: Image inputs are `appearance: none` per the default UA style, but they still need an image box, or no
-    //       image will get loaded.
-    case TypeAttributeState::ImageButton:
-        if (DOM::RustFFI::rust_html_input_image_button_shows_alternative_text(this))
-            return CSS::ElementBoxKind::FromDisplay;
-        return CSS::ElementBoxKind::Image;
-    case TypeAttributeState::SubmitButton:
-    case TypeAttributeState::Button:
-    case TypeAttributeState::ResetButton:
-        return CSS::ElementBoxKind::InputButton;
-    case TypeAttributeState::Checkbox:
-        return CSS::ElementBoxKind::InputCheckBox;
-    case TypeAttributeState::RadioButton:
-        return CSS::ElementBoxKind::InputRadioButton;
-    case TypeAttributeState::Range:
-        return CSS::ElementBoxKind::InputRange;
-    case TypeAttributeState::Color:
-    case TypeAttributeState::FileUpload:
-        return CSS::ElementBoxKind::FromDisplay;
-    default:
-        return CSS::ElementBoxKind::InputText;
-    }
-}
-
 // https://html.spec.whatwg.org/multipage/input.html#dom-input-indeterminate
 bool HTMLInputElement::indeterminate() const
 {
     // The indeterminate getter steps are to return this's indeterminateness.
     return has_text_control_flag(DOM::RustFFI::INPUT_INDETERMINATE);
-}
-
-// https://html.spec.whatwg.org/multipage/input.html#compiled-pattern-regular-expression
-Optional<regex::ECMAScriptRegex> HTMLInputElement::compiled_pattern_regular_expression() const
-{
-    // 1. If the element does not have a pattern attribute specified, then return nothing. The element has no compiled pattern regular expression.
-    auto maybe_pattern = get_attribute(HTML::AttributeNames::pattern);
-    if (!maybe_pattern.has_value())
-        return {};
-
-    // 2. Let pattern be the value of the pattern attribute of the element.
-    auto pattern = maybe_pattern.release_value();
-
-    // 3. Let regexpCompletion be RegExpCreate(pattern, "v").
-    regex::ECMAScriptCompileFlags compile_flags {};
-    compile_flags.unicode_sets = true;
-    auto regexp_completion = regex::ECMAScriptRegex::compile(pattern.utf16_view(), compile_flags);
-
-    // 4. If regexpCompletion is an abrupt completion, then return nothing. The element has no compiled pattern regular expression.
-    if (regexp_completion.is_error())
-        return {};
-
-    // 5. Let anchoredPattern be the string "^(?:", followed by pattern, followed by ")$".
-    Utf16StringBuilder anchored_pattern_builder;
-    anchored_pattern_builder.append_ascii("^(?:"sv);
-    anchored_pattern_builder.append(pattern.utf16_view());
-    anchored_pattern_builder.append_ascii(")$"sv);
-    auto anchored_pattern = anchored_pattern_builder.to_string();
-
-    // 6. Return ! RegExpCreate(anchoredPattern, "v").
-    auto anchored = regex::ECMAScriptRegex::compile(anchored_pattern.utf16_view(), compile_flags);
-    if (anchored.is_error())
-        return {};
-    return anchored.release_value();
 }
 
 // NB: A file input elides the name of its one selected file, or the text that says no file is selected, in the middle
@@ -378,7 +314,7 @@ void HTMLInputElement::show_picker_of_supported_type()
             document().page().did_request_date_picker(weak_element, type().to_utf16_string(), value(),
                 get_attribute(AttributeNames::min).value_or({}), get_attribute(AttributeNames::max).value_or({}));
         } else if (supports_data_list_suggestions()) {
-            focus();
+            DOM::RustFFI::rust_html_focus(this, DOM::RustFFI::ScrollIntoViewOnFocus::Yes, DOM::RustFFI::RequestedFocusVisibility::Unspecified);
             show_data_list_suggestions();
         }
     }
@@ -502,7 +438,7 @@ bool HTMLInputElement::run_input_step(DOM::RustFFI::InputStep step, bool flag, D
             if (event)
                 DOM::RustFFI::rust_html_input_date_time_fields_mousedown(&self, as_if<DOM::Node>(event->target().ptr()));
         }));
-        other->add_event_listener(UIEvents::EventNames::mousedown, DOM::IDLEventListener::create(mousedown_callback), {});
+        other->add_event_listener(UIEvents::EventNames::mousedown, mousedown_callback, {});
         return false;
     }
     case DOM::RustFFI::InputStep::ListenForStepperButtonEvents: {
@@ -513,15 +449,15 @@ bool HTMLInputElement::run_input_step(DOM::RustFFI::InputStep step, bool flag, D
         auto step_callback = WebIDL::create_native_callback(settings_object, GC::create_function(GC::Heap::the(), GC::captures(*this, flag), [](auto& self, auto& step_down, DOM::Event*) {
             DOM::RustFFI::rust_html_input_step_for_user_interaction(&self, step_down, false);
         }));
-        other->add_event_listener(UIEvents::EventNames::mousedown, DOM::IDLEventListener::create(step_callback), {});
-        other->add_event_listener(UIEvents::EventNames::mouseup, DOM::IDLEventListener::create(mouseup_callback), {});
+        other->add_event_listener(UIEvents::EventNames::mousedown, step_callback, {});
+        other->add_event_listener(UIEvents::EventNames::mouseup, mouseup_callback, {});
         return false;
     }
     case DOM::RustFFI::InputStep::ListenForPickerIndicatorClick: {
         auto open_picker_callback = WebIDL::create_native_callback(HTML::relevant_settings_object(*this), GC::create_function(GC::Heap::the(), GC::captures(*this), [](auto& self, DOM::Event*) {
             DOM::RustFFI::rust_html_input_show_the_picker_if_applicable(&self);
         }));
-        other->add_event_listener(UIEvents::EventNames::click, DOM::IDLEventListener::create(open_picker_callback), {});
+        other->add_event_listener(UIEvents::EventNames::click, open_picker_callback, {});
         return false;
     }
     case DOM::RustFFI::InputStep::CheckednessChanged:
@@ -1159,11 +1095,6 @@ void HTMLInputElement::moved_from(IsSubtreeRoot is_subtree_root, GC::Ptr<DOM::No
     update_radio_button_group_registration();
 }
 
-void HTMLInputElement::form_owner_changed()
-{
-    update_radio_button_group_registration();
-}
-
 GC::Ptr<DecodedImageData> HTMLInputElement::image_data() const
 {
     if (auto const* state = m_type_specific_state.ptr(); state && state->resource_request())
@@ -1280,50 +1211,6 @@ bool HTMLInputElement::is_focusable() const
     return type_state() != TypeAttributeState::Hidden
         && enabled()
         && meets_focusable_area_rendering_requirements();
-}
-
-// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#suffering-from-being-missing
-// NB: libweb_rust works out whether the element is suffering from being missing in the other states, see
-//     Rust/src/html/input_state.rs.
-// https://html.spec.whatwg.org/multipage/input.html#the-pattern-attribute%3Asuffering-from-a-pattern-mismatch
-bool HTMLInputElement::suffering_from_a_pattern_mismatch() const
-{
-    // If the element's value is not the empty string, and either the element's multiple attribute is not specified or
-    // it does not apply to the input element given its type attribute's current state, and the element has a compiled
-    // pattern regular expression but that regular expression does not match the element's value, then the element is
-    // suffering from a pattern mismatch.
-
-    // If the element's value is not the empty string, and the element's multiple attribute is specified and applies to
-    // the input element, and the element has a compiled pattern regular expression but that regular expression does not
-    // match each of the element's values, then the element is suffering from a pattern mismatch.
-
-    if (!pattern_applies())
-        return false;
-
-    auto value = this->value();
-    if (value.is_empty())
-        return false;
-
-    auto regexp_object = compiled_pattern_regular_expression();
-    if (!regexp_object.has_value())
-        return false;
-
-    if (has_attribute(HTML::AttributeNames::multiple) && multiple_applies()) {
-        VERIFY(type_state() == HTMLInputElement::TypeAttributeState::Email);
-        bool valid = true;
-
-        value.for_each_split_view(',', SplitBehavior::Nothing, [&](auto const& value) {
-            if (regexp_object->exec(value, 0) == regex::MatchResult::Match)
-                return IterationDecision::Continue;
-
-            valid = false;
-            return IterationDecision::Break;
-        });
-
-        return !valid;
-    }
-
-    return regexp_object->exec(value.utf16_view(), 0) != regex::MatchResult::Match;
 }
 
 void HTMLInputElement::did_pick_date(Optional<Utf16String> picked_value)

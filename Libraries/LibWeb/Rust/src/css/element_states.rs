@@ -24,7 +24,6 @@ use crate::dom::node_ref::NodeRef;
 use crate::dom::queries::flat_tree_parent;
 use crate::dom::top_layer::rendered_in_top_layer;
 use crate::html::constraint_validation::{is_candidate_for_constraint_validation, satisfies_its_constraints};
-use crate::html::custom_element_registry::custom_element_definition;
 use crate::html::dialog;
 use crate::html::focus::focused_area;
 use crate::html::form_controls::{is_actually_disabled, is_disabled_form_control, is_submit_button};
@@ -42,6 +41,7 @@ use crate::html::text_control::{
     INPUT_CHECKED, INPUT_INDETERMINATE, INPUT_PICKER_IS_OPEN, TEXT_CONTROL_USER_VALIDITY, relevant_value_length,
     text_control_core, text_node,
 };
+use crate::render_state::DocumentHost;
 use crate::stage::MainThread;
 
 crate::stage::main_thread_ffi_entries!(without_host);
@@ -52,12 +52,6 @@ unsafe extern "C" {
     /// focus.
     fn web_css_element_matches_state_fact(element: &NodeCell, fact: u8) -> bool;
 }
-
-/// The groups of states past those any element can be in that an element's kind can be in.
-pub(crate) const QUESTIONS_CONTROL: u8 = 1 << 0;
-pub(crate) const QUESTIONS_LINK: u8 = 1 << 1;
-pub(crate) const QUESTIONS_MEDIA: u8 = 1 << 2;
-pub(crate) const QUESTIONS_METER: u8 = 1 << 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ValidityState {
@@ -86,7 +80,7 @@ fn is(element: NodeRef, class: NodeClassId) -> bool {
 }
 
 #[inline(always)]
-fn has(main_thread: &MainThread<'_>, element: NodeRef, name: &str) -> bool {
+fn has(main_thread: &MainThread<'_>, element: NodeRef, name: usize) -> bool {
     has_attribute(as_element(main_thread, element), name)
 }
 
@@ -114,11 +108,11 @@ fn matches_indeterminate(main_thread: &MainThread<'_>, element: NodeRef) -> bool
         // input elements whose type attribute is in the Checkbox state, whose switch attribute is not set
         return type_state(element) == INPUT_TYPE_STATE_CHECKBOX
             && text_control_core(&element).has(INPUT_INDETERMINATE)
-            && !has(main_thread, element, "switch");
+            && !has(main_thread, element, ak::fly_string_raw!("switch"));
     }
     // - progress elements with no value content attribute
     if is(element, NodeClassId::HTMLProgressElement) {
-        return !has(main_thread, element, "value");
+        return !has(main_thread, element, ak::fly_string_raw!("value"));
     }
     false
 }
@@ -131,12 +125,12 @@ fn matches_read_write(main_thread: &MainThread<'_>, element: NodeRef, disabled: 
     //   readonly attribute specified and that are not disabled)
     if is(element, NodeClassId::HTMLInputElement) {
         return facts(type_state(element)) & INPUT_FACT_READONLY_APPLIES != 0
-            && !has(main_thread, element, "readonly")
+            && !has(main_thread, element, ak::fly_string_raw!("readonly"))
             && !disabled();
     }
     // - textarea elements that do not have a readonly attribute, and that are not disabled
     if is(element, NodeClassId::HTMLTextAreaElement) {
-        return !has(main_thread, element, "readonly") && !disabled();
+        return !has(main_thread, element, ak::fly_string_raw!("readonly")) && !disabled();
     }
     // - elements that are editing hosts or editable and are neither input elements nor textarea elements
     is_editable_or_editing_host(main_thread, element)
@@ -163,7 +157,7 @@ fn matches_open(main_thread: &MainThread<'_>, element: NodeRef) -> bool {
     // - details elements that have an open attribute
     // - dialog elements that have an open attribute
     if is(element, NodeClassId::HTMLDetailsElement) || is(element, NodeClassId::HTMLDialogElement) {
-        return has(main_thread, element, "open");
+        return has(main_thread, element, ak::fly_string_raw!("open"));
     }
     // - select elements that are a drop-down box and whose drop-down boxes are open
     if is(element, NodeClassId::HTMLSelectElement) {
@@ -214,15 +208,14 @@ fn can_match_enabled(element: NodeRef) -> bool {
 fn matches_placeholder_shown(main_thread: &mut MainThread<'_>, element: NodeRef) -> bool {
     // The :placeholder-shown pseudo-class must match any element falling into one of the following categories:
     // - input elements that have a placeholder attribute whose value is currently being presented to the user.
-    if is(element, NodeClassId::HTMLInputElement) && has(main_thread, element, "placeholder") {
-        return relevant_value_length(main_thread, element) == 0
-            && facts(type_state(element)) & INPUT_FACT_PLACEHOLDER_APPLIES != 0
-            && has(main_thread, element, "placeholder");
+    if is(element, NodeClassId::HTMLInputElement) {
+        return facts(type_state(element)) & INPUT_FACT_PLACEHOLDER_APPLIES != 0
+            && has(main_thread, element, ak::fly_string_raw!("placeholder"))
+            && relevant_value_length(main_thread, element) == 0;
     }
     // - textarea elements that have a placeholder attribute whose value is currently being presented to the user.
-    if is(element, NodeClassId::HTMLTextAreaElement) && has(main_thread, element, "placeholder") {
-        return text_node(&element).is_some_and(|text| text.read(main_thread).data().units().is_empty())
-            && has(main_thread, element, "placeholder");
+    if is(element, NodeClassId::HTMLTextAreaElement) && has(main_thread, element, ak::fly_string_raw!("placeholder")) {
+        return text_node(&element).is_some_and(|text| text.read(main_thread).data().units().is_empty());
     }
     false
 }
@@ -231,7 +224,7 @@ fn matches_placeholder_shown(main_thread: &mut MainThread<'_>, element: NodeRef)
 fn matches_link(main_thread: &MainThread<'_>, element: NodeRef) -> bool {
     // All a elements that have an href attribute, and all area elements that have an href attribute, must match one of
     // :link and :visited.
-    is_link_kind(element) && has(main_thread, element, "href")
+    is_link_kind(element) && has(main_thread, element, ak::fly_string_raw!("href"))
 }
 
 #[inline(always)]
@@ -251,19 +244,15 @@ fn matches_visited() -> bool {
 }
 
 fn is_default(main_thread: &MainThread<'_>, element: NodeRef) -> bool {
-    if is_form_associated_element(element)
-        && is_submit_button(main_thread, element)
-        && form_owner(element).is_some_and(|form| default_button(form) == Some(element))
-    {
-        return true;
-    }
-    if is(element, NodeClassId::HTMLInputElement) {
-        return facts(type_state(element)) & INPUT_FACT_CHECKED_APPLIES != 0 && has(main_thread, element, "checked");
+    if is(element, NodeClassId::HTMLInputElement) && facts(type_state(element)) & INPUT_FACT_CHECKED_APPLIES != 0 {
+        return has(main_thread, element, ak::fly_string_raw!("checked"));
     }
     if is(element, NodeClassId::HTMLOptionElement) {
-        return has(main_thread, element, "selected");
+        return has(main_thread, element, ak::fly_string_raw!("selected"));
     }
-    false
+    is_form_associated_element(element)
+        && form_owner(element)
+            .is_some_and(|form| is_submit_button(main_thread, element) && default_button(form) == Some(element))
 }
 
 fn is_fullscreen(element: NodeRef) -> bool {
@@ -282,7 +271,7 @@ fn popover_is_open(main_thread: &MainThread<'_>, element: NodeRef) -> bool {
     element
         .html_element_prefix()
         .is_some_and(|prefix| prefix.popover_is_showing())
-        && has(main_thread, element, "popover")
+        && has(main_thread, element, ak::fly_string_raw!("popover"))
 }
 
 fn is_being_activated(element: NodeRef) -> bool {
@@ -291,36 +280,9 @@ fn is_being_activated(element: NodeRef) -> bool {
         .is_some_and(|core| core.has_state_flag(ELEMENT_STATE_BEING_ACTIVATED))
 }
 
-fn is_focused(element: NodeRef) -> bool {
-    focused_area(element.document()) == Some(element)
-}
-
 /// https://html.spec.whatwg.org/multipage/semantics-other.html#selector-focus
-fn has_the_focus(element: NodeRef) -> bool {
-    // For the purposes of the CSS :focus pseudo-class, an element has the focus when:
-    // - it is not itself a navigable container; and
-    // - any of the following are true:
-    //   - it is one of the elements listed in the current focus chain of the top-level traversable; or
-    //   - its shadow root shadowRoot is not null and shadowRoot is the root of at least one element that has the focus.
-    // NB: The focused area is the one element of the focus chain that matches :focus, as an element further up the
-    //     chain is a navigable container. A focused area that is a navigable container itself gives its shadow hosts
-    //     no focus.
-    let focused_area = focused_area(element.document());
-    if focused_area.is_some_and(|area| is(area, NodeClassId::NavigableContainer)) {
-        return focused_area == Some(element);
-    }
-    let mut node = focused_area;
-    while let Some(current) = node {
-        if current == element {
-            return true;
-        }
-        let root = current.root();
-        if !root.is_shadow_root() {
-            return false;
-        }
-        node = root.host();
-    }
-    false
+fn has_the_focus(element: NodeRef, focused_area: Option<NodeRef>) -> bool {
+    elements_that_have_the_focus(focused_area).any(|focused| focused == element)
 }
 
 /// The elements that have the focus, as :focus matches them, while `focused_area` is the focused area of their
@@ -376,39 +338,6 @@ pub(crate) fn set_marks_on_focus_within_chain(document: NodeRef, marked: bool) {
         }
         true
     });
-}
-
-/// Whether `:valid`, `:invalid`, `:user-valid` or `:user-invalid` can hold of `element`.
-pub(crate) fn can_have_validity(element: NodeRef) -> bool {
-    is_form_associated_element(element)
-        || is(element, NodeClassId::HTMLFormElement)
-        || is(element, NodeClassId::HTMLFieldSetElement)
-}
-
-/// Which groups of states the kind of `element` can be in, as QUESTIONS_* bits.
-pub(crate) fn state_questions(element: NodeRef) -> u8 {
-    let mut questions = 0;
-    let class = element.class_id();
-    if is_form_associated_element(element)
-        || class.is_a(NodeClassId::HTMLOptionElement)
-        || class.is_a(NodeClassId::HTMLOptGroupElement)
-        || class.is_a(NodeClassId::HTMLFormElement)
-        || class.is_a(NodeClassId::HTMLProgressElement)
-        || class.is_a(NodeClassId::HTMLDetailsElement)
-        || class.is_a(NodeClassId::HTMLDialogElement)
-    {
-        questions |= QUESTIONS_CONTROL;
-    }
-    if is_link_kind(element) {
-        questions |= QUESTIONS_LINK;
-    }
-    if class.is_a(NodeClassId::HTMLMediaElement) {
-        questions |= QUESTIONS_MEDIA;
-    }
-    if class.is_a(NodeClassId::HTMLMeterElement) {
-        questions |= QUESTIONS_METER;
-    }
-    questions
 }
 
 /// Whether `element` satisfies its constraints, for `:valid` and `:invalid`.
@@ -482,7 +411,7 @@ pub(crate) fn element_range_state(main_thread: &mut MainThread<'_>, element: Nod
 /// https://html.spec.whatwg.org/multipage/semantics-other.html#selector-required
 pub(crate) fn required_state(main_thread: &MainThread<'_>, element: NodeRef) -> RequiredState {
     let required_or_optional = || {
-        if has(main_thread, element, "required") {
+        if has(main_thread, element, ak::fly_string_raw!("required")) {
             RequiredState::Required
         } else {
             RequiredState::Optional
@@ -518,8 +447,8 @@ fn bit(fact: FfiStateFact) -> u64 {
 pub(crate) fn arrival_states(
     main_thread: &mut MainThread<'_>,
     element: NodeRef,
-    local_link_is_known_untested: bool,
-    validity_is_known_untested: bool,
+    host: &DocumentHost,
+    focused: bool,
 ) -> (u64, u8) {
     let mut states = 0;
     let mut asks = 0;
@@ -528,12 +457,11 @@ pub(crate) fn arrival_states(
             states |= bit(fact);
         }
     };
-    let mut questions = state_questions(element);
 
     set(FfiStateFact::Active, is_being_activated(element));
     set(FfiStateFact::Defined, custom_element_state(element).is_defined());
-    set(FfiStateFact::Focus, has_the_focus(element));
-    if is_focused(element) {
+    set(FfiStateFact::Focus, focused);
+    if focused && focused_area(element.document()) == Some(element) {
         asks |= ARRIVAL_ASKS_FOCUS_VISIBLE;
     }
     set(FfiStateFact::Fullscreen, is_fullscreen(element));
@@ -546,15 +474,17 @@ pub(crate) fn arrival_states(
             .is_some_and(|core| core.has_state_flag(ELEMENT_STATE_MARKED_ON_FOCUS_WITHIN_CHAIN)),
     );
 
-    // A custom element's definition says whether it's form-associated, and elements of one name can differ in that.
-    let has_definition = custom_element_definition(element).is_some();
-    if has_definition {
-        questions |= QUESTIONS_CONTROL;
-    }
-    let is_control = questions & QUESTIONS_CONTROL != 0;
-
-    // Checking for a disabled fieldset can walk all the way to the root. For inputs and
-    // textareas :read-write asks the same question as :enabled and :disabled.
+    // The form association test includes form-associated custom elements. Other custom
+    // elements only need the states of their built-in kind and the usual editability check.
+    let class = element.class_id();
+    let form_associated = is_form_associated_element(element);
+    let is_control = form_associated
+        || class.is_a(NodeClassId::HTMLOptionElement)
+        || class.is_a(NodeClassId::HTMLOptGroupElement)
+        || class.is_a(NodeClassId::HTMLFormElement)
+        || class.is_a(NodeClassId::HTMLProgressElement)
+        || class.is_a(NodeClassId::HTMLDetailsElement)
+        || class.is_a(NodeClassId::HTMLDialogElement);
     let disabled = is_control && is_actually_disabled(main_thread, element);
 
     // Read-write is what the editing hosts answer, so it is asked of everything too.
@@ -563,24 +493,27 @@ pub(crate) fn arrival_states(
     set(FfiStateFact::ReadWrite, read_write);
     set(FfiStateFact::ReadOnly, !read_write);
 
-    if questions & QUESTIONS_LINK != 0 {
+    if is_link_kind(element) {
         let is_link = matches_link(main_thread, element);
         let is_visited = matches_visited();
         set(FfiStateFact::Link, is_link);
         set(FfiStateFact::Visited, is_visited);
         set(FfiStateFact::AnyLink, is_link || is_visited);
-        if is_link && local_link_is_known_untested {
+        if is_link && host.known_selectors_test_local_link() == Some(false) {
             asks |= ARRIVAL_ASKS_NOTE_LOCAL_LINK_WITHHELD;
         } else if is_link || is_visited {
             asks |= ARRIVAL_ASKS_LOCAL_LINK;
         }
     }
 
-    let ask_validity = !(is_control && can_have_validity(element) && validity_is_known_untested);
-    if !ask_validity {
-        asks |= ARRIVAL_ASKS_NOTE_VALIDITY_WITHHELD;
-    }
     if is_control {
+        let can_have_validity =
+            form_associated || class.is_a(NodeClassId::HTMLFormElement) || class.is_a(NodeClassId::HTMLFieldSetElement);
+        let ask_validity = !(can_have_validity && host.known_selectors_test_validity() == Some(false));
+        if !ask_validity {
+            asks |= ARRIVAL_ASKS_NOTE_VALIDITY_WITHHELD;
+        }
+
         let checked = matches_checked(element);
         set(FfiStateFact::Checked, checked == Some(true));
         set(FfiStateFact::Unchecked, checked == Some(false));
@@ -593,7 +526,6 @@ pub(crate) fn arrival_states(
             matches_placeholder_shown(main_thread, element),
         );
 
-        let form_associated = is_form_associated_element(element);
         if form_associated || is(element, NodeClassId::HTMLOptionElement) {
             set(FfiStateFact::Default, is_default(main_thread, element));
         }
@@ -610,7 +542,7 @@ pub(crate) fn arrival_states(
             }
         }
 
-        if ask_validity && can_have_validity(element) {
+        if ask_validity && can_have_validity {
             let validity = validity_state(main_thread, element);
             set(FfiStateFact::Valid, validity == ValidityState::Valid);
             set(FfiStateFact::Invalid, validity == ValidityState::Invalid);
@@ -623,11 +555,11 @@ pub(crate) fn arrival_states(
         }
     }
 
-    if questions & QUESTIONS_MEDIA != 0 {
+    if class.is_a(NodeClassId::HTMLMediaElement) {
         asks |= ARRIVAL_ASKS_MEDIA_STATES;
     }
 
-    if questions & QUESTIONS_METER != 0 {
+    if class.is_a(NodeClassId::HTMLMeterElement) {
         let meter = meter_values(main_thread, element);
         set(
             FfiStateFact::EvenLessGoodValue,
@@ -658,8 +590,8 @@ pub(crate) fn element_matches_state(main_thread: &MainThread<'_>, element: NodeR
     match fact {
         StateFact::Active => is_being_activated(element),
         StateFact::Defined => custom_element_state(element).is_defined(),
-        StateFact::Focus => has_the_focus(element),
-        StateFact::FocusVisible => is_focused(element) && cpp_state(element, fact),
+        StateFact::Focus => has_the_focus(element, focused_area(element.document())),
+        StateFact::FocusVisible => focused_area(element.document()) == Some(element) && cpp_state(element, fact),
         StateFact::Fullscreen => is_fullscreen(element),
         StateFact::Modal => is_modal(element),
         StateFact::PopoverOpen => popover_is_open(main_thread, element),

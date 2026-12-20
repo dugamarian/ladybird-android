@@ -35,9 +35,9 @@ pub struct Heap {
     /// The allocator of large cells of each class, by class id, out of line, as few classes have any.
     large_allocators: Box<[OnceCell<LargeAllocator>; CLASS_COUNT]>,
     inline_allocation_info: InlineAllocationInfo,
-    /// LibGC's count of deferrals, and whether a collection waits for it to reach zero.
+    /// LibGC's count of deferrals, and the work waiting for it to reach zero.
     deferrals: NonNull<usize>,
-    collect_when_deferrals_end: NonNull<bool>,
+    deferred_work: NonNull<u8>,
 }
 
 /// An allocator that classes extending a class share, whose cells each keep their class in the word after them (see
@@ -182,9 +182,9 @@ impl Heap {
             NonNull::new(raw.as_ptr().wrapping_byte_add(offset as usize).cast::<usize>())
                 .expect("the fields of LibGC's heap are not at null")
         };
-        let (mut deferrals, mut collect_when_deferrals_end) = (core::ptr::null_mut(), core::ptr::null_mut());
+        let (mut deferrals, mut deferred_work) = (core::ptr::null_mut(), core::ptr::null_mut());
         // SAFETY: LibGC just created the heap.
-        capi::gc_heap_deferral_state(unsafe { raw.as_ref() }, &mut deferrals, &mut collect_when_deferrals_end);
+        capi::gc_heap_deferral_state(unsafe { raw.as_ref() }, &mut deferrals, &mut deferred_work);
         Self {
             raw,
             allocators: [const { Cell::new(None) }; CLASS_COUNT],
@@ -203,8 +203,7 @@ impl Heap {
                 local_cell_size_offset: layout.local_cell_size_offset as usize,
             },
             deferrals: NonNull::new(deferrals).expect("LibGC counts deferrals"),
-            collect_when_deferrals_end: NonNull::new(collect_when_deferrals_end)
-                .expect("LibGC tracks waiting collections"),
+            deferred_work: NonNull::new(deferred_work).expect("LibGC tracks deferred work"),
         }
     }
 
@@ -240,14 +239,14 @@ impl Heap {
         unsafe { *self.deferrals.as_ptr() += 1 };
     }
 
-    /// GC::Heap::undefer_gc(), without a call into LibGC unless a collection waits for the last deferral to end.
+    /// GC::Heap::undefer_gc(), without a call into LibGC unless the last deferral has work to do.
     #[inline]
     pub(super) fn undefer_gc(&self) {
-        // SAFETY: The count and the flag are fields of the live heap, which only this thread uses.
+        // SAFETY: The count and the deferred work are fields of the live heap, which only this thread uses.
         unsafe {
             let deferrals = self.deferrals.as_ptr();
             debug_assert!(*deferrals > 0);
-            if *deferrals == 1 && *self.collect_when_deferrals_end.as_ptr() {
+            if *deferrals == 1 && *self.deferred_work.as_ptr() != 0 {
                 capi::gc_heap_undefer_gc(self.handle());
             } else {
                 *deferrals -= 1;
@@ -547,6 +546,22 @@ impl Heap {
         }
     }
 
+    /// # Safety
+    ///
+    /// The allocator must be live, not yet used and exclusive to this class.
+    unsafe fn configure_write_barriers(allocator: NonNull<GCAllocator>, class: &'static Class) {
+        if class.has_write_barriers() {
+            let values_offset = if class.id == ClassId::ValueStorage {
+                crate::runtime::value_storage::VALUES_OFFSET as u32
+            } else {
+                0
+            };
+            // SAFETY: The allocator is new, the class barriers its stores, and ValueStorage initializes its
+            //         entire tail with values, even beyond the number its owner uses.
+            unsafe { capi::gc_allocator_set_has_write_barriers(allocator.as_ptr(), values_offset) };
+        }
+    }
+
     /// Creates an allocator of cells of `class` with `type_info`, whose blocks hold the class (see `class_of`), tagged
     /// if each cell keeps a class of its own in the word after it.
     ///
@@ -571,6 +586,10 @@ impl Heap {
         if class.is_traced_on_owner_thread_only() {
             // SAFETY: The allocator is live and has not allocated yet.
             unsafe { capi::gc_allocator_set_traced_on_owner_thread_only(raw.as_ptr()) };
+        }
+        if !class_in_tail {
+            // SAFETY: This new allocator only hands out cells of this class.
+            unsafe { Self::configure_write_barriers(raw, class) };
         }
         // NB: The classes that share an allocator are never movable, even if the class they extend is.
         if class.is_movable() && !class_in_tail {
@@ -791,6 +810,7 @@ impl Heap {
                 capi::gc_allocator_set_traced_on_owner_thread_only(raw.as_ptr());
             }
             capi::gc_allocator_set_large(raw.as_ptr());
+            Self::configure_write_barriers(raw, class);
         }
         LargeAllocator {
             allocator: HeapAllocator {
@@ -824,6 +844,10 @@ impl Heap {
 
     pub fn collect_garbage(&self) {
         capi::gc_heap_collect_garbage(self.handle(), capi::GC_COLLECTION_TYPE_COLLECT_GARBAGE, false);
+    }
+
+    pub fn collect_young_garbage(&self) {
+        capi::gc_heap_collect_garbage(self.handle(), capi::GC_COLLECTION_TYPE_COLLECT_YOUNG_GARBAGE, false);
     }
 
     /// Collects garbage without scanning the stack, so that only roots keep cells alive, and cells may move.
@@ -897,9 +921,9 @@ impl Heap {
         }
     }
 
-    /// Whether the heap gathers its roots and marks the live cells for a collection now, rather than for a graph dump.
-    pub fn is_marking_for_collection(&self) -> bool {
-        capi::gc_heap_is_marking_for_collection(self.handle())
+    /// Whether a full collection is marking all live cells.
+    pub fn is_marking_for_full_collection(&self) -> bool {
+        capi::gc_heap_is_marking_for_full_collection(self.handle())
     }
 
     /// Whether the collection that runs is there to give memory back to the system, for a process that is short of it.

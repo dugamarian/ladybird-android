@@ -280,6 +280,21 @@ mod system_resolver {
         message.to_string_lossy().into_owned()
     }
 
+    /// Some systems return EAI_NONAME for both missing names and missing address families.
+    /// Others use EAI_NODATA for the latter.
+    pub fn means_no_addresses(status: i32) -> bool {
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple",
+            target_os = "openbsd"
+        ))]
+        if status == libc::EAI_NODATA {
+            return true;
+        }
+        status == libc::EAI_NONAME
+    }
+
     /// # Safety
     /// `entry` must point to a live entry of a list that the system resolver answered with.
     pub unsafe fn address_of(entry: *const addrinfo) -> Option<IpAddr> {
@@ -315,6 +330,11 @@ mod system_resolver {
 
     pub fn error_string(status: i32) -> String {
         std::io::Error::from_raw_os_error(status).to_string()
+    }
+
+    /// The name is missing or has no addresses in the requested family.
+    pub fn means_no_addresses(status: i32) -> bool {
+        status == WinSock::WSANO_DATA || status == WinSock::WSAHOST_NOT_FOUND
     }
 
     /// # Safety
@@ -366,6 +386,10 @@ fn resolve_with_system_resolver(name: &str, family: AddressFamily) -> Result<(Ve
         )
     };
     if status != 0 {
+        // Cache empty answers but let callers retry failed lookups.
+        if system_resolver::means_no_addresses(status) {
+            return Ok((Vec::new(), None));
+        }
         return Err(system_resolver::error_string(status));
     }
 
@@ -502,6 +526,38 @@ pub async fn detect_server(server: &Rc<Server>, host: &str, port: u16, loopback_
 }
 
 impl Resolver {
+    pub async fn probe_host(
+        server: &Rc<Server>,
+        settings: &DnsSettings,
+        host: &str,
+        options: LookupOptions,
+    ) -> Option<Vec<IpAddr>> {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).ok()?;
+        let name: String = bytes.iter().map(|byte| char::from(b'a' + byte % 26)).collect();
+        let resolver = Self::new(server, settings);
+        let link_local = libdns_rust::resolver::is_link_local_name(host);
+        {
+            let mut dns = resolver.resolver.borrow_mut();
+            if link_local || dns.matches_system_resolver_domain(host) {
+                let mut domains = settings.system_resolver_domains.clone();
+                domains.push(name.clone());
+                dns.set_system_resolver_domains(domains, Instant::now());
+            } else if dns.matches_system_resolver_domain(&name) {
+                return None;
+            }
+        }
+        let probe_options = LookupOptions {
+            query_aaaa_without_global_ipv6: link_local || options.query_aaaa_without_global_ipv6,
+            ..options
+        };
+        let (host, probe) = tokio::join!(resolver.lookup(host, options), resolver.lookup(&name, probe_options));
+        if !probe.ok()?.addresses().is_empty() {
+            return None;
+        }
+        Some(host.ok()?.addresses())
+    }
+
     /// Makes a resolver, which must be made and used inside a `tokio::task::LocalSet`.
     pub fn new(server: &Rc<Server>, settings: &DnsSettings) -> Rc<Self> {
         let mut resolver = libdns_rust::resolver::Resolver::new(

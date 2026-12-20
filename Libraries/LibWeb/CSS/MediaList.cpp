@@ -55,7 +55,27 @@ MediaEnvironmentSnapshot::MediaEnvironmentSnapshot(DOM::Document const& document
     m_length_resolution_context = to_ffi_length_resolution_context_with_container_bases(
         Length::ResolutionContext::for_document(document), all_container_relative_length_units_mask);
 
-    window->query_media_features(m_values.span());
+    m_features = window->media_feature_environment();
+}
+
+MediaEnvironmentSnapshot MediaEnvironmentSnapshot::of_a_page_with_scripting()
+{
+    MediaEnvironmentSnapshot snapshot;
+    snapshot.m_features = Parser::ValueParserFFI::MediaFeatureEnvironment {
+        .inner_width = 800,
+        .inner_height = 600,
+        .screen_width = 800,
+        .screen_height = 600,
+        .web_exposed_screen_width = 800,
+        .web_exposed_screen_height = 600,
+        .screen_shows_high_dynamic_range = false,
+        .prefers_dark_color_scheme = false,
+        .preferred_contrast = Parser::ValueParserFFI::PREFERRED_CONTRAST_NO_PREFERENCE,
+        .prefers_reduced_motion = false,
+        .device_pixel_ratio = 1,
+        .scripting_is_enabled = true,
+    };
+    return snapshot;
 }
 
 bool RustMediaList::evaluate(DOM::Document const& document) const

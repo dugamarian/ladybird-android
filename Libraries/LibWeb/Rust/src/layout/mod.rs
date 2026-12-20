@@ -22,6 +22,7 @@ pub(crate) mod counters;
 pub(crate) mod fc_run_cache;
 pub(crate) mod first_paint_text;
 pub(crate) mod flex_formatting_context;
+pub(crate) mod float_shapes;
 pub mod formatting_context;
 pub(crate) mod fragment_overflow;
 pub(crate) mod fragment_tree;
@@ -97,7 +98,7 @@ use crate::layout::layout_node_arena::IntrinsicSizeCacheKey;
 use crate::layout::layout_node_arena::IntrinsicSizeCacheKind;
 pub(crate) use crate::layout::layout_node_arena::MainThreadFfiEntry as ArenaMainThreadFfiEntry;
 pub(crate) use crate::layout::layout_node_arena::{
-    HostStyle, LayoutNodeArena, LiveRow, PublishedBoundRows, RowsVersion, SLOTS_PER_CHUNK, SampleKind, StyleRelayout,
+    HostStyle, LayoutNodeArena, PublishedBoundRows, RowsVersion, SLOTS_PER_CHUNK, SampleKind, StyleRelayout,
 };
 use crate::layout::node_data::NodeData;
 use crate::layout::node_data::NodeFlag;
@@ -116,7 +117,7 @@ pub(crate) use geometry::{
 };
 pub(crate) use host_tables::{ArenaHandle, HostTables};
 pub(crate) use layout_node_arena::HeldNode as ArenaHeldNode;
-pub(crate) use layout_node_arena::{ElementInstall, StyledRows};
+pub(crate) use layout_node_arena::StyledRows;
 pub(crate) use layout_pass::LayoutPass;
 pub(crate) use node_facts::NodeFacts;
 pub(crate) use rendered_text::{PublishedTextSlot, RenderedText, RenderedTextBoundary, TextFragments};

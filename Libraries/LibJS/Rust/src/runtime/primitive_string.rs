@@ -21,6 +21,7 @@ pub use crate::layout::primitive_string::{DeferredKind, INLINE_STRING_CAPACITY, 
 use crate::layout::value::Value;
 use crate::layout_forward::Utf16StringSlot;
 use crate::runtime::abstract_operations::max_js_string_length;
+use crate::runtime::common_property_names::NAMES;
 use crate::runtime::completion::ThrowCompletionOr;
 use crate::runtime::error::ErrorKind;
 use crate::runtime::error_types::ErrorType;
@@ -616,7 +617,7 @@ impl PrimitiveString {
             return Ok(None);
         }
 
-        if property_key.is_string() && property_key.as_string() == vm.names.length.as_string() {
+        if property_key.is_string() && property_key.as_string() == NAMES.length.as_string() {
             return Ok(Some(Value::from_f64(self.length_in_utf16_code_units() as f64)));
         }
 
@@ -688,8 +689,12 @@ impl PrimitiveString {
 
     fn set_resolved_utf16_string(&self, string: Utf16String) {
         assert!(!self.has_utf16_string());
-        // SAFETY: The slot is empty, so nothing borrows the string it holds.
-        unsafe { *self.utf16_string.0.get() = Some(string) };
+        // SAFETY: The slot is empty, so nothing borrows the string it holds. This is the only change
+        //         to the external memory of a live string, which the next collection must count.
+        unsafe {
+            *self.utf16_string.0.get() = Some(string);
+            libgc_api::member::remember(self);
+        }
     }
 
     #[inline]

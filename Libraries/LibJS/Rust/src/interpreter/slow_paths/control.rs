@@ -26,6 +26,7 @@ use crate::runtime::array_iterator::{
     ArrayIterator, iterated_array_like_element, iterated_array_like_length, uses_builtin_array_iterator,
 };
 use crate::runtime::async_from_sync_iterator_prototype::create_async_from_sync_iterator;
+use crate::runtime::common_property_names::NAMES;
 use crate::runtime::completion::{Completion, CompletionType, Must, ThrowCompletionOr};
 use crate::runtime::disposable_resource_stack::{AsyncDisposeResourcesStep, DisposableResourceStack};
 use crate::runtime::environment::InitializeBindingHint;
@@ -298,7 +299,7 @@ pub fn get_template_object(
     raw_object.set_integrity_level(vm, IntegrityLevel::Frozen).must();
     template_object.define_direct_property(
         vm,
-        &vm.names.raw,
+        &NAMES.raw,
         Value::from_object(raw_object),
         PropertyAttributes::default(),
     );
@@ -604,19 +605,19 @@ pub fn create_async_from_sync_iterator_slow_path(
     let iterator_object = Object::create(vm, realm, None);
     iterator_object.define_direct_property(
         vm,
-        &vm.names.iterator,
+        &NAMES.iterator,
         Value::from_object(async_from_sync_iterator.iterator()),
         DEFAULT_ATTRIBUTES,
     );
     iterator_object.define_direct_property(
         vm,
-        &vm.names.nextMethod,
+        &NAMES.nextMethod,
         async_from_sync_iterator.next_method(),
         DEFAULT_ATTRIBUTES,
     );
     iterator_object.define_direct_property(
         vm,
-        &vm.names.done,
+        &NAMES.done,
         Value::from_bool(async_from_sync_iterator.done()),
         DEFAULT_ATTRIBUTES,
     );
@@ -777,7 +778,22 @@ fn suspend(vm: &Vm, continuation: u32, kind: SuspendKind, value: Value) -> SlowP
     let value = if value.is_empty() { Value::UNDEFINED } else { value };
     context.register(register::RETURN_VALUE).set(value);
     context.register(register::EXCEPTION).set(Value::EMPTY);
+    if context.returns_promise_to_caller.get() {
+        return return_promise_to_caller(vm, value);
+    }
     SlowPathControl::EXIT
+}
+
+/// Ends the call of the async function in the running frame, an inline frame, whose code returned `value` or awaits
+/// it for the first time: the interpreter continues in the frame's caller, unless that waits in native code.
+#[inline(never)]
+pub(crate) fn return_promise_to_caller(vm: &Vm, value: Value) -> SlowPathControl {
+    let returns_to_native_caller = vm.running_execution_context_ref().returns_to_native_caller.get();
+    vm.return_promise_from_running_frame(Ok(value));
+    if returns_to_native_caller {
+        return SlowPathControl::EXIT;
+    }
+    SlowPathControl::dispatch_at(vm.running_execution_context_ref().program_counter.get())
 }
 
 pub fn r#await(vm: &Vm, pc: u32, values: &op::AwaitValues) -> SlowPathControl {

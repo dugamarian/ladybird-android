@@ -127,7 +127,7 @@ impl<M: PortableMacroAssembler> Codegen<'_, '_, M> {
         let CacheRegisters { object, entry, .. } = registers;
         self.masm.load64(entry, &property);
         self.branch_on_tag(Condition::Equal, entry, value::ACCESSOR_TAG, entry, miss);
-        self.masm.store64(&property, source);
+        self.store_value_in_cell(&property, source);
         self.masm.jump(done);
         let Some(addition) = addition else {
             return;
@@ -478,7 +478,7 @@ impl<M: PortableMacroAssembler> Codegen<'_, '_, M> {
         let property = self.keyed_cache_property_address(object, entry, shape);
         self.masm.load64(entry, &property);
         self.branch_on_tag(Condition::Equal, entry, value::ACCESSOR_TAG, entry, fail);
-        self.masm.store64(&property, source);
+        self.store_value_in_cell(&property, source);
         self.masm.jump(stored);
 
         self.masm.bind(add);
@@ -498,6 +498,42 @@ impl<M: PortableMacroAssembler> Codegen<'_, '_, M> {
             stored,
         );
         self.masm.bind(stored);
+        self.masm.move_imm32(output, 1);
+        self.bind_probe_failure(output, 0, failure, done);
+        Ok(())
+    }
+
+    /// A `ProbeFieldDefinition` node: an entry of the property lookup cache
+    /// for the addition of a field of the constructor in input 1.
+    pub(in crate::codegen) fn emit_probe_field_definition(
+        &mut self,
+        node: NodeId,
+        executable: u32,
+        cache: u32,
+    ) -> Result<(), CompileFailure> {
+        let (base, key, source) = (self.input(node, 0), self.input(node, 1), self.input(node, 2));
+        let output = self.output(node);
+        let registers = CacheRegisters {
+            object: self.temp(node, 0),
+            shape: self.temp(node, 1),
+            entry: self.temp(node, 2),
+        };
+        let storage = self.temp(node, 3);
+        let (failure, done) = (self.probe_failure_label(), self.masm.new_label());
+        let fail = failure.0;
+        self.unbox_object_or_branch(registers.object, base, fail);
+        // NB: The embedder has a say in what gets private elements.
+        self.masm.load16(
+            registers.shape,
+            &Address::new(registers.object, self.runtime.offsets.object_flags as i32),
+        );
+        let platform_object = u32::from(self.runtime.layout.object_flag_is_platform_object);
+        self.masm
+            .branch_test32(Condition::NonZero, registers.shape, platform_object, fail);
+        let key = MegamorphicKey::Keyed { key };
+        self.probe_cache_entry(&registers, executable, cache, key, fail)?;
+        let fields = self.site_addition_entry_fields();
+        self.emit_add_own_property(node, &registers, fields, source, storage, fail);
         self.masm.move_imm32(output, 1);
         self.bind_probe_failure(output, 0, failure, done);
         Ok(())

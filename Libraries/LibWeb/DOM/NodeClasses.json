@@ -89,10 +89,10 @@
                     "HTML::HTMLUListElement": "shell",
                     "HTML::HTMLUnknownElement": "shell",
                     "HTML::NavigableContainer": {
-                        "HTML::HTMLEmbedElement": {},
-                        "HTML::HTMLFrameElement": {},
-                        "HTML::HTMLIFrameElement": {},
-                        "HTML::HTMLObjectElement": {}
+                        "HTML::HTMLEmbedElement": ["shell", "post-connection steps", "removing steps", "adopting steps"],
+                        "HTML::HTMLFrameElement": ["shell", "post-connection steps", "removing steps"],
+                        "HTML::HTMLIFrameElement": ["shell", "inlines", "post-connection steps", "removing steps"],
+                        "HTML::HTMLObjectElement": ["shell", "removing steps", "adopting steps"]
                     }
                 },
                 "MathML::MathMLElement": {
@@ -125,7 +125,7 @@
                     "SVG::SVGFEDropShadowElement": "shell",
                     "SVG::SVGFEFloodElement": "shell",
                     "SVG::SVGFEGaussianBlurElement": "shell",
-                    "SVG::SVGFEImageElement": {},
+                    "SVG::SVGFEImageElement": ["shell", "adopting steps"],
                     "SVG::SVGFEMergeElement": "shell",
                     "SVG::SVGFEMergeNodeElement": "shell",
                     "SVG::SVGFEMorphologyElement": "shell",
@@ -154,7 +154,7 @@
                             "SVG::SVGPolylineElement": "shell",
                             "SVG::SVGRectElement": "shell"
                         },
-                        "SVG::SVGImageElement": {},
+                        "SVG::SVGImageElement": ["shell", "adopting steps"],
                         "SVG::SVGMaskElement": "shell",
                         "SVG::SVGSVGElement": ["shell", "insertion steps", "moving steps", "adopting steps", "children changed steps"],
                         "SVG::SVGSwitchElement": "shell",

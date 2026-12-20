@@ -44,9 +44,6 @@ public:
     void register_permission_status(DOM::EventTarget&);
     void forcibly_close_all_event_sources();
 
-    void add_strong_reference_to_broadcast_channel(GC::Ref<DOM::EventTarget>);
-    void remove_strong_reference_to_broadcast_channel(GC::Ref<DOM::EventTarget>);
-
     void close_all_idb_connections();
 
     enum class AffectedAnyWebSockets {
@@ -59,18 +56,9 @@ public:
     bool has_pending_activity(DOM::EventTarget const&) const;
     void clear_objects_with_pending_activity() { m_objects_with_pending_activity.clear(); }
 
-    bool is_in_error_reporting_mode() const { return m_in_error_reporting_mode; }
-    void set_in_error_reporting_mode(bool value) { m_in_error_reporting_mode = value; }
-
     static void set_experimental_interfaces_exposed(bool);
     static bool expose_experimental_interfaces();
     static bool expose_experimental_interface(EnvironmentSettingsObject const&, StringView name);
-
-    [[nodiscard]] GC::Ref<Crypto::Crypto> crypto();
-    [[nodiscard]] GC::Ref<ServiceWorker::CacheStorage> caches();
-    GC::Ref<IndexedDB::IDBFactory> indexed_db();
-    [[nodiscard]] GC::Ref<HighResolutionTime::Performance> performance();
-    [[nodiscard]] GC::Ref<TrustedTypes::TrustedTypePolicyFactory> trusted_types();
 
 protected:
     void visit_edges(GC::Cell::Visitor&);
@@ -78,21 +66,7 @@ protected:
     Optional<URL::Origin> window_or_worker_global_scope_extract_an_origin() const;
 
 private:
-    // https://html.spec.whatwg.org/multipage/web-messaging.html#broadcasting-to-other-browsing-contexts
-    // The open BroadcastChannel objects with a message or messageerror listener, which this global keeps alive. They're
-    // held here rather than rooted — so a channel that's never closed can't keep its global alive.
-    HashTable<GC::Ref<DOM::EventTarget>> m_strongly_referenced_broadcast_channels;
     Vector<GC::Weak<DOM::EventTarget>> m_permission_statuses;
-
-    GC::Ptr<IndexedDB::IDBFactory> m_indexed_db;
-
-    GC::Ptr<Crypto::Crypto> m_crypto;
-
-    GC::Ptr<ServiceWorker::CacheStorage> m_cache_storage;
-
-    GC::Ptr<TrustedTypes::TrustedTypePolicyFactory> m_trusted_type_policy_factory;
-
-    bool m_in_error_reporting_mode { false };
 
     // Objects with pending activity, such as a WebSocket with a listener for events still to come, which this global
     // keeps alive. They're held here rather than rooted, so they can't keep their global alive.

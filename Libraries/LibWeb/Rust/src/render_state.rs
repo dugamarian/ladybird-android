@@ -212,7 +212,6 @@ impl RenderState {
         Owed {
             work: std::mem::take(&mut self.owed),
             deferred_inputs: self.engine_mut().take_moved_deferred_element_style_inputs(),
-            released_animation_overlay_records: self.engine_mut().take_released_animation_overlay_records(),
             released_style_nodes: self.engine_mut().take_released_style_nodes(),
             facts,
             selector_value_text_names,
@@ -233,31 +232,25 @@ impl RenderState {
         unsafe { self.engine.get_mut() }
     }
 
-    /// Installs the style records of `answer`, what a style job on this state answered, in the boxes of their
-    /// elements where the render side styles them as the host's install would, and notes in `answer` what it installed
-    /// and which boxes only the host styles.
-    pub(crate) fn install_styles(&mut self, answer: &mut crate::css::style::style_job::StyleJobAnswer) {
+    /// Install the style update in the boxes the render side styles. Mark the effects
+    /// that still need the host to style the boxes and return what was installed.
+    pub(crate) fn install_styles(
+        &mut self,
+        rows: &[crate::css::style::bridge::FfiStyleDelta],
+        effects: &mut [crate::css::style::pipeline::main_effects::InstalledElementEffects],
+    ) -> crate::layout::StyledRows {
         use crate::layout::tree_mutation::{HostCalls, OwedHostWork};
         self.engine_mut().begin_reinheriting_for_install();
         let arena = self.arena.arena_mut();
-        answer.note_host_styled_boxes(arena);
         let work = OwedHostWork::default();
         arena.queue_box_presence();
-        let next_effects = std::cell::Cell::new(0);
-        let styled = arena.install_styles(HostCalls(&work), answer.rows(), |node| {
-            answer.element_install(node, &next_effects)
-        });
-        assert_eq!(
-            next_effects.get(),
-            answer.effects_count(),
-            "the rows and the effects of an installation stand in one order"
-        );
+        let styled = arena.install_styles(HostCalls(&work), rows, effects);
         let host_work = work.resolve(arena);
         self.engine_mut().end_reinheriting_for_install();
         if !host_work.is_empty() {
             self.owed.push(host_work);
         }
-        answer.note_styled(styled, self.arena.arena());
+        styled
     }
 
     /// The style engine, and the layout arena beside it.
@@ -323,7 +316,6 @@ pub(crate) struct Landing {
 pub(crate) struct Owed {
     work: Vec<crate::layout::tree_mutation::HostWorkDue>,
     deferred_inputs: Option<Vec<crate::css::style::engine_calls::DeferredInput>>,
-    released_animation_overlay_records: crate::css::style::ReleasedAnimationOverlayRecords,
     /// The style node identities the end of a transaction released, for the host to mint again.
     released_style_nodes: Vec<u32>,
     facts: StateFacts,
@@ -691,6 +683,7 @@ impl ChangeQueue {
 
     fn push(&self, change: ArenaChange, mut follow: impl FnMut(QueuedStyleChange<'_>)) {
         use crate::css::style::boundary::StyleChange;
+        use crate::css::style::engine_calls::EngineWrite;
         use crate::layout::layout_changes::LayoutChange;
         use crate::painting::paint_changes::PaintChange;
         let held = self.holds(&change);
@@ -719,16 +712,31 @@ impl ChangeQueue {
             queued.pop();
             return;
         }
-        // A mark on the box the last write marks folds into it.
-        if let ArenaChange::Layout(LayoutChange::MarkBox { target, marks }) = &change
-            && let Some(ArenaChange::Layout(LayoutChange::MarkBox {
+        // OPTIMIZATION: Merge marks on the same box across a text write. The write neither reads nor changes
+        //               the box, and the marks do not read the characters.
+        if let ArenaChange::Layout(LayoutChange::MarkBox { target, marks }) = &change {
+            let previous = match &mut queued[..] {
+                [.., previous, ArenaChange::Engine(EngineWrite::TextData { .. })] if marks.text_data_changed => {
+                    Some(previous)
+                }
+                changes => changes.last_mut(),
+            };
+            if let Some(ArenaChange::Layout(LayoutChange::MarkBox {
                 target: last_target,
                 marks: last_marks,
-            })) = queued.last_mut()
-            && last_target == target
+            })) = previous
+                && last_target == target
+            {
+                last_marks.merge(*marks);
+                return;
+            }
+        }
+        // Each text write replaces both the characters and the white space facts of the node.
+        if let ArenaChange::Engine(EngineWrite::TextData { node, .. }) = &change
+            && let Some(ArenaChange::Engine(EngineWrite::TextData { node: previous, .. })) = queued.last()
+            && node == previous
         {
-            last_marks.merge(*marks);
-            return;
+            queued.pop();
         }
         // Replaced content facts replace those of the same kind queued for the same box since the last write that may
         // rebind it. The earlier entry becomes a no-op rather than taking the new facts, as facts queued between them
@@ -992,11 +1000,7 @@ pub(crate) fn fly(host: &DocumentHost, job: FrameJob, _license: &crate::painting
                 let ((style, round), marks) = state.with_marks(marks, |state| {
                     state.apply(changes.drain(..));
                     match job {
-                        FrameJob::Style(job) => {
-                            let mut answer = job.run(state.engine_mut());
-                            state.install_styles(&mut answer);
-                            (Some(answer), None)
-                        }
+                        FrameJob::Style(job) => (Some(job.run(state)), None),
                         FrameJob::Round(round) if !stop.is_said() => (None, state.run_round(round)),
                         FrameJob::Round(_) => (None, None),
                     }
@@ -1151,6 +1155,52 @@ mod tests {
             queue.queued.borrow().len(),
             1,
             "a write queued meanwhile waits for the next application"
+        );
+    }
+
+    #[test]
+    fn consecutive_text_edits_keep_one_layout_mark_and_the_last_text() {
+        use crate::css::style::engine_calls::EngineWrite;
+        use crate::css::style::tree::StyleNodeID;
+        use crate::layout::layout_changes::LayoutChange;
+        use crate::layout::tree_update_marks::{FfiBoxMarks, MarkedBox};
+
+        let queue = ChangeQueue::default();
+        let text = StyleNodeID::text(1);
+        let mark = |node, repaint| {
+            ArenaChange::Layout(LayoutChange::MarkBox {
+                target: MarkedBox::Node(Some(node)),
+                marks: FfiBoxMarks {
+                    text_data_changed: true,
+                    repaint,
+                    ..Default::default()
+                },
+            })
+        };
+        let write = |node: StyleNodeID, data: &str| {
+            ArenaChange::Engine(EngineWrite::TextData {
+                node: node.raw(),
+                data: ak::Utf16String::from_ascii(data.as_bytes()),
+            })
+        };
+        for data in ["first", "second", " "] {
+            queue.push(mark(text, false), |_| {});
+            queue.push(write(text, data), |_| {});
+        }
+        queue.push(mark(text, true), |_| {});
+        queue.push(write(text, "third"), |_| {});
+        let other = StyleNodeID::text(2);
+        queue.push(write(other, "x"), |_| {});
+        queue.push(mark(other, false), |_| {});
+        let queued = queue.queued.borrow();
+        assert_eq!(queued.len(), 4);
+        assert!(
+            matches!(&queued[0], ArenaChange::Layout(LayoutChange::MarkBox { marks, .. }) if marks.text_data_changed && marks.repaint)
+        );
+        assert!(matches!(&queued[1], ArenaChange::Engine(EngineWrite::TextData { data, .. }) if *data == "third"));
+        assert!(matches!(&queued[2], ArenaChange::Engine(EngineWrite::TextData { node, .. }) if *node == other.raw()));
+        assert!(
+            matches!(&queued[3], ArenaChange::Layout(LayoutChange::MarkBox { marks, .. }) if marks.text_data_changed)
         );
     }
 

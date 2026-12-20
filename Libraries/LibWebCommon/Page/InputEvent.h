@@ -217,6 +217,7 @@ struct WEBCOMMON_API MouseEvent {
     Optional<Gfx::FloatPoint> locked_pointer_movement {};
     // With the end of a scroll gesture only. Where it's missing, the Compositor measures the gesture by its steps.
     Optional<ScrollFlick> scroll_flick {};
+    bool ends_middle_button_scroll { false };
 };
 
 struct WEBCOMMON_API PinchEvent {

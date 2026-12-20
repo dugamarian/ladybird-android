@@ -624,6 +624,13 @@ impl DecoderSessionThread {
     }
 
     fn send_frame(&mut self, frame: Arc<VideoFrame>) {
+        if FAIL_INSTEAD_OF_SENDING_THE_NEXT_FRAME_AS_ABORTED.swap(false, Ordering::SeqCst) {
+            self.fail(DecoderError::with_description(
+                DecoderErrorCategory::Aborted,
+                "A failure that only a media stream reports",
+            ));
+            return;
+        }
         let metadata = VideoFrameMetadata::for_frame(&frame);
         let mut pixels = frame.storage().pixels().duplicate().unwrap();
         if SEND_THE_NEXT_FRAME_WITHOUT_ITS_PIXELS.swap(false, Ordering::SeqCst) {
@@ -878,6 +885,7 @@ static SERVER_LOG: Mutex<ServerLog> = Mutex::new(ServerLog {
 
 static MISREPORT_THE_NEXT_CREATED_DECODER_INDEX: AtomicBool = AtomicBool::new(false);
 static SEND_THE_NEXT_FRAME_WITHOUT_ITS_PIXELS: AtomicBool = AtomicBool::new(false);
+static FAIL_INSTEAD_OF_SENDING_THE_NEXT_FRAME_AS_ABORTED: AtomicBool = AtomicBool::new(false);
 
 static SERVER_LAUNCH_COUNT: AtomicU32 = AtomicU32::new(0);
 // The broker refuses to launch a server once this runs out, as the Browser does after losing servers too often.
@@ -1186,6 +1194,14 @@ fn install_transport_requester_on_its_own_thread() {
     });
 }
 
+#[test]
+#[should_panic(expected = "The server broker is set only once")]
+fn the_server_broker_cannot_be_replaced() {
+    let _guard = set_up();
+    let event_loop = ManuallyPumpedEventLoop::create();
+    RemoteVideoDecoder::set_server_broker(event_loop.handle(), None, None);
+}
+
 // Whether the broker launches the real server, which the tests of real_server decode through, or the server of this file.
 static THE_SERVERS_LAUNCHED_ARE_REAL: AtomicBool = AtomicBool::new(false);
 
@@ -1217,6 +1233,7 @@ fn set_up() -> MutexGuard<'static, ()> {
     ECHOING_DECODER_IS_HOSTED.store(false, Ordering::SeqCst);
     MISREPORT_THE_NEXT_CREATED_DECODER_INDEX.store(false, Ordering::SeqCst);
     SEND_THE_NEXT_FRAME_WITHOUT_ITS_PIXELS.store(false, Ordering::SeqCst);
+    FAIL_INSTEAD_OF_SENDING_THE_NEXT_FRAME_AS_ABORTED.store(false, Ordering::SeqCst);
     WithholdingVideoDecoder::set_withheld_outputs_for_new_decoders(None);
     RemoteVideoDecoder::set_time_without_progress_until_server_is_stuck(Duration::from_seconds(10));
     guard
@@ -2007,6 +2024,24 @@ fn a_server_that_sends_a_frame_its_pixels_cannot_hold_is_treated_as_lost() {
 }
 
 #[test]
+fn a_server_that_fails_with_a_media_stream_category_is_treated_as_lost() {
+    let _guard = set_up();
+    let stream = test_stream();
+    let expected = decode_every_frame_locally(&stream[..1]);
+
+    let mut decoder = create_remote_decoder(&stream).decoder;
+    let launches_before = SERVER_LAUNCH_COUNT.load(Ordering::SeqCst);
+    FAIL_INSTEAD_OF_SENDING_THE_NEXT_FRAME_AS_ABORTED.store(true, Ordering::SeqCst);
+    decoder.receive_coded_data(&stream[0], DecodeIntent::Output).unwrap();
+    take_output_until_answered(&mut *decoder, DecoderErrorCategory::NeedsResubmission);
+    decoder.flush();
+
+    let mut next_frame_index = 0;
+    assert_eq!(take_frame(&mut *decoder, &stream, &mut next_frame_index), expected[0]);
+    assert_eq!(SERVER_LAUNCH_COUNT.load(Ordering::SeqCst) - launches_before, 1);
+}
+
+#[test]
 fn the_output_target_reaches_the_server_with_the_next_submission() {
     let _guard = set_up();
     let stream = test_stream();
@@ -2080,6 +2115,50 @@ fn a_coded_frame_that_does_not_fit_the_ring_is_submitted_in_a_larger_one() {
             *expected_digest
         );
     }
+}
+
+// A decoder that is replaced on a new server is created with the last configuration that was submitted, so a frame
+// that fails to be submitted leaves that configuration as it was.
+#[test]
+fn a_coded_frame_that_is_not_submitted_does_not_change_the_configuration_for_a_new_server() {
+    let mut decoder = RemoteVideoDecoder::new(
+        test_codec(),
+        b"first".to_vec(),
+        0,
+        DecoderSearch::FromIndexOnward,
+        Arc::new(SharedState::new()),
+    );
+    decoder.bitstream_analysis = Some(VideoBitstreamAnalysis::new(CodecID::RawYUV, &[], false).unwrap());
+    let frame_with_configuration = |data: Box<[u8]>, configuration: &[u8]| {
+        CodedFrame::new(
+            CodecID::RawYUV,
+            Duration::zero(),
+            Duration::zero(),
+            TEST_FRAME_DURATION,
+            FrameFlags::Keyframe,
+            data,
+            Some(configuration.into()),
+        )
+    };
+
+    // The data is never read, so its pages are never touched.
+    let oversized_data = vec![0u8; MAXIMUM_RING_SIZE + 1].into_boxed_slice();
+    let error = decoder
+        .receive_coded_data(
+            &frame_with_configuration(oversized_data, b"second"),
+            DecodeIntent::Output,
+        )
+        .unwrap_err();
+    assert_eq!(error.category(), DecoderErrorCategory::Memory);
+    assert_eq!(decoder.codec_configuration, b"first");
+
+    decoder
+        .receive_coded_data(
+            &frame_with_configuration(Box::new([0u8; 16]), b"third"),
+            DecodeIntent::Output,
+        )
+        .unwrap();
+    assert_eq!(decoder.codec_configuration, b"third");
 }
 
 struct RingWriter {
@@ -2180,6 +2259,15 @@ fn coded_frames_are_written_where_no_frame_in_flight_lies() {
     assert_eq!(writer.submit(3 * MEBIBYTE), 0);
     assert_eq!(writer.decoder.ring_size(), 4 * MINIMUM_RING_SIZE);
     assert_eq!(writer.submit(0), (3 * MEBIBYTE) as u64);
+}
+
+#[test]
+fn a_replaced_ring_grows_no_larger_than_the_maximum() {
+    assert_eq!(size_of_ring_to_replace(0, 0), MINIMUM_RING_SIZE);
+    assert_eq!(size_of_ring_to_replace(MINIMUM_RING_SIZE, 0), 2 * MINIMUM_RING_SIZE);
+    assert_eq!(size_of_ring_to_replace(MAXIMUM_RING_SIZE / 2, 0), MAXIMUM_RING_SIZE);
+    assert_eq!(size_of_ring_to_replace(MAXIMUM_RING_SIZE, 0), MAXIMUM_RING_SIZE);
+    assert_eq!(size_of_ring_to_replace(0, MAXIMUM_RING_SIZE), MAXIMUM_RING_SIZE);
 }
 
 #[test]

@@ -704,6 +704,19 @@ fn property_invalidation(property: u16, old: ComputedValuesView<'_>, new: Comput
         result.ensure_level(INVALIDATION_REPAINT);
     } else if property_metadata::property_affects_layout(property) {
         result.ensure_level(INVALIDATION_RELAYOUT);
+    } else if matches!(
+        property,
+        property_id::BORDER_TOP_LEFT_RADIUS
+            | property_id::BORDER_TOP_RIGHT_RADIUS
+            | property_id::BORDER_BOTTOM_RIGHT_RADIUS
+            | property_id::BORDER_BOTTOM_LEFT_RADIUS
+            | property_id::BORDER_SHAPE
+    ) && (has_float_shape(old) || has_float_shape(new))
+    {
+        // https://drafts.csswg.org/css-shapes-1/#shapes-from-box-values
+        // NB: The corners of the float area of a float whose shape-outside is a box take the box's border-radius, so
+        //     the line boxes beside the float are laid out again.
+        result.ensure_level(INVALIDATION_RELAYOUT);
     }
     if property_metadata::property_affects_scrollable_overflow(property)
         || property_metadata::property_may_resnap_scroll_container(property)
@@ -1494,12 +1507,21 @@ pub(crate) fn element_record_damage_of_views(facts: ElementDamageFacts, record_m
     let mut damage = StyleInvalidation::unpack(packed);
     // Fieldsets with a rendered legend or flex or grid contents transfer overflow, and their flex or grid container
     // properties, to an anonymous content box during tree construction. Rebuild to refresh both boxes' overrides.
-    let fieldset_content_box_properties_changed = facts.is_field_set
-        && (overflow_changed
+    let fieldset_content_box_properties_changed = facts.is_field_set && {
+        let old = old_values.misc_interaction();
+        let new = new_values.misc_interaction();
+        overflow_changed
+            || old.overscroll_behavior_x != new.overscroll_behavior_x
+            || old.overscroll_behavior_y != new.overscroll_behavior_y
+            || old.scrollbar_width != new.scrollbar_width
+            || old.scroll_snap_axis != new.scroll_snap_axis
+            || old.scroll_snap_strictness != new.scroll_snap_strictness
+            || old.scroll_padding != new.scroll_padding
             || old_values.alignment() != new_values.alignment()
             || old_values.grid_values() != new_values.grid_values()
             || old_values.grid_auto_flow_row() != new_values.grid_auto_flow_row()
-            || old_values.grid_auto_flow_dense() != new_values.grid_auto_flow_dense());
+            || old_values.grid_auto_flow_dense() != new_values.grid_auto_flow_dense()
+    };
     if fieldset_content_box_properties_changed {
         damage.merge(StyleInvalidation::rebuild_layout_tree_from(REBUILD_ROOT_SELF));
     }
@@ -1724,4 +1746,12 @@ mod tests {
         let unchanged = property_invalidation(property_id::COLOR, view(blue), view(blue));
         assert!(!unchanged.repaint_text_decorations);
     }
+}
+
+/// Whether `style` gives a float a shape-outside, whose float area line boxes wrap around.
+fn has_float_shape(style: ComputedValuesView<'_>) -> bool {
+    style.float_() != crate::css::css_enums::float::NONE
+        && crate::painting::style_queries::handle_value(&style.misc_layout().shape_outside).is_some_and(|value| {
+            !matches!(value, crate::css::style_value::StyleValueData::Keyword { keyword } if *keyword == crate::css::css_enums::keyword::NONE)
+        })
 }

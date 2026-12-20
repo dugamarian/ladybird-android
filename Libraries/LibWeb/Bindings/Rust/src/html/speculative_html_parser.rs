@@ -18,16 +18,19 @@ use libweb_html_tokenizer::preload_scanner::{
 use libweb_rust::dom::bindings::{document_active_parser, document_parser_generation};
 use libweb_rust::dom::hooks::SpeculativeFetch;
 
+use libfetch_rust::infrastructure::http::request::Mode;
+
 use crate::bindings::cpp_cell::{LentCppCell, cpp_class};
 use crate::bindings::world::on_main_thread;
 use crate::dom::document::CppDocument;
 use crate::fetch::fetching::{
     BodyIntent, FetchAlgorithms, ProcessResponseConsumeBody, ProcessResponseConsumeBodySteps, UseParallelQueue, fetch,
 };
-use crate::fetch::infrastructure::http::requests::{CppRequest, Destination, ParserMetadata};
+use crate::fetch::infrastructure::http::requests::{
+    CppRequest, Destination, InfrastructureRequest, ParserMetadata, describe, destination_to_record, materialize,
+};
 use crate::fetch::infrastructure::http::response_view::CppResponseView;
 use crate::fetch::infrastructure::http::responses::{BodyBytes, CppResponse};
-use crate::fetch::request::RequestMode;
 use crate::fetch::response::is_ok_status;
 use crate::html::cors_setting_attribute::{CORSSettingAttribute, cors_settings_attribute_credentials_mode};
 use crate::html::fetch_client::FetchClient;
@@ -75,13 +78,14 @@ struct SpeculativeResourceFetch {
 }
 
 fn issue_speculative_fetch(vm: &Vm, document: &CppDocument, url: &Url, entry: &PreloadScannerEntry<'_>) {
-    let request = create_a_potential_cors_request(
+    let mut request = create_a_potential_cors_request(
         url,
         destination_from_preload_scanner(entry.destination),
         cors_setting_from_preload_scanner(entry.cors_setting),
     );
     let settings_object = document.relevant_settings_object();
-    request.set_client(&FetchClient::SettingsObject(settings_object.clone()));
+    request.client = Some(FetchClient::SettingsObject(settings_object.clone()));
+    let request = materialize(&request);
 
     // AD-HOC: The spec expects caching rules, which are not yet fully specified, to stop the normal parser from fetching
     //         the same resource again. A response the HTTP cache can't store would be fetched twice, so once the
@@ -112,7 +116,8 @@ impl ProcessResponseConsumeBody for SpeculativeResourceFetch {
         let BodyBytes::ByteSequence(byte_sequence) = body_bytes else {
             return;
         };
-        if response.is_network_error() {
+        let described = response.describe();
+        if described.is_network_error() {
             return;
         }
 
@@ -124,17 +129,18 @@ impl ProcessResponseConsumeBody for SpeculativeResourceFetch {
             return;
         }
 
-        let key = PreloadKey::create(&self.request);
+        // SAFETY: The request is live.
+        let key = PreloadKey::create(&unsafe { describe(self.request.as_ptr(), None) });
         if has_preloaded_resource(document, &key) {
             return;
         }
 
         // NB: The server may have changed a failed or no-store response since, so fetch it again.
-        let internal_response = response.unsafe_response();
-        if !is_ok_status(internal_response.status()) {
+        let internal_response = described.unsafe_response();
+        if !is_ok_status(internal_response.status) {
             return;
         }
-        let header_list = internal_response.header_list().to_header_list();
+        let header_list = internal_response.header_list.borrow();
         if header_list
             .get(b"Cache-Control")
             .is_some_and(|cache_control| contains_cache_control_directive(&cache_control, b"no-store"))
@@ -144,7 +150,7 @@ impl ProcessResponseConsumeBody for SpeculativeResourceFetch {
 
         // NB: The preload key doesn't hold the request headers a response varies on, and the normal parser's request
         //     may send others (e.g. a script may have set a cookie since). Accept-Encoding doesn't change in between.
-        if vary_field_names(&header_list).is_none_or(|names| names.iter().any(|name| name != b"accept-encoding")) {
+        if vary_field_names(&*header_list).is_none_or(|names| names.iter().any(|name| name != b"accept-encoding")) {
             return;
         }
 
@@ -192,23 +198,22 @@ fn issue_speculative_module_fetch(
     //     current position and this link, and the real modulepreload fetch must apply that policy before it can reuse
     //     the response. This request may warm the HTTP cache, while the real link remains authoritative.
     // NB: The referrer of a new request is "client".
-    let request = CppRequest::create();
-    request.set_url(url);
-    request.set_mode(RequestMode::Cors as u8);
-    request.set_client(&FetchClient::SettingsObject(settings_object.clone()));
-    request.set_destination(destination);
+    let mut request = InfrastructureRequest::new(url.clone());
+    request.mode = Mode::Cors;
+    request.client = Some(FetchClient::SettingsObject(settings_object.clone()));
+    request.destination = Some(destination_to_record(destination));
     if matches!(
         destination,
         Destination::Worker | Destination::SharedWorker | Destination::ServiceWorker
     ) {
-        request.set_mode(RequestMode::SameOrigin as u8);
+        request.mode = Mode::SameOrigin;
     }
     // NB: The request has no initiator type: only the fetch that uses the response reports its timing.
-    set_up_the_module_script_request(&request, &options);
+    set_up_the_module_script_request(&mut request, &options);
 
     fetch(
         &settings_object,
-        &request,
+        &materialize(&request),
         &FetchAlgorithms {
             body_intent: BodyIntent::DrainAndDiscard,
             process_response_consume_body: None,

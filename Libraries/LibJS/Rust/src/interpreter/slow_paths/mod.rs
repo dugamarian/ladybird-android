@@ -35,9 +35,9 @@ pub(crate) use bindings::{
 };
 pub(crate) use calls::{
     bind_this_from_super_call, call, call_construct, call_construct_with_argument_array, call_direct_eval,
-    call_direct_eval_with_argument_array, call_with_argument_array, call_with_rest_arguments, create_arguments,
-    create_rest_params, get_argument, get_class_field_initializer_name, get_class_proto_parent, get_super_constructor,
-    new_class, new_function, new_function_wide, set_function_name, stack_overflow, super_call,
+    call_direct_eval_with_argument_array, call_field_initializer, call_with_argument_array, call_with_rest_arguments,
+    create_arguments, create_rest_params, get_argument, get_class_field_initializer_name, get_class_proto_parent,
+    get_super_constructor, new_class, new_function, new_function_wide, set_function_name, stack_overflow, super_call,
     super_call_with_forwarded_arguments, super_call_with_spread_arguments, try_inline_call,
 };
 // Only the JIT calls this one from outside of calls.rs.
@@ -62,14 +62,15 @@ pub(crate) use operators::{
     to_primitive_with_string_hint, to_string, r#typeof, unary_minus, unary_plus, unsigned_right_shift_values,
 };
 pub(crate) use property_access::{
-    add_private_name, copy_object_excluding_properties, create_data_property_or_throw, delete_by_id, delete_by_value,
-    get_by_id, get_by_id_cached_accessor, get_by_id_from_jit, get_by_id_with_this, get_by_value, get_by_value_from_jit,
-    get_by_value_uncached, get_by_value_with_this, get_length, get_method, get_object_property_iterator,
-    get_private_by_id, has_private_id, init_object_literal_property, new_object, new_object_with_no_prototype,
-    object_property_iterator_next, put_by_id, put_by_id_with_this, put_by_spread, put_by_value, put_by_value_from_jit,
-    put_by_value_uncached, put_by_value_with_this, put_private_by_id, try_get_by_id_cache_on_primitive,
-    try_get_by_value_cache, try_get_by_value_typed_array, try_put_by_id_cache, try_put_by_value_cache,
-    try_put_by_value_holey_array, try_put_by_value_typed_array,
+    add_private_methods, add_private_name, copy_object_excluding_properties, create_data_property_or_throw,
+    define_field, delete_by_id, delete_by_value, get_by_id, get_by_id_cached_accessor, get_by_id_from_jit,
+    get_by_id_with_this, get_by_value, get_by_value_from_jit, get_by_value_uncached, get_by_value_with_this,
+    get_length, get_method, get_object_property_iterator, get_private_by_id, has_private_id,
+    init_object_literal_property, new_object, new_object_with_no_prototype, object_property_iterator_next, put_by_id,
+    put_by_id_with_this, put_by_spread, put_by_value, put_by_value_from_jit, put_by_value_uncached,
+    put_by_value_with_this, put_private_by_id, try_get_by_id_cache_on_primitive, try_get_by_value_cache,
+    try_get_by_value_typed_array, try_put_by_id_cache, try_put_by_value_cache, try_put_by_value_holey_array,
+    try_put_by_value_typed_array,
 };
 
 /// Values lent by their storage.
@@ -185,7 +186,7 @@ pub(crate) fn try_add_own_property(encoded_base: u64, entry_address: u64) -> u64
     // SAFETY: The interpreter passes the first entry of the running instruction's cache.
     // Growing named storage cannot run script or collect garbage, so the entry stays live.
     let entry = unsafe { &*core::ptr::with_exposed_provenance::<PropertyLookupCacheEntry>(entry_address as usize) };
-    if !prepare_cached_property_addition(Vm::of_cell(&*object), object, entry, None) {
+    if !prepare_cached_property_addition(object, entry, None) {
         return 0;
     }
     // The interpreter writes the value before any further calls can move the storage.
@@ -206,6 +207,11 @@ pub(crate) fn try_get_by_id_cache(encoded_base: u64, cache_address: u64) -> u64 
     // SAFETY: The interpreter passes the address of one of the running executable's property lookup caches.
     let cache = unsafe { &*core::ptr::with_exposed_provenance::<PropertyLookupCache>(cache_address as usize) };
     property_access::try_get_by_id_cache(Value::from_bits(encoded_base), cache).0
+}
+
+pub(crate) fn helper_return_promise_to_caller(vm: u64, encoded_value: u64) -> u64 {
+    let vm = vm_from_helper_argument(vm);
+    control::return_promise_to_caller(vm, Value::from_bits(encoded_value)).0 as u64
 }
 
 pub(crate) fn helper_handle_raw_native_exception(vm: u64, encoded_exception: u64) -> u64 {

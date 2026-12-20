@@ -19,7 +19,6 @@
 #include <LibWeb/DOM/EventTarget.h>
 #include <LibWeb/Export.h>
 #include <LibWeb/Forward.h>
-#include <LibWeb/HTML/BarProp.h>
 #include <LibWeb/HTML/GlobalEventHandlers.h>
 #include <LibWeb/HTML/StructuredSerialize.h>
 #include <LibWeb/HTML/WindowEventHandlers.h>
@@ -103,7 +102,7 @@ public:
     DOM::Event* current_event(Bindings::WrapperWorld const&) const;
     void set_current_event(Bindings::WrapperWorld&, DOM::Event* event);
 
-    void query_media_features(Span<CSS::Parser::ValueParserFFI::FfiMediaFeatureValue>) const;
+    CSS::Parser::ValueParserFFI::MediaFeatureEnvironment media_feature_environment() const;
 
     void fire_a_page_transition_event(Utf16FlyString const& event_name, bool persisted);
 
@@ -125,26 +124,14 @@ public:
     GC::Ref<DOM::Document const> document() const;
     Utf16String name() const;
     void set_name(Utf16View);
-    Utf16String status() const;
     void close();
     bool closed() const;
-    void set_status(Utf16View);
-    [[nodiscard]] GC::Ref<Location> location();
     GC::Ref<History> history() const;
     GC::Ref<Navigation> navigation();
     bool origin_agent_cluster() const;
     void stop();
     void focus();
     void blur();
-
-    // For historical reasons, the Window interface had some properties that represented the visibility of certain web browser interface elements.
-    // For privacy and interoperability reasons, those properties now return values that represent whether the Window's browsing context's is popup property is true or false.
-    GC::Ref<BarProp> locationbar();
-    GC::Ref<BarProp> menubar();
-    GC::Ref<BarProp> personalbar();
-    GC::Ref<BarProp> scrollbars();
-    GC::Ref<BarProp> statusbar();
-    GC::Ref<BarProp> toolbar();
 
     GC::Ref<WindowProxy> frames() const;
     u32 length();
@@ -154,12 +141,10 @@ public:
     GC::Ptr<DOM::Element const> frame_element() const;
     WebIDL::ExceptionOr<GC::Ptr<WindowProxy>> open(Optional<Utf16String> const& url, Optional<Utf16String> const& target, Optional<Utf16String> const& features);
 
-    [[nodiscard]] GC::Ref<Navigator> navigator();
-    GC::Ptr<Navigator> navigator_if_created() const { return m_navigator; }
+    GC::Ref<MediaCapture::MediaDevices> media_devices();
+    GC::Ptr<MediaCapture::MediaDevices> media_devices_if_created() const { return m_media_devices; }
     // https://html.spec.whatwg.org/multipage/interaction.html#close-watcher-manager
     DOM::RustFFI::CloseWatcherManagerField& close_watcher_manager() { return m_close_watcher_manager; }
-    [[nodiscard]] GC::Ref<CookieStore::CookieStore> cookie_store();
-    [[nodiscard]] GC::Ref<Bindings::RustInterfaceCell> speech_synthesis();
 
     void print();
 
@@ -170,7 +155,6 @@ public:
     [[nodiscard]] GC::Ref<CSS::CSSStyleProperties> get_computed_style(DOM::Element&, Optional<Utf16String> const& pseudo_element) const;
 
     WebIDL::ExceptionOr<GC::Ref<CSS::MediaQueryList>> match_media(Utf16View query);
-    [[nodiscard]] GC::Ref<CSS::Screen> screen();
     [[nodiscard]] GC::Ptr<CSS::VisualViewport> visual_viewport();
 
     void update_layout_that_sizes_viewport();
@@ -190,8 +174,6 @@ public:
     void add_animation_frame_steps(GC::Ref<GC::Function<void(double)>>);
 
     GC::Ptr<Selection::Selection> get_selection() const;
-
-    [[nodiscard]] GC::Ref<External> external();
 
     [[nodiscard]] GC::Ref<CustomElementRegistry> custom_elements();
 
@@ -248,12 +230,10 @@ private:
     //         listener of its own world runs. At least one other browser keeps the current event for each world too.
     HashMap<GC::Ref<Bindings::WrapperWorld>, GC::Ref<DOM::Event>> m_current_event_of_other_worlds;
 
-    GC::Ptr<CSS::Screen> m_screen;
-    GC::Ptr<Navigator> m_navigator;
-    GC::Ptr<Location> m_location;
+    // https://w3c.github.io/mediacapture-main/#dom-navigator-mediadevices
+    GC::Ptr<MediaCapture::MediaDevices> m_media_devices;
+
     DOM::RustFFI::CloseWatcherManagerField m_close_watcher_manager {};
-    GC::Ptr<CookieStore::CookieStore> m_cookie_store;
-    GC::Ptr<Bindings::RustInterfaceCell> m_speech_synthesis;
 
     // https://html.spec.whatwg.org/multipage/nav-history-apis.html#window-navigation-api
     GC::Ptr<Navigation> m_navigation;
@@ -271,17 +251,6 @@ private:
 
     // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-window-status
     // When the Window object is created, the attribute must be set to the empty string. It does not do anything else.
-    Utf16String m_status;
-
-    GC::Ptr<BarProp> m_locationbar;
-    GC::Ptr<BarProp> m_menubar;
-    GC::Ptr<BarProp> m_personalbar;
-    GC::Ptr<BarProp> m_scrollbars;
-    GC::Ptr<BarProp> m_statusbar;
-    GC::Ptr<BarProp> m_toolbar;
-
-    // https://html.spec.whatwg.org/multipage/obsolete.html#dom-external
-    GC::Ptr<External> m_external;
 
     // https://w3c.github.io/largest-contentful-paint/#has-dispatched-scroll-event
     // Each Window has has dispatched scroll event, a boolean which is initially set to false.

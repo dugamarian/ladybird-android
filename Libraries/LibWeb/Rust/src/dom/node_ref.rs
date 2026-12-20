@@ -47,6 +47,7 @@ use super::node::NodeCell;
 use super::node::compress;
 use super::node::decompress;
 use super::node_class::NodeClassId;
+use super::node_core::CPP_NODE_HAS_ASSIGNED_SLOT;
 use super::node_core::CppNodeFlags;
 use super::node_core::DocumentCore;
 use super::node_core::DocumentFragmentCore;
@@ -292,7 +293,7 @@ impl NodeRef {
 
     /// https://dom.spec.whatwg.org/#concept-tree-child
     #[inline(always)]
-    pub fn children(self) -> impl Iterator<Item = NodeRef> {
+    pub fn children(self) -> impl Iterator<Item = NodeRef> + Clone {
         core::iter::successors(self.first_child(), |child| child.next_sibling())
     }
 
@@ -508,6 +509,9 @@ impl NodeRef {
     /// https://dom.spec.whatwg.org/#slotable-assigned-slot
     #[inline(always)]
     pub fn assigned_slot(self) -> Option<NodeRef> {
+        if !self.cpp_flags().has(CPP_NODE_HAS_ASSIGNED_SLOT) {
+            return None;
+        }
         match self.node_type() {
             NodeType::ELEMENT_NODE => Self::follow(self.element_core()?.assigned_slot()),
             NodeType::TEXT_NODE | NodeType::CDATA_SECTION_NODE => {

@@ -33,9 +33,11 @@ pub mod playback_session;
 pub mod playback_states;
 pub mod processors;
 pub mod producers;
+mod query_workers;
 pub mod remote_video_decoder;
 pub mod sinks;
 #[cfg(test)]
 pub mod tests;
 mod thread_pool;
+mod video_encoder;
 pub mod video_presentation;

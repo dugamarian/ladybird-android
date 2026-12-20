@@ -344,7 +344,7 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
     }
 
     #[inline]
-    pub(super) fn facts(&self, node: Node) -> NodeFacts<'pass> {
+    pub(super) fn facts(&self, node: Node) -> NodeFacts<'_> {
         NodeFacts::new(&self.pass, node)
     }
 
@@ -1061,7 +1061,7 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
         sized: SizedBox<'_>,
         available_space: AvailableSpace,
         constraints: ContainingBlockConstraints,
-    ) -> (&'pass ComputedSize, &'pass ComputedSize) {
+    ) -> (&ComputedSize, &ComputedSize) {
         let node = sized.node;
         let style = self.style(node);
         // NB: A size that is auto itself keeps its value, as does a calc-size(), which resolves against the size its
@@ -1727,21 +1727,17 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
     }
 
     // The computed `height`, or `auto` where a percentage of it is treated as `auto`.
-    pub(crate) fn preferred_block_size(
-        &self,
-        node: Node,
-        constraints: ContainingBlockConstraints,
-    ) -> &'pass ComputedSize {
+    pub(crate) fn preferred_block_size(&self, node: Node, constraints: ContainingBlockConstraints) -> &ComputedSize {
         let facts = self.facts(node);
         let style = self.with_anchor_sizes(node, facts.style());
         Self::preferred_block_size_from(&facts, style.height(), constraints)
     }
 
-    fn preferred_block_size_from(
+    fn preferred_block_size_from<'size>(
         facts: &NodeFacts<'_>,
-        size: &'pass ComputedSize,
+        size: &'size ComputedSize,
         constraints: ContainingBlockConstraints,
-    ) -> &'pass ComputedSize {
+    ) -> &'size ComputedSize {
         if !size.contains_percentage() {
             return size;
         }
@@ -2246,6 +2242,7 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
         .then_some(ContentBlockSizeMeasurement::WithLayout);
         let result = formatting_context::lay_out_measurement_root_for_its_result(self.pass, node, root, input);
         result
+            .rare()
             .content_block_size_for_aspect_ratio_minimum
             .unwrap_or(result.automatic_content_block_size)
     }
@@ -4627,13 +4624,15 @@ impl<'pass, 'container> SizingContext<'pass, 'container> {
         //     available to it, which it then overflows.
         // https://drafts.csswg.org/css-tables-3/#computing-the-table-height
         let table_box_border_box_block_size = wrapper_outputs
+            .rare()
             .table_box_in_wrapper_border_box_block_size
             .expect("a table wrapper's measurement run lays out the table box inside it");
         TableWrapperBlockSizes {
             table_box_border_box_block_size,
             wrapper_content_block_size: wrapper_outputs.automatic_content_block_size,
-            wrapper_content_inline_size: wrapper_outputs.table_wrapper_content_inline_size,
+            wrapper_content_inline_size: wrapper_outputs.rare().table_wrapper_content_inline_size,
             orthogonal_table_box_border_box_inline_size: wrapper_outputs
+                .rare()
                 .orthogonal_table_box_in_wrapper_border_box_inline_size,
         }
     }

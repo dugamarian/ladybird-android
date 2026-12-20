@@ -25,7 +25,6 @@ use crate::dom::node_class::NodeClassId;
 use crate::dom::node_core::DOCUMENT_EDITING_INSIDE_SCRIPT_EDIT_ON_ITS_OWN;
 use crate::dom::node_ref::NodeRef;
 use crate::dom::strings::units_equal;
-use crate::dom::strings::units_equal_ascii;
 use crate::dom::strings::units_slice;
 use crate::editing::command_table::EditingCommand;
 use crate::editing::deletion::backspace_start;
@@ -173,24 +172,38 @@ pub(crate) fn handle_insert_of_units(
         user_typed_in_web_authentication_field(main_thread, control);
     }
 
-    let remaining_length = text_node
-        .text_max_length()
-        .map(|max_length| (max_length as usize).wrapping_sub(text_node.read(main_thread).data().units().len()));
-    let data_for_insertion = match data_string {
-        Some(data_string) if remaining_length.is_none_or(|remaining_length| remaining_length >= data.len()) => {
-            data_string.clone()
-        }
-        _ => ak::Utf16String::from_units_concatenation([units_slice(data, 0, remaining_length.unwrap_or(usize::MAX))]),
-    };
-
     let core = text_control_core(&control);
     let selection_start = core.selection_start();
     let selection_end = core.selection_end();
+    let mut insertion_length = data.len();
+    if let Some(max_length) = text_node.text_max_length() {
+        let length = text_node.read(main_thread).data().units().len();
+        let selected = (selection_end - selection_start) as usize;
+        let remaining = (max_length as usize).saturating_sub(length.saturating_sub(selected));
+        if remaining < insertion_length {
+            insertion_length = remaining;
+            if remaining > 0
+                && (0xd800..0xdc00).contains(&data.code_unit_at(remaining - 1))
+                && (0xdc00..0xe000).contains(&data.code_unit_at(remaining))
+            {
+                insertion_length -= 1;
+            }
+            if insertion_length == 0 {
+                return;
+            }
+        }
+    }
+    let data_for_insertion = match data_string {
+        Some(data_string) if insertion_length == data.len() => data_string.clone(),
+        _ => ak::Utf16String::from_units_concatenation([units_slice(data, 0, insertion_length)]),
+    };
 
     // Record the edit on the document's editing history so the user can undo it. Pastes never
     // coalesce with typing, like in the editing host path.
-    let is_input_type = |name: &str| units_equal_ascii(input_type.as_units(), name);
-    let category = if is_input_type("insertFromPaste") || is_input_type("insertReplacementText") {
+    let is_input_type = |name: usize| input_type.raw_identity() == name;
+    let category = if is_input_type(ak::fly_string_raw!("insertFromPaste"))
+        || is_input_type(ak::fly_string_raw!("insertReplacementText"))
+    {
         UndoStepCategory::Other
     } else {
         UndoStepCategory::Insertion
@@ -199,7 +212,8 @@ pub(crate) fn handle_insert_of_units(
     let old_text_node_data = text_node.read(main_thread).data().to_utf16_string();
     // INTEROP: Chromium's text controls end a typing unit one character into a new line, so a line break closes the
     //          undo step after the next action that merges into it.
-    let closes_after_next_merge = is_input_type("insertLineBreak") || is_input_type("insertParagraph");
+    let closes_after_next_merge =
+        is_input_type(ak::fly_string_raw!("insertLineBreak")) || is_input_type(ak::fly_string_raw!("insertParagraph"));
     history::replace_text_control_range(
         main_thread,
         control,
@@ -212,10 +226,10 @@ pub(crate) fn handle_insert_of_units(
 
     // The input event's data attribute is only set for certain input types according to:
     // https://w3c.github.io/input-events/#overview
-    let data_for_input_event = (is_input_type("insertText")
-        || is_input_type("insertCompositionText")
-        || is_input_type("insertFromPaste")
-        || is_input_type("insertReplacementText"))
+    let data_for_input_event = (is_input_type(ak::fly_string_raw!("insertText"))
+        || is_input_type(ak::fly_string_raw!("insertCompositionText"))
+        || is_input_type(ak::fly_string_raw!("insertFromPaste"))
+        || is_input_type(ak::fly_string_raw!("insertReplacementText")))
     .then_some(data_for_insertion);
 
     did_edit_text_node(
@@ -246,13 +260,13 @@ pub(crate) fn deletion_target_range(
     let mut start = (core.selection_start() as usize).min(length);
     let mut end = (core.selection_end() as usize).min(length);
     if start == end {
-        let is_input_type = |name: &str| units_equal_ascii(input_type.as_units(), name);
-        if is_input_type("deleteContentBackward") {
+        let is_input_type = |name: usize| input_type.raw_identity() == name;
+        if is_input_type(ak::fly_string_raw!("deleteContentBackward")) {
             start = grapheme_boundary(main_thread, text, start, false).unwrap_or(start);
             start = backspace_start(main_thread, text, start, end);
-        } else if is_input_type("deleteContentForward") {
+        } else if is_input_type(ak::fly_string_raw!("deleteContentForward")) {
             end = grapheme_boundary(main_thread, text, end, true).unwrap_or(end);
-        } else if is_input_type("deleteWordBackward") {
+        } else if is_input_type(ak::fly_string_raw!("deleteWordBackward")) {
             let segmenter = hooks::cached_text_segmenter(main_thread, text, TextSegmenterGranularity::Word);
             // SAFETY: The segmenter is the one the text node keeps, which is live.
             let segmenter = unsafe { CachedSegmenter::new(segmenter, main_thread) };
@@ -264,7 +278,7 @@ pub(crate) fn deletion_target_range(
                     break;
                 }
             }
-        } else if is_input_type("deleteWordForward") {
+        } else if is_input_type(ak::fly_string_raw!("deleteWordForward")) {
             let segmenter = hooks::cached_text_segmenter(main_thread, text, TextSegmenterGranularity::Word);
             // SAFETY: The segmenter is the one the text node keeps, which is live.
             let segmenter = unsafe { CachedSegmenter::new(segmenter, main_thread) };
@@ -276,7 +290,7 @@ pub(crate) fn deletion_target_range(
                     break;
                 }
             }
-        } else if is_input_type("deleteSoftLineBackward") {
+        } else if is_input_type(ak::fly_string_raw!("deleteSoftLineBackward")) {
             if start > 0 && text.read(main_thread).data().units().code_unit_at(start - 1) == u16::from(b'\n') {
                 start -= 1;
             } else if control.class_id() == NodeClassId::HTMLInputElement {
@@ -302,7 +316,7 @@ pub(crate) fn deletion_target_range(
                     offset
                 };
             }
-        } else if is_input_type("deleteHardLineForward") {
+        } else if is_input_type(ak::fly_string_raw!("deleteHardLineForward")) {
             end = end_of_line(text.read(main_thread).data().units(), end);
             if start == end && end < length {
                 end += 1;
@@ -332,9 +346,9 @@ pub(crate) fn handle_delete(main_thread: &mut MainThread<'_>, control: NodeRef, 
     // Record the edit on the document's editing history so the user can undo it. Backward and
     // forward deletion runs coalesce separately, and cuts never coalesce, like in the editing
     // host path.
-    let category = if units_equal_ascii(input_type.as_units(), "deleteContentBackward") {
+    let category = if input_type.raw_identity() == ak::fly_string_raw!("deleteContentBackward") {
         UndoStepCategory::BackwardDeletion
-    } else if units_equal_ascii(input_type.as_units(), "deleteContentForward") {
+    } else if input_type.raw_identity() == ak::fly_string_raw!("deleteContentForward") {
         UndoStepCategory::ForwardDeletion
     } else {
         UndoStepCategory::Other
@@ -427,27 +441,26 @@ pub(crate) fn edit_text_control(
     // NB: See the note at reveal_cursor_if_pending() in HTML/FormAssociatedElement.h.
     text_control_core(&control).set(TEXT_CONTROL_CURSOR_REVEAL_IN_NEXT_RENDERING_UPDATE, true);
 
-    let input_type = |name: &str| ak::Utf16FlyString::from_utf8(name);
     match command {
-        EditingCommand::Delete => handle_delete(main_thread, control, &input_type("deleteContentBackward")),
-        EditingCommand::ForwardDelete => handle_delete(main_thread, control, &input_type("deleteContentForward")),
-        EditingCommand::InsertText => handle_insert(main_thread, control, &input_type("insertText"), value),
+        EditingCommand::Delete => handle_delete(main_thread, control, &ak::fly_string!("deleteContentBackward")),
+        EditingCommand::ForwardDelete => handle_delete(main_thread, control, &ak::fly_string!("deleteContentForward")),
+        EditingCommand::InsertText => handle_insert(main_thread, control, &ak::fly_string!("insertText"), value),
         EditingCommand::InsertHTML => {
             // NB: A text control can only contain text, so insert the text of the HTML. Parse it with a div as the
             //     context element, since a textarea as the context element would parse it as text.
             let text = hooks::text_content_of_html_fragment(main_thread, control.document(), value);
-            handle_insert(main_thread, control, &input_type("insertText"), &text);
+            handle_insert(main_thread, control, &ak::fly_string!("insertText"), &text);
         }
         EditingCommand::InsertLineBreak => handle_insert(
             main_thread,
             control,
-            &input_type("insertLineBreak"),
+            &ak::fly_string!("insertLineBreak"),
             &ak::Utf16String::from_ascii(b"\n"),
         ),
         EditingCommand::InsertParagraph => handle_insert(
             main_thread,
             control,
-            &input_type("insertParagraph"),
+            &ak::fly_string!("insertParagraph"),
             &ak::Utf16String::from_ascii(b"\n"),
         ),
         EditingCommand::SelectAll => InputEventsTarget::of_node(control).select_all(main_thread),

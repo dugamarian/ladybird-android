@@ -4,20 +4,28 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include "../../LibWebView/PageServer.h"
+#include "BrowserTest.h"
 #include <AK/AnyOf.h>
+#include <AK/TemporaryChange.h>
+#include <Hub/LaunchArguments.h>
+#include <LibCore/Promise.h>
 #include <LibGfx/Bitmap.h>
-#include <LibMain/Main.h>
-#include <LibTest/TestSuite.h>
 #include <LibURL/Parser.h>
 #include <LibURL/URL.h>
+#include <LibWebView/BrowserProcess.h>
+#include <Tests/LibWebView/PageServer.h>
 #include <UI/Qt/Application.h>
 #include <UI/Qt/BookmarkStore.h>
 #include <UI/Qt/BrowserWindow.h>
+#include <UI/Qt/ChromeStyle.h>
+#include <UI/Qt/ExtensionInstall.h>
 #include <UI/Qt/ExtensionPopover.h>
 #include <UI/Qt/ExtensionSidePanel.h>
 #include <UI/Qt/ExtensionWindow.h>
 #include <UI/Qt/HubConnection.h>
 #include <UI/Qt/JavaScriptDialog.h>
+#include <UI/Qt/LadybirdButton.h>
 #include <UI/Qt/PermissionPromptPopover.h>
 #include <UI/Qt/Popover.h>
 #include <UI/Qt/RemoteDownloads.h>
@@ -34,39 +42,146 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QMoveEvent>
 #include <QPointer>
 #include <QPushButton>
-#include <QTemporaryDir>
+#include <QResizeEvent>
+#include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QShortcut>
+#include <QStyle>
 #include <QTimer>
 #include <QToolButton>
 #include <QtCore/qtestsupport_core.h>
 
 using namespace Ladybird;
 
-ErrorOr<int> ladybird_main(Main::Arguments arguments)
-{
-    QTemporaryDir directory;
-    VERIFY(directory.isValid());
-    qputenv("XDG_DATA_HOME", directory.path().toUtf8());
-    qputenv("XDG_CACHE_HOME", directory.path().toUtf8());
-    qputenv("QT_QPA_PLATFORM", "offscreen");
-    QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
-
-    auto extension_path = ak_string_from_qstring(QFileInfo(__FILE__).dir().absoluteFilePath("Extensions/slow-popup"));
-    Array argument_strings { arguments.strings[0], "--test-mode"sv, "--load-extension"sv, extension_path.bytes_as_string_view() };
-    Main::Arguments browser_arguments { 1, arguments.argv, argument_strings };
-#if defined(LADYBIRD_BINARY_PATH)
-    auto application = TRY(Application::create(browser_arguments, LADYBIRD_BINARY_PATH));
-#else
-    auto application = TRY(Application::create(browser_arguments));
+#if defined(AK_OS_MACOS)
+void qt_set_sequence_auto_mnemonic(bool);
 #endif
 
-    auto result = Test::TestSuite::the().main(arguments.argv[0], arguments.strings);
-    Test::TestSuite::release();
-    return result != 0;
+ErrorOr<int> ladybird_main(Main::Arguments arguments)
+{
+    auto extension_path = ak_string_from_qstring(QFileInfo(__FILE__).dir().absoluteFilePath("Extensions/slow-popup"));
+    auto commands_path = ak_string_from_qstring(QFileInfo(__FILE__).dir().absoluteFilePath("Extensions/shortcuts"));
+    // The first "--" is the value of an option. Only the second separates the URLs from the options.
+    Array argument_strings {
+        arguments.strings[0],
+        "--test-mode"sv,
+        "--load-extension"sv,
+        extension_path.bytes_as_string_view(),
+        "--load-extension"sv,
+        commands_path.bytes_as_string_view(),
+        "--screenshot-path"sv,
+        "--"sv,
+        "--"sv,
+        "about:blank"sv,
+    };
+    return Test::run_browser_tests(arguments, argument_strings);
 }
+
+TEST_CASE(hub_startup_options_are_not_treated_as_urls_after_double_dash)
+{
+    auto const& urls = Application::browser_options().raw_urls;
+    EXPECT_EQ(urls.size(), 1u);
+    if (!urls.is_empty())
+        EXPECT_EQ(urls.first(), "about:blank"sv);
+}
+
+TEST_CASE(hub_launch_skips_required_option_values)
+{
+    auto launch = Hub::LaunchArguments::inspect(Array { "--profile"sv, "--"sv, "--headless=text"sv, "about:blank"sv });
+    EXPECT(launch.headless);
+    EXPECT_EQ(launch.options_end, 4u);
+
+    launch = Hub::LaunchArguments::inspect(Array { "--headless=text"sv, "--profile"sv, "--"sv, "--ui-pid=123"sv, "--"sv, "--ui-pid=456"sv });
+    EXPECT(launch.headless);
+    EXPECT_EQ(launch.options_end, 4u);
+    EXPECT_EQ(launch.ui_process_id.value_or(0), 123);
+
+    launch = Hub::LaunchArguments::inspect(Array { "--load-extension"sv, "--headless"sv, "-C"sv, "--ui-pid=123"sv, "--"sv, "--headless=text"sv });
+    EXPECT(!launch.headless);
+    EXPECT_EQ(launch.options_end, 4u);
+    EXPECT(!launch.ui_process_id.has_value());
+}
+
+TEST_CASE(only_a_positive_pid_from_the_last_ui_option_starts_a_watcher)
+{
+    auto launch = Hub::LaunchArguments::inspect(Array { "--ui-pid=123"sv, "--ui-info=ff"sv, "--ui-pid"sv, "456"sv });
+    EXPECT_EQ(launch.ui_process_id.value_or(0), 456);
+    for (auto invalid : { "--ui-pid=-1"sv, "--ui-pid=0"sv, "--ui-pid=2147483648"sv, "--ui-pid="sv, "--ui-pid=1foo"sv }) {
+        launch = Hub::LaunchArguments::inspect(Array { "--ui-pid=123"sv, invalid });
+        EXPECT(!launch.ui_process_id.has_value());
+    }
+}
+
+TEST_CASE(second_launch_window_selection)
+{
+    using WebView::BrowserProcess;
+    using WebView::NewWindow;
+
+    Vector<ByteString> urls;
+    EXPECT_EQ(BrowserProcess::window_for_handover(urls, NewWindow::No), NewWindow::Yes);
+    EXPECT_EQ(BrowserProcess::window_for_handover(urls, NewWindow::Yes), NewWindow::Yes);
+    EXPECT_EQ(BrowserProcess::window_for_handover(urls, NewWindow::Private), NewWindow::Private);
+
+    urls.append("about:blank");
+    EXPECT_EQ(BrowserProcess::window_for_handover(urls, NewWindow::No), NewWindow::No);
+    urls.append("about:version");
+    EXPECT_EQ(BrowserProcess::window_for_handover(urls, NewWindow::No), NewWindow::No);
+    EXPECT_EQ(BrowserProcess::window_for_handover(urls, NewWindow::Yes), NewWindow::Yes);
+    EXPECT_EQ(BrowserProcess::window_for_handover(urls, NewWindow::Private), NewWindow::Private);
+}
+
+#if defined(AK_OS_MACOS)
+TEST_CASE(second_launch_from_dock)
+{
+    auto& application = Application::the();
+    Vector<QPointer<QWidget>> other_windows;
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        if (is<BrowserWindow>(*widget) && widget->isVisible()) {
+            widget->hide();
+            other_windows.append(widget);
+        }
+    }
+
+    QEvent activate(QEvent::ApplicationActivate);
+    QApplication::sendEvent(qApp, &activate);
+    QPointer<BrowserWindow> first = application.active_window_if_any();
+    VERIFY(first);
+    EXPECT(first->isVisible());
+    EXPECT_EQ(first->tab_count(), 1);
+
+    QPointer<BrowserWindow> second = &application.new_window({ URL::about_blank() });
+    second->showMinimized();
+    VERIFY(second->isMinimized());
+    QApplication::sendEvent(qApp, &activate);
+    EXPECT_EQ(application.active_window_if_any(), second.data());
+    EXPECT(second->isMinimized());
+    EXPECT_EQ(first->tab_count(), 1);
+
+    first->showMinimized();
+    VERIFY(first->isMinimized());
+    QApplication::sendEvent(qApp, &activate);
+    EXPECT_EQ(application.active_window_if_any(), second.data());
+    EXPECT(first->isMinimized());
+    EXPECT(!second->isMinimized());
+    EXPECT_EQ(second->tab_count(), 1);
+    EXPECT(QTest::qWaitFor([&] { return first->view().url() == Application::settings().new_tab_page_url(); }));
+
+    first->deleteLater();
+    second->deleteLater();
+    EXPECT(QTest::qWaitFor([&] { return !first && !second; }));
+    for (auto& other : other_windows) {
+        if (other)
+            other->show();
+    }
+}
+#endif
 
 TEST_CASE(new_tab_from_tab_menu_focuses_the_address_bar)
 {
@@ -161,6 +276,41 @@ TEST_CASE(return_clicks_reload_on_the_crash_screen)
     press_key_in_focused_widget(Qt::Key_Return);
     QObject::disconnect(connection);
     EXPECT(clicked);
+}
+
+TEST_CASE(extension_shortcuts_yield_to_browser_actions_and_shortcuts)
+{
+    HubConnection::the().async_ui_did_start();
+    VERIFY(QTest::qWaitFor([] { return !HubConnection::the().extension_shortcuts(false).is_empty(); }));
+    auto const& keys = HubConnection::the().extension_shortcuts(false);
+    EXPECT_EQ(keys.size(), 4u);
+    EXPECT(keys.contains_slow("Alt+Shift+P"sv));
+    EXPECT(keys.contains_slow("Alt+Shift+S"sv));
+    EXPECT(keys.contains_slow("Alt+Shift+U"sv));
+    EXPECT(keys.contains_slow("Alt+Shift+Z"sv));
+
+    BrowserWindow window({ URL::about_blank() });
+    auto count = [&](QKeySequence const& key) {
+        int matches = 0;
+        for (auto* shortcut : window.findChildren<QShortcut*>()) {
+            if (shortcut->keys().contains(key))
+                ++matches;
+        }
+        return matches;
+    };
+    QKeySequence first(Qt::ALT | Qt::SHIFT | Qt::Key_P);
+    QKeySequence second(Qt::ALT | Qt::SHIFT | Qt::Key_S);
+    QKeySequence third(Qt::ALT | Qt::SHIFT | Qt::Key_Z);
+    EXPECT_EQ(count(first), 1);
+    EXPECT_EQ(count(second), 1);
+    QAction action(&window);
+    action.setShortcuts({ QKeySequence(Qt::Key_F2), first });
+    window.addAction(&action);
+    QShortcut shortcut(second, &window);
+    window.update_extension_shortcuts();
+    EXPECT_EQ(count(first), 0);
+    EXPECT_EQ(count(second), 1);
+    EXPECT_EQ(count(third), 1);
 }
 
 TEST_CASE(middle_click_opens_a_bookmark_in_the_clicked_window)
@@ -308,6 +458,64 @@ static HubWindow* open_popup_window(WebView::WindowRequest const& request)
     return nullptr;
 }
 
+class UpdateOfferObserver final : public QObject {
+public:
+    UpdateOfferObserver()
+    {
+        qApp->installEventFilter(this);
+    }
+
+    bool application_active { false };
+    QPointer<QWidget> alerted;
+    QPointer<QWidget> raised;
+
+private:
+    TemporaryChange<Function<bool()>> m_active { Application::the().is_active, [this] { return application_active; } };
+    TemporaryChange<Function<void(QWidget&)>> m_alert { Application::the().alert, [this](QWidget& window) { alerted = &window; } };
+
+    virtual bool eventFilter(QObject* object, QEvent* event) override
+    {
+        auto* widget = qobject_cast<QWidget*>(object);
+        if (event->type() == QEvent::ZOrderChange && widget && widget->isWindow())
+            raised = widget;
+        return false;
+    }
+};
+
+TEST_CASE(background_focus_update_offers)
+{
+    auto& application = Application::the();
+    QPointer window = &application.new_window({});
+    VERIFY(QTest::qWaitFor([&] { return window->isActiveWindow(); }));
+    auto check_offer = [&](auto offer) {
+        UpdateOfferObserver observer;
+        offer();
+        EXPECT(application.update_button_label().has_value());
+        EXPECT(!QApplication::activePopupWidget());
+        EXPECT(!observer.raised);
+        EXPECT(observer.alerted == window);
+        observer.alerted = nullptr;
+        observer.application_active = true;
+        offer();
+        auto* popup = as_if<MessagePopover>(QApplication::activePopupWidget());
+        VERIFY(popup);
+        EXPECT(popup->isVisible());
+        EXPECT(observer.raised == popup);
+        EXPECT(!observer.alerted);
+        popup->close_immediately();
+        VERIFY(QTest::qWaitFor([&] { return window->isActiveWindow(); }));
+    };
+#if defined(LADYBIRD_HAS_UPDATE_CHECK)
+    check_offer([] {
+        HubClientStub& ui = HubConnection::the();
+        ui.app_display_update_check_result(WebView::UpdateCheckResult::Kind::UpdateAvailable, "1.2.3"_string, {}, WebView::InstallMethod::Source, WebView::UpdateCheckTrigger::Automatic);
+    });
+#endif
+    check_offer([&] { application.offer_restart_after_update(WebView::UpdateCheckTrigger::Automatic); });
+    window->close();
+    VERIFY(QTest::qWaitFor([&] { return !window; }));
+}
+
 TEST_CASE(unsigned_extension_install_requires_opt_in_and_confirmation)
 {
     auto& settings = Application::settings();
@@ -323,34 +531,67 @@ TEST_CASE(unsigned_extension_install_requires_opt_in_and_confirmation)
     };
 
     auto notice = ask_to_install();
-    auto* message = qobject_cast<QMessageBox*>(notice.data());
+    VERIFY(notice);
+    auto* message = notice->findChild<QLabel*>("LadybirdExtensionDialogText");
     VERIFY(message);
-    EXPECT(message->informativeText().contains("Allow unsigned extensions"));
-    message->accept();
+    EXPECT(message->text().contains("Allow unsigned extensions"));
+    auto* dismiss_notice = notice->findChild<QPushButton*>("LadybirdExtensionDialogDismissButton");
+    VERIFY(dismiss_notice);
+    dismiss_notice->click();
     VERIFY(QTest::qWaitFor([&] { return !notice; }));
 
     settings.set_config_variable(allow_unsigned, true);
     auto prompt = ask_to_install();
     VERIFY(prompt);
     auto* confirmation = prompt->findChild<QCheckBox*>();
-    auto* buttons = prompt->findChild<QDialogButtonBox*>();
-    VERIFY(confirmation && buttons);
-    EXPECT(buttons->button(QDialogButtonBox::Cancel)->isDefault());
-    QAbstractButton* accept = nullptr;
-    for (auto* button : buttons->buttons()) {
-        if (buttons->buttonRole(button) == QDialogButtonBox::AcceptRole)
-            accept = button;
-    }
-    VERIFY(accept);
+    auto* cancel = prompt->findChild<QPushButton*>("LadybirdExtensionDialogDismissButton");
+    auto* accept = prompt->findChild<QPushButton*>("LadybirdExtensionDialogAcceptButton");
+    VERIFY(confirmation && cancel && accept);
+    EXPECT(cancel->isDefault());
     EXPECT(!confirmation->isChecked());
     EXPECT(!accept->isEnabled());
     confirmation->click();
     EXPECT(accept->isEnabled());
+    EXPECT(cancel->isDefault());
+    // Enter only presses the accept button while that has the focus.
+    accept->setFocus();
+    EXPECT(QTest::qWaitFor([&] { return accept->isDefault() && !cancel->isDefault(); }));
+    confirmation->setFocus();
+    EXPECT(QTest::qWaitFor([&] { return cancel->isDefault() && !accept->isDefault(); }));
     confirmation->click();
     EXPECT(!accept->isEnabled());
     prompt->reject();
     VERIFY(QTest::qWaitFor([&] { return !prompt; }));
     settings.set_config_variable(allow_unsigned, false);
+}
+
+TEST_CASE(extension_install_prompt_fits_on_a_screen_that_is_too_short_for_all_permissions)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    VERIFY(QTest::qWaitFor([&] { return QApplication::activeWindow() == &window; }));
+
+    Hub::ExtensionInstallPrompt prompt;
+    prompt.title = "Add Extension?"_string;
+    prompt.version_line = "Version 1.0"_string;
+    prompt.intro = "It will be able to:"_string;
+    prompt.groups.append({ "Websites"_string, {} });
+    for (int i = 0; i < 50; ++i)
+        prompt.groups.last().lines.append(MUST(String::formatted("Read and change data on site {}", i)));
+    // This is long enough that the prompt would be taller than the screen if the list did not give way.
+    prompt.notice = MUST(String::repeated("This text takes up some of the height. "_string, 20));
+    show_extension_install_prompt(prompt);
+
+    VERIFY(QTest::qWaitFor([] { return QApplication::activeModalWidget(); }));
+    QPointer<QWidget> dialog = QApplication::activeModalWidget();
+    auto* list = dialog->findChild<QScrollArea*>("LadybirdExtensionDialogList");
+    auto* accept = dialog->findChild<QPushButton*>("LadybirdExtensionDialogAcceptButton");
+    VERIFY(list && accept);
+    EXPECT(dialog->height() <= window.screen()->availableGeometry().height());
+    EXPECT(dialog->rect().contains(QRect(accept->mapTo(dialog, QPoint {}), accept->size())));
+    EXPECT(list->verticalScrollBar()->maximum() > 0);
+
+    dialog->close();
+    VERIFY(QTest::qWaitFor([&] { return !dialog; }));
 }
 
 static constexpr auto slow_popup_extension_id = "slow-popup@extensions.tests.ladybird.org"sv;
@@ -446,6 +687,198 @@ static void send_key_event(QWidget& widget, QEvent::Type type, Qt::Key key, Qt::
     send_input_from_user(widget, event);
 }
 
+TEST_CASE(escape_closes_find_in_page_after_clicking_the_page)
+{
+    Test::PageServer server([](StringView path) {
+        if (path == "/slow"sv)
+            return Test::PageResponse { .hold = true };
+        return Test::PageResponse { .body = R"~~~(
+            <title>Ready</title>
+            one one
+            <img src="/slow">
+            <script>
+                addEventListener("keydown", event => {
+                    if (event.key === "Escape" && document.title === "Ready") {
+                        event.preventDefault();
+                        document.title = "Canceled";
+                    }
+                });
+            </script>
+        )~~~"sv };
+    });
+    auto& window = Application::the().new_window({ server.url("127.0.0.1"sv, "/"sv) });
+    auto& view = window.view();
+    VERIFY(QTest::qWaitFor([&] { return view.title() == "Ready"_utf16 && !server.held_requests_were_cancelled(); }));
+    view.setFocus();
+    VERIFY(view.hasFocus());
+
+    send_key_event(view, QEvent::KeyPress, Qt::Key_F, Qt::ControlModifier, "f");
+    VERIFY(QTest::qWaitFor([&] { return window.findChild<FindInPageWidget*>(); }));
+    auto* bar = window.findChild<FindInPageWidget*>();
+    auto* field = bar->findChild<QLineEdit*>();
+    VERIFY(field && field->hasFocus());
+    press_key_in_focused_widget(Qt::Key_Escape);
+    EXPECT(!bar->isVisible());
+    EXPECT(view.hasFocus());
+
+    send_key_event(view, QEvent::KeyPress, Qt::Key_F, Qt::ControlModifier, "f");
+    VERIFY(QTest::qWaitFor([&] { return field->hasFocus(); }));
+    auto* result = bar->findChild<QLabel*>("LadybirdFindInPageResult");
+    VERIFY(result);
+    send_key_event(*field, QEvent::KeyPress, Qt::Key_O, Qt::NoModifier, "o");
+    VERIFY(QTest::qWaitFor([&] { return result->text() == "1 of 2"; }));
+    press_key_in_focused_widget(Qt::Key_Return);
+    VERIFY(QTest::qWaitFor([&] { return result->text() == "2 of 2"; }));
+    EXPECT(field->hasFocus());
+
+    send_mouse_event(view, QEvent::MouseButtonPress, Qt::LeftButton);
+    send_mouse_event(view, QEvent::MouseButtonRelease, Qt::NoButton);
+    VERIFY(view.hasFocus());
+    VERIFY(view.is_loading());
+    press_key_in_focused_widget(Qt::Key_Escape);
+    EXPECT(QTest::qWaitFor([&] { return view.title() == "Canceled"_utf16; }));
+    EXPECT(bar->isVisible());
+
+    press_key_in_focused_widget(Qt::Key_Escape);
+    EXPECT(QTest::qWaitFor([&] { return !bar->isVisible(); }));
+    EXPECT(view.hasFocus());
+    EXPECT(view.is_loading());
+    press_key_in_focused_widget(Qt::Key_Escape);
+    EXPECT(QTest::qWaitFor([&] { return !view.is_loading(); }));
+}
+
+TEST_CASE(escape_does_not_close_a_find_bar_opened_after_keydown)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto& view = window.view();
+    view.load_html(R"~~~(
+        <title>Ready</title>
+        <script>
+            let escapes = 0;
+            addEventListener("keydown", event => {
+                if (event.key === "Escape") {
+                    const end = performance.now() + 100;
+                    while (performance.now() < end);
+                    ++escapes;
+                }
+            });
+            addEventListener("keyup", event => {
+                if (event.key === "Escape")
+                    document.title = String(escapes);
+            });
+        </script>
+    )~~~"sv);
+    VERIFY(QTest::qWaitFor([&] { return view.title() == "Ready"_utf16 && !view.is_loading(); }));
+    view.setFocus();
+    VERIFY(view.hasFocus());
+
+    auto open_find_bar_and_click_page = [&] {
+        window.show_find_in_page();
+        auto* bar = window.findChild<FindInPageWidget*>();
+        VERIFY(bar && bar->isVisible());
+        send_mouse_event(view, QEvent::MouseButtonPress, Qt::LeftButton);
+        send_mouse_event(view, QEvent::MouseButtonRelease, Qt::NoButton);
+        VERIFY(view.hasFocus());
+        return bar;
+    };
+
+    auto* bar = open_find_bar_and_click_page();
+    press_key_in_focused_widget(Qt::Key_Escape);
+    bar->close_bar();
+    open_find_bar_and_click_page();
+    send_key_event(view, QEvent::KeyRelease, Qt::Key_Escape);
+    VERIFY(QTest::qWaitFor([&] { return view.title() == "1"_utf16; }));
+    EXPECT(bar->isVisible());
+
+    bar->close_bar();
+    press_key_in_focused_widget(Qt::Key_Escape);
+    open_find_bar_and_click_page();
+    send_key_event(view, QEvent::KeyRelease, Qt::Key_Escape);
+    VERIFY(QTest::qWaitFor([&] { return view.title() == "2"_utf16; }));
+    EXPECT(bar->isVisible());
+}
+
+TEST_CASE(alt_mnemonics_in_open_menus)
+{
+#if defined(AK_OS_MACOS)
+    qt_set_sequence_auto_mnemonic(true);
+#endif
+    auto const previous_style = QApplication::style()->name();
+    ChromeStyle::install_application_style();
+    QPointer window = &Application::the().new_window({ URL::about_blank() });
+    window->view().load_html("<title>Ready</title>"sv);
+    VERIFY(QTest::qWaitFor([&] { return window->view().title() == "Ready"_utf16 && !window->view().is_loading(); }));
+    auto* menu = window->ladybird_button().menu();
+    VERIFY(menu);
+    auto* bookmarks = Application::the().bookmarks_menu();
+
+    for (auto modifier : { Qt::NoModifier, Qt::AltModifier }) {
+        QTimer::singleShot(0, menu, [menu, bookmarks, modifier] {
+            VERIFY(QApplication::activePopupWidget() == menu);
+            if (modifier == Qt::AltModifier) {
+                send_key_event(*menu, QEvent::KeyPress, Qt::Key_Alt);
+                EXPECT_EQ(QApplication::activePopupWidget(), menu);
+            }
+            send_key_event(*menu, QEvent::KeyPress, Qt::Key_B, modifier, "b");
+            EXPECT_EQ(QApplication::activePopupWidget(), bookmarks);
+            if (modifier == Qt::NoModifier) {
+                send_key_event(*bookmarks, QEvent::KeyPress, Qt::Key_Alt);
+                EXPECT_EQ(QApplication::activePopupWidget(), bookmarks);
+                send_key_event(*bookmarks, QEvent::KeyRelease, Qt::Key_Alt, Qt::AltModifier);
+
+                auto* new_tab = Application::the().new_tab_action();
+                auto global_position = menu->mapToGlobal(menu->actionGeometry(new_tab).center());
+                QMouseEvent move(QEvent::MouseMove, bookmarks->mapFromGlobal(global_position), global_position, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                send_input_from_user(*bookmarks, move);
+                EXPECT_EQ(menu->activeAction(), new_tab);
+                EXPECT_EQ(QApplication::activePopupWidget(), bookmarks);
+                send_key_event(*bookmarks, QEvent::KeyPress, Qt::Key_Alt);
+                EXPECT_EQ(QApplication::activePopupWidget(), bookmarks);
+            }
+            bookmarks->close();
+            menu->close();
+        });
+        send_mouse_event(window->ladybird_button(), QEvent::MouseButtonPress, Qt::LeftButton);
+    }
+
+    auto* bar = window->menuBar();
+#if defined(AK_OS_MACOS)
+    bar->show();
+#endif
+    window->activateWindow();
+    VERIFY(QTest::qWaitFor([&] { return window->isActiveWindow(); }));
+    send_key_event(*window, QEvent::ShortcutOverride, Qt::Key_Alt);
+    send_key_event(*window, QEvent::KeyPress, Qt::Key_Alt);
+    send_key_event(*window, QEvent::KeyRelease, Qt::Key_Alt, Qt::AltModifier);
+    EXPECT(bar->hasFocus());
+
+    auto expect_alt_to_close = [](QMenu& popup) {
+        VERIFY(QApplication::activePopupWidget() == &popup);
+        send_key_event(popup, QEvent::KeyPress, Qt::Key_Alt);
+        EXPECT(!popup.isVisible());
+        popup.close();
+    };
+
+    auto* file = bar->actions().first()->menu();
+    send_key_event(*bar, QEvent::KeyPress, Qt::Key_Down);
+    expect_alt_to_close(*file);
+
+    bar->setActiveAction(bookmarks->menuAction());
+    expect_alt_to_close(*bookmarks);
+
+    QMenu context_menu;
+    context_menu.addAction("Copy");
+    context_menu.popup(window->pos());
+    expect_alt_to_close(context_menu);
+
+    window->close();
+    EXPECT(QTest::qWaitFor([&] { return !window; }));
+    VERIFY(QApplication::setStyle(previous_style));
+#if defined(AK_OS_MACOS)
+    qt_set_sequence_auto_mnemonic(false);
+#endif
+}
+
 TEST_CASE(extension_popup_that_is_not_shown_yet_closes_once_the_user_goes_on)
 {
     auto& window = Application::the().new_window({ URL::about_blank(), URL::about_blank() });
@@ -530,6 +963,83 @@ TEST_CASE(extension_popup_that_is_not_shown_yet_closes_once_the_user_goes_on)
 static QPointer<ExtensionWindow> open_extension_window()
 {
     return as_if<ExtensionWindow>(open_popup_window(request_for_popup_window("moz-extension://4b1d5a0e-5a3c-4a52-8e4c-1d1f0f3f8a11/page.html"sv)));
+}
+
+// Qt can move a window while it's being made: On macOS, making its view creates its native window, and when that
+// lands on another screen, the move arrives before the window has its view.
+TEST_CASE(an_extension_window_moved_before_it_has_its_view_opens)
+{
+    class MoveWhileMakingWindow final : public QObject {
+    public:
+        bool eventFilter(QObject* object, QEvent* event) override
+        {
+            auto* window = as_if<ExtensionWindow>(object);
+            if (!window || event->type() != QEvent::ChildAdded || m_has_moved)
+                return false;
+            m_has_moved = true;
+            QMoveEvent move_event({ 40, 40 }, window->pos());
+            QApplication::sendEvent(window, &move_event);
+            QResizeEvent resize_event({ 500, 400 }, window->size());
+            QApplication::sendEvent(window, &resize_event);
+            return false;
+        }
+
+        bool m_has_moved { false };
+    };
+
+    MoveWhileMakingWindow filter;
+    qApp->installEventFilter(&filter);
+    auto window = open_extension_window();
+    qApp->removeEventFilter(&filter);
+    EXPECT(filter.m_has_moved);
+    VERIFY(window);
+    EXPECT(window->isVisible());
+
+    window->close();
+    EXPECT(QTest::qWaitFor([&] { return !window; }));
+}
+
+TEST_CASE(background_focus_user_initiated_update_offers)
+{
+    auto& application = Application::the();
+    auto& browser = application.new_window({ URL::about_blank() });
+    VERIFY(QTest::qWaitFor([&] { return browser.isActiveWindow(); }));
+    UpdateOfferObserver observer;
+    auto simulate_restart = [&] {
+        for (auto* action : application.debug_menu()->actions()) {
+            if (action->text() == "Simulate Restart After Update")
+                action->trigger();
+        }
+    };
+    auto check_offer = [&](auto offer) {
+        observer.alerted = nullptr;
+        offer();
+        auto* popup = as_if<MessagePopover>(QApplication::activePopupWidget());
+        EXPECT(popup && popup->isVisible());
+        EXPECT(!observer.alerted);
+        if (popup) {
+            EXPECT_EQ(popup->parentWidget()->window(), &browser);
+            popup->close_immediately();
+        }
+    };
+    auto user_request = [&] { application.offer_restart_after_update(WebView::UpdateCheckTrigger::UserInitiated); };
+#if defined(LADYBIRD_HAS_UPDATE_CHECK)
+    check_offer([] {
+        HubClientStub& ui = HubConnection::the();
+        ui.app_display_update_check_result(WebView::UpdateCheckResult::Kind::UpdateAvailable, "1.2.3"_string, {}, WebView::InstallMethod::Source, WebView::UpdateCheckTrigger::UserInitiated);
+    });
+#endif
+    check_offer(user_request);
+    check_offer(simulate_restart);
+
+    observer.application_active = true;
+    auto extension = open_extension_window();
+    VERIFY(extension);
+    VERIFY(QTest::qWaitFor([&] { return extension->isActiveWindow(); }));
+    check_offer(user_request);
+    check_offer(simulate_restart);
+    extension->close();
+    browser.close();
 }
 
 TEST_CASE(only_the_popup_of_an_extension_page_opens_without_a_browser_window)
@@ -979,6 +1489,40 @@ TEST_CASE(close_action_closes_the_active_extension_window)
     EXPECT_EQ(browser_window.tab_count(), 1);
 }
 
+TEST_CASE(extension_shortcut_toggles_the_sidebar_through_the_hub)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto& hub = HubConnection::the();
+    hub.async_ui_did_start();
+    auto shortcut = "Alt+Shift+U"_string;
+    VERIFY(QTest::qWaitFor([&] { return hub.extension_shortcuts(false).contains_slow(shortcut); }));
+
+    window.activate_extension_command(shortcut);
+    VERIFY(QTest::qWaitFor([&] { return window.tab_widget().extension_side_panel() != nullptr; }));
+    EXPECT_EQ(window.tab_widget().extension_side_panel()->extension_id(), slow_popup_extension_id);
+    window.activate_extension_command(shortcut);
+    EXPECT(QTest::qWaitFor([&] { return window.tab_widget().extension_side_panel() == nullptr; }));
+}
+
+TEST_CASE(hub_closes_an_extension_sidebar_when_its_view_is_destroyed)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto& hub = HubConnection::the();
+    auto tab_id = window.view().view_id();
+    hub.async_ui_did_start();
+    hub.async_extension_action_clicked(tab_id, MUST(String::from_utf8(slow_popup_extension_id)), true);
+    VERIFY(QTest::qWaitFor([&] { return window.tab_widget().extension_side_panel() != nullptr; }));
+    auto& panel = *window.tab_widget().extension_side_panel();
+    EXPECT_EQ(panel.extension_id(), slow_popup_extension_id);
+    auto panel_id = panel.view().view_id();
+    EXPECT_NE(panel_id, tab_id);
+
+    hub.async_destroy_view(panel_id);
+    EXPECT(QTest::qWaitFor([&] { return !window.extension_side_panel(panel_id); }));
+    EXPECT(!hub.view_session_history_snapshot(panel_id).has_value());
+    EXPECT(hub.view_session_history_snapshot(tab_id).has_value());
+}
+
 TEST_CASE(extension_side_panels_follow_the_window_geometry_even_when_hidden)
 {
     auto& window = Application::the().new_window({ URL::about_blank() });
@@ -1116,4 +1660,198 @@ TEST_CASE(extension_side_panel_header_uses_the_selected_tabs_sidebar_action)
     EXPECT(title->text() == "Updated");
     window.close_extension_side_panel(panel);
     set_extension_actions({}, false);
+}
+
+TEST_CASE(hub_applies_commands_before_answering_queries_for_the_same_view)
+{
+    BrowserWindow window({ URL::about_blank() });
+    auto& hub = HubConnection::the();
+    auto id = window.view().view_id();
+    VERIFY(id != 0);
+
+    hub.async_view_set_viewport(id, { 960, 720 }, 1.5);
+    auto page = hub.view_page_description(id);
+    EXPECT_EQ(page.device_pixel_ratio(), 1.5);
+    EXPECT_EQ(page.viewport_size(), Gfx::IntSize(640, 480));
+
+    auto initial_zoom = hub.view_description(id).zoom_level;
+    hub.async_view_zoom_in(id);
+    EXPECT(hub.view_description(id).zoom_level > initial_zoom);
+    hub.async_view_reset_zoom(id);
+    EXPECT_EQ(hub.view_description(id).zoom_level, initial_zoom);
+}
+
+TEST_CASE(hub_answers_history_queries_relative_to_the_current_step)
+{
+    Test::PageServer server { [](StringView path) {
+        if (path == "/history"sv)
+            return Test::PageResponse { .body = "<script>history.pushState(null, '', '#second')</script>"sv };
+        return Test::PageResponse {};
+    } };
+    BrowserWindow window({ URL::about_blank() });
+    window.view().load(server.url("127.0.0.1"sv, "/history"sv));
+    auto& hub = HubConnection::the();
+    auto id = window.view().view_id();
+    EXPECT(QTest::qWaitFor([&] { return window.view().url().fragment() == "second"sv && window.view().can_navigate_back(); }));
+
+    auto current = hub.view_history_step_at_delta(id, 0);
+    auto previous = hub.view_history_step_at_delta(id, -1);
+    EXPECT(current.has_value());
+    EXPECT(previous.has_value());
+    EXPECT_NE(current, previous);
+    EXPECT(!hub.view_history_step_at_delta(id, 1).has_value());
+    EXPECT(!hub.view_history_step_at_delta(id, NumericLimits<i32>::min()).has_value());
+    EXPECT(!hub.view_history_step_at_delta(id, NumericLimits<i32>::max()).has_value());
+    EXPECT(!hub.view_keep_state_for_discarding(id).has_value());
+
+    hub.async_view_traverse_the_history_by_delta(id, -1);
+    EXPECT(QTest::qWaitFor([&] { return window.view().can_navigate_forward(); }));
+    EXPECT_EQ(hub.view_history_step_at_delta(id, 0), previous);
+    EXPECT_EQ(hub.view_history_step_at_delta(id, 1), current);
+    EXPECT(hub.view_session_history_traversal_items(id, 0).is_empty());
+}
+
+TEST_CASE(hub_stops_routing_when_the_browsing_context_closes)
+{
+    struct InputData final : Web::BrowserInputData {
+        explicit InputData(u32& release_count)
+            : m_release_count(release_count)
+        {
+        }
+        virtual ~InputData() override { ++m_release_count; }
+
+        u32& m_release_count;
+    };
+
+    u32 released_inputs = 0;
+    bool closed = false;
+    BrowserWindow window({ URL::about_blank() });
+    auto& hub = HubConnection::the();
+    auto id = window.view().view_id();
+    EXPECT(hub.view_session_history_snapshot(id).has_value());
+
+    // NB: Hold the UI view open to test messages that race the UI's destroy_view.
+    window.view().on_close = [&] { closed = true; };
+    hub.async_view_request_close(id);
+    EXPECT(QTest::qWaitFor([&] { return closed; }));
+
+    EXPECT(!hub.view_session_history_snapshot(id).has_value());
+    EXPECT(!hub.view_history_step_at_delta(id, 0).has_value());
+
+    // The Hub must release the UI's input data even when it can't deliver the event.
+    window.view().enqueue_input_event(Web::KeyEvent {
+        .type = Web::KeyEvent::Type::KeyDown,
+        .browser_data = make<InputData>(released_inputs),
+    });
+    window.view().enqueue_input_event(Web::MouseEvent {
+        .type = Web::MouseEvent::Type::MouseMove,
+        .position = {},
+        .screen_position = {},
+        .browser_data = make<InputData>(released_inputs),
+    });
+    window.view().enqueue_input_event(Web::DragEvent {
+        .type = Web::DragEvent::Type::DragStart,
+        .position = {},
+        .screen_position = {},
+        .files = {},
+        .browser_data = make<InputData>(released_inputs),
+    });
+    EXPECT_EQ(released_inputs, 0u);
+
+    // The preflight reply follows the releases on the same connection.
+    auto answer = Core::Promise<bool>::construct();
+    window.view().request_close_preflight([answer](bool may_close) { answer->resolve(may_close); });
+    EXPECT(QTest::qWaitFor([&] { return answer->is_resolved(); }));
+    if (answer->is_resolved())
+        EXPECT(MUST(answer->await()));
+    EXPECT_EQ(released_inputs, 3u);
+}
+
+TEST_CASE(hub_ignores_late_commands_and_answers_queries_for_a_closed_view)
+{
+    auto& hub = HubConnection::the();
+    u64 id;
+    {
+        BrowserWindow window({ URL::about_blank() });
+        id = window.view().view_id();
+        VERIFY(id != 0);
+        EXPECT(hub.view_session_history_snapshot(id).has_value());
+    }
+
+    hub.async_view_set_viewport(id, { 800, 600 }, 1.0);
+    hub.async_view_zoom_in(id);
+    hub.async_destroy_view(id);
+    hub.async_pip_did_resize(id, { 320, 240 });
+    hub.async_pip_did_close(id, false);
+    hub.async_view_set_page_host(id, {});
+    auto state = hub.view_description(id);
+    EXPECT_EQ(state.url, URL::about_blank());
+    EXPECT_EQ(state.displayed_url, URL::about_blank());
+    EXPECT_EQ(state.zoom_level, 1.0);
+    auto page = hub.view_page_description(id);
+    EXPECT_EQ(page.url(), URL::about_blank());
+    EXPECT(page.viewport_size().is_empty());
+    EXPECT(hub.extension_button_menu_items(id, "missing"_string).is_empty());
+    EXPECT(!hub.view_session_history_snapshot(id).has_value());
+    EXPECT(!hub.view_needs_beforeunload_check(id));
+    EXPECT(!hub.view_history_step_at_delta(id, 0).has_value());
+    EXPECT(!hub.view_keep_state_for_discarding(id).has_value());
+}
+
+TEST_CASE(hub_rejects_unknown_suggestion_engines_and_unrelated_report_destinations)
+{
+    auto& hub = HubConnection::the();
+    size_t errors = 0;
+    auto expect_error = [&] {
+        return [&](HubConnection::RequestResponse response) {
+            EXPECT(response.had_network_error);
+            EXPECT(!response.response_code.has_value());
+            EXPECT(response.headers.is_empty());
+            EXPECT(response.body.is_empty());
+            ++errors;
+        };
+    };
+    auto suggestions_id = hub.fetch_search_suggestions("Unknown search engine"_string, "test"_string, WebView::IsPrivate::Yes, expect_error());
+    auto report_id = hub.post_report(URL::about_blank(), {}, {}, expect_error());
+    EXPECT(QTest::qWaitFor([&] { return errors == 2; }));
+    hub.stop_request(suggestions_id);
+    hub.stop_request(report_id);
+}
+
+TEST_CASE(hub_forwards_only_the_suggestions_content_type_and_cancels_stopped_requests)
+{
+    bool holding_request = false;
+    Test::PageServer server { [&](StringView path) {
+        if (path == "/suggest?q=hold"sv) {
+            holding_request = true;
+            return Test::PageResponse { .hold = true };
+        }
+        EXPECT_EQ(path, "/suggest?q=a%20b"sv);
+        return Test::PageResponse { .content_type = "application/json"sv, .headers = "Retry-After: 30\r\n"sv, .body = "[]"sv };
+    } };
+    auto url = MUST(String::formatted("{}?q=%s", server.url("127.0.0.1"sv, "/suggest"sv)));
+    WebView::SearchEngine engine { "Local suggestions"_string, url, url };
+    Application::settings().add_custom_search_engine(engine);
+
+    auto& hub = HubConnection::the();
+    auto held_id = hub.fetch_search_suggestions(engine.name, "hold"_string, WebView::IsPrivate::No, [](auto) { FAIL("Cancelled request received a response"); });
+    EXPECT(QTest::qWaitFor([&] { return holding_request; }));
+    hub.stop_request(held_id);
+    EXPECT(QTest::qWaitFor([&] { return server.held_requests_were_cancelled(); }));
+
+    bool received = false;
+    auto id = hub.fetch_search_suggestions(engine.name, "a b"_string, WebView::IsPrivate::No, [&](auto response) {
+        EXPECT(!response.had_network_error);
+        EXPECT_EQ(response.response_code, 200u);
+        EXPECT_EQ(response.headers.size(), 1u);
+        if (!response.headers.is_empty()) {
+            EXPECT_EQ(response.headers.first().name, "Content-Type"sv);
+            EXPECT_EQ(response.headers.first().value, "application/json"sv);
+        }
+        EXPECT_EQ(response.body, "[]"sv);
+        received = true;
+    });
+    EXPECT(QTest::qWaitFor([&] { return received; }));
+    hub.stop_request(id);
+    Application::settings().remove_custom_search_engine(engine);
 }

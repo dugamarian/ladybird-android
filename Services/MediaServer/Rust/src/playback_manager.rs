@@ -377,6 +377,10 @@ impl PlaybackManager {
         self.inner().disable_video_sink_by_handle(handle);
     }
 
+    pub fn video_sink_handle_is_registered(handle: VideoSinkHandle) -> bool {
+        VIDEO_SINK_REGISTRATIONS.with_borrow(|registrations| registrations.contains_key(&handle))
+    }
+
     pub fn set_video_sink_ticking(handle: VideoSinkHandle, ticking: bool) {
         let Some(manager) = registered_video_sink_manager(handle) else {
             return;
@@ -539,7 +543,7 @@ pub struct PlaybackManagerVideoEdgeRegistry;
 
 impl PlaybackManagerVideoEdges for PlaybackManagerVideoEdgeRegistry {
     fn has_video_sink_handle(&self, handle: VideoSinkHandle) -> bool {
-        VIDEO_SINK_REGISTRATIONS.with_borrow(|registrations| registrations.contains_key(&handle))
+        PlaybackManager::video_sink_handle_is_registered(handle)
     }
 
     fn create_video_edge(&self, handle: VideoSinkHandle, delegates: Delegates) -> ErrorOr<RemoteVideoEdge> {
@@ -646,6 +650,7 @@ impl PlaybackManagerInner {
         }
         let track_data = &mut self.core.video_track_datas[index];
         track_data.handle = Some(handle);
+        track_data.sink_status = PipelineStatus::Pending;
         track_data.ticking = VideoSinkTicking::Undecided;
         register_video_sink_handle(handle, self.core.weak());
         self.apply_track_change_to_ended_state(resume_ended_playback);
@@ -754,9 +759,9 @@ impl PlaybackManagerInner {
     }
 
     fn set_clock(&mut self, clock: &Arc<dyn MediaClock>) {
-        let is_playing = self.handler.is_playing();
+        let clock_is_running = self.handler.state() == PlaybackState::Playing;
         self.core
-            .set_clock(clock, &current_time_of_handler(&*self.handler), is_playing);
+            .set_clock(clock, &current_time_of_handler(&*self.handler), clock_is_running);
     }
 
     fn handle_audio_output_error(&mut self, error: Error) {
@@ -819,10 +824,10 @@ impl PlaybackManagerInner {
     }
 
     fn disable_video_sink_by_handle(&mut self, handle: VideoSinkHandle) {
-        unregister_video_sink_handle(handle);
         let Some(index) = self.core.find_video_data_for_handle(handle) else {
             return;
         };
+        unregister_video_sink_handle(handle);
         let track_data = &mut self.core.video_track_datas[index];
         if track_data.video_sink.is_some() {
             PlaybackManagerCore::disconnect_video_sink(track_data);
@@ -1004,8 +1009,10 @@ impl PlaybackManagerInner {
         if self.core.started {
             self.start_audio_sink();
         }
-        if self.handler.is_playing() {
-            self.core.audio_sink.as_ref().unwrap().clock_resumed();
+        if self.handler.state() == PlaybackState::Playing
+            && let Some(audio_sink) = &self.core.audio_sink
+        {
+            audio_sink.clock_resumed();
         }
     }
 
@@ -1095,7 +1102,7 @@ impl PlaybackManagerInner {
         let clock_was_stopped_by_the_rate = self.core.playback_rate == 0.0;
         self.core.playback_rate = rate;
         self.core.clock.set_playback_rate(rate);
-        if clock_was_stopped_by_the_rate && rate != 0.0 && self.handler.is_playing() {
+        if clock_was_stopped_by_the_rate && rate != 0.0 && self.handler.state() == PlaybackState::Playing {
             self.core.notify_video_sinks_of_clock_resumption();
         }
         self.update_pipeline_state();
@@ -1435,7 +1442,9 @@ impl PlaybackManagerCore {
                 this.core.preferred_audio_track = preferred_audio_track;
             }
 
-            this.core.start_time_realtime = start_time_realtime;
+            if this.core.start_time_realtime.is_none() {
+                this.core.start_time_realtime = start_time_realtime;
+            }
 
             if this.core.demuxers.is_empty() {
                 this.core.timeline.earliest_possible_position = earliest_possible_position;
@@ -1710,7 +1719,7 @@ impl PlaybackManagerCore {
         if ranges.is_empty() {
             return Some(Duration::zero());
         }
-        Some(ranges.highest_end_time())
+        Some(min(ranges.highest_end_time(), self.duration()))
     }
 
     pub(crate) fn combined_pipeline_status(&self, current_time: ReadCurrentTimeFromStateHandler<'_>) -> PipelineStatus {
@@ -1880,7 +1889,7 @@ impl PlaybackManagerCore {
         &mut self,
         clock: &Arc<dyn MediaClock>,
         current_time: ReadCurrentTimeFromStateHandler<'_>,
-        is_playing: bool,
+        clock_is_running: bool,
     ) {
         let time = current_time(self);
         clock.seek(time);
@@ -1896,7 +1905,7 @@ impl PlaybackManagerCore {
             video_sink.set_time_reader(self.time_reader.clone());
         }
         clock.set_playback_rate(self.playback_rate);
-        if is_playing {
+        if clock_is_running {
             clock.resume();
         }
     }

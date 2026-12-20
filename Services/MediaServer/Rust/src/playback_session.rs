@@ -27,6 +27,7 @@ use libmedia_rust::demuxer::Demuxer;
 use libmedia_rust::demuxer_scan_state::DemuxerScanState;
 use libmedia_rust::frame_flags::FrameFlags;
 use libmedia_rust::gfx::{IntSize, Size};
+use libmedia_rust::media_source_extensions::MAXIMUM_SOURCE_BUFFERS_PER_PLAYBACK_SESSION;
 use libmedia_rust::media_source_extensions::source_buffer_processor::PublishedState;
 use libmedia_rust::media_stream::MediaStream;
 use libmedia_rust::playback_mode::PlaybackMode;
@@ -362,6 +363,11 @@ impl PlaybackSession {
         live_source.push_video_frame(codec_id, flags, captured_at, frame_data);
     }
 
+    pub fn live_video_source(&self, source_id: u64) -> Option<Arc<LiveDemuxer>> {
+        let live_source = self.live_sources.borrow().get(&source_id).cloned();
+        live_source.filter(|live_source| live_source.track_type() == TrackType::Video)
+    }
+
     pub fn end_live_source(&self, source_id: u64) {
         let live_source = self.live_sources.borrow().get(&source_id).cloned();
         if let Some(live_source) = live_source {
@@ -548,7 +554,10 @@ impl PlaybackSession {
         track_identifier: u64,
         handle: VideoSinkHandle,
         resume_ended_playback: bool,
-    ) {
+    ) -> Result<(), Misbehavior> {
+        if PlaybackManager::video_sink_handle_is_registered(handle) {
+            return Err(Misbehavior("Duplicate video sink handle"));
+        }
         self.applied_seek_request_id.set(seek_request_id);
         if let Some(track) = &track_with_identifier(self.manager.video_tracks(), track_identifier) {
             let resume_ended_playback = if resume_ended_playback {
@@ -573,6 +582,7 @@ impl PlaybackSession {
             );
         }
         self.report_playback_state(self.current_playback_state());
+        Ok(())
     }
 
     pub fn disable_video_sink(&self, seek_request_id: u64, handle: VideoSinkHandle) {
@@ -729,6 +739,9 @@ impl PlaybackSession {
     pub fn create_source_buffer(&self, source_buffer_id: u64) -> Result<(), Misbehavior> {
         if self.source_buffers.borrow().contains_key(&source_buffer_id) {
             return Err(Misbehavior("Duplicate source buffer ID"));
+        }
+        if self.source_buffers.borrow().len() >= MAXIMUM_SOURCE_BUFFERS_PER_PLAYBACK_SESSION {
+            return Err(Misbehavior("Too many source buffers"));
         }
 
         let mut processor = SourceBufferProcessor::new();

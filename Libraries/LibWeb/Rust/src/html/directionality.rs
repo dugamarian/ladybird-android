@@ -57,7 +57,7 @@ fn dir_state(main_thread: &MainThread<'_>, element: NodeRef) -> u8 {
     if !element.core().may_have_dir_attribute() {
         return DIR_STATE_UNDEFINED;
     }
-    let Some(value) = attribute_in_no_namespace(element, "dir") else {
+    let Some(value) = attribute_in_no_namespace(element, ak::fly_string_raw!("dir")) else {
         return DIR_STATE_UNDEFINED;
     };
     let value = value.units();
@@ -161,7 +161,7 @@ pub(crate) fn is_auto_directionality_form_associated_element(element: NodeRef) -
 }
 
 /// https://html.spec.whatwg.org/multipage/dom.html#text-node-directionality
-fn text_node_directionality(main_thread: &mut MainThread<'_>, text: NodeRef) -> Option<Directionality> {
+pub(crate) fn text_node_directionality(main_thread: &mut MainThread<'_>, text: NodeRef) -> Option<Directionality> {
     from_raw(hooks::directionality_step(
         main_thread,
         text,

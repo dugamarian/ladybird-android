@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use ak::time::MonotonicTime;
-use libipc_rust::transport::Transport;
+use libipc_rust::transport::{OutgoingPayload, Transport};
 use libipc_rust::{
     Arrival, Connection, ConnectionClosed, DispatchStatus, Dispatcher, Endpoint, EndpointMessage, Misbehavior,
     RequestError,
@@ -135,6 +135,56 @@ fn posted_messages_are_dispatched_in_order() {
     client.connection.post(Stop).unwrap();
     let mut expected: Vec<Event> = (0..100).map(Event::Note).collect();
     expected.push(Event::PeerDisconnected);
+    assert_eq!(server.join().unwrap(), expected);
+}
+
+#[test]
+fn pre_encoded_messages_go_in_the_same_queue() {
+    let (server, client) = ends();
+    let server = serve_on_a_thread(server);
+    let (bytes, attachments) = Note { number: 2 }.encode_message().unwrap();
+    let payload = OutgoingPayload::Lent {
+        bytes: &bytes,
+        hand_over: &mut || panic!("An immediate send should leave the bytes with the caller"),
+    };
+    client.connection.post(Note { number: 1 }).unwrap();
+    client.connection.post_encoded(payload, attachments).unwrap();
+    client.connection.post(Stop).unwrap();
+    assert_eq!(
+        server.join().unwrap(),
+        [Event::Note(1), Event::Note(2), Event::PeerDisconnected]
+    );
+}
+
+#[test]
+fn a_queued_message_takes_over_its_lent_bytes() {
+    // Keep the peer from reading until the transport has to queue messages.
+    let (transport, handle) = Transport::create_paired().unwrap();
+    let mut expected = Vec::new();
+    while transport.pending_message_count() == 0 {
+        let (bytes, attachments) = Note { number: 1 }.encode_message().unwrap();
+        transport.post_message(bytes, attachments).unwrap();
+        expected.push(Event::Note(1));
+    }
+
+    let client = ClientEnd::new(transport);
+    let (mut bytes, attachments) = Note { number: 2 }.encode_message().unwrap();
+    let mut handed_over = false;
+    let payload = OutgoingPayload::Lent {
+        bytes: &bytes,
+        hand_over: &mut || {
+            assert!(!handed_over);
+            handed_over = true;
+            Box::new(bytes.clone())
+        },
+    };
+    client.connection.post_encoded(payload, attachments).unwrap();
+    assert!(handed_over);
+    bytes.fill(0);
+
+    let server = serve_on_a_thread(ServerEnd::new(Transport::from_handle(handle).unwrap()));
+    client.connection.post(Stop).unwrap();
+    expected.extend([Event::Note(2), Event::PeerDisconnected]);
     assert_eq!(server.join().unwrap(), expected);
 }
 
@@ -280,8 +330,28 @@ fn a_message_the_server_cannot_take_closes_the_connection() {
         server.dispatch_until_closed(&mut handler);
         assert_eq!(handler.events, [Event::PeerDisconnected]);
         assert!(!server.connection.is_open());
+        assert!(server.connection.peer_misbehavior().is_some());
         assert!(client.receive().is_none());
     }
+}
+
+#[test]
+fn the_connection_tells_what_the_peer_did_to_close_it() {
+    let (server, client) = transports();
+    let mut server = ServerEnd::new(server);
+    let mut handler = Server::new(Arc::clone(&server.connection));
+    assert_eq!(server.connection.peer_misbehavior(), None);
+    let refused_note = Note {
+        number: Server::REFUSED_NOTE,
+    };
+    client
+        .post_message(refused_note.encode_message().unwrap().0, vec![])
+        .unwrap();
+    server.dispatch_until_closed(&mut handler);
+    assert_eq!(
+        server.connection.peer_misbehavior().as_deref(),
+        Some("a note the server refuses")
+    );
 }
 
 #[test]
@@ -319,6 +389,7 @@ fn the_peer_leaving_is_told_to_the_handler_once() {
     );
     assert_eq!(handler.peer_disconnected_count, 1);
     assert!(!client.connection.is_open());
+    assert_eq!(client.connection.peer_misbehavior(), None);
 }
 
 fn dispatch_until_noted(end: &mut ServerEnd, handler: &mut Server, note_count: usize) {
@@ -443,6 +514,10 @@ fn a_message_waited_for_that_does_not_decode_closes_the_connection() {
         Err(RequestError::Decode(_))
     ));
     assert!(!server.connection.is_open());
+    assert_eq!(
+        server.connection.peer_misbehavior().as_deref(),
+        Some("Message does not decode: UnexpectedEnd")
+    );
     assert!(client.receive().is_none());
 }
 

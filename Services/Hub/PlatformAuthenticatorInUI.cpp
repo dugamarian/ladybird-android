@@ -138,7 +138,7 @@ u64 PlatformAuthenticatorInUI::verify_user(String const& action, RequestPin, Fun
     }
     m_open_verification_id = m_next_verification_id++;
     m_on_verified = move(on_complete);
-    ui->async_platform_authenticator_verify_user(m_open_verification_id, action);
+    ui->send<Messages::HubClient::PlatformAuthenticatorVerifyUser>(m_open_verification_id, action);
     return m_open_verification_id;
 }
 
@@ -156,7 +156,7 @@ void PlatformAuthenticatorInUI::cancel_user_verification(u64 user_verification_i
     if (user_verification_id == 0 || user_verification_id != m_open_verification_id)
         return;
     if (auto* ui = ConnectionFromUI::the())
-        ui->async_platform_authenticator_cancel_user_verification(user_verification_id);
+        ui->send<Messages::HubClient::PlatformAuthenticatorCancelUserVerification>(user_verification_id);
     did_verify_user(user_verification_id, false);
 }
 
@@ -207,7 +207,7 @@ void PlatformAuthenticatorInUI::save_credentials()
     for (auto const& credential : *s_platform_credentials)
         array.must_append(credential_to_json(credential));
     if (auto* ui = ConnectionFromUI::the())
-        ui->async_platform_authenticator_save_credentials(array.serialized().to_byte_string());
+        ui->send<Messages::HubClient::PlatformAuthenticatorSaveCredentials>(array.serialized().to_byte_string());
 }
 
 }

@@ -571,42 +571,6 @@ impl Drop for StyleRecordLease {
     }
 }
 
-/// A fork never takes its records, so past [`Self::MAX_RECORDS`] only the fact that they overflowed is kept.
-#[derive(Clone, Default)]
-pub(crate) struct ReleasedAnimationOverlayRecords {
-    records: Vec<FinalStyleRecordID>,
-    overflowed: bool,
-}
-
-impl ReleasedAnimationOverlayRecords {
-    const MAX_RECORDS: usize = 1024;
-
-    fn add(&mut self, record: FinalStyleRecordID) {
-        if self.overflowed {
-            return;
-        }
-        if self.records.len() == Self::MAX_RECORDS {
-            self.records = Vec::new();
-            self.overflowed = true;
-            return;
-        }
-        self.records.push(record);
-    }
-
-    #[cfg(test)]
-    fn is_empty(&self) -> bool {
-        self.records.is_empty() && !self.overflowed
-    }
-
-    pub(crate) fn records(&self) -> impl Iterator<Item = u64> + '_ {
-        self.records.iter().map(|record| record.raw())
-    }
-
-    pub(crate) fn overflowed(&self) -> bool {
-        self.overflowed
-    }
-}
-
 #[derive(Clone)]
 struct AnimationOverlayRecord {
     // NB: No sampled value enters a permanent interning table. The current assignment owns one
@@ -749,9 +713,12 @@ struct PseudoComputedRow {
     published: bool,
     /// The installed record the pseudo-element is assigned.
     installed: Option<InstalledRecordID>,
-    /// The slot of the animation overlay composed over `installed`.
-    installed_overlay_slot: Option<u32>,
+    /// One more than the slot of the animation overlay composed over `installed`, so that the row needs no
+    /// discriminant for it.
+    installed_overlay_slot: Option<std::num::NonZeroU32>,
 }
+
+const _: () = assert!(size_of::<PseudoComputedRow>() == 24);
 
 /// The rows of an element's pseudo-elements, of which it rarely has more than one.
 type PseudoComputedRows = smallvec::SmallVec<[PseudoComputedRow; 1]>;
@@ -799,6 +766,24 @@ impl PseudoComputedRow {
 
     fn is_empty(&self) -> bool {
         !self.published && self.installed.is_none()
+    }
+
+    fn installed_overlay_slot(&self) -> Option<u32> {
+        self.installed_overlay_slot.map(|slot| slot.get() - 1)
+    }
+
+    fn set_installed_overlay_slot(&mut self, slot: Option<u32>) {
+        self.installed_overlay_slot = slot.map(|slot| {
+            slot.checked_add(1)
+                .and_then(std::num::NonZeroU32::new)
+                .expect("animation overlay slot identity space exhausted")
+        });
+    }
+
+    fn take_installed_overlay_slot(&mut self) -> Option<u32> {
+        let slot = self.installed_overlay_slot();
+        self.installed_overlay_slot = None;
+        slot
     }
 
     fn target(&self) -> super::pipeline::PseudoElementTarget {
@@ -896,54 +881,25 @@ impl PartialEq for InstalledStyle {
     }
 }
 
-/// A pseudo-element's [`InstalledStyle`], with its kind.
-#[derive(Clone, PartialEq)]
-pub(crate) struct InstalledPseudoStyle {
-    pub(super) kind: u8,
-    pub(super) style: InstalledStyle,
-}
-
 /// How many elements a chunk of the installed style columns holds.
 const INSTALLED_STYLE_CHUNK: usize = 64;
 
-/// The styles installed for an element's pseudo-elements, of which it rarely has more than one.
-type InstalledPseudoStyles = smallvec::SmallVec<[InstalledPseudoStyle; 1]>;
-
-/// The styles installed for the elements and their pseudo-elements, by element slot, as one
-/// installation left them: a published generation of the sets' columns, which later
-/// installations do not change. Publishing one costs a reference count however many elements
-/// there are, and a reader holding it keeps the records it names alive.
+/// The styles installed for the elements, by element slot, as one installation left them: a
+/// published generation of the sets' column, which later installations do not change. Publishing
+/// one costs a reference count however many elements there are, and a reader holding it keeps the
+/// records it names alive.
+// NB: No reader asks for the styles of pseudo-elements, which the sets answer themselves, so no
+//     column of them is published: one cost an allocation or two for every element with a
+//     pseudo-element.
 #[derive(Clone, Default)]
 pub(crate) struct InstalledStyles {
     elements: crate::cow_column::ColumnSnapshot<Option<InstalledStyle>, INSTALLED_STYLE_CHUNK>,
-    pseudo_elements:
-        crate::cow_column::ColumnSnapshot<Option<std::sync::Arc<InstalledPseudoStyles>>, INSTALLED_STYLE_CHUNK>,
 }
 
 impl InstalledStyles {
     /// The style installed for the element `node`, if any.
     pub(crate) fn element(&self, node: StyleNodeID) -> Option<&InstalledStyle> {
         self.elements.get(node.element_index()? as usize)?.as_ref()
-    }
-
-    /// The styles installed for the pseudo-elements of `node`, by kind, in no particular order.
-    pub(crate) fn pseudo_elements(&self, node: StyleNodeID) -> &[InstalledPseudoStyle] {
-        node.element_index()
-            .and_then(|index| {
-                self.pseudo_elements
-                    .get(index as usize)?
-                    .as_deref()
-                    .map(|styles| &**styles)
-            })
-            .unwrap_or(&[])
-    }
-
-    /// The style installed for the pseudo-element of `kind` of `node`, if any.
-    pub(crate) fn pseudo_element(&self, node: StyleNodeID, kind: u8) -> Option<&InstalledStyle> {
-        self.pseudo_elements(node)
-            .iter()
-            .find(|pseudo| pseudo.kind == kind)
-            .map(|pseudo| &pseudo.style)
     }
 }
 
@@ -955,13 +911,6 @@ pub struct ComputedGroupSets {
     installed: InstalledRecords,
     /// The installed record each element is assigned, by element index.
     installed_column: crate::cow_column::CowColumn<Option<InstalledStyle>, INSTALLED_STYLE_CHUNK>,
-    /// The installed records of each element's pseudo-elements, as the pseudo rows held them when
-    /// the column was last published, by element index. A row is one thin pointer: most elements
-    /// have none.
-    installed_pseudo_column:
-        crate::cow_column::CowColumn<Option<std::sync::Arc<InstalledPseudoStyles>>, INSTALLED_STYLE_CHUNK>,
-    /// The elements whose pseudo rows moved since the pseudo column was last published.
-    pseudo_rows_moved: crate::fork::ForkShared<Vec<StyleNodeID>>,
     /// Long-lived immutable readers pin only the records they actually read. Expired readers leave weak entries
     /// that the next lease removes, so they neither block reclamation nor need to call back into the owner.
     hover_frame_leases: std::sync::Arc<std::sync::Mutex<Vec<std::sync::Weak<HoverFrameLease>>>>,
@@ -978,7 +927,6 @@ pub struct ComputedGroupSets {
     /// The slots of overlay records nothing assigns or pins but something else holds, such as the host for the element
     /// it last applied the record to, which go once nothing does.
     held_animation_overlay_slots: crate::fork::ForkShared<Vec<u32>>,
-    released_animation_overlay_records: ReleasedAnimationOverlayRecords,
     /// How many leases are held, shared with every copy of the sets: a copy holds no lease of its own.
     // NB: Either copy may be the host's, whose published frames hold their leases here.
     leases: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -998,8 +946,6 @@ impl Default for ComputedGroupSets {
         Self {
             installed: InstalledRecords::default(),
             installed_column: Default::default(),
-            installed_pseudo_column: Default::default(),
-            pseudo_rows_moved: Default::default(),
             hover_frame_leases: std::sync::Arc::default(),
             released_records_reading_leases: MIN_RECORDS_RELEASED_BEFORE_READING_LEASES,
             released_records_sweeping: MIN_RECORDS_RELEASED_BEFORE_SWEEPING,
@@ -1007,7 +953,6 @@ impl Default for ComputedGroupSets {
             animation_overlay_slots: Default::default(),
             animation_overlay_slots_by_record: Default::default(),
             held_animation_overlay_slots: Default::default(),
-            released_animation_overlay_records: ReleasedAnimationOverlayRecords::default(),
             leases: std::sync::Arc::default(),
             live_animation_overlay_assignments: 0,
             next_animation_overlay_generation: 0,
@@ -1032,13 +977,10 @@ impl ComputedGroupSets {
         report.add(
             super::memory_report::MemoryOwner::Installed,
             self.installed_column.len() * size_of::<Option<InstalledStyle>>()
-                + self.installed_pseudo_column.len() * size_of::<Option<std::sync::Arc<InstalledPseudoStyles>>>()
-                + vec_bytes(&self.pseudo_rows_moved)
                 + self.animation_overlay_column.0.row_bytes()
                 + self.animation_overlay_slots.heap_size()
                 + self.animation_overlay_slots_by_record.heap_size()
                 + vec_bytes(&self.held_animation_overlay_slots)
-                + vec_bytes(&self.released_animation_overlay_records.records)
                 + self.elements_with_pseudo_rows.heap_size()
                 + pseudo_rows.heap_size()
                 + pseudo_rows.iter().map(|(_, rows)| small_vec_bytes(rows)).sum::<usize>(),
@@ -1100,15 +1042,6 @@ impl ComputedGroupSets {
         self.animation_overlay_slots.retired_records()
     }
 
-    #[cfg(test)]
-    fn has_released_animation_overlay_records(&self) -> bool {
-        !self.released_animation_overlay_records.is_empty()
-    }
-
-    pub(super) fn take_released_animation_overlay_records(&mut self) -> ReleasedAnimationOverlayRecords {
-        std::mem::take(&mut self.released_animation_overlay_records)
-    }
-
     /// Whether no record the engine installed, and no animation overlay, may have an effect on generated content
     /// elsewhere: change a counter or open or close quotes.
     pub(super) fn holds_no_records_affecting_generated_content(&self) -> bool {
@@ -1157,7 +1090,6 @@ impl ComputedGroupSets {
         node: StyleNodeID,
         target: super::pipeline::PseudoElementTarget,
     ) -> Option<&mut PseudoComputedRow> {
-        self.pseudo_rows_moved.push(node);
         self.pseudo_rows_by_node
             .get_mut(&node)
             .and_then(|rows| rows.iter_mut().find(|row| row.target() == target))
@@ -1168,7 +1100,6 @@ impl ComputedGroupSets {
         node: StyleNodeID,
         target: super::pipeline::PseudoElementTarget,
     ) -> &mut PseudoComputedRow {
-        self.pseudo_rows_moved.push(node);
         let index = node.element_index().expect("only elements hold pseudo-element records") as usize;
         let rows = self.pseudo_rows_by_node.entry(node).or_default();
         if rows.is_empty() {
@@ -1182,7 +1113,6 @@ impl ComputedGroupSets {
     }
 
     fn remove_empty_pseudo_row(&mut self, node: StyleNodeID, target: super::pipeline::PseudoElementTarget) {
-        self.pseudo_rows_moved.push(node);
         let Some(rows) = self.pseudo_rows_by_node.get(&node) else {
             return;
         };
@@ -1305,7 +1235,7 @@ impl ComputedGroupSets {
         let row = self.ensure_pseudo_row(node, target);
         row.published = true;
         let previous = row.installed.replace(installed);
-        let overlay = row.installed_overlay_slot.take();
+        let overlay = row.take_installed_overlay_slot();
         if let Some(previous) = previous {
             self.installed.release(previous);
         }
@@ -1314,43 +1244,27 @@ impl ComputedGroupSets {
         }
     }
 
-    /// The styles installed for every element and pseudo-element now, as a generation later
-    /// installations leave as it is.
+    /// The styles installed for every element now, as a generation later installations leave as
+    /// it is.
     pub(crate) fn publish_installed_styles(&mut self) -> InstalledStyles {
-        let mut moved = std::mem::take(&mut self.pseudo_rows_moved);
-        moved.sort_unstable();
-        moved.dedup();
-        for &node in moved.iter() {
-            let Some(index) = node.element_index().map(|index| index as usize) else {
-                continue;
-            };
-            let styles: InstalledPseudoStyles = self
-                .pseudo_rows(node)
-                .iter()
-                .filter(|row| row.highlight_name.is_none())
-                .filter_map(|row| {
-                    let id = row.installed?;
-                    Some(InstalledPseudoStyle {
-                        kind: row.kind,
-                        style: InstalledStyle {
-                            id,
-                            record: self.installed.get(id)?.record().clone(),
-                        },
-                    })
-                })
-                .collect();
-            let styles = (!styles.is_empty()).then(|| std::sync::Arc::new(styles));
-            if styles.is_some() {
-                self.installed_pseudo_column.grow_to(index + 1);
-            }
-            let _ = self.installed_pseudo_column.set(index, styles);
-        }
-        moved.clear();
-        self.pseudo_rows_moved = moved;
         InstalledStyles {
             elements: self.installed_column.publish(),
-            pseudo_elements: self.installed_pseudo_column.publish(),
         }
+    }
+
+    /// The record installed for the pseudo-element of `kind` of `node`, beneath any animation
+    /// overlay, if any: what [`InstalledStyles`] once published for it.
+    pub(super) fn installed_pseudo_style_record(&self, node: StyleNodeID, kind: u8) -> Option<FinalStyleRecordID> {
+        self.pseudo_rows(node)
+            .iter()
+            .filter(|row| row.highlight_name.is_none())
+            .filter_map(|row| {
+                let id = row.installed?;
+                self.installed.get(id)?;
+                Some((row.kind, id))
+            })
+            .find(|&(row_kind, _)| row_kind == kind)
+            .map(|(_, id)| FinalStyleRecordID::installed(id))
     }
 
     pub(super) fn assigned_style_record(&self, node: StyleNodeID) -> Option<FinalStyleRecordID> {
@@ -1421,7 +1335,7 @@ impl ComputedGroupSets {
     ) -> Option<(InstalledRecordID, Option<u32>)> {
         if target.is_pseudo() {
             let row = self.pseudo_row(target.node, target.pseudo_element())?;
-            return Some((row.installed?, row.installed_overlay_slot));
+            return Some((row.installed?, row.installed_overlay_slot()));
         }
         let index = target.node.element_index()? as usize;
         Some((
@@ -1491,7 +1405,7 @@ impl ComputedGroupSets {
                 return;
             };
             if row.installed.is_some() {
-                row.installed_overlay_slot = slot;
+                row.set_installed_overlay_slot(slot);
             }
         } else if let Some(index) = target.node.element_index().map(|index| index as usize) {
             self.animation_overlay_column.set(index, slot);
@@ -1613,7 +1527,6 @@ impl ComputedGroupSets {
         assert!(!record.is_assigned && record.pin_count == 0 && !record.is_held_elsewhere());
         let final_style_record = self.animation_overlay_slots.retire(slot);
         self.animation_overlay_slots_by_record.remove(&final_style_record);
-        self.released_animation_overlay_records.add(final_style_record);
         self.free_retired_animation_overlays();
     }
 
@@ -1692,7 +1605,6 @@ impl ComputedGroupSets {
                 let final_style_record = record.final_style_record();
                 let retired = self.animation_overlay_slots.replace(slot, record);
                 self.animation_overlay_slots_by_record.remove(&retired);
-                self.released_animation_overlay_records.add(retired);
                 self.animation_overlay_slots_by_record.insert(final_style_record, slot);
                 self.free_retired_animation_overlays();
                 return AnimationOverlayPublication {
@@ -1787,7 +1699,7 @@ impl ComputedGroupSets {
         target: super::pipeline::PseudoElementTarget,
     ) -> Option<FinalStyleRecordID> {
         let row = self.pseudo_row(node, target)?;
-        Some(self.final_style_record(row.installed?, row.installed_overlay_slot))
+        Some(self.final_style_record(row.installed?, row.installed_overlay_slot()))
     }
 
     /// Look up the element's pseudo-elements once for both the built-in and the named
@@ -1809,7 +1721,7 @@ impl ComputedGroupSets {
             }
             Some((
                 row.highlight_name,
-                self.final_style_record(row.installed?, row.installed_overlay_slot),
+                self.final_style_record(row.installed?, row.installed_overlay_slot()),
             ))
         })
     }
@@ -1820,7 +1732,7 @@ impl ComputedGroupSets {
             rows.iter().filter_map(move |row| {
                 Some((
                     node,
-                    self.final_style_record(row.installed?, row.installed_overlay_slot),
+                    self.final_style_record(row.installed?, row.installed_overlay_slot()),
                 ))
             })
         })
@@ -1833,6 +1745,7 @@ impl ComputedGroupSets {
     }
 
     /// Whether a raw final record identity still names a live installed record.
+    #[cfg(test)]
     pub fn final_style_record_is_live(&self, raw_style_record: u64) -> bool {
         FinalStyleRecordID(raw_style_record)
             .installed_record()
@@ -1879,14 +1792,13 @@ impl ComputedGroupSets {
         if let Some(slot) = self.animation_overlay_column.take(index) {
             self.release_animation_overlay_assignment(slot);
         }
-        self.pseudo_rows_moved.push(node);
         if let Some(rows) = self.pseudo_rows_by_node.remove(&node) {
             self.elements_with_pseudo_rows.set(index, false);
             for row in rows {
                 if let Some(installed) = row.installed {
                     self.installed.release(installed);
                 }
-                if let Some(slot) = row.installed_overlay_slot {
+                if let Some(slot) = row.installed_overlay_slot() {
                     self.release_animation_overlay_assignment(slot);
                 }
             }
@@ -1900,7 +1812,7 @@ impl ComputedGroupSets {
     ) -> Option<FinalStyleRecordID> {
         let row = self.pseudo_row_mut(node, target)?;
         let installed = row.installed.take()?;
-        let overlay = row.installed_overlay_slot.take();
+        let overlay = row.take_installed_overlay_slot();
         row.published = false;
         let final_style_record = self.final_style_record(installed, overlay);
         if let Some(slot) = overlay {
@@ -2405,52 +2317,28 @@ mod tests {
     }
 
     #[test]
-    fn released_animation_overlay_records_name_each_record_the_engine_stops_resolving() {
+    fn a_replaced_animation_overlay_stays_live_while_pinned() {
         let mut sets = ComputedGroupSets::default();
         let node = StyleNodeID::element(1);
         let target = ComputedStyleTarget::new(node, u8::MAX);
         let animated_overlay = crate::css::animated_overlay::AnimatedOverlay::default();
         let defaults = crate::css::computed_values::DefaultGroups::default();
         assign(&mut sets, target, 0, 0);
-        let released = |sets: &mut ComputedGroupSets| {
-            let released = sets.take_released_animation_overlay_records();
-            assert!(!released.overflowed());
-            released.records().collect::<Vec<_>>()
-        };
-
         let first = compose(&mut sets, &defaults, target, &animated_overlay, 1);
-        assert!(!sets.has_released_animation_overlay_records());
+        assert!(sets.host_record(first.style_record.raw()).is_some());
 
         let second = compose(&mut sets, &defaults, target, &animated_overlay, 2);
-        assert_eq!(released(&mut sets), [first.style_record.raw()]);
+        assert!(sets.host_record(first.style_record.raw()).is_none());
 
         sets.pin_style_record(second.style_record.raw());
         let third = compose(&mut sets, &defaults, target, &animated_overlay, 3);
         assert_ne!(second.style_record, third.style_record);
-        assert!(!sets.has_released_animation_overlay_records());
+        assert!(sets.host_record(second.style_record.raw()).is_some());
         sets.unpin_style_record(second.style_record.raw());
-        assert_eq!(released(&mut sets), [second.style_record.raw()]);
+        assert!(sets.host_record(second.style_record.raw()).is_none());
 
         sets.remove(node);
-        assert_eq!(released(&mut sets), [third.style_record.raw()]);
-        assert!(!sets.has_released_animation_overlay_records());
-    }
-
-    #[test]
-    fn released_animation_overlay_records_beyond_the_limit_keep_only_the_overflow() {
-        let mut released = ReleasedAnimationOverlayRecords::default();
-        for generation in 1..=ReleasedAnimationOverlayRecords::MAX_RECORDS as u64 {
-            released.add(FinalStyleRecordID::animation_overlay(generation));
-        }
-        assert!(!released.overflowed());
-        assert_eq!(released.records().count(), ReleasedAnimationOverlayRecords::MAX_RECORDS);
-
-        released.add(FinalStyleRecordID::animation_overlay(
-            ReleasedAnimationOverlayRecords::MAX_RECORDS as u64 + 1,
-        ));
-        assert!(released.overflowed());
-        assert_eq!(released.records().count(), 0);
-        assert!(!released.is_empty());
+        assert!(sets.host_record(third.style_record.raw()).is_none());
     }
 
     #[test]

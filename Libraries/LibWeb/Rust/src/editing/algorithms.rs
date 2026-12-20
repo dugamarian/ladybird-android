@@ -1389,8 +1389,7 @@ pub(crate) fn block_extend_a_range(
     ((start_node, start_offset), (end_node, end_offset))
 }
 
-/// The paragraph around (`text`, `offset`), for triple-click selection and spellchecking. A paragraph is delimited by
-/// block nodes or <br> elements.
+/// The paragraph around (`text`, `offset`), for spellchecking. A paragraph is delimited by block nodes or <br> elements.
 pub(crate) fn paragraph_bounds_containing(
     main_thread: &mut MainThread<'_>,
     text: NodeRef,
@@ -2719,7 +2718,7 @@ pub(crate) fn split_the_parent_of_nodes(
             rooted.push(cloned_parent);
 
             // 2. If original parent has an id attribute, unset it.
-            history::remove_attribute(main_thread, original_parent, &ak::Utf16FlyString::from_utf8("id"));
+            history::remove_attribute(main_thread, original_parent, &ak::fly_string!("id"));
 
             // 3. Insert cloned parent into the parent of original parent immediately before original parent.
             let parent = original_parent.parent().expect("original parent has a parent");

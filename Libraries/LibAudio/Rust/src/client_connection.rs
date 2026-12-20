@@ -10,7 +10,7 @@ use crate::ipc_types::audio_server::{self, messages};
 use crate::limits::MAX_AUDIO_SAMPLE_RATE;
 use crate::output_session::OutputSession;
 use crate::playback_group_id::PlaybackGroupId;
-use crate::playback_stream::{AudioDataRequestCallback, OutputState};
+use crate::playback_stream::{AudioDataRequestCallback, OutputState, PlaybackStreamRequestCompletion};
 use crate::remote_playback_stream::RemotePlaybackStream;
 use ak::error::{Error, ErrorOr};
 use ak::time::Duration;
@@ -19,6 +19,7 @@ use libipc_rust::transport::{Transport, TransportCallback};
 use libipc_rust::wire::{EndpointMessage, Misbehavior};
 use libipc_rust::{Connection, DispatcherSlot};
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::JoinHandle;
 
@@ -86,9 +87,16 @@ struct ControlState {
     is_dead: bool,
 }
 
+struct QueuedRequest {
+    stream: Arc<RemotePlaybackStream>,
+    request: StreamRequest,
+    completion: PlaybackStreamRequestCompletion,
+}
+
 struct PumpState {
     // Streams register themselves for their lifetime; the pump takes a reference only if one is still alive.
     streams: Vec<(u64, Weak<RemotePlaybackStream>)>,
+    requests: Vec<QueuedRequest>,
     pump_should_exit: bool,
     pump_woken: bool,
     pump_period: Duration,
@@ -215,6 +223,7 @@ impl ClientConnection {
             let pump = Arc::new(Pump {
                 mutex: Mutex::new(PumpState {
                     streams: Vec::new(),
+                    requests: Vec::new(),
                     pump_should_exit: false,
                     pump_woken: false,
                     pump_period: Duration::from_milliseconds(25),
@@ -421,6 +430,23 @@ impl ClientConnection {
         }
     }
 
+    // Any thread. The pump applies the requests in order, while no data callback is running.
+    pub(crate) fn queue_request(
+        &self,
+        stream: Arc<RemotePlaybackStream>,
+        request: StreamRequest,
+        completion: PlaybackStreamRequestCompletion,
+    ) {
+        let mut pump_state = self.pump.mutex.lock().unwrap();
+        pump_state.requests.push(QueuedRequest {
+            stream,
+            request,
+            completion,
+        });
+        pump_state.pump_woken = true;
+        self.pump.condition.notify_one();
+    }
+
     // Any thread.
     pub(crate) fn wake_pump(&self) {
         let mut pump_state = self.pump.mutex.lock().unwrap();
@@ -501,14 +527,12 @@ impl audio_client::Handler for Arc<ClientConnection> {
         &mut self,
         message: client_messages::StreamRequestCompleted,
     ) -> Result<(), Misbehavior> {
-        let request = self
-            .control
-            .lock()
-            .unwrap()
-            .pending_requests
-            .remove(&message.request_id);
-        let Some(request) = request.filter(|request| request.stream_id == message.stream_id) else {
-            return Ok(());
+        let request = match self.control.lock().unwrap().pending_requests.entry(message.request_id) {
+            Entry::Vacant(_) => return Ok(()),
+            Entry::Occupied(entry) if entry.get().stream_id != message.stream_id => {
+                return Err(Misbehavior("Request completed for another stream"));
+            }
+            Entry::Occupied(entry) => entry.remove(),
         };
         (request.on_complete)(self.find_live_stream(message.stream_id));
         Ok(())
@@ -561,8 +585,12 @@ fn pump_thread_main(pump: &Pump) {
             continue;
         }
 
+        let requests = std::mem::take(&mut locker.requests);
         let period = locker.pump_period;
         drop(locker);
+        for queued in requests {
+            queued.stream.apply_request(queued.request, queued.completion);
+        }
         for stream in &streams {
             stream.fill(&mut scratch);
         }

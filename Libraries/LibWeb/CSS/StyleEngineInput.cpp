@@ -251,19 +251,12 @@ static void publish_element_replaced_content_input(DOM::Element& element, StyleE
         set_image_natural_size_input(style_engine, node, *image);
         return;
     }
-    if (auto const* embed = as_if<HTML::HTMLEmbedElement>(element)) {
-        if (embed->content_navigable())
-            set_natural_size_input(style_engine, node, embed->natural_size_of_content_document());
+    if (is<HTML::HTMLEmbedElement>(element) || is<HTML::HTMLObjectElement>(element)) {
+        // An embed or object representing its content navigable is sized from the SVG document it shows.
+        if (auto natural_size = as<HTML::NavigableContainer>(element).natural_size_of_shown_content_document(); natural_size.has_value())
+            set_natural_size_input(style_engine, node, *natural_size);
         else
-            set_image_natural_size_input(style_engine, node, *embed);
-        return;
-    }
-    if (auto const* object = as_if<HTML::HTMLObjectElement>(element)) {
-        // An object representing its content navigable is sized from the SVG document it shows.
-        if (object->represents_its_content_navigable())
-            set_natural_size_input(style_engine, node, object->natural_size_of_content_document());
-        else
-            set_image_natural_size_input(style_engine, node, *object);
+            set_image_natural_size_input(style_engine, node, element);
         return;
     }
     if (auto const* input = as_if<HTML::HTMLInputElement>(element)) {
@@ -546,19 +539,6 @@ Layout::RustFFI::DocumentHost const* style_engine_host_for_identified(DOM::Eleme
     return style_engine ? style_engine->host() : nullptr;
 }
 
-void record_attr_names_read_by_keyframes(DOM::Element& element, Animations::RustFFI::KeyframeSet const* keyframe_set)
-{
-    auto* style_engine = style_engine_for(element);
-    if (!style_engine || !keyframe_set)
-        return;
-    bool reads_more_attributes = Animations::RustFFI::animations_note_attr_names_read_by_keyframe_set(style_engine->host(), keyframe_set);
-    // NB: An effect is sampled against what the engine holds as a read begins, so the attributes go over
-    //     now. Only a script's keyframes get here with a new name, between reads: the keyframes of a CSS
-    //     animation were noted as their rule was published.
-    if (reads_more_attributes)
-        style_engine->flush();
-}
-
 void record_element_emptiness_changed(DOM::Element& element, DOM::Node const& changing_child, bool counted_before, bool counts_after)
 {
     if (counted_before == counts_after || element.style_node_id() == no_style_node)
@@ -637,6 +617,11 @@ static StyleSheetState& state_of(void const* companion)
 void StyleEngineFFI::web_css_flush_deferred_style_change_event(DOM::Node const* document)
 {
     document_of(document).flush_deferred_style_change_event();
+}
+
+void StyleEngineFFI::web_css_flush_style_engine(DOM::Node const* document)
+{
+    document_of(document).style_computer().style_engine().flush();
 }
 
 void const* StyleEngineFFI::web_css_style_engine_host(DOM::Node const* document)
@@ -742,7 +727,7 @@ static StyleEngineFFI::FfiNonAuthorSheetsKey non_author_style_sheets_key(DOM::Do
     style_scope.build_user_style_sheet_if_needed();
     return {
         .in_quirks_mode = document.in_quirks_mode(),
-        .needs_mathml_and_svg_user_agent_style_sheets = document.needs_mathml_and_svg_user_agent_style_sheets(),
+        .namespace_style_sheets = to_underlying(document.namespace_style_sheets()),
         .is_html_document = document.document_type() == DOM::Document::Type::HTML,
         .user_style_sheet = style_scope.user_style_sheet() ? style_scope.user_style_sheet()->native_sheet().identity() : 0,
         .injected_user_style_sheets_version = style_scope.injected_user_style_sheets_version(),

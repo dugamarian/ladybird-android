@@ -54,7 +54,18 @@
 
 namespace GC {
 
-static constexpr size_t GC_MIN_BYTES_THRESHOLD { 32 * 1024 * 1024 };
+static constexpr size_t GC_MIN_BYTES_THRESHOLD { 32 * MiB };
+
+// A nursery here is a budget of new allocations, wherever their cells are. Let it grow when many of
+// the cells survive or when the mutator allocates faster than minor collections can keep up with.
+static constexpr size_t GC_MIN_YOUNG_BUDGET { 8 * MiB };
+static constexpr size_t GC_INITIAL_YOUNG_BUDGET { 16 * MiB };
+static constexpr size_t GC_MAX_YOUNG_BUDGET { 32 * MiB };
+static constexpr size_t GC_MAX_YOUNG_BUDGET_WITH_PROMOTIONS { 128 * MiB };
+static constexpr size_t GC_SMALL_HEAP_BUDGET { 24 * MiB };
+static constexpr size_t GC_MIN_OLD_BUDGET { 16 * MiB };
+// NB: Even a workload that promotes almost nothing can drop all its old objects.
+static constexpr size_t GC_MAX_MINOR_COLLECTIONS { 12 };
 
 // The share of running time we want to spend collecting. A cycle costs its mark and sweep time and lasts as long as it
 // takes to allocate its budget, so meeting this share takes a budget of allocation_rate * cost * (1 - u) / u.
@@ -154,6 +165,26 @@ bool libgc_move_everything()
 {
     static bool const value = [] {
         char const* env = getenv("LIBGC_MOVE_EVERYTHING");
+        return env && *env && atoi(env) != 0;
+    }();
+    return value;
+}
+
+// LIBGC_GENERATIONAL=0 retains full collections only, for comparing the two policies.
+bool libgc_generational()
+{
+    static bool const value = [] {
+        char const* env = getenv("LIBGC_GENERATIONAL");
+        return !env || !*env || atoi(env) != 0;
+    }();
+    return value;
+}
+
+// LIBGC_VERIFY_MINOR_GC=1 has minor collections check that no live cell reaches an unmarked cell.
+bool libgc_verify_minor_gc()
+{
+    static bool const value = [] {
+        char const* env = getenv("LIBGC_VERIFY_MINOR_GC");
         return env && *env && atoi(env) != 0;
     }();
     return value;
@@ -330,7 +361,7 @@ void print_compaction_summary(CompactionStats const& stats)
         stats.select_us + stats.copy_us + stats.fix_up_us + stats.release_us, stats.copy_us, stats.fix_up_us, stats.release_us);
 }
 
-void print_gc_report(i64 total_us, size_t live_block_bytes, bool scan_stack, size_t marked_cell_bytes, u64 allocated_bytes, CompactionStats const& stats)
+void print_gc_report(i64 total_us, size_t live_block_bytes, bool scan_stack, bool minor, size_t marked_cell_bytes, u64 allocated_bytes, CompactionStats const& stats)
 {
     auto const& t = g_phase_timings;
     auto const& s = g_sweep_stats;
@@ -347,9 +378,10 @@ void print_gc_report(i64 total_us, size_t live_block_bytes, bool scan_stack, siz
     dbgln("       Time spent: {} us", total_us);
     dbgln("     Stack scanned: {}", scan_stack ? "yes"sv : "no"sv);
     dbgln("          Trigger: {}", collection_trigger_name(g_collection_trigger));
+    dbgln("             Kind: {}", minor ? "minor"sv : "full"sv);
     dbgln("     Marked cells: {}", human_readable_size(marked_cell_bytes));
     dbgln("  Allocated since: {}", human_readable_size(allocated_bytes));
-    dbgln("       Live cells: {} ({})", s.live_cells, human_readable_size(s.live_cell_bytes));
+    dbgln("    Live in sweep: {} ({})", s.live_cells, human_readable_size(s.live_cell_bytes));
     dbgln("    Live external: {}", human_readable_size(s.live_external_bytes));
     dbgln("  Collected cells: {} ({})", s.collected_cells, human_readable_size(s.collected_cell_bytes));
     dbgln("      Live blocks: {} ({})", live_block_bytes / HeapBlock::BLOCK_SIZE, human_readable_size(live_block_bytes));
@@ -515,6 +547,11 @@ CellAllocator& Heap::create_cell_allocator(CellAllocatorDescriptorBase& descript
     auto& allocator = m_cell_allocators_by_descriptor_index[index];
     VERIFY(!allocator);
     allocator = make<CellAllocator>(*this, descriptor);
+    // A heap with no barriered cells would visit every old cell in a minor collection anyway.
+    if (!m_young_generation_budget && descriptor.has_write_barriers() && libgc_generational() && !m_moves_everything) {
+        m_young_generation_budget = GC_INITIAL_YOUNG_BUDGET;
+        m_gc_bytes_threshold = m_young_generation_budget;
+    }
     return *allocator;
 }
 
@@ -583,9 +620,12 @@ void Heap::add_stats(AK::JsonObject& values) const
     values.set("gc.heap_block_bytes"sv, block_bytes());
     values.set("gc.cell_allocators"sv, m_all_cell_allocators.size_slow());
     values.set("gc.threshold_bytes"sv, m_gc_bytes_threshold);
+    values.set("gc.old_generation_budget"sv, m_old_generation_budget);
+    values.set("gc.old_generation_growth"sv, old_generation_growth());
     values.set("gc.live_cell_bytes"sv, m_stats->live_cell_bytes);
     values.set("gc.live_external_bytes"sv, m_stats->live_external_bytes);
     values.set("gc.collections"sv, m_stats->collections);
+    values.set("gc.minor_collections"sv, m_stats->minor_collections);
     values.set("gc.completed_collections"sv, m_stats->completed_collections);
     values.set("gc.total_duration_ns"sv, m_stats->total_duration_ns);
     values.set("gc.last_duration_ns"sv, m_stats->last_duration_ns);
@@ -601,6 +641,7 @@ void Heap::finish_stats_collection()
     if (auto* log = Core::StatsLog::the()) {
         AK::JsonObject data;
         data.set("collection"sv, stats.collections);
+        data.set("minor"sv, is_minor_collection());
         data.set("duration_ns"sv, stats.last_duration_ns);
         data.set("pause_duration_ns"sv, stats.pause_duration_ns);
         data.set("sweep_duration_ns"sv, stats.sweep_duration_ns);
@@ -612,14 +653,30 @@ void Heap::finish_stats_collection()
     }
 }
 
+// Only survivors, including growth in the memory cells own, spend the budget for the old generation.
+// Reclamation of external memory must not hide growth in the number of promoted cells.
+size_t Heap::old_generation_growth() const
+{
+    return AK::saturating_add(AK::saturating_sub(m_marked_cell_bytes, m_cell_bytes_at_last_full_collection),
+        AK::saturating_sub(m_marked_external_bytes, m_external_bytes_at_last_full_collection));
+}
+
+Heap::CollectionType Heap::collection_type_for_allocation() const
+{
+    if (!m_young_generation_budget || should_collect_on_every_allocation())
+        return CollectionType::CollectGarbage;
+    if (m_minor_collections_since_full >= GC_MAX_MINOR_COLLECTIONS || old_generation_growth() >= m_old_generation_budget)
+        return CollectionType::CollectGarbage;
+    return CollectionType::CollectYoungGarbage;
+}
+
 void Heap::will_allocate(size_t size, TriggersCollection triggers_collection)
 {
     ASSERT(!heap_access_is_forbidden_on_this_thread());
     ASSERT(is_on_owner_thread());
     // NB: Sweeping a block destroys its dead cells, and a destructor may allocate. A collection started from there
-    //     would mark the block's reachable cells and queue the block for the next sweep, the rest of the current sweep
-    //     would then clear those marks, and the next sweep of the block would free cells that are still in use. So an
-    //     allocation made while a block is swept leaves the collection to the first allocation after the sweep.
+    //     put the block being swept back on the pending list, while the current sweep still owns it. Leave the
+    //     collection to the first allocation after the sweep.
     // NB: An allocation that must not collect still counts towards the next collection, which the next allocation that
     //     may collect starts. Otherwise a program that allocates mostly storage (as one making large arrays does) would
     //     keep gigabytes of dead storage before its few other allocations reached the threshold.
@@ -631,7 +688,7 @@ void Heap::will_allocate(size_t size, TriggersCollection triggers_collection)
             m_compacted_since_activity = false;
             m_should_compact = false;
             TemporaryChange trigger { g_collection_trigger, CollectionTrigger::Allocation };
-            collect_garbage();
+            collect_garbage(collection_type_for_allocation());
         }
     }
 
@@ -662,14 +719,19 @@ void Heap::did_free_external_memory(size_t size)
     m_allocated_bytes_since_last_gc -= size;
 }
 
+static double allocation_budget_for_gc_cost(double allocation_bytes_per_second, i64 collection_duration_ns)
+{
+    auto cost_seconds = static_cast<double>(collection_duration_ns) / 1e9;
+    return allocation_bytes_per_second * cost_seconds * (1 - GC_TARGET_TIME_FRACTION) / GC_TARGET_TIME_FRACTION;
+}
+
 double Heap::next_growth_factor(size_t live_cell_bytes)
 {
     if (live_cell_bytes == 0)
         return GC_MIN_GROWTH_FACTOR;
 
     auto live = static_cast<double>(live_cell_bytes);
-    auto cost_seconds = static_cast<double>(m_mark_duration_ns + m_sweep_duration_ns) / 1e9;
-    auto wanted_budget = m_allocation_bytes_per_second * cost_seconds * (1 - GC_TARGET_TIME_FRACTION) / GC_TARGET_TIME_FRACTION;
+    auto wanted_budget = allocation_budget_for_gc_cost(m_allocation_bytes_per_second, m_mark_duration_ns + m_sweep_duration_ns);
 
     // NB: Allocation rates swing from one cycle to the next, so keep an average that the clamp below does not touch.
     m_wanted_growth_factor = m_wanted_growth_factor.has_value()
@@ -693,6 +755,19 @@ void Heap::update_gc_bytes_threshold()
         m_stats->live_cell_bytes = live_cell_bytes;
         m_stats->live_external_bytes = live_external_bytes;
     }
+    if (is_minor_collection() && m_young_generation_budget) {
+        auto wanted = allocation_budget_for_gc_cost(m_allocation_bytes_per_second, m_mark_duration_ns + m_sweep_duration_ns);
+        auto budget = clamp(wanted, static_cast<double>(GC_MIN_YOUNG_BUDGET), static_cast<double>(GC_MAX_YOUNG_BUDGET));
+
+        // Little is gained by collecting early while the program is building up a live graph. Let the budget
+        // grow further when more than half of it survives, and settle back down as objects start dying again.
+        auto for_survivors = min(m_promoted_bytes, GC_MAX_YOUNG_BUDGET_WITH_PROMOTIONS / 2) * 2;
+        m_young_generation_budget = (m_young_generation_budget + max(static_cast<size_t>(budget), for_survivors)) / 2;
+        m_gc_bytes_threshold = m_young_generation_budget;
+        m_sweep_duration_ns = 0;
+        return;
+    }
+
     Checked<size_t> next_gc_bytes_threshold = static_cast<size_t>(static_cast<double>(live_cell_bytes) * next_growth_factor(live_cell_bytes));
     m_sweep_duration_ns = 0;
 
@@ -701,12 +776,29 @@ void Heap::update_gc_bytes_threshold()
     external_growth /= GC_EXTERNAL_GROWTH_FACTOR_DENOMINATOR;
     next_gc_bytes_threshold += external_growth;
 
-    if (next_gc_bytes_threshold.has_overflow()) {
-        m_gc_bytes_threshold = NumericLimits<size_t>::max();
+    auto full_budget = next_gc_bytes_threshold.has_overflow()
+        ? NumericLimits<size_t>::max()
+        : max(next_gc_bytes_threshold.value(), GC_MIN_BYTES_THRESHOLD);
+    if (!m_young_generation_budget) {
+        m_gc_bytes_threshold = full_budget;
         return;
     }
 
-    m_gc_bytes_threshold = max(next_gc_bytes_threshold.value(), GC_MIN_BYTES_THRESHOLD);
+    // When the whole graph is smaller than even the smallest young generation, tracing it from the
+    // roots costs little and can discard whole subgraphs that a minor collection would have to keep.
+    if (live_cell_bytes < GC_MIN_YOUNG_BUDGET) {
+        m_old_generation_budget = 0;
+        m_young_generation_budget = GC_SMALL_HEAP_BUDGET;
+        m_gc_bytes_threshold = GC_SMALL_HEAP_BUDGET;
+        return;
+    }
+
+    // The full budget used to cover both garbage and new live cells. With the young generation
+    // collected separately, allow a quarter of that much in survivors before tracing the whole heap.
+    m_old_generation_budget = max(full_budget / 4, GC_MIN_OLD_BUDGET);
+    // A full collection can leave a much smaller heap, for instance after a navigation.
+    m_young_generation_budget = min(m_young_generation_budget, max(live_cell_bytes, GC_INITIAL_YOUNG_BUDGET));
+    m_gc_bytes_threshold = m_young_generation_budget;
 }
 
 // Calls the callback for each allocated cell of the block, which includes the cells of a run that an allocator has out.
@@ -1109,11 +1201,12 @@ NO_SANITIZE_ADDRESS void Heap::collect_garbage(CollectionType collection_type, b
     run_collection(captured_registers, collection_type, print_report);
 }
 
-void Heap::collect_garbage_without_scanning_the_stack()
+void Heap::collect_garbage_without_scanning_the_stack(CollectionType collection_type)
 {
+    VERIFY(collection_type != CollectionType::CollectEverything);
     VERIFY(!heap_access_is_forbidden_on_this_thread());
     VERIFY(is_on_owner_thread());
-    run_collection({}, CollectionType::CollectGarbage, false, false);
+    run_collection({}, collection_type, false, false);
 }
 
 void Heap::run_collection(ReadonlySpan<FlatPtr> callee_saved_registers, CollectionType collection_type, bool print_report, bool scan_stack)
@@ -1126,6 +1219,16 @@ void Heap::run_collection(ReadonlySpan<FlatPtr> callee_saved_registers, Collecti
 
     VERIFY(!m_collecting_garbage);
 
+    if (collection_type == CollectionType::CollectYoungGarbage
+        && (!m_uprooted_cells.is_empty() || m_is_returning_memory_to_system || m_moves_everything
+            || m_abandoned_object_graph_state == AbandonedObjectGraphState::WaitingToCollect))
+        collection_type = CollectionType::CollectGarbage;
+
+    if (collection_type != CollectionType::CollectEverything && m_gc_deferrals) {
+        request_deferred_work(collection_type == CollectionType::CollectYoungGarbage ? DeferredWork::CollectYoungGarbage : DeferredWork::CollectGarbage);
+        return;
+    }
+
     update_allocation_rate();
     finish_pending_incremental_sweep();
     auto mark_start_ns = MonotonicTime::now().nanoseconds();
@@ -1134,7 +1237,6 @@ void Heap::run_collection(ReadonlySpan<FlatPtr> callee_saved_registers, Collecti
 
     {
         TemporaryChange change(m_collecting_garbage, true);
-        TemporaryChange collection_type_change(m_current_collection_type, collection_type);
 
         // The caller can force level 1 by passing print_report=true; LIBGC_LOG_LEVEL=N
         // raises the floor for every collection.
@@ -1150,17 +1252,16 @@ void Heap::run_collection(ReadonlySpan<FlatPtr> callee_saved_registers, Collecti
         }
         ScopeGuard stop_recording = [&] { g_recording_phase_timings = false; };
 
-        if (collection_type == CollectionType::CollectGarbage && m_gc_deferrals) {
-            m_should_gc_when_deferral_ends = true;
-            return;
-        }
+        prepare_for_marking(collection_type);
         if (m_stats) {
             ++m_stats->collections;
+            if (is_minor_collection())
+                ++m_stats->minor_collections;
             m_stats->bytes_before = block_bytes();
             m_stats->sweep_duration_ns = 0;
         }
         m_compaction_stats->active = false;
-        if (collection_type == CollectionType::CollectGarbage) {
+        if (collection_type != CollectionType::CollectEverything) {
             HashMap<Cell*, HeapRoot> roots;
             {
                 ScopedPhaseTimer timer { report, g_phase_timings.gather_roots_us };
@@ -1184,6 +1285,8 @@ void Heap::run_collection(ReadonlySpan<FlatPtr> callee_saved_registers, Collecti
         run_post_mark_phases(report);
         m_weak_pointers_to_dead_cells_are_cleared = false;
         m_mark_duration_ns = MonotonicTime::now().nanoseconds() - mark_start_ns;
+        if (!is_minor_collection())
+            m_last_full_mark_duration_ns = m_mark_duration_ns;
 
         // NB: A collection that moves cells moves them before it sweeps, into slots that are free already. The sweep
         //     that follows frees the dead cells and lets go of the blocks that were emptied, as after any collection, so
@@ -1208,7 +1311,7 @@ void Heap::run_collection(ReadonlySpan<FlatPtr> callee_saved_registers, Collecti
         }
 
         if (report) {
-            print_gc_report(collection_measurement_timer.elapsed_time().to_microseconds(), block_bytes(), scan_stack, m_marked_cell_bytes, m_total_allocated_bytes - m_total_allocated_bytes_at_last_collection, *m_compaction_stats);
+            print_gc_report(collection_measurement_timer.elapsed_time().to_microseconds(), block_bytes(), scan_stack, is_minor_collection(), m_marked_cell_bytes, m_total_allocated_bytes - m_total_allocated_bytes_at_last_collection, *m_compaction_stats);
             if (dump_allocators_too)
                 dump_allocators();
         }
@@ -1216,9 +1319,8 @@ void Heap::run_collection(ReadonlySpan<FlatPtr> callee_saved_registers, Collecti
         g_next_incremental_sweep_should_report = report;
     }
 
-    // Arm incremental sweep before running post-GC tasks so any cells those
-    // tasks allocate get tagged as allocated-during-sweep and aren't freed
-    // by sweep_block before the next mark phase reaches them.
+    // Arm the incremental sweep before running post-GC tasks, so any cells those tasks allocate belong to the
+    // next collection, including cells allocated into blocks still pending sweep.
     if (collection_type != CollectionType::CollectEverything && m_incremental_sweep_enabled)
         start_incremental_sweep();
     else
@@ -1238,9 +1340,10 @@ void Heap::run_collection(ReadonlySpan<FlatPtr> callee_saved_registers, Collecti
 
     run_post_gc_tasks();
 
-    // A collection just happened: restart the idle policy's episode (peak rate and watchdog tick count) from here, so
-    // a threshold-driven GC mid-episode doesn't leave it comparing against stale state.
-    m_idle_collection_policy.reset(m_total_allocated_bytes);
+    // A minor collection leaves the old generation for the idle policy to collect. Keep the peak allocation
+    // rate over the whole episode so that it still notices when allocation slows down.
+    if (!is_minor_collection())
+        m_idle_collection_policy.reset(m_total_allocated_bytes);
     m_idle_collection_postponed = false;
 
     // Marking is synchronous, so this collection has already seen any graph the timer was waiting to collect.
@@ -2120,6 +2223,13 @@ private:
     FFI::Marker* marker() const { return reinterpret_cast<FFI::Marker*>(m_marker); }
 };
 
+void Heap::prepare_for_marking(CollectionType type)
+{
+    m_current_collection_type = type;
+    for (auto& allocator : m_all_cell_allocators)
+        FFI::rust_gc_allocator_prepare_for_marking(allocator.rust_allocator({}), is_minor_collection());
+}
+
 void Heap::mark_live_cells(HashMap<Cell*, HeapRoot>& roots)
 {
     Heap* domain[] = { this };
@@ -2155,6 +2265,12 @@ void Heap::mark_live_cells_across(ReadonlySpan<Heap* const> heaps, HashMap<Cell*
             heap_bytes += heap->block_bytes();
     }
 
+    Vector<FFI::Allocator const*> remembered_allocators;
+    if (heaps.size() == 1 && heaps[0]->is_minor_collection()) {
+        for (auto& allocator : heaps[0]->m_all_cell_allocators)
+            remembered_allocators.append(allocator.rust_allocator({}));
+    }
+
     Vector<size_t, 1> marked_cell_bytes;
     Vector<size_t, 1> marked_external_bytes;
     marked_cell_bytes.resize(heaps.size());
@@ -2177,6 +2293,10 @@ void Heap::mark_live_cells_across(ReadonlySpan<Heap* const> heaps, HashMap<Cell*
         .heap_count = heaps.size(),
         .roots = root_cells.data(),
         .root_count = root_cells.size(),
+        .remembered_allocators = remembered_allocators.data(),
+        .remembered_allocator_count = remembered_allocators.size(),
+        .remembered_cell_bytes = 0,
+        .report_missing_edge = nullptr,
         .parallel = heap_bytes >= GC_PARALLEL_MARKING_MIN_HEAP_BYTES,
         .context = nullptr,
         .create_visitor = [](void*, FFI::Marker* marker) -> void* {
@@ -2191,6 +2311,14 @@ void Heap::mark_live_cells_across(ReadonlySpan<Heap* const> heaps, HashMap<Cell*
     };
 #pragma GCC diagnostic pop
 
+    if (!remembered_allocators.is_empty() && libgc_verify_minor_gc()) {
+        request.report_missing_edge = [](void const* source, void const* target) {
+            dbgln("LibGC: Minor collection missed an edge from {} at {} to {} at {}",
+                class_name_of(*static_cast<Cell const*>(source)), source, class_name_of(*static_cast<Cell const*>(target)), target);
+            VERIFY_NOT_REACHED();
+        };
+    }
+
     {
         ScopedPhaseTimer timer { g_recording_phase_timings, g_phase_timings.mark_bfs_us };
         FFI::rust_gc_marker_mark(&request);
@@ -2198,16 +2326,24 @@ void Heap::mark_live_cells_across(ReadonlySpan<Heap* const> heaps, HashMap<Cell*
     g_phase_timings.mark_threads = request.threads_used;
 
     for (size_t i = 0; i < heaps.size(); ++i) {
-        heaps[i]->m_marked_cell_bytes = marked_cell_bytes[i];
-        heaps[i]->m_marked_external_bytes = marked_external_bytes[i];
+        // Old cells stayed marked, including the ones the marker visited again. Count only the new survivors
+        // towards growth. Marking includes the cached external memory of clean blocks.
+        auto& heap = *heaps[i];
+        if (heap.is_minor_collection()) {
+            VERIFY(heaps.size() == 1 && marked_cell_bytes[i] >= request.remembered_cell_bytes);
+            heap.m_promoted_bytes = marked_cell_bytes[i] - request.remembered_cell_bytes;
+            heap.m_marked_cell_bytes += heap.m_promoted_bytes;
+            ++heap.m_minor_collections_since_full;
+            if (libgc_log_level())
+                dbgln("Minor GC: promoted {} bytes, revisited {} bytes", heap.m_promoted_bytes, request.remembered_cell_bytes);
+        } else {
+            heap.m_marked_cell_bytes = marked_cell_bytes[i];
+            heap.m_cell_bytes_at_last_full_collection = marked_cell_bytes[i];
+            heap.m_external_bytes_at_last_full_collection = marked_external_bytes[i];
+            heap.m_minor_collections_since_full = 0;
+        }
+        heap.m_marked_external_bytes = marked_external_bytes[i];
     }
-}
-
-void Heap::mark_cell_allocated_during_incremental_sweep(Cell& cell)
-{
-    auto* block = HeapBlock::from_cell(&cell);
-    if (block->is_pending_sweep() || block->is_being_swept())
-        set_marked(&cell);
 }
 
 void Heap::finalize_unmarked_cells()
@@ -2219,6 +2355,8 @@ void Heap::finalize_unmarked_cells()
             continue;
         allocator.for_each_block([&](auto& block) {
             auto const& descriptor = block_descriptor_for(&block);
+            if (is_minor_collection() && !descriptor.has_young_cells)
+                return IterationDecision::Continue;
             auto const first_cell = bit_cast<FlatPtr>(&block) + cells_offset;
             auto const cell_size = static_cast<size_t>(descriptor.cell_size);
             auto const first_index = static_cast<size_t>(descriptor.first_cell_index);
@@ -2237,17 +2375,33 @@ void Heap::finalize_unmarked_cells()
 
 void Heap::sweep_weak_blocks()
 {
+    Vector<WeakBlock&> empty_weak_blocks;
     for (auto& weak_block : m_usable_weak_blocks) {
-        weak_block.sweep();
+        if (!weak_block.sweep())
+            empty_weak_blocks.append(weak_block);
     }
     Vector<WeakBlock&> now_usable_weak_blocks;
     for (auto& weak_block : m_full_weak_blocks) {
-        weak_block.sweep();
-        if (weak_block.can_allocate())
+        if (!weak_block.sweep())
+            empty_weak_blocks.append(weak_block);
+        else if (weak_block.can_allocate())
             now_usable_weak_blocks.append(weak_block);
     }
     for (auto& weak_block : now_usable_weak_blocks) {
         m_usable_weak_blocks.append(weak_block);
+    }
+
+    // NB: A block whose weak pointers all went away goes back to the system, or the blocks would stay as many as there
+    //     ever were weak pointers at once. One of them stays, so that weak pointers that come and go between
+    //     collections do not need a new block each time.
+    for (size_t i = 0; i < empty_weak_blocks.size(); ++i) {
+        auto& weak_block = empty_weak_blocks[i];
+        if (i == 0) {
+            m_usable_weak_blocks.append(weak_block);
+            continue;
+        }
+        m_usable_weak_blocks.remove(weak_block);
+        WeakBlock::destroy(&weak_block);
     }
 }
 
@@ -2267,7 +2421,7 @@ void Heap::sweep_dead_cells(bool print_report, Core::ElapsedTimer const& measure
         for (auto& allocator : m_all_cell_allocators) {
             auto* rust_allocator = allocator.rust_allocator({});
             FFI::SweepStats stats {};
-            FFI::rust_gc_allocator_start_sweep(rust_allocator);
+            FFI::rust_gc_allocator_start_sweep(rust_allocator, is_minor_collection());
             while (FFI::rust_gc_allocator_sweep_next_block(rust_allocator, false, &stats)) { }
             collected_cells += stats.collected_cells;
             live_cells += stats.live_cells;
@@ -2357,12 +2511,12 @@ void Heap::start_incremental_sweep()
     if (incremental_sweep_stats().should_report)
         incremental_sweep_stats().timer.start();
 
-    // Populate each allocator's pending sweep list with its current blocks.
+    // Populate each allocator's pending sweep list with the blocks that may have dead cells.
     // Blocks allocated during incremental sweep won't be on these lists
     // and don't need sweeping.
     size_t total_blocks = 0;
     for (auto& allocator : m_all_cell_allocators) {
-        auto blocks = FFI::rust_gc_allocator_start_sweep(allocator.rust_allocator({}));
+        auto blocks = FFI::rust_gc_allocator_start_sweep(allocator.rust_allocator({}), is_minor_collection());
         total_blocks += blocks;
         if (blocks)
             m_allocators_to_sweep.append(allocator);
@@ -2396,9 +2550,6 @@ void Heap::finish_incremental_sweep()
 
     stop_incremental_sweep_timer();
 
-    // Sweep is done; kick the global decommit worker so the slots we just freed get madvise()'d off the GC pause path.
-    BlockAllocator::wake_decommit_worker_async();
-
     if (m_abandoned_object_graph_state == AbandonedObjectGraphState::WaitingToReleaseMemory)
         schedule_release_of_abandoned_object_graph_memory();
     schedule_release_of_allocator_memory();
@@ -2427,14 +2578,12 @@ void Heap::finish_pending_incremental_sweep()
 
 void Heap::sweep_in_step_with_allocation()
 {
-    if (is_gc_deferred())
-        return;
-
     // Keep the share of blocks swept ahead of the share of the allocation allowance used since the collection. The
-    // allowance comes from the smallest threshold that the cells this collection found alive can give, since the
-    // threshold itself is only updated once the sweep is done. A collection that something asked for does not reset
-    // the bytes allocated towards the threshold, so this counts from the end of the collection instead.
-    auto smallest_threshold = max(static_cast<size_t>(static_cast<double>(m_marked_cell_bytes) * GC_MIN_GROWTH_FACTOR), GC_MIN_BYTES_THRESHOLD);
+    // allowance comes from the smallest threshold that this collection can give, since the threshold itself
+    // is only updated once the sweep is done.
+    auto smallest_threshold = m_young_generation_budget
+        ? GC_MIN_YOUNG_BUDGET
+        : max(static_cast<size_t>(static_cast<double>(m_marked_cell_bytes) * GC_MIN_GROWTH_FACTOR), GC_MIN_BYTES_THRESHOLD);
     auto allowance = max(smallest_threshold / GC_SWEEP_ALLOCATION_SHARE_DENOMINATOR, static_cast<size_t>(1));
     auto allocated = min(static_cast<size_t>(m_total_allocated_bytes - m_total_allocated_bytes_at_last_collection), allowance);
     auto blocks_due = static_cast<size_t>(static_cast<double>(m_blocks_to_sweep) * static_cast<double>(allocated) / static_cast<double>(allowance));
@@ -2442,6 +2591,12 @@ void Heap::sweep_in_step_with_allocation()
     auto is_ahead = [&] { return m_blocks_swept >= blocks_due && blocks_due < m_blocks_to_sweep; };
     if (is_ahead())
         return;
+    // NB: LibJS defers collection while it constructs most cells. Always skipping those allocations
+    //     would strand dead cells on the pending lists until the next collection or a sweep timer.
+    if (is_gc_deferred()) {
+        request_deferred_work(DeferredWork::Sweep);
+        return;
+    }
 
     size_t blocks_swept = 0;
     auto start_time = MonotonicTime::now();
@@ -2533,9 +2688,14 @@ void Heap::idle_gc_on_timer()
     IdleCollectionPolicy::SteadyBudget steady_budget {
         .bytes = max(static_cast<size_t>(static_cast<double>(m_marked_cell_bytes) * GC_STEADY_GROWTH_FACTOR), GC_MIN_BYTES_THRESHOLD),
         .ns_since_last_collection = MonotonicTime::now().nanoseconds() - m_last_collection_end_ns,
-        .min_ns_between_collections = static_cast<i64>(static_cast<double>(m_mark_duration_ns) * (1 - GC_STEADY_TIME_FRACTION) / GC_STEADY_TIME_FRACTION),
+        .min_ns_between_collections = static_cast<i64>(static_cast<double>(m_last_full_mark_duration_ns) * (1 - GC_STEADY_TIME_FRACTION) / GC_STEADY_TIME_FRACTION),
     };
-    auto decision = m_idle_collection_policy.evaluate(m_total_allocated_bytes, m_allocated_bytes_since_last_gc, m_gc_bytes_threshold, steady_budget);
+    // Promoted cells can become garbage as soon as the mutator resumes. Even if it makes no more allocations,
+    // the idle timer should still get to do a full collection.
+    auto garbage = m_allocated_bytes_since_last_gc;
+    if (m_minor_collections_since_full)
+        garbage = max(AK::saturating_add(garbage, old_generation_growth()), static_cast<size_t>(1));
+    auto decision = m_idle_collection_policy.evaluate(m_total_allocated_bytes, garbage, m_gc_bytes_threshold, steady_budget);
     switch (decision) {
     case IdleCollectionPolicy::Decision::KeepWaiting:
         // NB: A heap that went quiet with little garbage still has the holes that its last sweep left, which
@@ -2599,7 +2759,7 @@ void Heap::did_abandon_object_graph()
 
     // Marking pauses everything, so a heap that is expensive to mark waits longer. After this long, one marking pause
     // makes up the share of running time we want to spend collecting.
-    auto marking_cost_budget_ns = static_cast<double>(m_mark_duration_ns) * (1 - GC_TARGET_TIME_FRACTION) / GC_TARGET_TIME_FRACTION;
+    auto marking_cost_budget_ns = static_cast<double>(m_last_full_mark_duration_ns) * (1 - GC_TARGET_TIME_FRACTION) / GC_TARGET_TIME_FRACTION;
     m_abandoned_object_graph_timer->restart(max(AK::Duration::from_milliseconds(GC_ABANDONED_OBJECT_GRAPH_MIN_DELAY_MS), AK::Duration::from_nanoseconds(static_cast<i64>(marking_cost_budget_ns))));
 }
 
@@ -2639,10 +2799,9 @@ void Heap::collect_garbage_from_timer(CollectionTrigger trigger)
 void Heap::collect_garbage_and_return_memory_to_system()
 {
     // NB: A collection that has to wait for a deferral to end still lets go of as much as this one would. What it
-    //     frees goes back to the system some seconds later, as after any other collection.
+    //     frees goes to the decommit worker, as after any other collection.
     if (is_gc_deferred()) {
-        m_should_gc_when_deferral_ends = true;
-        m_should_return_memory_when_deferral_ends = true;
+        request_deferred_work(DeferredWork::CollectAndReturnMemory);
         return;
     }
     {
@@ -2683,7 +2842,7 @@ void Heap::undefer_gc()
     VERIFY(m_gc_deferrals > 0);
     --m_gc_deferrals;
 
-    if (m_gc_deferrals || !m_should_gc_when_deferral_ends)
+    if (m_gc_deferrals || m_deferred_work == DeferredWork::None)
         return;
 
     // NB: A destructor that a block sweep runs can end a deferral of its own, e.g. the one around constructing a cell
@@ -2692,13 +2851,16 @@ void Heap::undefer_gc()
     if (m_block_sweeps_in_progress > 0)
         return;
 
-    {
-        TemporaryChange change { m_is_returning_memory_to_system, m_should_return_memory_when_deferral_ends };
-        TemporaryChange trigger { g_collection_trigger, CollectionTrigger::DeferralEnded };
-        collect_garbage();
+    auto work = exchange(m_deferred_work, DeferredWork::None);
+    if (work == DeferredWork::Sweep) {
+        if (m_incremental_sweep_active)
+            sweep_in_step_with_allocation();
+        return;
     }
-    m_should_gc_when_deferral_ends = false;
-    m_should_return_memory_when_deferral_ends = false;
+
+    TemporaryChange change { m_is_returning_memory_to_system, work == DeferredWork::CollectAndReturnMemory };
+    TemporaryChange trigger { g_collection_trigger, CollectionTrigger::DeferralEnded };
+    collect_garbage(work == DeferredWork::CollectYoungGarbage ? CollectionType::CollectYoungGarbage : CollectionType::CollectGarbage);
 }
 
 void Heap::uproot_cell(Cell* cell)

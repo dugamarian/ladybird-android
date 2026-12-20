@@ -119,6 +119,14 @@ impl OptionalFlyStringField {
 #[repr(transparent)]
 pub struct StringField(UnsafeCell<usize>);
 
+impl PartialEq<ak::Utf16String> for StringField {
+    #[inline]
+    fn eq(&self, other: &ak::Utf16String) -> bool {
+        // SAFETY: Both strings are live and the comparison cannot change the field.
+        unsafe { raw_strings_equal(self.raw(), other.raw_identity()) }
+    }
+}
+
 impl StringField {
     /// The size of the memory outside the heap that the string holds, as JS::utf16_string_external_memory_size()
     /// measures it: that of its code units, where it keeps them in an allocation of its own.
@@ -316,6 +324,14 @@ impl<'a> BorrowedString<'a> {
 /// raw words are.
 #[inline(always)]
 pub fn is_short_raw(raw: usize) -> bool {
+    ak::has_short_ascii_storage(raw)
+}
+
+/// Whether the raw word of a string is all there is of it: a string kept in place, or a static string, which AK keeps
+/// in a table that it builds with the engine. No other word holds the same code units as such a word, so two of them
+/// are equal exactly when the words are.
+#[inline(always)]
+pub fn is_unique_raw(raw: usize) -> bool {
     raw & ak::SHORT_STRING_FLAG != 0
 }
 
@@ -330,8 +346,9 @@ pub unsafe fn raw_strings_equal(a: usize, b: usize) -> bool {
         return true;
     }
     // NB: A string of fewer than 8 ASCII code units that is not kept in place can only be one that AK made from wider
-    //     storage, so only two strings kept in place compare by their raw words alone.
-    if is_short_raw(a) && is_short_raw(b) {
+    //     storage, so only two strings kept in place, or in AK's table of static strings, compare by their raw words
+    //     alone.
+    if is_unique_raw(a) && is_unique_raw(b) {
         return false;
     }
     // SAFETY: Both words name live strings, see the safety section.
@@ -439,7 +456,7 @@ pub fn ascii_lowercase_short_raw(raw: usize) -> usize {
 ///
 /// `raw` must be the raw word of a live string, which lives for the call.
 pub unsafe fn string_hash(raw: usize) -> u32 {
-    if raw != 0 && !is_short_raw(raw) {
+    if raw != 0 && !is_unique_raw(raw) {
         // SAFETY: The string is live, see the safety section, and its storage starts with its header.
         let header = unsafe { &*core::ptr::with_exposed_provenance::<ak::Utf16StringDataHeader>(raw) };
         let hash = header.hash.load(core::sync::atomic::Ordering::Relaxed);

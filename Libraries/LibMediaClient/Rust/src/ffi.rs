@@ -10,18 +10,17 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crate::client::Client;
-use crate::media_statistics::{
-    MediaElementError, MediaElementState, NetworkState, ReadyState, VideoFrameCounts, describe_media_statistics,
-};
 use crate::remote_live_source::RemoteLiveSource;
 use crate::remote_media_stream::RemoteMediaStream;
 use crate::remote_playback_manager::RemotePlaybackManager;
+use crate::remote_video_encoder::RemoteVideoEncoder;
 use ak::shared_memory_value::{DurationRepresentation, SharedMemoryCodec};
 use ak::time::Duration;
 use ak::time::MonotonicTime;
 use core::ffi::c_void;
 use libaudio_rust::playback_group_id::PlaybackGroupId;
 use libaudio_rust::sample_specification::SampleSpecification;
+use libcore_rust::anonymous_buffer::AnonymousBuffer;
 use libipc_rust::wire::{Decoder, Utf16String};
 use libmedia_rust::audio_block::AudioBlock;
 use libmedia_rust::audio_decoder::AudioDecoder;
@@ -29,17 +28,23 @@ use libmedia_rust::codec_id::CodecID;
 use libmedia_rust::codec_parameters::ParsedCodec;
 use libmedia_rust::codecs::stream_format_tracker::StreamFormatTracker;
 use libmedia_rust::coded_frame::CodedFrame;
+use libmedia_rust::color::coding_independent_code_points::{
+    CodingIndependentCodePoints, color_primaries_from_code_point, matrix_coefficients_from_code_point,
+    transfer_characteristics_from_code_point, video_full_range_flag_from_code_point,
+};
+use libmedia_rust::color::color_metadata::ColorMetadata;
 use libmedia_rust::container_id::{ContainerMimeType, container_mime_type_from_mime_type};
 use libmedia_rust::decoder_error::{DecoderError, DecoderErrorCategory};
 use libmedia_rust::demuxer_registry::is_supported_file_container;
 use libmedia_rust::frame_flags::FrameFlags;
 use libmedia_rust::gfx::IntSize;
 use libmedia_rust::media_support::MediaSupport;
-use libmedia_rust::playback_debug_info::PlaybackDebugInfo;
 use libmedia_rust::playback_mode::PlaybackMode;
 use libmedia_rust::playback_states::playback_state::PlaybackState;
+use libmedia_rust::subsampling::Subsampling;
 use libmedia_rust::track::{Kind, Track, VideoData};
 use libmedia_rust::track_type::TrackType;
+use libmedia_rust::video_frame_metadata::VideoFrameMetadata;
 use libmedia_rust::video_sink_handle::VideoSinkHandle;
 use libmediadecoders_rust::ffmpeg::ffmpeg_audio_decoder::FFmpegAudioDecoder;
 use libmediadecoders_rust::ffmpeg::ffmpeg_decoder_shim::FFmpegLibrary;
@@ -586,121 +591,6 @@ pub extern "C" fn media_client_playback_manager_set_playback_rate(playback_manag
     playback_manager.set_playback_rate(rate);
 }
 
-// The reporter is handed each report, which it owns. A null context clears it.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn media_client_playback_manager_set_debug_info_reporter(
-    playback_manager: &RemotePlaybackManager,
-    context: *mut c_void,
-    invoke: unsafe extern "C" fn(*mut c_void, *mut PlaybackDebugInfo),
-    destroy: unsafe extern "C" fn(*mut c_void),
-) {
-    let reporter = (!context.is_null()).then(|| {
-        let context = CppCallbackContext { context, destroy };
-        Rc::new(move |info: PlaybackDebugInfo| {
-            // SAFETY: The context lives until the reporter is dropped, and the callee takes the report over.
-            unsafe { invoke(context.get(), Box::into_raw(Box::new(info))) };
-        }) as Rc<dyn Fn(PlaybackDebugInfo)>
-    });
-    playback_manager.set_debug_info_reporter(reporter);
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn media_client_playback_debug_info_destroy(info: *mut PlaybackDebugInfo) {
-    // SAFETY: The caller hands over a report that a reporter was handed.
-    drop(unsafe { Box::from_raw(info) });
-}
-
-// The state of a media element that its statistics read, lent for a call. The states are the values of the IDL
-// constants of HTMLMediaElement.
-#[repr(C)]
-pub struct FfiMediaElementState<'a> {
-    pub ready_state: u8,
-    pub network_state: u8,
-    pub has_error: bool,
-    pub error_code: u16,
-    pub error_message: ak::Span<'a, u8>,
-    pub playback_rate: f64,
-    pub is_video: bool,
-    pub presented_video_frame_count: u64,
-    pub dropped_video_frame_count: u64,
-}
-
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FfiMediaStatisticsEntry {
-    // The title of a section, whose rows and groups follow it.
-    Section,
-    // The title of a group of the latest section, whose rows follow it.
-    Group,
-    // A label and its value, in the latest group, or in the latest section if it has no group yet.
-    Row,
-}
-
-// Hands C++ the statistics of a media element, an entry at a time, in order. The report is null while there is none.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn media_client_describe_media_statistics(
-    media_element: &FfiMediaElementState<'_>,
-    info: *const PlaybackDebugInfo,
-    context: *mut c_void,
-    receive: unsafe extern "C" fn(*mut c_void, FfiMediaStatisticsEntry, ak::Span<'_, u8>, ak::Span<'_, u8>),
-) {
-    let ready_state = match media_element.ready_state {
-        0 => ReadyState::HaveNothing,
-        1 => ReadyState::HaveMetadata,
-        2 => ReadyState::HaveCurrentData,
-        3 => ReadyState::HaveFutureData,
-        4 => ReadyState::HaveEnoughData,
-        _ => unreachable!(),
-    };
-    let network_state = match media_element.network_state {
-        0 => NetworkState::Empty,
-        1 => NetworkState::Idle,
-        2 => NetworkState::Loading,
-        3 => NetworkState::NoSource,
-        _ => unreachable!(),
-    };
-    let element = MediaElementState {
-        ready_state,
-        network_state,
-        error: media_element.has_error.then(|| MediaElementError {
-            code: media_element.error_code,
-            message: String::from_utf8_lossy(media_element.error_message.as_slice()).into_owned(),
-        }),
-        playback_rate: media_element.playback_rate,
-        video_frame_counts: media_element.is_video.then_some(VideoFrameCounts {
-            presented: media_element.presented_video_frame_count,
-            dropped: media_element.dropped_video_frame_count,
-        }),
-    };
-    let no_report = PlaybackDebugInfo::default();
-    // SAFETY: A report that is not null is one that a reporter was handed, which the caller keeps alive for the call.
-    let info = unsafe { info.as_ref() }.unwrap_or(&no_report);
-
-    let hand_over = |entry: FfiMediaStatisticsEntry, first: &str, second: &str| {
-        // SAFETY: The caller keeps the context alive for the call, and the strings outlive each call of the receiver.
-        unsafe {
-            receive(
-                context,
-                entry,
-                ak::Span::new(first.as_bytes()),
-                ak::Span::new(second.as_bytes()),
-            );
-        }
-    };
-    for section in describe_media_statistics(&element, info) {
-        hand_over(FfiMediaStatisticsEntry::Section, &section.title, "");
-        for row in &section.rows {
-            hand_over(FfiMediaStatisticsEntry::Row, &row.label, &row.value);
-        }
-        for group in &section.groups {
-            hand_over(FfiMediaStatisticsEntry::Group, &group.title, "");
-            for row in &group.rows {
-                hand_over(FfiMediaStatisticsEntry::Row, &row.label, &row.value);
-            }
-        }
-    }
-}
-
 #[unsafe(no_mangle)]
 pub extern "C" fn media_client_playback_manager_set_audio_group(
     playback_manager: &RemotePlaybackManager,
@@ -860,6 +750,169 @@ pub extern "C" fn media_client_live_source_push_video_frame(
         is_keyframe,
         MonotonicTime::from_nanoseconds(captured_at_in_nanoseconds),
         data.as_slice(),
+    );
+}
+
+// A picture in shared memory, without alpha, described for a call. The code points are those of its colors.
+#[repr(C)]
+pub struct FfiVideoPicture {
+    pub width: i32,
+    pub height: i32,
+    pub bit_depth: u8,
+    pub subsampled_x: bool,
+    pub subsampled_y: bool,
+    pub color_primaries: u8,
+    pub transfer_characteristics: u8,
+    pub matrix_coefficients: u8,
+    pub video_full_range_flag: u8,
+    // The handle stays the caller's.
+    pub shared_memory: isize,
+    pub shared_memory_size: u64,
+}
+
+#[cfg(unix)]
+unsafe fn duplicate_shared_memory(shared_memory: isize, size: u64) -> std::io::Result<AnonymousBuffer> {
+    use std::os::fd::{BorrowedFd, RawFd};
+
+    let Ok(descriptor) = RawFd::try_from(shared_memory) else {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    };
+    if descriptor < 0 {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
+    // SAFETY: The caller keeps the descriptor open for the call.
+    let descriptor = unsafe { BorrowedFd::borrow_raw(descriptor) };
+    Ok(AnonymousBuffer {
+        shared_memory: Some((size, descriptor.try_clone_to_owned()?)),
+    })
+}
+
+#[cfg(windows)]
+unsafe fn duplicate_shared_memory(shared_memory: isize, size: u64) -> std::io::Result<AnonymousBuffer> {
+    use std::os::windows::io::{BorrowedHandle, RawHandle};
+
+    if shared_memory == 0 || shared_memory == -1 {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
+    // SAFETY: The caller keeps the handle open for the call.
+    let handle = unsafe { BorrowedHandle::borrow_raw(shared_memory as RawHandle) };
+    Ok(AnonymousBuffer {
+        shared_memory: Some((size, handle.try_clone_to_owned()?)),
+    })
+}
+
+unsafe fn video_picture_from_ffi(picture: &FfiVideoPicture) -> Option<(VideoFrameMetadata, AnonymousBuffer)> {
+    let metadata = VideoFrameMetadata {
+        size: IntSize::new(picture.width, picture.height),
+        bit_depth: picture.bit_depth,
+        subsampling: Subsampling::new(picture.subsampled_x, picture.subsampled_y),
+        color_metadata: ColorMetadata {
+            cicp: CodingIndependentCodePoints::new(
+                color_primaries_from_code_point(picture.color_primaries.into()),
+                transfer_characteristics_from_code_point(picture.transfer_characteristics.into()),
+                matrix_coefficients_from_code_point(picture.matrix_coefficients.into()),
+                video_full_range_flag_from_code_point(picture.video_full_range_flag.into()),
+            ),
+            ..ColorMetadata::default()
+        },
+        ..VideoFrameMetadata::default()
+    };
+    if !metadata.is_valid() {
+        return None;
+    }
+    // SAFETY: C++ keeps the shared memory open for the call.
+    let pixels = unsafe { duplicate_shared_memory(picture.shared_memory, picture.shared_memory_size) }.ok()?;
+    Some((metadata, pixels))
+}
+
+// C++ keeps the picture's memory unchanged until the context is destroyed, which happens on this thread, once the server
+// has taken the picture or can't anymore.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn media_client_live_source_push_video_picture(
+    source: &RemoteLiveSource,
+    captured_at_in_nanoseconds: i64,
+    picture: &FfiVideoPicture,
+    context: *mut c_void,
+    destroy: unsafe extern "C" fn(*mut c_void),
+) {
+    let held_picture = CppCallbackContext { context, destroy };
+    // SAFETY: The held picture keeps the shared memory open.
+    let Some((metadata, pixels)) = (unsafe { video_picture_from_ffi(picture) }) else {
+        return;
+    };
+    source.push_video_picture(
+        MonotonicTime::from_nanoseconds(captured_at_in_nanoseconds),
+        metadata,
+        pixels,
+        Box::new(held_picture),
+    );
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn media_client_video_encoder_create(
+    client: *const Client,
+    codec_id: u8,
+    context: *mut c_void,
+    on_frame: unsafe extern "C" fn(*mut c_void, bool, i64, ak::Span<'_, u8>),
+    destroy: unsafe extern "C" fn(*mut c_void),
+) -> *const RemoteVideoEncoder {
+    let callback = CppCallbackContext { context, destroy };
+    let Some(codec_id) = codec_id_of(codec_id) else {
+        return std::ptr::null();
+    };
+    // SAFETY: C++ holds a reference to the client.
+    let client = unsafe { borrow_rc(client) };
+    let encoder = RemoteVideoEncoder::create(
+        client,
+        codec_id,
+        Box::new(move |is_keyframe, captured_at, data| {
+            // SAFETY: The callback owns its context and C++ copies the bytes during the call.
+            unsafe {
+                on_frame(
+                    callback.get(),
+                    is_keyframe,
+                    captured_at.nanoseconds(),
+                    ak::Span::new(data),
+                );
+            }
+        }),
+    );
+    Rc::into_raw(encoder)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn media_client_video_encoder_destroy(encoder: *const RemoteVideoEncoder) {
+    // SAFETY: The caller gives up its reference.
+    drop(unsafe { adopt_rc(encoder) });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn media_client_video_encoder_has_lost_connection(encoder: &RemoteVideoEncoder) -> bool {
+    encoder.has_lost_connection()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn media_client_video_encoder_encode(
+    encoder: *const RemoteVideoEncoder,
+    captured_at_in_nanoseconds: i64,
+    as_keyframe: bool,
+    picture: &FfiVideoPicture,
+    context: *mut c_void,
+    destroy: unsafe extern "C" fn(*mut c_void),
+) {
+    let held_picture = CppCallbackContext { context, destroy };
+    // SAFETY: The held picture keeps the shared memory open.
+    let Some((metadata, pixels)) = (unsafe { video_picture_from_ffi(picture) }) else {
+        return;
+    };
+    // SAFETY: C++ holds a reference on entry. Releasing the picture can call back into C++.
+    let encoder = unsafe { borrow_rc(encoder) };
+    encoder.encode(
+        MonotonicTime::from_nanoseconds(captured_at_in_nanoseconds),
+        as_keyframe,
+        metadata,
+        pixels,
+        Box::new(held_picture),
     );
 }
 

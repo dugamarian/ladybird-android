@@ -332,6 +332,12 @@ void ConnectionFromClient::answer_pointer_lock_request(Web::PageId page_id, Web:
         Web::PointerLock::handle_lock_request_response(page->page(), response);
 }
 
+void ConnectionFromClient::end_middle_button_scroll_for_press(Web::PageId page_id, u64 input_event_id)
+{
+    if (auto page = this->page(page_id); page.has_value())
+        page->page().end_middle_button_scroll_for_press(input_event_id);
+}
+
 void ConnectionFromClient::take_pointer_lock(Web::PageId page_id)
 {
     if (auto page = this->page(page_id); page.has_value())
@@ -363,15 +369,6 @@ void ConnectionFromClient::navigate_to_a_javascript_url(Web::PageId page_id, Web
         return;
     }
     async_did_fail_navigation_population(page_id, navigable_id, move(navigation_id), Web::HTML::ResponseBodyAdopted::No);
-}
-
-void ConnectionFromClient::run_navigation_unload_check(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Utf16String navigation_id, Web::HTML::UnloadPromptShown unload_prompt_shown)
-{
-    if (auto page = this->page(page_id); page.has_value()) {
-        page->run_navigation_unload_check(navigable_id, navigation_id, unload_prompt_shown);
-        return;
-    }
-    async_did_complete_navigation_unload_check(page_id, navigable_id, move(navigation_id), false);
 }
 
 void ConnectionFromClient::navigation_ended(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Utf16String navigation_id)
@@ -770,25 +767,19 @@ void ConnectionFromClient::stop_loading(Web::PageId page_id)
         page->page().local_traversable()->stop_loading();
 }
 
-void ConnectionFromClient::run_beforeunload_check(Web::PageId page_id, Web::HTML::CrossProcessId check_id, Vector<Web::HTML::CrossProcessId> navigable_ids, Optional<Web::HTML::SessionHistoryEntryDescriptor> target_entry, Optional<Web::HTML::UserNavigationInvolvement> user_involvement_for_navigate_event, Web::HTML::UnloadPromptShown unload_prompt_shown)
+void ConnectionFromClient::run_beforeunload_check(Web::PageId page_id, Web::HTML::CrossProcessId check_id, Vector<Web::HTML::CrossProcessId> document_ids, Optional<Utf16String> navigation_id, Optional<Web::HTML::SessionHistoryEntryDescriptor> target_entry, Optional<Web::HTML::UserNavigationInvolvement> user_involvement_for_navigate_event, Web::HTML::UnloadPromptShown unload_prompt_shown)
 {
     auto page = this->page(page_id);
     if (!page.has_value()) {
-        async_beforeunload_check_result(page_id, check_id, Web::HTML::CheckIfUnloadingIsCanceledResult::Continue, unload_prompt_shown);
+        async_beforeunload_check_result(page_id, check_id, navigation_id.has_value() ? Web::HTML::CheckIfUnloadingIsCanceledResult::CanceledByNavigate : Web::HTML::CheckIfUnloadingIsCanceledResult::Continue, unload_prompt_shown);
         return;
     }
 
-    page->page().history_executor().run_ui_beforeunload_check(move(navigable_ids), move(target_entry), user_involvement_for_navigate_event, unload_prompt_shown, GC::create_function(Web::HTML::main_thread_event_loop().heap(), GC::captures(make_weak_ptr<ConnectionFromClient>(), page_id, check_id), [](auto& connection, auto& page_id, auto& check_id, Web::HTML::CheckIfUnloadingIsCanceledResult result, Web::HTML::UnloadPromptShown unload_prompt_shown) {
+    page->page().history_executor().run_ui_beforeunload_check(check_id, move(document_ids), move(navigation_id), move(target_entry), user_involvement_for_navigate_event, unload_prompt_shown, GC::create_function(Web::HTML::main_thread_event_loop().heap(), GC::captures(make_weak_ptr<ConnectionFromClient>(), page_id, check_id), [](auto& connection, auto& page_id, auto& check_id, Web::HTML::CheckIfUnloadingIsCanceledResult result, Web::HTML::UnloadPromptShown unload_prompt_shown) {
         if (!connection)
             return;
         connection->async_beforeunload_check_result(page_id, check_id, result, unload_prompt_shown);
     }));
-}
-
-void ConnectionFromClient::unload_check_result(Web::PageId page_id, Web::HTML::CrossProcessId check_id, Web::HTML::CheckIfUnloadingIsCanceledResult result)
-{
-    if (auto page = this->page(page_id); page.has_value())
-        page->did_receive_unload_check_result(check_id, result);
 }
 
 void ConnectionFromClient::discard_embedded_page(Web::PageId page_id)
@@ -807,8 +798,8 @@ void ConnectionFromClient::discard_embedded_page(Web::PageId page_id)
             continue;
         }
         for (auto coalesced_event_id : event.coalesced_event_ids)
-            async_did_finish_handling_input_event(page_id, coalesced_event_id, Web::EventResult::Dropped);
-        async_did_finish_handling_input_event(page_id, Web::input_event_id(event.event), Web::EventResult::Dropped);
+            async_did_finish_handling_input_event(page_id, coalesced_event_id, Web::EventResult::Dropped, {});
+        async_did_finish_handling_input_event(page_id, Web::input_event_id(event.event), Web::EventResult::Dropped, {});
     }
     while (!events_for_other_pages.is_empty())
         m_input_event_queue.enqueue(events_for_other_pages.dequeue());
@@ -850,7 +841,7 @@ void ConnectionFromClient::populate_history_entry_document(Web::PageId page_id, 
         }));
 }
 
-void ConnectionFromClient::run_changing_navigable_history_job(Web::PageId page_id, Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::SessionHistoryEntryDescriptor target_entry, Web::HTML::UserNavigationInvolvement user_involvement, Optional<Web::Bindings::NavigationType> navigation_type, Optional<Utf16String> finalized_navigation_id, bool ongoing_navigation_is_traversal, bool needs_population)
+void ConnectionFromClient::run_changing_navigable_history_job(Web::PageId page_id, Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::SessionHistoryEntryDescriptor target_entry, Web::HTML::UserNavigationInvolvement user_involvement, Optional<Web::Bindings::NavigationType> navigation_type, Optional<Utf16String> finalized_navigation_id, bool ongoing_navigation_is_traversal, Web::HTML::HistoryStepPopulation population)
 {
     auto page = this->page(page_id);
     if (!page.has_value()) {
@@ -858,7 +849,7 @@ void ConnectionFromClient::run_changing_navigable_history_job(Web::PageId page_i
         return;
     }
 
-    page->page().history_executor().run_ui_changing_navigable_history_job(operation_id, navigable_id, move(target_entry), user_involvement, navigation_type, move(finalized_navigation_id), ongoing_navigation_is_traversal, needs_population, GC::create_function(Web::HTML::main_thread_event_loop().heap(), GC::captures(make_weak_ptr<ConnectionFromClient>(), page_id, operation_id, navigable_id), [](auto& connection, auto& page_id, auto& operation_id, auto& navigable_id, Web::HTML::ChangingNavigableHistoryStepJobDisposition disposition, bool update_only) {
+    page->page().history_executor().run_ui_changing_navigable_history_job(operation_id, navigable_id, move(target_entry), user_involvement, navigation_type, move(finalized_navigation_id), ongoing_navigation_is_traversal, population, GC::create_function(Web::HTML::main_thread_event_loop().heap(), GC::captures(make_weak_ptr<ConnectionFromClient>(), page_id, operation_id, navigable_id), [](auto& connection, auto& page_id, auto& operation_id, auto& navigable_id, Web::HTML::ChangingNavigableHistoryStepJobDisposition disposition, bool update_only) {
         if (!connection)
             return;
         connection->async_changing_navigable_history_job_ready(page_id, operation_id, navigable_id, disposition, update_only);
@@ -1031,7 +1022,7 @@ void ConnectionFromClient::unfullscreen_navigable_container(Web::PageId page_id,
 
     // 12.6. If container's iframe fullscreen flag is set, break.
     auto* iframe = container ? as_if<Web::HTML::HTMLIFrameElement>(*container) : nullptr;
-    if (!container || (iframe && iframe->iframe_fullscreen_flag()) || !container->document().is_fully_active() || !container->document().fullscreen_element()) {
+    if (!container || (iframe && Web::HTML::iframe_fullscreen_flag(*iframe)) || !container->document().is_fully_active() || !container->document().fullscreen_element()) {
         // The collection ends here, and the requesting process finishes its exit with the documents it holds.
         async_navigable_container_unfullscreen_complete(page_id, navigable_id);
         return;
@@ -1131,7 +1122,7 @@ void ConnectionFromClient::enqueue_mouse_event(Web::PageId page_id, Optional<Web
 {
     auto page = m_page_host->page(page_id);
     if (!page.has_value()) {
-        async_did_finish_handling_input_event(page_id, event.id, Web::EventResult::Dropped);
+        async_did_finish_handling_input_event(page_id, event.id, Web::EventResult::Dropped, {});
         return;
     }
 
@@ -1210,7 +1201,7 @@ void ConnectionFromClient::enqueue_pinch_event(Web::PageId page_id, Optional<Web
 {
     auto page = m_page_host->page(page_id);
     if (!page.has_value()) {
-        async_did_finish_handling_input_event(page_id, event.id, Web::EventResult::Dropped);
+        async_did_finish_handling_input_event(page_id, event.id, Web::EventResult::Dropped, {});
         return;
     }
 
@@ -1255,7 +1246,7 @@ void ConnectionFromClient::enqueue_input_event(Web::QueuedInputEvent event)
     auto page_id = event.page_id;
     auto page = m_page_host->page(page_id);
     if (!page.has_value()) {
-        async_did_finish_handling_input_event(page_id, Web::input_event_id(event.event), Web::EventResult::Dropped);
+        async_did_finish_handling_input_event(page_id, Web::input_event_id(event.event), Web::EventResult::Dropped, {});
         return;
     }
 
@@ -2298,7 +2289,7 @@ void ConnectionFromClient::request_accessibility_tree(Web::PageId page_id)
     }
 }
 
-void ConnectionFromClient::perform_accessibility_action(Web::PageId page_id, i64 node_id, String action, Optional<double> value)
+void ConnectionFromClient::perform_accessibility_action(Web::PageId page_id, i64 node_id, String action, WebView::AccessibilityActionValue value)
 {
     if (auto page = this->page(page_id); page.has_value()) {
         auto* node = Web::DOM::Node::from_unique_id(Web::UniqueNodeID(node_id));
@@ -2326,9 +2317,52 @@ void ConnectionFromClient::perform_accessibility_action(Web::PageId page_id, i64
 
         if (action == "set_value"sv) {
             auto* input = as_if<Web::HTML::HTMLInputElement>(element);
-            if (!input || walked_up_from_text || !value.has_value() || &input->document().page() != &page->page() || !input->document().is_fully_active())
+            auto* number = value.get_pointer<double>();
+            if (!input || walked_up_from_text || !number || &input->document().page() != &page->page() || !input->document().is_fully_active())
                 return;
-            input->set_slider_value_from_user(*value, Web::HTML::HTMLInputElement::CommitChange::Yes);
+            input->set_slider_value_from_user(*number, Web::HTML::HTMLInputElement::CommitChange::Yes);
+        } else if (action == "set_text_selection"sv || action == "set_text"sv || action == "replace_selected_text"sv) {
+            auto* control = as_if<Web::HTML::FormAssociatedTextControlElement>(element);
+            if (walked_up_from_text || !control)
+                return;
+            auto* range = value.get_pointer<WebView::AccessibilityTextRange>();
+            auto* text = value.get_pointer<Utf16String>();
+            if (action == "set_text_selection"sv ? !range : !text)
+                return;
+
+            auto can_perform_action = [&] {
+                return range ? control->can_select_accessible_text(page->page()) : control->can_edit_accessible_text(page->page());
+            };
+            if (!can_perform_action())
+                return;
+
+            element.document().set_accessibility_focus_target(nullptr);
+            element.document().run_focusing_steps(element, Web::HTML::FocusTrigger::Key);
+            if (!element.is_focused() || !can_perform_action())
+                return;
+
+            if (range) {
+                if (range->start > range->end || range->end > control->relevant_value().length_in_code_units())
+                    return;
+                control->set_the_selection_range(range->start, range->end, Web::HTML::SelectionDirection::None, Web::HTML::SelectionSource::UI);
+            } else if (auto* navigable = as_if<Web::HTML::LocalNavigable>(element.document().navigable().ptr())) {
+                if (action == "set_text"sv) {
+                    auto start = control->selection_start();
+                    auto end = control->selection_end();
+                    auto direction = control->selection_direction_state();
+                    auto original_value = control->relevant_value();
+                    auto length = original_value.length_in_code_units();
+                    control->set_the_selection_range(0, length);
+                    (void)navigable->event_handler().insert_replacement_text(*text);
+                    if (control->relevant_value() == original_value
+                        && control->selection_start() == 0 && control->selection_end() == length
+                        && control->selection_direction_state() == Web::HTML::SelectionDirection::None)
+                        control->set_the_selection_range(start, end, direction);
+                } else {
+                    (void)navigable->event_handler().insert_replacement_text(*text);
+                }
+            }
+            update_input_method_state(page_id);
         } else if (action == "press"sv || action == "click"sv) {
             if (auto* html_element = as_if<Web::HTML::HTMLElement>(element))
                 html_element->click();
@@ -3141,6 +3175,8 @@ void ConnectionFromClient::request_internal_page_info(Web::PageId page_id, WebVi
                     builder.append(" selected"sv);
                 if (node->is_editable)
                     builder.append(" editable"sv);
+                if (auto const& range = node->details->text_control_selection_utf16; range.has_value() && range->start != range->end)
+                    builder.appendff(" selection={}-{}", range->start, range->end);
                 if (node->is_password)
                     builder.append(" password"sv);
                 if (node->is_multi_line)
@@ -4235,7 +4271,7 @@ void ConnectionFromClient::cookies_changed(Web::PageId page_id, Vector<HTTP::Coo
         if (!window)
             return;
 
-        window->cookie_store()->process_cookie_changes(cookies);
+        Web::CookieStore::process_cookie_changes(*window, cookies);
     }
 }
 
@@ -4351,32 +4387,19 @@ void ConnectionFromClient::request_close(Web::PageId page_id)
     }
 }
 
-void ConnectionFromClient::request_close_preflight(Web::PageId page_id, u64 request_id)
-{
-    auto page = this->page(page_id);
-    if (!page.has_value()) {
-        async_did_complete_close_preflight(page_id, request_id, false);
-        return;
-    }
-
-    auto* traversable = as_if<Web::HTML::LocalTraversableNavigable>(page->page().top_level_traversable().ptr());
-    if (!traversable) {
-        async_did_complete_close_preflight(page_id, request_id, true);
-        return;
-    }
-
-    traversable->request_close_preflight(GC::create_function(GC::Heap::the(), GC::captures(make_weak_ptr<ConnectionFromClient>(), page_id, request_id), [](auto& connection, auto& page_id, auto& request_id, bool approved) {
-        if (!connection)
-            return;
-        connection->async_did_complete_close_preflight(page_id, request_id, approved);
-    }));
-}
-
 void ConnectionFromClient::request_close_without_prompting(Web::PageId page_id)
 {
     if (auto page = this->page(page_id); page.has_value()) {
         if (auto* traversable = as_if<Web::HTML::LocalTraversableNavigable>(page->page().top_level_traversable().ptr()))
             traversable->close_top_level_traversable(Web::HTML::LocalTraversableNavigable::PromptToUnload::No);
+    }
+}
+
+void ConnectionFromClient::traversable_close_canceled(Web::PageId page_id)
+{
+    if (auto page = this->page(page_id); page.has_value()) {
+        if (auto* traversable = as_if<Web::HTML::LocalTraversableNavigable>(page->page().top_level_traversable().ptr()))
+            traversable->did_cancel_close();
     }
 }
 

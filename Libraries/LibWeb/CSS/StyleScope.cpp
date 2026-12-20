@@ -247,44 +247,41 @@ void StyleScope::build_user_style_sheet_if_needed() const
     }
 }
 
-static StyleSheetState& default_stylesheet()
-{
-    static auto& sheet = *new RefPtr<StyleSheetState>;
-    if (!sheet) {
-        extern String const& default_stylesheet_source;
-        sheet = parse_css_stylesheet(CSS::Parser::ParsingParams(Parser::IsUAStyleSheet::Yes), default_stylesheet_source);
+extern "C" void rust_register_preparsed_user_agent_stylesheets();
+
+namespace {
+
+// Registers the compile-time parsed UA style sheets and their static atom table before main() so
+// ProcessAtoms pre-interns them at their fixed IDs before any document or style engine is created.
+struct RegisterPreparsedUserAgentStyleSheets {
+    RegisterPreparsedUserAgentStyleSheets()
+    {
+        rust_register_preparsed_user_agent_stylesheets();
     }
+};
+RegisterPreparsedUserAgentStyleSheets s_register_preparsed_user_agent_stylesheets;
+
+}
+
+using Parser::ValueParserFFI::UserAgentStyleSheetKind;
+
+// The user agent style sheets are parsed as LibWeb is built. A sheet here is the rule list over those tables, which
+// the process makes when it first needs the sheet.
+static StyleSheetState& user_agent_stylesheet(UserAgentStyleSheetKind kind)
+{
+    static auto& sheets = *new Array<RefPtr<StyleSheetState>, 4>;
+    auto& sheet = sheets[to_underlying(kind)];
+    if (!sheet)
+        sheet = StyleSheetState::create(RustRuleList { Parser::ValueParserFFI::rust_preparsed_user_agent_stylesheet(kind) }, nullptr, {}, {});
     return *sheet;
 }
 
-static StyleSheetState& quirks_mode_stylesheet()
-{
-    static auto& sheet = *new RefPtr<StyleSheetState>;
-    if (!sheet) {
-        extern String const& quirks_mode_stylesheet_source;
-        sheet = parse_css_stylesheet(CSS::Parser::ParsingParams(Parser::IsUAStyleSheet::Yes), quirks_mode_stylesheet_source);
-    }
-    return *sheet;
-}
+static bool s_user_agent_rules_were_prepared_before_any_document = false;
 
-static StyleSheetState& mathml_stylesheet()
+static void prepare_user_agent_rules(MediaEnvironmentSnapshot const& environment, Parser::ValueParserFFI::UserAgentIndexThread index_on)
 {
-    static auto& sheet = *new RefPtr<StyleSheetState>;
-    if (!sheet) {
-        extern String const& mathml_stylesheet_source;
-        sheet = parse_css_stylesheet(CSS::Parser::ParsingParams(Parser::IsUAStyleSheet::Yes), mathml_stylesheet_source);
-    }
-    return *sheet;
-}
-
-static StyleSheetState& svg_stylesheet()
-{
-    static auto& sheet = *new RefPtr<StyleSheetState>;
-    if (!sheet) {
-        extern String const& svg_stylesheet_source;
-        sheet = parse_css_stylesheet(CSS::Parser::ParsingParams(Parser::IsUAStyleSheet::Yes), svg_stylesheet_source);
-    }
-    return *sheet;
+    auto& sheet = user_agent_stylesheet(UserAgentStyleSheetKind::Default);
+    Parser::ValueParserFFI::rust_user_agent_style_sheet_prepare(sheet.native_sheet().handle(), environment.ffi_environment(nullptr), index_on);
 }
 
 void StyleScope::prepare_user_agent_rules(DOM::Document& document)
@@ -294,17 +291,23 @@ void StyleScope::prepare_user_agent_rules(DOM::Document& document)
     if (prepared || !Core::EventLoop::is_running())
         return;
     prepared = true;
-    Platform::EventLoopPlugin::the().deferred_invoke(GC::create_function(document.heap(), GC::captures(GC::Ref { document }), [](auto& document) {
-        auto& sheet = default_stylesheet();
-        StyleEngineFFI::rust_sheet_publish_user_agent_sheet(sheet.native_sheet().handle(), document.ptr());
-        MediaEnvironmentSnapshot environment { document };
-        Parser::ValueParserFFI::rust_user_agent_style_sheet_index_ahead(sheet.native_sheet().handle(), environment.ffi_environment(nullptr));
-    }));
+    if (!s_user_agent_rules_were_prepared_before_any_document) {
+        Platform::EventLoopPlugin::the().deferred_invoke(GC::create_function(document.heap(), GC::captures(GC::Ref { document }), [](auto& document) {
+            CSS::prepare_user_agent_rules(MediaEnvironmentSnapshot { document }, Parser::ValueParserFFI::UserAgentIndexThread::OfItsOwn);
+        }));
+    }
 
     // What only the process keeps goes some time after its last use, however idle the process is by then.
     static auto& prune_timer = *new RefPtr<Core::Timer>;
     prune_timer = Core::Timer::create_repeating(AK::Duration::from_seconds(60), [] { Parser::ValueParserFFI::rust_style_prune_kept_data(); });
     prune_timer->start();
+}
+
+void StyleScope::prepare_user_agent_rules_before_any_document()
+{
+    VERIFY(!s_user_agent_rules_were_prepared_before_any_document);
+    s_user_agent_rules_were_prepared_before_any_document = true;
+    CSS::prepare_user_agent_rules(MediaEnvironmentSnapshot::of_a_page_with_scripting(), Parser::ValueParserFFI::UserAgentIndexThread::Calling);
 }
 
 void StyleScope::release_kept_data()
@@ -317,7 +320,7 @@ void StyleScope::release_shaped_texts()
     Parser::ValueParserFFI::rust_style_release_shaped_texts();
 }
 
-void StyleScope::for_each_user_agent_stylesheet(bool include_quirks_mode_stylesheet, bool include_mathml_and_svg_stylesheets, Function<void(CSS::StyleSheetState&, StyleSheetIdentifier const&)> const& callback)
+void StyleScope::for_each_user_agent_stylesheet(bool include_quirks_mode_stylesheet, NamespaceStyleSheets namespace_style_sheets, Function<void(CSS::StyleSheetState&, StyleSheetIdentifier const&)> const& callback)
 {
     auto callback_with_identifier = [&](StyleSheetState& sheet, Utf16String url) {
         StyleSheetIdentifier identifier {
@@ -327,22 +330,21 @@ void StyleScope::for_each_user_agent_stylesheet(bool include_quirks_mode_stylesh
         callback(sheet, identifier);
     };
 
-    callback_with_identifier(default_stylesheet(), "CSS/Default.css"_utf16);
+    callback_with_identifier(user_agent_stylesheet(UserAgentStyleSheetKind::Default), "CSS/Default.css"_utf16);
     if (include_quirks_mode_stylesheet)
-        callback_with_identifier(quirks_mode_stylesheet(), "CSS/QuirksMode.css"_utf16);
-    // Both sheets declare a default namespace, so every selector in them - the universal one
-    // included - is restricted to the namespace it belongs to. Neither decides anything for a
-    // document with no element in it, and every element of every page was evaluating them.
-    if (include_mathml_and_svg_stylesheets) {
-        callback_with_identifier(mathml_stylesheet(), "MathML/Default.css"_utf16);
-        callback_with_identifier(svg_stylesheet(), "SVG/Default.css"_utf16);
-    }
+        callback_with_identifier(user_agent_stylesheet(UserAgentStyleSheetKind::QuirksMode), "CSS/QuirksMode.css"_utf16);
+    // Each sheet declares a default namespace, so even its universal selector only matches
+    // elements in that namespace.
+    if (CSS::has_flag(namespace_style_sheets, NamespaceStyleSheets::MathML))
+        callback_with_identifier(user_agent_stylesheet(UserAgentStyleSheetKind::MathML), "MathML/Default.css"_utf16);
+    if (CSS::has_flag(namespace_style_sheets, NamespaceStyleSheets::SVG))
+        callback_with_identifier(user_agent_stylesheet(UserAgentStyleSheetKind::SVG), "SVG/Default.css"_utf16);
 }
 
 void StyleScope::for_each_stylesheet(CascadeOrigin cascade_origin, Function<void(CSS::StyleSheetState&)> const& callback) const
 {
     if (cascade_origin == CascadeOrigin::UserAgent) {
-        for_each_user_agent_stylesheet(document().in_quirks_mode(), document().needs_mathml_and_svg_user_agent_style_sheets(), [&](auto& sheet, auto const&) {
+        for_each_user_agent_stylesheet(document().in_quirks_mode(), document().namespace_style_sheets(), [&](auto& sheet, auto const&) {
             callback(sheet);
         });
     }

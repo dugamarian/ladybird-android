@@ -53,8 +53,7 @@ use crate::html::navigation_transition::NavigationTransition;
 use crate::html::navigation_type::NavigationType;
 use crate::html::session_history_entry::SessionHistoryEntry;
 use crate::html::structured_serialize::structured_serialize_for_storage;
-use crate::webidl::dom_exception::DOMExceptionFields;
-use crate::webidl::quota_exceeded_error::{self, QuotaExceededErrorFields};
+use crate::webidl::quota_exceeded_error;
 use crate::xhr::form_data::FormData;
 
 unsafe extern "C" {
@@ -110,10 +109,11 @@ unsafe extern "C" {
 
 /// https://html.spec.whatwg.org/multipage/nav-history-apis.html#navigationhistorybehavior
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub(crate) enum NavigationHistoryBehavior {
-    Auto,
-    Push,
-    Replace,
+    Auto = 0,
+    Push = 1,
+    Replace = 2,
 }
 
 /// The dictionary NavigationUpdateCurrentEntryOptions of HTML/Navigation.idl.
@@ -356,18 +356,11 @@ pub(crate) fn structured_serialize_session_history_state(
 
     let serialized = structured_serialize_for_storage(cx, value)?;
     if serialized.len() > MAXIMUM_SIZE {
-        let fields = QuotaExceededErrorFields {
-            dom_exception: DOMExceptionFields {
-                name: Utf16String::from_utf8("QuotaExceededError"),
-                message: Utf16String::from_utf8(&format!(
-                    "Serialized state is {} bytes, more than the {MAXIMUM_SIZE} bytes a session history entry can hold",
-                    serialized.len()
-                )),
-            },
-            quota: None,
-            requested: None,
-        };
-        let error = quota_exceeded_error::create(cx.realm(), &fields);
+        let message = Utf16String::from_utf8(&format!(
+            "Serialized state is {} bytes, more than the {MAXIMUM_SIZE} bytes a session history entry can hold",
+            serialized.len()
+        ));
+        let error = quota_exceeded_error::create(cx.realm(), message);
         return Err(Exception::Thrown(Throw::new(Value::from_object(error))));
     }
     Ok(serialized)
@@ -1825,10 +1818,21 @@ impl Navigation {
                     //   destination's URL, with serializedData set to event's classic history API state and historyHandling set to
                     //   event's navigationType.
                     NavigationType::Push | NavigationType::Replace => {
+                        // INTEROP: Without a classic history API state, the spec gives the pushed entry the state of the
+                        //          active entry. Other engines push it with a null state, as a push without
+                        //          interception does.
+                        let null_state;
+                        let serialized_data = match event.classic_history_api_state() {
+                            None if navigation_type == NavigationType::Push => {
+                                null_state = serialize_null_or_undefined_for_storage(vm, window.realm(), Value::NULL);
+                                Some(null_state.as_slice())
+                            }
+                            state => state,
+                        };
                         perform_url_and_history_update_steps(
                             &document,
                             &event.destination_object().raw_url(),
-                            event.classic_history_api_state(),
+                            serialized_data,
                             navigation_type == NavigationType::Push,
                         );
                     }

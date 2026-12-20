@@ -116,6 +116,7 @@ struct Web::MouseEvent {
     Optional<Web::WheelGestureMark> wheel_gesture_mark;
     Optional<Gfx::FloatPoint> locked_pointer_movement;
     Optional<Web::ScrollFlick> scroll_flick;
+    bool ends_middle_button_scroll;
 }
 
 [ExistingCpp]

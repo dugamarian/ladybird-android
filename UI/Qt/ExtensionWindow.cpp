@@ -61,7 +61,13 @@ ExtensionWindow::ExtensionWindow(QString extension_name, URL::URL const& url)
         .id_of_page_host_in_hub = {},
         .is_tab = true,
     };
+    // Making the view creates this window's native window on macOS, and when that lands on another screen than the
+    // primary one, Qt delivers the move, resize, and screen change before m_view is set. So the view learns them here.
     m_view = new WebContentView(this, {}, view_initial_state);
+    m_view->set_window_position({ x(), y() });
+    m_view->set_window_size({ width(), height() });
+    m_view->set_device_pixel_ratio(m_screen_observer->device_pixel_ratio());
+    m_view->set_display_metadata(m_screen_observer->display_id(), m_screen_observer->refresh_rate(), m_screen_observer->high_dynamic_range_headroom());
     m_view->show_in_page_host_of_its_own();
     m_view->set_current_tab_of_window(true);
     m_screen_observer->on_device_pixel_ratio_change = [this] {
@@ -134,7 +140,7 @@ void ExtensionWindow::connect_view()
     m_view->on_tab_indicator_change = [this](auto, auto) {
         update_in_use_label();
     };
-    m_view->on_top_level_navigation_commit = [this] {
+    m_view->on_top_level_navigation_commit = [this](bool) {
         m_page_dialogs->did_commit_navigation();
         // The answer of a page whether the window may close does not hold for the next one.
         if (m_close_preflight_on_complete)
@@ -349,14 +355,16 @@ void ExtensionWindow::changeEvent(QEvent* event)
 void ExtensionWindow::moveEvent(QMoveEvent* event)
 {
     QWidget::moveEvent(event);
-    m_view->set_window_position({ x(), y() });
+    if (m_view)
+        m_view->set_window_position({ x(), y() });
     report_to_hub();
 }
 
 void ExtensionWindow::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
-    m_view->set_window_size({ width(), height() });
+    if (m_view)
+        m_view->set_window_size({ width(), height() });
     report_to_hub();
 }
 

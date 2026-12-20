@@ -20,6 +20,9 @@
 #include <LibCore/StatsLog.h>
 #include <LibCore/System.h>
 #include <LibCore/TimeZone.h>
+#if defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)
+#    include <LibCore/Zygote.h>
+#endif
 #include <LibCrypto/OpenSSL.h>
 #include <LibCrypto/OpenSSLForward.h>
 #include <LibFetch/Loader/GeneratedPagesLoader.h>
@@ -33,6 +36,7 @@
 #include <LibURL/Parser.h>
 #include <LibUnicode/TimeZone.h>
 #include <LibWeb/Bindings/MainThreadVM.h>
+#include <LibWeb/CSS/StyleScope.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/Fetch/Fetching/Fetching.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
@@ -186,7 +190,7 @@ struct ProcessState {
 //     stays on the stack for the life of the process, below every collection. A collection from the outermost turn of
 //     the event loop takes no roots from the stack, so no frame that is still on the stack then may hold the only
 //     reference to a cell. Keep ladybird_main() down to what has to outlive the event loop, and never a cell.
-NEVER_INLINE static ErrorOr<ProcessState> initialize_process(Main::Arguments arguments)
+NEVER_INLINE NO_STACK_PROTECTOR static ErrorOr<ProcessState> initialize_process(Main::Arguments arguments)
 {
     WebView::platform_init();
 
@@ -246,30 +250,27 @@ NEVER_INLINE static ErrorOr<ProcessState> initialize_process(Main::Arguments arg
 
     args_parser.parse(arguments);
 
-    auto stats_log = TRY(Core::StatsLog::create(stats_log_directory, "ladybird-render"sv));
-
+    // NB: A renderer that starts from its executable has its crash report from the start, so that a crash in the work
+    //     below is reported too. A zygote has none, and each copy of it gets its own once it exists.
+    auto install_crash_report_handler = [&] {
 #if defined(AK_OS_WINDOWS)
-    if (auto crash_report = Core::take_inherited_handle("crash-report"sv); !crash_report.is_error()) {
-        if (auto result = Core::CrashHandler::initialize(crash_report.value()); result.is_error())
-            warnln("Could not install crash report handler: {}", result.error());
-        (void)crash_report.release_value().release();
-    }
+        if (auto crash_report = Core::take_inherited_handle("crash-report"sv); !crash_report.is_error()) {
+            if (auto result = Core::CrashHandler::initialize(crash_report.value()); result.is_error())
+                warnln("Could not install crash report handler: {}", result.error());
+            (void)crash_report.release_value().release();
+        }
 #else
-    if (crash_report_fd >= 0) {
-        if (auto result = Core::CrashHandler::initialize(crash_report_fd); result.is_error())
-            warnln("Could not install crash report handler: {}", result.error());
-    }
+#    if defined(AK_OS_LINUX)
+        if (auto crash_report = Core::take_inherited_handle("crash-report"sv); !crash_report.is_error())
+            crash_report_fd = crash_report.release_value().release();
+#    endif
+        if (crash_report_fd >= 0) {
+            if (auto result = Core::CrashHandler::initialize(crash_report_fd); result.is_error())
+                warnln("Could not install crash report handler: {}", result.error());
+        }
 #endif
-
-    if (wait_for_debugger) {
-        Core::Process::wait_for_debugger_and_break();
-    }
-
-    if (auto result = Core::Platform::adopt_foreground_application_task_role(); result.is_error())
-        warnln("Could not adopt the foreground application task role: {}", result.error());
-    // Match the UI process, but let its main thread win a tie, as WebKit does for its WebContent process.
-    if (auto result = Core::Platform::set_current_thread_qos(Core::Platform::ThreadQoS::UserInteractive, -1); result.is_error())
-        warnln("Could not set main thread QoS: {}", result.error());
+    };
+    install_crash_report_handler();
 
     if (!default_time_zone.is_empty()) {
         if (auto result = Core::TimeZone::set_current_time_zone(default_time_zone); result.is_error())
@@ -312,8 +313,6 @@ NEVER_INLINE static ErrorOr<ProcessState> initialize_process(Main::Arguments arg
     agent.fetch_executor = Web::Fetch::Fetching::create_inline_fetch_executor(agent.network_activity_observers);
     // See initialize_process() and ladybird_main() for what keeps this true.
     GC::Heap::the().set_outermost_event_loop_turn_holds_no_cells(true);
-    if (stats_log)
-        GC::Heap::the().enable_stats();
 
     if (log_all_js_exceptions) {
         Web::Bindings::set_log_all_javascript_exceptions(true);
@@ -322,6 +321,33 @@ NEVER_INLINE static ErrorOr<ProcessState> initialize_process(Main::Arguments arg
     // WebRTC and Web Audio encode and convert audio through FFmpeg, whose libraries load before the sandbox would keep
     // them from reading their files.
     TRY(Media::FFmpeg::load_bundled_ffmpeg());
+
+    // Everything up to here is the same in every renderer of this Browser, and starts no thread. A zygote now waits to
+    // be asked for renderers, and each one carries on from here as a copy of it, which shares the memory of that work.
+    // What follows belongs to one renderer.
+    // NB: Android starts each renderer as an isolated process of its own, which no zygote could make.
+#if defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)
+    auto started_from = Core::Zygote::serve_if_started_as_zygote([] {
+        Web::CSS::StyleScope::prepare_user_agent_rules_before_any_document();
+    });
+    if (started_from == Core::Zygote::StartedFrom::Zygote)
+        install_crash_report_handler();
+#endif
+
+    auto stats_log = TRY(Core::StatsLog::create(stats_log_directory, "ladybird-render"sv));
+
+    if (wait_for_debugger) {
+        Core::Process::wait_for_debugger_and_break();
+    }
+
+    if (auto result = Core::Platform::adopt_foreground_application_task_role(); result.is_error())
+        warnln("Could not adopt the foreground application task role: {}", result.error());
+    // Match the UI process, but let its main thread win a tie, as WebKit does for its WebContent process.
+    if (auto result = Core::Platform::set_current_thread_qos(Core::Platform::ThreadQoS::UserInteractive, -1); result.is_error())
+        warnln("Could not set main thread QoS: {}", result.error());
+
+    if (stats_log)
+        GC::Heap::the().enable_stats();
 
 #if defined(AK_OS_ANDROID)
     if (getenv("LADYBIRD_FORBID_NEW_EXECUTABLE_MEMORY")) {
@@ -383,7 +409,8 @@ NEVER_INLINE static ErrorOr<ProcessState> initialize_process(Main::Arguments arg
     return ProcessState { move(webcontent_client), move(stats_log) };
 }
 
-ErrorOr<int> ladybird_main(Main::Arguments arguments)
+// NB: NO_STACK_PROTECTOR, as is initialize_process(): see Core::Zygote::serve_if_started_as_zygote().
+NO_STACK_PROTECTOR ErrorOr<int> ladybird_main(Main::Arguments arguments)
 {
 #if !defined(AK_OS_WINDOWS)
     MUST(Core::System::signal(SIGPIPE, SIG_IGN));

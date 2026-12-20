@@ -424,6 +424,9 @@ pub(crate) struct SvgAttributeFacts {
     pub has_view_box_aspect_ratio: bool,
     pub view_box_aspect_ratio_numerator: CssPixels,
     pub view_box_aspect_ratio_denominator: CssPixels,
+    /// The current translate of an `<svg>`, which pans the content of an outermost svg element.
+    pub current_translate_x: f32,
+    pub current_translate_y: f32,
     pub marker: SvgMarkerAttributes,
 }
 
@@ -529,6 +532,8 @@ pub(crate) const DEFAULT_SVG_ATTRIBUTE_FACTS: SvgAttributeFacts = SvgAttributeFa
     has_view_box_aspect_ratio: false,
     view_box_aspect_ratio_numerator: CssPixels::from_raw(0),
     view_box_aspect_ratio_denominator: CssPixels::from_raw(0),
+    current_translate_x: 0.0,
+    current_translate_y: 0.0,
     marker: {
         const NO_LENGTH: FfiSvgLengthValue = FfiSvgLengthValue {
             value: 0.0,
@@ -2385,7 +2390,7 @@ impl<'pass> SvgFormattingContext<'pass> {
                 white_space_collapse: crate::css::css_enums::white_space_collapse::PRESERVE,
                 is_password_input: false,
                 dom_start_offset: 0,
-                dom_length_in_code_units: length,
+                dom_length_in_code_units: super::line_box_fragment::code_units_u32(length),
             },
         );
         if !transformed.edits.is_empty() {
@@ -2438,7 +2443,7 @@ impl<'pass> SvgFormattingContext<'pass> {
             node = self.next_sibling(node);
             if is_masked {
                 let content = self.run.pass.text_content(current);
-                let Some(masked_text) = &content.svg_source_text else {
+                let Some(masked_text) = content.svg_source_text() else {
                     continue;
                 };
                 let (node_cells, rest) = cells.split_at(masked_text.len());
@@ -2458,7 +2463,7 @@ impl<'pass> SvgFormattingContext<'pass> {
     fn append_svg_source_text(&self, text_node: Node, out: &mut Vec<u16>) {
         let content = self.run.pass.arena().text_content(text_node);
         debug_assert!(content.is_some(), "SVG text child was not synced before layout");
-        if let Some(source) = content.and_then(|content| content.svg_source_text.as_deref()) {
+        if let Some(source) = content.and_then(|content| content.svg_source_text()) {
             out.extend_from_slice(source);
         }
     }
@@ -3916,13 +3921,19 @@ impl<'pass> SvgFormattingContext<'pass> {
             // FIXME: This should allow just one of width or height to be specified.
             // E.g. We should be able to layout <svg width="100%"> where height is unspecified/auto.
             // The initial value for preserveAspectRatio is xMidYMid meet.
-            let viewport_transform = active_view_box.map_or_else(FfiAffineTransform::default, |_| {
+            let mut viewport_transform = active_view_box.map_or_else(FfiAffineTransform::default, |_| {
                 let viewport = match marker_viewport {
                     Some(size) => SvgViewportSize::Marker(size),
                     None => SvgViewportSize::Layout(cells.content_inline_size(), cells.content_block_size()),
                 };
                 view_box_transform(attributes, viewport)
             });
+            // https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__currentTranslate
+            // The current translate pans the content of the outermost svg element, after its viewBox transform.
+            if formatting_context::is_outermost_svg_box(&self.run.pass, self.run.box_) {
+                viewport_transform.e += attributes.current_translate_x;
+                viewport_transform.f += attributes.current_translate_y;
+            }
             self.set_svg_viewport_transform(self.run.box_, viewport_transform);
         }
 
@@ -4668,12 +4679,32 @@ pub(crate) fn lay_out_css_box_resources(
         inline_size: AvailableSize::definite(width),
         block_size: AvailableSize::definite(height),
     });
+    let arena = pass.arena();
+    let element = arena.node_style_node(target);
+    let mask_layer_references = element.map_or(&[][..], |element| {
+        arena.style_node_css_box_mask_layer_references(element)
+    });
     while !child.is_invalid()
         && matches!(
             pass.node_data(child).kind.get(),
             NodeKind::SVGClipBox | NodeKind::SVGMaskBox
         )
     {
+        // The mask layers of a box with more than one of them paint the masks they name: tell each mask box which.
+        if let Some(element) = element
+            && !mask_layer_references.is_empty()
+            && pass.node_data(child).kind.get() == NodeKind::SVGMaskBox
+        {
+            let mask = arena.node_style_node(child);
+            // FIXME: Paint the masks of layers past the 32nd.
+            let layers = mask_layer_references
+                .iter()
+                .take(u32::BITS as usize)
+                .enumerate()
+                .filter(|&(_, &atom)| mask.is_some() && arena.element_by_svg_reference(element, atom) == mask)
+                .fold(0, |layers, (index, _)| layers | (1 << index));
+            context.update_svg_payload_of(child, |svg| svg.facts.css_mask_layers = layers);
+        }
         context.layout_svg_resource(run, child, context.viewport_user_rect);
         child = pass.previous_sibling(child);
     }

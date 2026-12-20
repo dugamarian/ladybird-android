@@ -21,7 +21,6 @@
 #include <LibWeb/HTML/ImageBitmap.h>
 #include <LibWeb/HTML/MessagePort.h>
 #include <LibWeb/WebIDL/DOMException.h>
-#include <LibWeb/WebIDL/QuotaExceededError.h>
 
 #if !defined(AK_OS_WINDOWS)
 #    include <fcntl.h>
@@ -744,6 +743,14 @@ TEST_CASE(image_bitmap_transfer_protects_against_backing_truncation)
     record.shared_buffers[0].bytes().copy_to({ backing.data<u8>(), backing.size() });
     record.shared_buffers[0] = move(backing);
 #    endif
+#    if defined(AK_OS_MACOS)
+    // macOS refuses a regular file as an anonymous buffer.
+    auto deserialized = Web::Bindings::structured_deserialize_with_transfer_for_testing(settings, record, "transferredForTesting"_utf16_fly_string);
+    EXPECT(deserialized.is_error());
+    if (deserialized.is_error())
+        Web::WebIDL::discard_exception(deserialized.release_error());
+    return;
+#    endif
     auto buffer = record.shared_buffers[0];
     EXPECT_EQ(transfer_data_holder_bytes(record.transfer_data_holders[0].buffer())[0], image_bitmap_transfer_type);
     EXPECT_EQ(deserialize_transferred_values(settings, record), 1u);
@@ -861,7 +868,7 @@ TEST_CASE(webidl_serializables_encode_to_frozen_bytes)
     }
 
     {
-        auto error = Web::WebIDL::QuotaExceededError::create("over"_utf16);
+        auto error = create_test_value(test_settings(), "new QuotaExceededError(\"over\")"sv);
         Vector<u8> body;
         append_storage_string(body, "QuotaExceededError"sv);
         append_storage_string(body, "over"sv);

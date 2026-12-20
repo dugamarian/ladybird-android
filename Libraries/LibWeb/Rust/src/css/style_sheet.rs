@@ -53,10 +53,12 @@ pub struct NativeStyleSheetMediaEvaluation {
     pub font_rule_inputs_changed: bool,
 }
 
+/// The results of evaluating one sheet and its imports in one document.
 #[derive(Default)]
 pub struct NativeMediaEvaluationState {
-    sheets: HashMap<u64, bool>,
-    rules: HashMap<u64, bool>,
+    sheet: Option<bool>,
+    imports: FastMap<u64, bool>,
+    rules: FastMap<u64, bool>,
 }
 
 pub(crate) enum RuleSheet<'a> {
@@ -218,6 +220,34 @@ impl NativeStyleSheet {
         self.imports.borrow().get(&identity).cloned()
     }
 
+    /// Visit loaded sheets in the order of their active @import rules.
+    pub(super) fn for_each_loaded_import(&self, mut callback: impl FnMut(&NativeStyleSheet)) {
+        if self.imports.borrow().is_empty() {
+            return;
+        }
+
+        // "Any @import rules must precede all other valid at-rules and style rules in a style sheet (ignoring @charset
+        // and @layer statement rules) and must not have any other valid at-rules or style rules between it and
+        // previous @import rules, or else the @import rule is invalid."
+        // https://drafts.csswg.org/css-cascade-5/#at-import
+        let mut imports = Vec::new();
+        let mut seen_namespace = false;
+        let _ = self.rules().visit_rules(&mut |rule| {
+            match rule.rule_type() {
+                NativeRuleType::Import if !seen_namespace => imports.push(rule.identity()),
+                NativeRuleType::Import => {}
+                NativeRuleType::Namespace => seen_namespace = true,
+                _ => return ControlFlow::Break(()),
+            }
+            ControlFlow::Continue(())
+        });
+        for identity in imports {
+            if let Some(imported) = self.imported_sheet(identity) {
+                callback(&imported);
+            }
+        }
+    }
+
     /// An empty media list matches in every environment. If there are no media or import
     /// rules either, an initial or unchanged match needs only the document's baseline.
     pub(crate) fn match_without_media_queries(&self, document: &Rc<()>) -> bool {
@@ -231,14 +261,10 @@ impl NativeStyleSheet {
         }
         self.with_document_media_state(document, |state| {
             // Let the ordinary evaluation handle changes, including rules removed by CSSOM.
-            if !state.rules.is_empty() || state.sheets.len() > 1 {
+            if !state.rules.is_empty() || !state.imports.is_empty() || state.sheet == Some(false) {
                 return false;
             }
-            if state.sheets.is_empty() {
-                state.sheets.insert(self.identity(), true);
-            } else if state.sheets.get(&self.identity()) != Some(&true) {
-                return false;
-            }
+            state.sheet = Some(true);
             self.media_state.set(NativeStyleSheetMediaState::Matched);
             true
         })
@@ -295,12 +321,18 @@ impl NativeStyleSheet {
                 } else {
                     NativeStyleSheetMediaState::NotMatched
                 });
-                self.state.sheets.insert(sheet.identity(), matches);
-                let changed = self
-                    .previous
-                    .sheets
-                    .get(&sheet.identity())
-                    .map_or(!self.previous.sheets.is_empty(), |previous| *previous != matches);
+                // The first sheet is the one the state belongs to. Only imported sheets need
+                // a lookup by identity. A new import counts as a change after the first evaluation.
+                let changed = if self.state.sheet.is_none() {
+                    self.state.sheet = Some(matches);
+                    self.previous.sheet.is_some_and(|previous| previous != matches)
+                } else {
+                    self.state.imports.insert(sheet.identity(), matches);
+                    self.previous
+                        .imports
+                        .get(&sheet.identity())
+                        .map_or(self.previous.sheet.is_some(), |previous| *previous != matches)
+                };
                 self.result.any_changed |= changed;
                 let mut visit = |rule: RuleRef<'_>| {
                     if matches {
@@ -382,17 +414,14 @@ impl NativeStyleSheet {
         }
         // Invalidation baselines belong to the evaluating document. Condition publication can
         // temporarily evaluate a shared sheet in another document without changing its baseline.
-        let previous = std::mem::take(state);
-        let previous_sheet = previous.sheets.get(&self.identity()).copied();
         let mut evaluation = Evaluation {
             environment,
-            previous,
+            previous: std::mem::take(state),
             state,
             result: NativeStyleSheetMediaEvaluation::default(),
             publish,
         };
-        evaluation.sheet(self, true, false);
-        evaluation.result.sheet_changed = previous_sheet.is_some_and(|previous| previous != self.media.matches());
+        evaluation.result.sheet_changed = evaluation.sheet(self, true, false);
         evaluation.result
     }
 
@@ -782,20 +811,34 @@ pub(crate) fn user_agent_style_sheet_attach(
     sheet_id
 }
 
-/// Have the process build the user agent index of the documents deciding with `sheet` alone, as `environment` says its
-/// conditions, off the thread of the document that would otherwise build it as it first needs it.
+/// The thread that builds a user agent index ahead of the documents that need it.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code, reason = "C++ constructs the variants")]
+pub enum UserAgentIndexThread {
+    /// One of its own, so that the calling thread goes on meanwhile.
+    OfItsOwn,
+    /// The calling one, which a process uses that must not start a thread yet.
+    Calling,
+}
+
+/// Have the process keep the rules of `sheet`, a user agent sheet, where it does not yet, and build the user agent
+/// index of the documents deciding with `sheet` alone, as `environment` says its conditions, ahead of the document
+/// that would otherwise build it as it first needs it.
 #[unsafe(no_mangle)]
-pub extern "C" fn rust_user_agent_style_sheet_index_ahead(
+pub extern "C" fn rust_user_agent_style_sheet_prepare(
     sheet: &NativeStyleSheet,
     environment: FfiMediaEnvironment<'_>,
+    index_on: UserAgentIndexThread,
 ) {
+    crate::css::rule::compilation::user_agent_style_sheet_publish(sheet, environment);
     let mut failing = Vec::new();
     sheet.visit_conditions(environment.borrow(), true, &mut |identity, holds| {
         if !holds {
             failing.push(identity);
         }
     });
-    crate::render_state::process_style().index_user_agent_sheet_ahead(sheet.identity(), &failing);
+    crate::render_state::process_style().index_user_agent_sheet_ahead(sheet.identity(), &failing, index_on);
 }
 
 /// Lets go of the parsed sheets and sheet segments only the process keeps and nothing asked for lately.
@@ -999,7 +1042,7 @@ mod tests {
 
         let evaluate = || {
             plain.with_document_media_state(&first, |state| {
-                plain.evaluate_media_queries(FfiMediaEnvironment::new(&[], None).borrow(), state, &mut |_, _| {})
+                plain.evaluate_media_queries(FfiMediaEnvironment::new(None, None).borrow(), state, &mut |_, _| {})
             })
         };
         set_media(&plain, "not all");
@@ -1021,7 +1064,7 @@ mod tests {
 
     #[test]
     fn media_cache_invalidation_reads_shared_rules_without_owners() {
-        let environment = FfiMediaEnvironment::new(&[], None);
+        let environment = FfiMediaEnvironment::new(None, None);
         for (text, reaches_cache) in [
             ("@media all { .target { color: red; } }", false),
             ("@media all { @keyframes motion { from { opacity: 0; } } }", true),

@@ -39,6 +39,8 @@ crate::stage::main_thread_ffi_entries!(without_host);
 
 unsafe extern "C" {
     fn web_css_flush_deferred_style_change_event(document: &NodeCell);
+    /// Submits what was recorded of `document` to its style engine and flushes it.
+    fn web_css_flush_style_engine(document: &NodeCell);
     /// The Layout::RustFFI::DocumentHost of the style engine of `document`.
     fn web_css_style_engine_host(document: &NodeCell) -> *const c_void;
     /// Lends the media environment of `document` to `call`, which it makes with `context`.
@@ -78,8 +80,8 @@ pub(crate) struct SheetInputs {
     /// sheet compiles once in each document that adopts it, so the number is the document's. The document keeps each
     /// such sheet, and its state, alive.
     constructed: RefCell<FastMap<u64, (ScopeSheet, u32)>>,
-    /// The atom of the HTML namespace if the document is an HTML document, or 0, as the engine last heard it.
-    html_element_namespace: Cell<u32>,
+    /// Whether the engine last heard that the document was an HTML document.
+    is_html_document: Cell<bool>,
     /// Lives as long as the document, which the sheets that keep what their media queries held in it tell by.
     media_states_token: Rc<()>,
     /// The identity the last counter style registry of a style scope of the document took.
@@ -141,6 +143,11 @@ pub(super) fn flush_deferred_style_change_event(document: NodeRef) {
         // SAFETY: The document is live.
         unsafe { web_css_flush_deferred_style_change_event(document.cell()) };
     }
+}
+
+pub(crate) fn flush_style_engine(document: NodeRef) {
+    // SAFETY: The document is live.
+    unsafe { web_css_flush_style_engine(document.cell()) };
 }
 
 fn with_media_environment(document: NodeRef, visit: &mut dyn FnMut(FfiMediaEnvironment<'_>)) {
@@ -223,21 +230,17 @@ fn register_sheet_source(host: &DocumentHost, sheet: &NativeStyleSheet) {
 // document. The element half is the namespace each element already publishes; this is the document half, and a selector
 // is compiled against it, so it has to be said before any rule is.
 fn publish_document_kind(host: &DocumentHost, document: NodeRef) {
-    let namespace_atom = if document.document_core().flags() & DOCUMENT_IS_HTML_DOCUMENT != 0 {
-        // SAFETY: The namespace is a live fly string.
-        unsafe { super::host_atoms::intern(host, crate::namespace::HTML.raw_identity()) }.0
-    } else {
-        0
-    };
-    // NB: The engine keeps the atom it was told alive, so an equal one names the same namespace.
-    if host.sheet_inputs().html_element_namespace.replace(namespace_atom) != namespace_atom {
-        queue_style_change(
-            host,
-            StyleChange::SetHtmlElementNamespace {
-                namespace_atom: StyleAtomID(namespace_atom),
-            },
-        );
+    let is_html = document.document_core().flags() & DOCUMENT_IS_HTML_DOCUMENT != 0;
+    if host.sheet_inputs().is_html_document.replace(is_html) == is_html {
+        return;
     }
+    let namespace_atom = if is_html {
+        // SAFETY: The namespace is a live fly string.
+        unsafe { super::host_atoms::intern(host, crate::namespace::HTML.raw_identity()) }
+    } else {
+        StyleAtomID::NONE
+    };
+    queue_style_change(host, StyleChange::SetHtmlElementNamespace { namespace_atom });
 }
 
 // https://drafts.csswg.org/css-cascade-6/#scope-atrule
@@ -1323,17 +1326,6 @@ pub unsafe extern "C" fn rust_sheet_flush_deferred_style_change_events(sheet: &N
     }
 }
 
-/// Has the process keep the rules of `sheet`, a user agent sheet, where it does not yet.
-///
-/// # Safety
-///
-/// As for [`rust_sheet_evaluate_media_queries`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_sheet_publish_user_agent_sheet(sheet: &NativeStyleSheet, document: &NodeCell) {
-    // SAFETY: Guaranteed by the caller.
-    publish_user_agent_sheet(sheet, unsafe { node(document) });
-}
-
 // The user-agent and user origins have no style sheet list to attach from, so nothing announces them the way an author
 // sheet announces itself. They still carry the rules a great deal of state invalidation depends on: `:focus-visible`
 // outlines come from the user-agent sheet, and a content blocker's `span:hover` comes from the user one. An engine that
@@ -1432,6 +1424,8 @@ mod ffi_test_stubs {
 
     #[unsafe(no_mangle)]
     extern "C" fn web_css_flush_deferred_style_change_event(_: &NodeCell) {}
+    #[unsafe(no_mangle)]
+    extern "C" fn web_css_flush_style_engine(_: &NodeCell) {}
     #[unsafe(no_mangle)]
     extern "C" fn web_css_style_engine_host(_: &NodeCell) -> *const c_void {
         std::ptr::null()

@@ -194,7 +194,7 @@ Exits: E = eager, L = lazy. Every node that can exit has a frame state. "Call" m
 | ProbePropertyCache | The cached data property (own or of an unchanged prototype chain), `undefined` for a missing one, or the empty value for a miss. For a direct getter, also reads its field after checking the actual getter and receiver class. The runtime probes the other entries out of line. | | Named, host fields for direct getters | | saves GPRs |
 | ProbeDirectIndexedGetter | A cached object at an integer index of a host object, or the empty value on a miss. | | Host fields | | |
 | ProbeKeyedCache | The own data property, or `undefined` for a missing one, that the keyed cache or the VM's keyed cache has for the object and key; the empty value if none. | | Named | | |
-| ProbePropertyStore, ProbeKeyedStore | Stores (or adds) the property through such an entry, like `PutById` and `PutByValue`, as a bool telling whether it did. The named one also probes through the runtime, outside inlined callees. | | Named | Named | allocates, saves GPRs |
+| ProbePropertyStore, ProbeKeyedStore, ProbeFieldDefinition | Stores (or adds) the property through such an entry, like `PutById`, `PutByValue` and `DefineField` (of a field whose name differs between evaluations of the class), as a bool telling whether it did. The named one also probes through the runtime, outside inlined callees. | | Named | Named | allocates, saves GPRs |
 | ProbeGlobalCache, ProbeGlobalStore | The global variable a global variable cache is for (a data property of the global object of the cached shape, or an initialized binding of the global declarative environment), like `GetGlobal` and `SetGlobal`; the empty value, or false, where the cache does not apply. Inputs: the realm and the executable (and for stores, the value first). | | Any | (Store) Any | |
 | ProbeHasProperty | Whether the object has the property the key names, as its own (`hasOwnProperty`) or at all (`in`), where the VM can tell without running code: from the VM's keyed cache and, for `in`, the elements inline, and from the runtime's lookup out of line; the empty value otherwise. | | Any | | saves GPRs |
 | AppendElement | Appends an element below the capacity. | | Elements | Elements | |
@@ -572,6 +572,15 @@ such calls, which may each inline several and nest.
 the allocation. If any of the instruction budget remains, the builder can inline such a call even
 if the callee uses more than remains. The per-callee size limit still applies and the full cost
 counts against the budget for later calls.
+
+**Class fields.** Constructors add private methods and fields with instructions of their own
+(`AddPrivateMethods`, `CallFieldInitializer`, `DefineField`), so an exit from an initializer continues
+the construct in the interpreter like any other. An inlined construct of a base constructor knows the
+shape `this` starts with, so the snapshot works out every addition ahead
+(`ConstructTarget::private_methods`, `ConstructTarget::field_definitions`), whatever the caches of the
+constructor saw of its other subclasses. Anywhere else, and once an initializer changed the shape of
+`this`, `DefineField` goes by its property lookup cache. An entry for a private or computed name has
+the constructor as its key, because these names differ between evaluations of the class.
 
 **Shapes the caches learned.** A speculation that failed is never made again at the same place,
 with one exception: a `BadShape` exit at an instruction whose property lookup cache the code

@@ -185,6 +185,7 @@ impl ScrollFlingController {
             wheel_gesture_mark: active.wheel_gesture_mark.clone(),
             locked_pointer_movement: None,
             scroll_flick: None,
+            ends_middle_button_scroll: false,
         }
     }
 }
@@ -223,6 +224,7 @@ mod tests {
                 velocity_y,
                 deceleration,
             }),
+            ends_middle_button_scroll: false,
         }
     }
 

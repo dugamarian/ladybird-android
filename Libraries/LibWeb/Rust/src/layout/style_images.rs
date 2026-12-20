@@ -71,8 +71,7 @@ struct StyleImage {
     list: StyleImageList,
     /// The index of the image in its list.
     index: u32,
-    /// What the image is, or none for an item of a list that has no image.
-    kind: Option<StyleImageKind>,
+    kind: StyleImageKind,
     /// The image data of the image. NB: The request of the resource keeps the image data alive while the client set
     ///     is registered.
     image_data: RefCell<Option<WeakImpl>>,
@@ -84,11 +83,11 @@ impl StyleImage {
     }
 
     /// Whether the image paints anything: a gradient always does, and a url() image once it has image data.
-    fn is_paintable(&self) -> bool {
+    fn is_paintable(&self, image_data: Option<NonNull<c_void>>) -> bool {
         match self.kind {
-            None | Some(StyleImageKind::ImageSet(None)) => false,
-            Some(StyleImageKind::Gradient | StyleImageKind::ImageSet(Some((_, _, true)))) => true,
-            Some(StyleImageKind::Url | StyleImageKind::ImageSet(Some((_, _, false)))) => self.image_data().is_some(),
+            StyleImageKind::ImageSet(None) => false,
+            StyleImageKind::Gradient | StyleImageKind::ImageSet(Some((_, _, true))) => true,
+            StyleImageKind::Url | StyleImageKind::ImageSet(Some((_, _, false))) => image_data.is_some(),
         }
     }
 
@@ -98,17 +97,23 @@ impl StyleImage {
         unsafe { natural_size_of_image_data_at(image_data, resolution_of(self.kind)) }
     }
 
-    fn layer_image_paint_facts(&self) -> LayerImagePaintFacts {
+    fn layer_image_paint_facts(&self) -> Option<LayerImagePaintFacts> {
         let image_data = self.image_data();
+        // Missing layer facts mean no content, no size and no selected option. The client
+        // publishes again when the image loads. Keep a selected image-set() index even
+        // while waiting for its data.
+        if image_data.is_none() && matches!(self.kind, StyleImageKind::Url | StyleImageKind::ImageSet(None)) {
+            return None;
+        }
         // SAFETY: The image data is null or live, and the images are only used on the main thread.
         let content = unsafe { content_of_image_data(image_data) };
-        LayerImagePaintFacts {
-            is_paintable: self.is_paintable(),
+        Some(LayerImagePaintFacts {
+            is_paintable: self.is_paintable(image_data),
             natural: image_data.map_or_else(SizeWithAspectRatio::default, |image_data| {
                 SizeWithAspectRatio::from_ffi(&self.natural_size(image_data))
             }),
             image_set_selected_option_index: match self.kind {
-                Some(StyleImageKind::ImageSet(Some((index, _, _)))) => Some(index),
+                StyleImageKind::ImageSet(Some((index, _, _))) => Some(index),
                 _ => None,
             },
             // SAFETY: The frame of the content, if any, is live for the call.
@@ -116,7 +121,7 @@ impl StyleImage {
             // SAFETY: The image data is live, and the images are only used on the main thread.
             single_pixel_color: image_data
                 .and_then(|image_data| unsafe { single_pixel_color_of_image_data(image_data) }),
-        }
+        })
     }
 }
 
@@ -127,7 +132,7 @@ pub(crate) struct StyleImages {
     slot: NodeSlotId,
     /// The document of the box, which repaints as the images change.
     document: WeakImpl,
-    images: Box<[StyleImage]>,
+    images: SmallVec<[StyleImage; 1]>,
     /// https://w3c.github.io/paint-timing/#associated-background-image-requests
     /// NB: The element whose associated background image requests have the background images.
     background_image_element: Option<WeakImpl>,
@@ -145,12 +150,20 @@ impl StyleImages {
     }
 
     fn push_layer_image_paint_facts(&self) {
-        let entries = self
+        let mut entries = Vec::new();
+        // The layer images come before the cursor and list images. Wait to allocate
+        // until there is something to publish, then leave room for the rest.
+        let end = self
             .images
-            .iter()
-            .filter(|image| image.list != StyleImageList::Cursor && image.list != StyleImageList::ListStyleImage)
-            .filter(|image| image.kind.is_some())
-            .map(|image| LayerImagePaintFactsEntry {
+            .partition_point(|image| !matches!(image.list, StyleImageList::Cursor | StyleImageList::ListStyleImage));
+        for (index, image) in self.images[..end].iter().enumerate() {
+            let Some(facts) = image.layer_image_paint_facts() else {
+                continue;
+            };
+            if entries.is_empty() {
+                entries.reserve_exact(end - index);
+            }
+            entries.push(LayerImagePaintFactsEntry {
                 list: match image.list {
                     StyleImageList::Background => FfiLayerImageList::Background,
                     StyleImageList::Mask => FfiLayerImageList::Mask,
@@ -158,9 +171,10 @@ impl StyleImages {
                     _ => FfiLayerImageList::MaskBorderSource,
                 },
                 computed_index: image.index,
-                facts: image.layer_image_paint_facts(),
-            })
-            .collect();
+                facts,
+            });
+        }
+        // An empty list clears any facts for the previous style.
         set_layer_image_paint_facts(self.host(), self.slot, entries);
     }
 
@@ -230,24 +244,24 @@ pub(super) fn request_document_repaint(main_thread: &mut MainThread<'_>, documen
 /// What the image `value`, an item of a list of a box's style, is, with the option an image-set() shows on a device with
 /// `device_pixels_per_css_pixel` device pixels per CSS pixel, and the url() image whose resource it takes, if any.
 fn classify(
-    value: Option<&StyleValueData>,
+    value: &StyleValueData,
     device_pixels_per_css_pixel: f64,
-) -> (Option<StyleImageKind>, *const StyleValueData) {
-    let Some(value) = value.filter(|value| is_abstract_image(value)) else {
-        return (None, core::ptr::null());
-    };
+) -> Option<(StyleImageKind, *const StyleValueData)> {
+    if !is_abstract_image(value) {
+        return None;
+    }
     match value {
-        StyleValueData::Image(_) => (Some(StyleImageKind::Url), value),
+        StyleValueData::Image(_) => Some((StyleImageKind::Url, value)),
         StyleValueData::ImageSet(payload) => {
             let Some((option_index, resolution)) = image_set_select_option(payload, device_pixels_per_css_pixel) else {
-                return (Some(StyleImageKind::ImageSet(None)), core::ptr::null());
+                return Some((StyleImageKind::ImageSet(None), core::ptr::null()));
             };
             let selected = payload.options.as_slice()[option_index as usize].values()[0].data();
             let is_url = matches!(selected, StyleValueData::Image(_));
             let kind = StyleImageKind::ImageSet(Some((option_index, resolution, !is_url)));
-            (Some(kind), if is_url { selected } else { core::ptr::null() })
+            Some((kind, if is_url { selected } else { core::ptr::null() }))
         }
-        _ => (Some(StyleImageKind::Gradient), core::ptr::null()),
+        _ => Some((StyleImageKind::Gradient, core::ptr::null())),
     }
 }
 
@@ -258,14 +272,14 @@ pub(super) fn resolution_and_resource(
     image: &StyleValueData,
     device_pixels_per_css_pixel: f64,
 ) -> (f64, *const StyleValueData) {
-    let (kind, url) = classify(Some(image), device_pixels_per_css_pixel);
-    (resolution_of(kind), url)
+    classify(image, device_pixels_per_css_pixel)
+        .map_or((0.0, core::ptr::null()), |(kind, url)| (resolution_of(kind), url))
 }
 
 /// The resolution of the image data of an image of kind `kind`, see [`resolution_and_resource`].
-fn resolution_of(kind: Option<StyleImageKind>) -> f64 {
+fn resolution_of(kind: StyleImageKind) -> f64 {
     match kind {
-        Some(StyleImageKind::ImageSet(selection)) => selection.map_or(1.0, |(_, resolution, _)| resolution),
+        StyleImageKind::ImageSet(selection) => selection.map_or(1.0, |(_, resolution, _)| resolution),
         _ => 0.0,
     }
 }
@@ -347,58 +361,52 @@ pub unsafe extern "C" fn layout_attach_style_images(
         return;
     };
 
-    // A single background, mask, border image, mask border and list marker take five entries.
-    // Keep the temporary lists inline for these and a few additional layers or cursors.
+    // Keep only actual images in the client set. An image after a 'none'
+    // layer still has its original index in the computed list.
     const INLINE_IMAGES: usize = 8;
-    let mut items = SmallVec::<[_; INLINE_IMAGES]>::new();
+    let mut images = SmallVec::new();
+    let mut urls = SmallVec::<[_; INLINE_IMAGES]>::new();
+    let mut add_image = |list, index: usize, value: &StyleValueData| {
+        let Some((kind, url)) = classify(value, device_pixels_per_css_pixel) else {
+            return;
+        };
+        images.push(StyleImage {
+            list,
+            index: u32::try_from(index).expect("a style has fewer than 2^32 images in a list"),
+            kind,
+            image_data: RefCell::new(None),
+        });
+        urls.push(url);
+    };
     for (list, handle) in [
         (StyleImageList::Background, &style.background().background_image),
         (StyleImageList::Mask, &style.mask().mask_image),
     ] {
-        let values = handle_value(handle).map(comma_items).unwrap_or_default();
-        items.extend(
-            values
-                .into_iter()
-                .enumerate()
-                .map(|(index, value)| (list, index, Some(value))),
-        );
+        if let Some(value) = handle_value(handle) {
+            for (index, item) in comma_items(value).into_iter().enumerate() {
+                add_image(list, index, item);
+            }
+        }
     }
-    items.push((
-        StyleImageList::BorderImageSource,
-        0,
-        handle_value(&style.border().border_image_source),
-    ));
-    items.push((
-        StyleImageList::MaskBorderSource,
-        0,
-        handle_value(&style.mask().mask_border_source),
-    ));
+    for (list, handle) in [
+        (StyleImageList::BorderImageSource, &style.border().border_image_source),
+        (StyleImageList::MaskBorderSource, &style.mask().mask_border_source),
+    ] {
+        if let Some(value) = handle_value(handle) {
+            add_image(list, 0, value);
+        }
+    }
     for (index, cursor) in style.inherited_ui().cursor.as_slice().iter().enumerate() {
-        let image = handle_value(&cursor.cursor).and_then(|cursor| match cursor {
-            StyleValueData::Cursor(payload) => Some(payload.image.data()),
-            _ => None,
-        });
-        items.push((StyleImageList::Cursor, index, image.filter(|_| cursor.is_cursor_value)));
+        if cursor.is_cursor_value
+            && let Some(StyleValueData::Cursor(payload)) = handle_value(&cursor.cursor)
+        {
+            add_image(StyleImageList::Cursor, index, payload.image.data());
+        }
     }
-    items.push((
-        StyleImageList::ListStyleImage,
-        0,
-        handle_value(&style.inherited_list().list_style_image),
-    ));
+    if let Some(value) = handle_value(&style.inherited_list().list_style_image) {
+        add_image(StyleImageList::ListStyleImage, 0, value);
+    }
     // TODO: Observe other <image> accepting properties once we support them.
-    let (images, urls): (Vec<_>, SmallVec<[_; INLINE_IMAGES]>) = items
-        .into_iter()
-        .map(|(list, index, value)| {
-            let (kind, url) = classify(value, device_pixels_per_css_pixel);
-            let image = StyleImage {
-                list,
-                index: u32::try_from(index).expect("a style has fewer than 2^32 images in a list"),
-                kind,
-                image_data: RefCell::new(None),
-            };
-            (image, url)
-        })
-        .unzip();
 
     let document = weak_node(document);
     let background_image_element = background_image_element.map(weak_node);
@@ -408,7 +416,7 @@ pub unsafe extern "C" fn layout_attach_style_images(
         host: NonNull::from(host),
         slot,
         document,
-        images: images.into_boxed_slice(),
+        images,
         background_image_element,
         // SAFETY: Guaranteed by the caller.
         resources: names_resources.then(|| unsafe { WeakImpl::for_cell(resources) }),
@@ -499,26 +507,25 @@ pub unsafe extern "C" fn layout_style_cursor_image(
         .get(&slot)
         .and_then(|style_images| style_images.image(StyleImageList::Cursor, index))
         .filter(|entry| match (entry.kind, image) {
-            (Some(StyleImageKind::Gradient), _) => is_gradient,
-            (Some(StyleImageKind::Url), StyleValueData::Image(_)) => true,
-            (
-                Some(StyleImageKind::ImageSet(Some((option, _, option_is_gradient)))),
-                StyleValueData::ImageSet(payload),
-            ) => payload.options.as_slice().get(option as usize).is_some_and(|option| {
-                !matches!(option.values()[0].data(), StyleValueData::Image(_)) == option_is_gradient
-            }),
-            (Some(StyleImageKind::ImageSet(None)), StyleValueData::ImageSet(_)) => true,
+            (StyleImageKind::Gradient, _) => is_gradient,
+            (StyleImageKind::Url, StyleValueData::Image(_)) => true,
+            (StyleImageKind::ImageSet(Some((option, _, option_is_gradient))), StyleValueData::ImageSet(payload)) => {
+                payload.options.as_slice().get(option as usize).is_some_and(|option| {
+                    !matches!(option.values()[0].data(), StyleValueData::Image(_)) == option_is_gradient
+                })
+            }
+            (StyleImageKind::ImageSet(None), StyleValueData::ImageSet(_)) => true,
             _ => false,
         });
     let image_data = entry.and_then(StyleImage::image_data);
     let (is_paintable, gradient) = match (entry.map(|entry| entry.kind), image) {
         (None, _) => (is_gradient, is_gradient.then_some(image)),
-        (Some(Some(StyleImageKind::Gradient)), _) => (true, Some(image)),
-        (Some(Some(StyleImageKind::ImageSet(Some((option, _, true))))), StyleValueData::ImageSet(payload)) => (
+        (Some(StyleImageKind::Gradient), _) => (true, Some(image)),
+        (Some(StyleImageKind::ImageSet(Some((option, _, true)))), StyleValueData::ImageSet(payload)) => (
             true,
             Some(payload.options.as_slice()[option as usize].values()[0].data()),
         ),
-        _ => (entry.is_some_and(StyleImage::is_paintable), None),
+        _ => (entry.is_some_and(|image| image.is_paintable(image_data)), None),
     };
     // https://drafts.csswg.org/css-ui-3/#cursor
     // The default object size for cursor images is a UA-defined size that should be based on the size of a typical

@@ -14,7 +14,7 @@ use core::ptr::NonNull;
 
 use libgc_api::Trace;
 use libgc_api::capi::GCHeap;
-use libgc_api::member::write_barrier;
+use libgc_api::member::store_member;
 
 use super::direct_getters::Field;
 use super::element_tree_positions::ElementTreePositionsField;
@@ -90,8 +90,7 @@ impl NodeMember {
     #[inline(always)]
     pub(crate) fn set(&self, node: Option<NodePointer>) {
         let compressed = node.map_or(0, NodePointer::compressed);
-        write_barrier(self.0.as_ptr(), compressed);
-        self.0.set(compressed);
+        store_member(&self.0, compressed);
     }
 }
 
@@ -110,8 +109,7 @@ impl DocumentMember {
     #[inline(always)]
     fn set(&self, document: NodePointer) {
         let compressed = document.compressed();
-        write_barrier(self.0.as_ptr(), compressed);
-        self.0.set(compressed);
+        store_member(&self.0, compressed);
     }
 }
 
@@ -264,8 +262,7 @@ impl ElementMember {
     #[inline(always)]
     pub(super) fn set(&self, element: Option<NodePointer>) {
         let compressed = element.map_or(0, NodePointer::compressed);
-        write_barrier(self.0.as_ptr(), compressed);
-        self.0.set(compressed);
+        store_member(&self.0, compressed);
     }
 }
 
@@ -363,8 +360,7 @@ impl ShadowRootMember {
     #[inline(always)]
     pub(super) fn set(&self, shadow_root: Option<NodePointer>) {
         let compressed = shadow_root.map_or(0, NodePointer::compressed);
-        write_barrier(self.0.as_ptr(), compressed);
-        self.0.set(compressed);
+        store_member(&self.0, compressed);
     }
 }
 
@@ -512,8 +508,8 @@ pub const DOCUMENT_EXTRA_COUNTER_STYLE_SCOPES_NEED_UPDATE: u8 = 1 << 5;
 /// before those of the controls inside it. Disconnecting the element leaves the bit set.
 pub const DOCUMENT_EXTRA_HAS_FORM_OR_FIELDSET_ELEMENT: u8 = 1 << 7;
 
-// The flags of a document's core that concern document.open(), document.write() and the loads of iframes, a bit each in
-// its open flags byte.
+// The flags of a document's core that concern document.open(), document.write(), the loads of iframes and the expect
+// links that may block its rendering, a bit each in its open flags byte.
 /// Whether a nested document.write() went past the limit of nested writes, which suppresses further writes until the
 /// outermost one returns.
 pub const DOCUMENT_OPEN_WRITE_LIMIT_REACHED: u8 = 1 << 0;
@@ -523,6 +519,8 @@ pub const DOCUMENT_OPEN_IFRAME_LOAD_IN_PROGRESS: u8 = 1 << 1;
 pub const DOCUMENT_OPEN_MUTE_IFRAME_LOAD: u8 = 1 << 2;
 /// Whether document.open() aborted the parser that a navigation that loads the document was to create.
 pub const DOCUMENT_OPEN_NAVIGATION_PARSER_WAS_ABORTED: u8 = 1 << 3;
+/// Whether a link element whose node document is the document has had the expect link type, see html/link.rs.
+pub const DOCUMENT_OPEN_HAS_EXPECT_LINK: u8 = 1 << 4;
 
 // The values of a document's visibility state, which C++ sets, laid out as Bindings::DocumentVisibilityState.
 // https://html.spec.whatwg.org/multipage/interaction.html#visibility-state
@@ -1338,7 +1336,7 @@ impl StyleNodeField {
     }
 }
 
-/// A byte of flags that only C++ reads and writes, laid out as C++'s DOM::CppNodeFlags, which is what C++ sees it as.
+/// A byte of flags shared with C++, laid out as C++'s DOM::CppNodeFlags.
 /// The node keeps it in its core, beside the core's own flags, so that DOM::Node does not grow.
 #[repr(transparent)]
 pub struct CppNodeFlags(Cell<u8>);
@@ -1348,6 +1346,13 @@ impl CppNodeFlags {
     #[inline(always)]
     pub(crate) fn has_layout_box(&self) -> bool {
         self.0.get() & 1 != 0
+    }
+
+    /// Record the two box flags, as DOM::Node::set_box_presence() does.
+    #[inline]
+    pub(crate) fn set_box_presence(&self, has_layout_box: bool, has_committed_box: bool) {
+        self.0
+            .set((self.0.get() & !0b11) | u8::from(has_layout_box) | (u8::from(has_committed_box) << 1));
     }
 
     /// Whether the element is in its document's set of elements with rendered text, the last bit of the flags.
@@ -1388,6 +1393,8 @@ impl CppNodeFlags {
     }
 }
 
+/// Whether an element or Text node holds an assigned slot, see DOM::SlottableMixin::set_assigned_slot().
+pub(crate) const CPP_NODE_HAS_ASSIGNED_SLOT: u8 = 1 << 2;
 /// Whether the node and its subtree wait to arrive in the style engine, see DOM::Node::style_arrival_pending().
 pub(crate) const CPP_NODE_STYLE_ARRIVAL_PENDING: u8 = 1 << 4;
 /// Whether a shadow-including descendant waits to arrive, see DOM::Node::descendant_style_arrival_pending().
@@ -1930,6 +1937,17 @@ mod tests {
 
     fn member(compressed: u32) -> NodeMember {
         NodeMember(Cell::new(compressed))
+    }
+
+    #[test]
+    fn box_presence_only_sets_the_two_box_flags() {
+        let flags = CppNodeFlags(Cell::new(0xfc));
+        for (layout, committed) in [(true, false), (true, true), (true, false), (false, false)] {
+            flags.set_box_presence(layout, committed);
+            assert_eq!(flags.has_layout_box(), layout);
+            assert_eq!(flags.is_rendered(), committed);
+            assert_eq!(flags.0.get() & !0b11, 0xfc);
+        }
     }
 
     #[test]

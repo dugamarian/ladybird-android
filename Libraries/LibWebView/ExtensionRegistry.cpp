@@ -9,8 +9,11 @@
 #include <AK/JsonValue.h>
 #include <AK/Time.h>
 #include <LibURL/ExtensionScheme.h>
+#include <LibURL/Parser.h>
 #include <LibURL/URL.h>
+#include <LibWebView/BrowsingSession.h>
 #include <LibWebView/ExtensionRegistry.h>
+#include <LibWebView/Settings.h>
 #include <RustFFI.h>
 
 namespace WebView {
@@ -53,6 +56,48 @@ ErrorOr<void, String> ExtensionRegistry::forget(StringView id)
     if (!FFI::web_extensions_registry_forget(m_registry, bytes_of(id), &error, set_error))
         return error;
     return {};
+}
+
+void ExtensionRegistry::reserve_browser_shortcuts(Vector<String> const& shortcuts)
+{
+    for (auto const& shortcut : shortcuts)
+        FFI::web_extensions_registry_reserve_shortcut(m_registry, bytes_of(shortcut));
+}
+
+ExtensionRegistry::Shortcuts ExtensionRegistry::shortcuts() const
+{
+    struct Context {
+        ExtensionRegistry const& registry;
+        Shortcuts shortcuts;
+    } context { *this, {} };
+    FFI::web_extensions_registry_shortcuts(m_registry, &context, [](void* data, FFI::FfiBytes key, FFI::FfiBytes id) {
+        auto& context = *static_cast<Context*>(data);
+        auto extension = context.registry.find_by_id({ reinterpret_cast<char const*>(id.data), id.length });
+        if (!extension || !extension->is_loaded())
+            return;
+        auto shortcut = String::from_utf8_with_replacement_character({ reinterpret_cast<char const*>(key.data), key.length });
+        context.shortcuts.normal.append(shortcut);
+        if (extension->may_run_in(IsPrivate::Yes))
+            context.shortcuts.private_windows.append(shortcut);
+    });
+    return move(context.shortcuts);
+}
+
+Optional<ExtensionRegistry::CommandTarget> ExtensionRegistry::command_target(StringView shortcut) const
+{
+    CommandTarget target;
+    if (!FFI::web_extensions_registry_command_target(m_registry, bytes_of(shortcut), &target, [](void* context, FFI::FfiBytes id) { set_error(&static_cast<CommandTarget*>(context)->extension_id, id); }, [](void* context, FFI::FfiBytes name) { set_error(&static_cast<CommandTarget*>(context)->name, name); }))
+        return {};
+    return target;
+}
+
+ErrorOr<ExtensionRegistry::CommandResponse, String> ExtensionRegistry::command_request(StringView id, StringView function, StringView arguments)
+{
+    CommandResponse response;
+    auto success = FFI::web_extensions_registry_command_request(m_registry, bytes_of(id), bytes_of(function), bytes_of(arguments), &response, [](void* context, FFI::FfiBytes result) { set_error(&static_cast<CommandResponse*>(context)->result, result); }, [](void* context, FFI::FfiBytes change) { set_error(&static_cast<CommandResponse*>(context)->change, change); });
+    if (!success)
+        return move(response.result);
+    return response;
 }
 
 bool ExtensionRegistry::is_pinned_to_toolbar(StringView id) const
@@ -436,6 +481,19 @@ void ExtensionRegistry::record_blocking_web_request_listeners(Extension const& e
         warnln("Could not keep the webRequest listeners of the extension {} for its next start", extension.id());
 }
 
+URL::URL ExtensionRegistry::new_tab_page_url(IsPrivate is_private, URL::URL const& configured_url) const
+{
+    if (is_private == IsPrivate::Yes || configured_url != Settings::default_new_tab_page_url())
+        return configured_url;
+    auto page = FFI::web_extensions_registry_new_tab_page(m_registry);
+    if (page.length == 0)
+        return configured_url;
+    auto url = URL::Parser::basic_parse(StringView { reinterpret_cast<char const*>(page.data), page.length });
+    if (!url.has_value() || !extension_for_url(*url))
+        return configured_url;
+    return url.release_value();
+}
+
 RefPtr<Extension> ExtensionRegistry::find_by_id(StringView id) const
 {
     for (auto const& extension : m_extensions) {
@@ -466,12 +524,14 @@ RefPtr<Extension> ExtensionRegistry::extension_for_url(URL::URL const& url) cons
     return extension;
 }
 
-Vector<String> ExtensionRegistry::take_changed_settings()
+Vector<String> ExtensionRegistry::take_changed_settings(URL::URL const& configured_new_tab_page)
 {
+    auto page = new_tab_page_url(IsPrivate::No, configured_new_tab_page);
+    auto owner = page == configured_new_tab_page ? nullptr : extension_for_url(page);
+    auto url = page.serialize();
+    auto owner_id = owner ? owner->id().bytes_as_string_view() : StringView {};
     Vector<String> settings;
-    FFI::web_extensions_take_changed_settings(&settings, [](void* context, FFI::FfiBytes setting) {
-        static_cast<Vector<String>*>(context)->append(String::from_utf8_with_replacement_character({ reinterpret_cast<char const*>(setting.data), setting.length }));
-    });
+    FFI::web_extensions_take_changed_settings(bytes_of(url), bytes_of(owner_id), &settings, append_string);
     return settings;
 }
 

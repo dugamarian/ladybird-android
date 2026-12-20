@@ -49,8 +49,6 @@ use super::node_core::NodeType;
 use super::node_ref::NodeRef;
 use super::node_ref::RawNodeRef;
 use super::node_ref::RawNullableNodeRef;
-use super::strings::BorrowedString;
-use super::strings::units_equal_ascii;
 use crate::dom::element_core::BUTTON_TYPE_STATE_RESET;
 use crate::dom::element_core::INPUT_TYPE_STATE_RESET_BUTTON;
 use crate::html::attr_associated::ReflectedElementAttribute;
@@ -104,18 +102,18 @@ enum InvocationPhase {
 /// targets it acts on as DOM::Event and DOM::EventTarget pointers.
 #[repr(C)]
 pub struct EventHooks {
-    /// Steps 6 to 15 of inner invoke for a listener whose callback is the WebIDL::CallbackType `callback`, which the
+    /// Steps 6 to 15 of inner invoke for a listener with the bindings' CallbackTypeData `callback`, which the
     /// Rust bindings run, in Libraries/LibWeb/Bindings/Rust/src/dom/event_listener_invocation.rs, as only they know the
     /// global objects of the event's currentTarget and of the callback. Answers whether the callback threw. C++
     /// registers the function of the bindings itself, so that the call goes from Rust to Rust.
     pub run_listener: unsafe extern "C" fn(
         event: RawEventRef,
-        callback: *mut c_void,
+        callback: *const c_void,
         invocation_target_in_shadow_tree: bool,
         passive: bool,
     ) -> bool,
     /// See [`listener_is_of_world_of_event`].
-    pub listener_is_of_world_of_event: unsafe extern "C" fn(event: RawEventRef, listener: RawEventListenerRef) -> bool,
+    pub listener_is_of_world_of_event: unsafe extern "C" fn(event: RawEventRef, callback: *const c_void) -> bool,
     /// See [`event_listener_list_changed`].
     pub event_listener_list_changed: unsafe extern "C" fn(target: RawEventTargetRef, steps: u8),
     /// See [`get_the_parent_of_object`].
@@ -486,7 +484,7 @@ fn run_listener(
     let threw = unsafe {
         (hooks(main_thread).run_listener)(
             event,
-            fields.callback_type().as_ptr(),
+            fields.callback_data(),
             invocation_target_in_shadow_tree,
             fields.passive() == Some(true),
         )
@@ -508,7 +506,7 @@ fn listener_is_of_world_of_event(
     listener: EventListenerRef,
 ) -> bool {
     // SAFETY: The callback is called on the main thread with a live event, and a listener a clone of a list keeps alive.
-    unsafe { (hooks(main_thread).listener_is_of_world_of_event)(event, listener) }
+    unsafe { (hooks(main_thread).listener_is_of_world_of_event)(event, listener.fields().callback_data()) }
 }
 
 /// The steps that follow from adding a listener to `target`'s event listener list, or from removing it, which C++ owns:
@@ -858,9 +856,10 @@ struct PathFacts {
     type_is_load: bool,
 }
 
-/// Dispatch also needs to know when a parent is reached through slot assignment.
+/// How dispatch reached the next invocation target.
 #[derive(Clone, Copy, PartialEq)]
 enum EventParent {
+    TreeParent(EventTargetRef),
     AssignedSlot(NodeRef),
     Other(EventTargetRef),
 }
@@ -869,7 +868,7 @@ impl EventParent {
     fn target(self) -> EventTargetRef {
         match self {
             Self::AssignedSlot(slot) => slot.into(),
-            Self::Other(target) => target,
+            Self::TreeParent(target) | Self::Other(target) => target,
         }
     }
 }
@@ -923,7 +922,7 @@ fn get_the_parent(
     if let Some(slot) = node.assigned_slot() {
         return Some(EventParent::AssignedSlot(slot));
     }
-    node.parent().map(|parent| EventParent::Other(parent.into()))
+    node.parent().map(|parent| EventParent::TreeParent(parent.into()))
 }
 
 /// Whether `root`, the root of a tree, is a shadow-including inclusive ancestor of `node`.
@@ -1170,66 +1169,49 @@ pub(crate) fn dispatch(
             // INTEROP: A parent that is neither a Window object nor a node, such as the transaction and the connection
             //          an IndexedDB request propagates its events to, is handled like a Window object too. This keeps
             //          the event's target as it propagates, as other browsers do.
-            let parent_is_in_scope = match (current_parent.as_node(), target.as_node()) {
-                (Some(parent_node), Some(target_node)) => {
-                    root_is_shadow_including_inclusive_ancestor_of(target_node.root(), parent_node)
+            // OPTIMIZATION: The previous invocation target is in scope, since we made it the target if it wasn't.
+            //               Its ordinary tree parent has the same root. Check again across slots and shadow hosts.
+            let parent_is_in_scope = matches!(event_parent, EventParent::TreeParent(_))
+                || match (current_parent.as_node(), target.as_node()) {
+                    (Some(parent_node), Some(target_node)) => {
+                        root_is_shadow_including_inclusive_ancestor_of(target_node.root(), parent_node)
+                    }
+                    _ => true,
+                };
+            let shadow_adjusted_target = if parent_is_in_scope {
+                None
+            } else {
+                // 7. Otherwise, if parent is relatedTarget, then set parent to null.
+                if related_target == Some(current_parent) {
+                    break;
                 }
-                _ => true,
-            };
-            if parent_is_in_scope {
-                // 1. If isActivationEvent is true, event's bubbles attribute is true, activationTarget is null, and
-                //    parent has activation behavior, then set activationTarget to parent.
-                if is_activation_event
-                    && event.core().bubbles()
-                    && activation_target.is_none()
-                    && let Some(parent_as_activation_target) = as_activation_target(main_thread, current_parent)
-                {
-                    activation_target = Some(parent_as_activation_target);
-                    activation_event_target = target;
-                }
-
-                // 2. Append to an event path with event, parent, null, relatedTarget, touchTargets, and
-                //    slotInClosedTree.
-                append_to_an_event_path(
-                    event,
-                    current_parent,
-                    None,
-                    related_target,
-                    touch_targets,
-                    slot_in_closed_tree,
-                );
-            }
-            // 7. Otherwise, if parent is relatedTarget, then set parent to null.
-            else if related_target == Some(current_parent) {
-                break;
-            }
-            // 8. Otherwise:
-            else {
                 // 1. Set target to parent.
                 target = current_parent;
+                Some(target)
+            };
 
-                // 2. If isActivationEvent is true, activationTarget is null, and target has activation behavior, then
-                //    set activationTarget to target.
-                if is_activation_event
-                    && activation_target.is_none()
-                    && let Some(target_as_activation_target) = as_activation_target(main_thread, target)
-                {
-                    activation_target = Some(target_as_activation_target);
-                    activation_event_target = target;
-                }
-
-                // 3. Append to an event path with event, parent, target, relatedTarget, touchTargets, and
-                //    slotInClosedTree.
-                target_item_index = event.core().path().items().len();
-                append_to_an_event_path(
-                    event,
-                    current_parent,
-                    Some(target),
-                    related_target,
-                    touch_targets,
-                    slot_in_closed_tree,
-                );
+            // NB: A new target can activate even for an event that does not bubble.
+            if is_activation_event
+                && activation_target.is_none()
+                && (shadow_adjusted_target.is_some() || event.core().bubbles())
+                && let Some(parent_as_activation_target) = as_activation_target(main_thread, current_parent)
+            {
+                activation_target = Some(parent_as_activation_target);
+                activation_event_target = target;
             }
+
+            // NB: Only a change of target sets the shadow-adjusted target on this path entry.
+            if shadow_adjusted_target.is_some() {
+                target_item_index = event.core().path().items().len();
+            }
+            append_to_an_event_path(
+                event,
+                current_parent,
+                shadow_adjusted_target,
+                related_target,
+                touch_targets,
+                slot_in_closed_tree,
+            );
 
             // 9. If parent is non-null, then set parent to the result of invoking parent's get the parent with event.
             parent = get_the_parent(main_thread, event, facts, current_parent, first_invocation_target);
@@ -1317,6 +1299,9 @@ pub(crate) fn dispatch(
         }
 
         // 14. For each item of event's path:
+        // OPTIMIZATION: Check for listeners as we reach each ancestor. Always invoke at targets, since even an
+        //               empty invocation there can change the target that survives dispatch.
+        let can_skip_empty_ancestors = can_skip_empty_captures && event_related_target.is_none();
         let mut item_index = 0;
         let mut target_item = 0;
         while let Some(item) = event.core().path().item(item_index) {
@@ -1331,6 +1316,15 @@ pub(crate) fn dispatch(
                 if !event.core().bubbles() {
                     item_index += 1;
                     continue;
+                }
+
+                if can_skip_empty_ancestors {
+                    // SAFETY: The event's path keeps the invocation target alive.
+                    let invocation_target = unsafe { item.invocation_target() };
+                    if !invocation_target.core().may_have_listeners(types.bits, false) {
+                        item_index += 1;
+                        continue;
+                    }
                 }
 
                 // 2. Set event's eventPhase attribute to BUBBLING_PHASE.
@@ -1670,26 +1664,41 @@ fn inner_invoke(
     found
 }
 
-/// The raw word of the interned string "click", which is short.
-const CLICK: usize = ak::utf16_short_string_raw("click").expect("click is a short string");
-/// The raw word of the interned string "load", which is short.
-pub(crate) const LOAD: usize = ak::utf16_short_string_raw("load").expect("load is a short string");
-/// The raw word of the interned string "error", which is short.
-pub(crate) const ERROR: usize = ak::utf16_short_string_raw("error").expect("error is a short string");
-/// The raw word of the interned string "change", which is short.
-pub(crate) const CHANGE: usize = ak::utf16_short_string_raw("change").expect("change is a short string");
-/// The raw word of the interned string "input", which is short.
-pub(crate) const INPUT: usize = ak::utf16_short_string_raw("input").expect("input is a short string");
-/// The raw word of the interned string "reset", which is short.
-pub(crate) const RESET: usize = ak::utf16_short_string_raw("reset").expect("reset is a short string");
-/// The raw word of the interned string "invalid", which is short.
-pub(crate) const INVALID: usize = ak::utf16_short_string_raw("invalid").expect("invalid is a short string");
-/// The raw word of the interned string "scroll", which is short.
-pub(crate) const SCROLL: usize = ak::utf16_short_string_raw("scroll").expect("scroll is a short string");
+/// The raw word of the interned string "click".
+const CLICK: usize = ak::fly_string_raw!("click");
+/// The raw word of the interned string "load".
+pub(crate) const LOAD: usize = ak::fly_string_raw!("load");
+/// The raw word of the interned string "error".
+pub(crate) const ERROR: usize = ak::fly_string_raw!("error");
+/// The raw word of the interned string "change".
+pub(crate) const CHANGE: usize = ak::fly_string_raw!("change");
+/// The raw word of the interned string "input".
+pub(crate) const INPUT: usize = ak::fly_string_raw!("input");
+/// The raw word of the interned string "reset".
+pub(crate) const RESET: usize = ak::fly_string_raw!("reset");
+/// The raw word of the interned string "invalid".
+pub(crate) const INVALID: usize = ak::fly_string_raw!("invalid");
+/// The raw word of the interned string "scroll".
+pub(crate) const SCROLL: usize = ak::fly_string_raw!("scroll");
+/// The raw word of the interned string "cancel".
+pub(crate) const CANCEL: usize = ak::fly_string_raw!("cancel");
 
-/// The types of the events that are considered for Event Timing, in the order the spec lists them.
-/// https://w3c.github.io/event-timing/#considered-for-event-timing
-pub const EVENT_TYPES_CONSIDERED_FOR_EVENT_TIMING: [&str; 36] = [
+/// Defines EVENT_TYPES_CONSIDERED_FOR_EVENT_TIMING, the types of the events that are considered for Event Timing, and
+/// is_event_type_considered_for_event_timing(), which tells whether an event type is one of them.
+macro_rules! event_types_considered_for_event_timing {
+    ($($event_type:tt,)*) => {
+        /// The types of the events that are considered for Event Timing, in the order the spec lists them.
+        /// https://w3c.github.io/event-timing/#considered-for-event-timing
+        pub const EVENT_TYPES_CONSIDERED_FOR_EVENT_TIMING: [&str; [$($event_type),*].len()] = [$($event_type),*];
+
+        /// Whether `event_type` is the type of the events that are considered for Event Timing.
+        fn is_event_type_considered_for_event_timing(event_type: usize) -> bool {
+            matches!(event_type, $(ak::fly_string_raw!($event_type))|*)
+        }
+    };
+}
+
+event_types_considered_for_event_timing! {
     // MouseEvents
     "auxclick",
     "click",
@@ -1733,13 +1742,6 @@ pub const EVENT_TYPES_CONSIDERED_FOR_EVENT_TIMING: [&str; 36] = [
     "dragleave",
     "dragover",
     "drop",
-];
-
-/// Whether the event type whose interned string's raw word is `event_type` is one of `types`.
-fn event_type_is_one_of(event_type: usize, types: &[&str]) -> bool {
-    // SAFETY: The event keeps its type alive for as long as it is dispatched.
-    let event_type = unsafe { BorrowedString::from_raw(event_type) };
-    types.iter().any(|ascii| units_equal_ascii(event_type.units(), ascii))
 }
 
 /// https://w3c.github.io/event-timing/#considered-for-event-timing
@@ -1755,22 +1757,20 @@ fn is_considered_for_event_timing(event: EventRef) -> bool {
     //    keypress, keyup, beforeinput, input, compositionstart, compositionupdate, compositionend, dragstart, dragend,
     //    dragenter, dragleave, dragover, drop, return true.
     // 3. Return false.
-    event_type_is_one_of(event.type_raw(), &EVENT_TYPES_CONSIDERED_FOR_EVENT_TIMING)
+    is_event_type_considered_for_event_timing(event.type_raw())
 }
 
 /// The legacy event type of a trusted event whose type is `event_type`, or 0 if it has none.
 /// https://dom.spec.whatwg.org/#concept-event-listener-invoke
 fn legacy_event_type(main_thread: &mut MainThread<'_>, event_type: usize) -> usize {
     // INTEROP: Other browsers use mousewheel as the legacy event type for trusted wheel events.
-    if !event_type_is_one_of(
+    if !matches!(
         event_type,
-        &[
-            "animationend",
-            "animationiteration",
-            "animationstart",
-            "transitionend",
-            "wheel",
-        ],
+        ak::fly_string_raw!("animationend")
+            | ak::fly_string_raw!("animationiteration")
+            | ak::fly_string_raw!("animationstart")
+            | ak::fly_string_raw!("transitionend")
+            | ak::fly_string_raw!("wheel")
     ) {
         return 0;
     }
@@ -1840,7 +1840,13 @@ pub(crate) fn dispatch_event(
         flags |= DISPATCH_TYPE_IS_LOAD;
     }
     if is_trusted && event.is_mouse_event() {
-        if event_type == CLICK || event_type_is_one_of(event_type, &["mousedown", "mouseup", "dblclick"]) {
+        if matches!(
+            event_type,
+            ak::fly_string_raw!("click")
+                | ak::fly_string_raw!("mousedown")
+                | ak::fly_string_raw!("mouseup")
+                | ak::fly_string_raw!("dblclick")
+        ) {
             flags |= DISPATCH_PATH_ENDS_BELOW_DISABLED_FORM_CONTROL;
         }
         if event.core().kind() == EventKind::PointerEvent {
@@ -2281,7 +2287,9 @@ mod tests {
         let event = event_ref(&event, &main_thread);
         assert!(get_the_parent(&mut main_thread, event, FACTS, text, text) == Some(assigned));
         assert!(get_the_parent(&mut main_thread, event, FACTS, child, child) == Some(assigned));
-        assert!(get_the_parent(&mut main_thread, event, FACTS, slot, text) == Some(EventParent::Other(shadow_root)));
+        assert!(
+            get_the_parent(&mut main_thread, event, FACTS, slot, text) == Some(EventParent::TreeParent(shadow_root))
+        );
         // A shadow root is the end of the path of an event that is not composed and was dispatched inside it.
         assert!(get_the_parent(&mut main_thread, event, FACTS, shadow_root, slot).is_none());
         assert!(get_the_parent(&mut main_thread, event, FACTS, shadow_root, text) == Some(EventParent::Other(host)));

@@ -359,6 +359,7 @@ pub fn generate(configuration: &LayoutConfiguration) -> LayoutWriter {
     field!(w, "EXECUTION_CONTEXT_RETURNS_TO_NATIVE_CALLER", "ExecutionContext.returns_to_native_caller", "bool", ExecutionContext, returns_to_native_caller, 1, "nullable", "scalar");
     field!(w, "EXECUTION_CONTEXT_RUNS_JIT_CODE", "ExecutionContext.runs_jit_code", "bool", ExecutionContext, runs_jit_code, 1, "nullable", "scalar");
     field!(w, "EXECUTION_CONTEXT_CALLER_IS_DERIVED_CONSTRUCT", "ExecutionContext.caller_is_derived_construct", "bool", ExecutionContext, caller_is_derived_construct, 1, "nullable", "scalar");
+    field!(w, "EXECUTION_CONTEXT_RETURNS_PROMISE_TO_CALLER", "ExecutionContext.returns_promise_to_caller", "bool", ExecutionContext, returns_promise_to_caller, 1, "nullable", "scalar");
     field!(w, "EXECUTION_CONTEXT_NEW_TARGET", "ExecutionContext.new_target", "Value", ExecutionContext, new_target, 8, "nullable", "scalar");
     let sizeof_execution_context = size!(w, "SIZEOF_EXECUTION_CONTEXT", ExecutionContext);
     w.line("field ExecutionContext.slots Sequence<Value> SIZEOF_EXECUTION_CONTEXT embedded scalar");
@@ -396,15 +397,18 @@ pub fn generate(configuration: &LayoutConfiguration) -> LayoutWriter {
     offset!(w, "VM_EXECUTION_GENERATION", VmHead, execution_generation);
     offset!(w, "VM_PRIMITIVE_STORAGE_CAGE_BASE", VmHead, primitive_storage_cage_base);
     offset!(w, "VM_HEAP_REGION_BASE", VmHead, heap_region_base);
+    offset!(w, "VM_CARD_TABLE", VmHead, card_table);
     offset!(w, "VM_NATIVE_FUNCTION_TABLE_DATA", VmHead, native_function_table_data);
     offset!(w, "VM_BREAKPOINT_CONTROLLER", VmHead, debugger);
     field!(w, "VM_KEYED_PROPERTY_LOOKUP_CACHE_ENTRIES", "VM.keyed_property_lookup_cache_entries", "u64", VmHead, keyed_property_lookup_cache_entries, 8, "nonnull", "scalar");
     w.line("field VM.primitive_storage_cage_base u64 VM_PRIMITIVE_STORAGE_CAGE_BASE nonnull scalar");
     w.line("field VM.heap_region_base u64 VM_HEAP_REGION_BASE nonnull scalar");
+    w.line("field VM.card_table u64 VM_CARD_TABLE nonnull scalar");
     w.line("field VM.native_function_table Sequence<NativeFunctionTableEntry> VM_NATIVE_FUNCTION_TABLE_DATA nonnull scalar");
     offset!(w, "VM_DISPATCH_TABLES", VmHead, dispatch_tables);
     w.line("field VM.dispatch_tables Sequence<u64> VM_DISPATCH_TABLES embedded scalar");
     field!(w, "VM_CURRENT_REALM", "VM.current_realm", "Realm", VmHead, current_realm, 8, "nullable", "cell");
+    field!(w, "VM_UTF16_STATIC_STRING_DATA", "VM.utf16_static_string_data", "u64", VmHead, utf16_static_string_data, 8, "nonnull", "scalar");
     w.constant("DISPATCH_TABLE_INDEX_MASK", DISPATCH_TABLE_INDEX_MASK);
     offset!(w, "VM_INTERPRETER_STACK_TOP", VmHead, interpreter_stack.top);
     offset!(w, "VM_INTERPRETER_STACK_LIMIT", VmHead, interpreter_stack.limit);
@@ -535,6 +539,7 @@ pub fn generate(configuration: &LayoutConfiguration) -> LayoutWriter {
     field!(w, "SHARED_FUNCTION_INSTANCE_DATA_EXECUTABLE", "SharedFunctionInstanceData.executable", "Executable", SharedFunctionInstanceData, executable, 4, "nullable", "compressed");
     field!(w, "SHARED_FUNCTION_INSTANCE_DATA_ASM_CALL_METADATA", "SharedFunctionInstanceData.asm_call_metadata", "u64", SharedFunctionInstanceData, asm_call_metadata, 8, "nullable", "scalar");
     w.constant("SHARED_FUNCTION_INSTANCE_DATA_ASM_CALL_METADATA_CAN_INLINE_CALL", asm_call_metadata::CAN_INLINE_CALL);
+    w.constant("SHARED_FUNCTION_INSTANCE_DATA_ASM_CALL_METADATA_CAN_INLINE_ASYNC_CALL", asm_call_metadata::CAN_INLINE_ASYNC_CALL);
     w.constant("SHARED_FUNCTION_INSTANCE_DATA_ASM_CALL_METADATA_NEEDS_ENVIRONMENT_OR_THIS_VALUE_RESOLUTION", asm_call_metadata::NEEDS_ENVIRONMENT_OR_THIS_VALUE_RESOLUTION);
     w.constant("SHARED_FUNCTION_INSTANCE_DATA_ASM_CALL_METADATA_USES_THIS", asm_call_metadata::USES_THIS);
     w.constant("SHARED_FUNCTION_INSTANCE_DATA_ASM_CALL_METADATA_STRICT", asm_call_metadata::STRICT);
@@ -560,6 +565,11 @@ pub fn generate(configuration: &LayoutConfiguration) -> LayoutWriter {
     // interpreter supports.
     w.section("Utf16String layout");
     w.constant("UTF16_SHORT_STRING_FLAG", 1);
+    // The tag byte of a static string has this flag too, which no short string has: its byte count is 7 at most.
+    w.constant("UTF16_STATIC_STRING_FLAG", 0x80);
+    // Above its tag byte, the word of a static string holds the offset of its data in the table of static strings,
+    // in 8-byte words (see ak::STATIC_STRING_OFFSET_SHIFT).
+    w.constant("UTF16_STATIC_STRING_OFFSET_SHIFT", 8);
     w.constant("UTF16_SHORT_STRING_BYTE_COUNT_SHIFT_COUNT", 2);
     w.constant("UTF16_SHORT_STRING_BYTE_COUNT_AND_FLAG", 0);
     w.constant("UTF16_SHORT_STRING_STORAGE", 1);
@@ -608,6 +618,9 @@ pub fn generate(configuration: &LayoutConfiguration) -> LayoutWriter {
     field!(w, "TYPED_ARRAY_CACHED_DATA_OFFSET", "Object.typed_array_cached_data_offset", "u64", TypedArrayBase, cached_data_offset, 8, "nullable", "scalar");
     w.hex_constant("TYPED_ARRAY_CACHED_DATA_OFFSET_INVALID", TYPED_ARRAY_CACHED_DATA_OFFSET_INVALID as u64);
     w.hex_constant("HEAP_REGION_OFFSET_MASK", configuration.heap_region_offset_mask);
+    let card_shift = 9;
+    w.constant("CARD_SHIFT", card_shift);
+    let _ = writeln!(w.static_assertions, "const _: () = assert!(libgc_api::layout::CARD_SHIFT == {card_shift});");
 
     w.section("ByteLength layout");
     w.constant("BYTE_LENGTH_LENGTH_INDEX", BYTE_LENGTH_LENGTH_INDEX);

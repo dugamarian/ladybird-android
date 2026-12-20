@@ -61,6 +61,7 @@ pub enum URL_Origin {
         host: URL_Host,
         port: Option<u16>,
         domain: Option<URL_Host>,
+        identity: u64,
     },
 }
 
@@ -77,12 +78,14 @@ impl Encode for URL_Origin {
                 host,
                 port,
                 domain,
+                identity,
             } => {
                 encoder.encode(&false)?;
                 encoder.encode(scheme)?;
                 encoder.encode(host)?;
                 encoder.encode(port)?;
-                encoder.encode(domain)
+                encoder.encode(domain)?;
+                encoder.encode(identity)
             }
         }
     }
@@ -103,6 +106,7 @@ impl Decode for URL_Origin {
             host: decoder.decode()?,
             port: decoder.decode()?,
             domain: decoder.decode()?,
+            identity: decoder.decode()?,
         })
     }
 }
@@ -535,6 +539,7 @@ pub struct Requests_ExportedRequest {
     pub response_headers: Vec<HTTP_Header>,
     pub may_rely_on_certificate_exception: bool,
     pub is_changed_by_extension: bool,
+    pub sent_stored_authorization: bool,
     pub body: Requests_ExportedRequestBody,
 }
 

@@ -27,6 +27,7 @@ from Generators.libweb_bindings.named_and_indexed_properties import interface_su
 from Generators.libweb_bindings.named_and_indexed_properties import legacy_platform_object_info_functions
 from Generators.libweb_bindings.overload_resolution import parameter_list_length
 from Generators.libweb_bindings.rust_bindings import direct_getter_fields
+from Generators.libweb_bindings.rust_bindings import rust_host_class_flag
 from Generators.libweb_bindings.rust_bindings import wrapper_class_path
 from Generators.libweb_bindings.rust_bindings import write_rust_host_class
 from Generators.libweb_bindings.rust_bindings import write_rust_wrapper_host_class
@@ -308,14 +309,9 @@ fn initialize_{name}_constructor(vm: &Vm, _realm: Gc<Realm>, object: Gc<Object>)
             return
 
         out.write(f"fn initialize_{name}_prototype(vm: &Vm, realm: Gc<Realm>, object: Gc<Object>) {{\n")
-        if interface.name == "DOMException":
-            # https://webidl.spec.whatwg.org/#es-DOMException-specialness
-            # Object.getPrototypeOf(DOMException.prototype) === Error.prototype
-            out.write("    object.set_prototype(vm, Some(realm.intrinsics().error_prototype(vm)));\n")
-        else:
-            out.write(
-                f"    set_interface_prototype_object_prototype(vm, realm, object, {self.interface_name_of(interface.parent_name)});\n"
-            )
+        out.write(
+            f"    set_interface_prototype_object_prototype(vm, realm, object, {self.interface_name_of(interface.parent_name)});\n"
+        )
         if interface_supports_named_properties(interface):
             out.write(f"    object.set_prototype(vm, Some(named_properties_object(vm, realm, {id})));\n")
         if "Global" not in interface.extended_attributes:
@@ -494,7 +490,7 @@ static {constant}_LEGACY_FACTORY_FUNCTION: LegacyFactoryFunctionDefinition = Leg
             if function is not None:
                 unforgeable = f"Some({function})"
         elif has_unforgeable_members(interface):
-            unforgeable = f"Some({self.module_of(interface)}::define_unforgeable_attributes)"
+            unforgeable = f"Some({self.module_of(interface)}::define_unforgeable_members)"
         out.write(
             f"""
 static {constant}_METADATA: InterfaceObjectMetadata = InterfaceObjectMetadata {{
@@ -767,17 +763,9 @@ def cpp_wrapper_creation(context: GenerationContext, interface: Interface) -> st
     """How the bindings create a new wrapper of an interface implemented in C++, as a WrapperCreation."""
     if "Global" in interface.extended_attributes:
         return "WrapperCreation::Global"
-    if interface.name == "Location":
-        return "WrapperCreation::Location"
     if wrapper_keeps_shape(context, interface):
         return "WrapperCreation::WithKeptShape"
     return "WrapperCreation::WithOwnShape"
-
-
-def rust_host_class_flag(flag: str) -> str:
-    if flag == "platform_object_host_class_flags":
-        return "PLATFORM_OBJECT_HOST_CLASS_FLAGS"
-    return flag
 
 
 def write_cpp_wrapper_host_class(out: TextIO, context: GenerationContext, interface: Interface) -> None:

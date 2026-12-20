@@ -24,6 +24,7 @@ use crate::bytecode::executable_data::ConstantValue;
 use crate::bytecode::executable_data::EnvironmentLayout;
 use crate::bytecode::executable_data::ExecutableData;
 use crate::bytecode::executable_data::FunctionSfdMetadata;
+use crate::bytecode::executable_data::InstanceElements;
 use crate::bytecode::executable_data::LocalVariableMetadata;
 use crate::bytecode::executable_data::PendingClassBlueprint;
 use crate::bytecode::executable_data::PendingSharedFunctionData;
@@ -155,6 +156,8 @@ struct NestedFunction {
     name: Option<ak::Utf16FlyString>,
     /// If the function is the initializer of a field, what the field is called and whether that is a private name.
     class_field_initializer_name: Option<Box<(ak::Utf16String, bool)>>,
+    /// If the function is the constructor of a class, what it adds to `this`.
+    instance_elements: Option<Box<InstanceElements>>,
     /// What the function sees of environments if it is in the environment of a scope, which only it sees.
     environment: Option<Arc<EnclosingEnvironmentScope>>,
     /// Whether the function gets compiled along with the code around it.
@@ -513,11 +516,11 @@ impl CodeScope {
     }
 }
 
-/// Whether the function at a row with `flags` gets `this` from its environment, which the initializers of a class
+/// Whether the function at a row with `flags` gets `this` from its environment, which the static blocks of a class
 /// always do.
 fn this_comes_from_environment(flags: u32) -> bool {
     use function_flag::*;
-    flags & (SCOPE_THIS_FROM_ENVIRONMENT | INSIGHT_THIS_FROM_ENVIRONMENT | FIELD_INITIALIZER | STATIC_BLOCK) != 0
+    flags & (SCOPE_THIS_FROM_ENVIRONMENT | INSIGHT_THIS_FROM_ENVIRONMENT | STATIC_BLOCK) != 0
 }
 
 /// Reads a variable length integer of a summary.
@@ -1548,6 +1551,7 @@ impl Generator<'_> {
             row,
             name,
             class_field_initializer_name: None,
+            instance_elements: None,
             environment,
             is_eager,
             is_hoisted: false,
@@ -1812,6 +1816,18 @@ impl Generator<'_> {
         self.register_nested_function(row, None)
     }
 
+    pub(super) fn is_derived_constructor(&self) -> bool {
+        self.context.scope.flags & function_flag::DERIVED_CONSTRUCTOR != 0
+    }
+
+    /// The constructor at `row` of a class, which `NewClass` makes from its index.
+    pub(super) fn register_class_constructor(&mut self, row: u32, instance_elements: InstanceElements) -> u32 {
+        let index = self.register_nested_function(row, None);
+        self.context.scope.nested_functions[index as usize].instance_elements =
+            (!instance_elements.is_empty()).then(|| Box::new(instance_elements));
+        index
+    }
+
     /// The scope of a class starts, whose name is a binding of its own that everything in the class sees.
     pub(super) fn begin_class_scope(&mut self, name: Name) -> ScopeEnvironment {
         let environment = self.open_scope_environment(false);
@@ -1901,6 +1917,7 @@ impl Generator<'_> {
             let is_eager = nested_function.is_eager;
             let name_override = nested_function.name.take();
             let field_name = nested_function.class_field_initializer_name.take();
+            let instance_elements = nested_function.instance_elements.take();
             let environment = nested_function
                 .environment
                 .take()
@@ -1917,6 +1934,7 @@ impl Generator<'_> {
                     name.unwrap_or_default(),
                     environment,
                     enclosing_code.as_ref().expect("a function is nested in this code"),
+                    instance_elements,
                 ),
                 class_field_initializer_name: field_name,
                 should_eager_compile: is_eager,
@@ -2005,6 +2023,7 @@ impl Generator<'_> {
             metadata: FunctionSfdMetadata {
                 parameter_names,
                 uses_this: this_from_environment
+                    || self.instance_elements.is_some()
                     || flags & (function_flag::SCOPE_USES_THIS | function_flag::INSIGHT_USES_THIS) != 0,
                 this_value_needs_environment_resolution: this_from_environment,
                 function_environment_needed: scope.has_function_environment,

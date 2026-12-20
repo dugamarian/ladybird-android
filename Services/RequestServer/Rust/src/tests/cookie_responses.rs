@@ -6,17 +6,18 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use libhttp_rust::cache::TEST_CACHE_ENABLED_HEADER;
+use libhttp_rust::cache::{CacheMode, TEST_CACHE_ENABLED_HEADER};
+use libhttp_rust::disk_cache::{DiskCache, Mode};
 use libipc_rust::wire::ByteString;
 
 use super::harness::{
     TemporaryDirectory, TestClient, TestHttpServer, TestService, create_test_disk_cache, default_options, header,
-    network_isolation_key, run_test, start_request, wire_url,
+    network_isolation_key, run_test, run_test_with_two_services, start_request, wire_url,
 };
 use super::scripted_http_server::{ScriptedHttpServer, ServerResponse};
 use crate::ipc_types::{
-    HTTP_Cookie_IncludeCredentials, HTTP_Cookie_SameSiteContext, HTTP_Cookie_SameSiteStatus, HTTP_Header,
-    RequestServer_CacheLevel, RequestServer_RequestType, RequestServer_SiteBinding, Requests_NetworkError,
+    HTTP_CacheMode, HTTP_Cookie_IncludeCredentials, HTTP_Cookie_SameSiteContext, HTTP_Cookie_SameSiteStatus,
+    HTTP_Header, RequestServer_CacheLevel, RequestServer_RequestType, RequestServer_SiteBinding, Requests_NetworkError,
     request_client, request_server, request_server_control, request_server_control_client,
 };
 use crate::server::Options;
@@ -149,6 +150,8 @@ fn retrieved_http_cookie(
         request_type,
         cookie_request_id,
         cookie: "".into(),
+        authorization: None,
+        authentication_entry_id: None,
     });
 }
 
@@ -1033,6 +1036,353 @@ fn url_credentials_are_not_sent() {
     });
 }
 
+const STORED_AUTHORIZATION: &str = "Basic dXNlcjpwYXNzd29yZA==";
+const STORED_AUTHENTICATION_ENTRY_ID: u64 = 7;
+
+fn answer_cookie_request_with_stored_credentials(service: &TestService, cookie_request: &CookieRequest) {
+    service.post(request_server_control::messages::RetrievedHttpCookie {
+        client_id: cookie_request.client_id,
+        request_id: cookie_request.request_id,
+        request_type: cookie_request.request_type,
+        cookie_request_id: cookie_request.cookie_request_id,
+        cookie: "".into(),
+        authorization: Some(ByteString(STORED_AUTHORIZATION.as_bytes().to_vec())),
+        authentication_entry_id: Some(STORED_AUTHENTICATION_ENTRY_ID),
+    });
+}
+
+#[test]
+fn stored_credentials_are_sent() {
+    run_test(default_options(), async |mut service| {
+        let client = connect(&mut service).await;
+        let http_server = TestHttpServer::start(SET_COOKIE_RESPONSE).await;
+
+        start_for_url(&client, 0, &format!("http://127.0.0.1:{}/", http_server.port()));
+        let cookie_request = take_cookie_request(&mut service).await;
+        assert!(cookie_request.wants_authorization);
+        assert!(cookie_request.authentication_entry_id.is_none());
+        answer_cookie_request_with_stored_credentials(&service, &cookie_request);
+        let storage_request = wait_for_storage_request(&mut service).await;
+        assert!(storage_request.rejected_authentication_entry_id.is_none());
+
+        let received_request = &http_server.request_heads()[0];
+        assert!(
+            received_request.contains(&format!("Authorization: {STORED_AUTHORIZATION}")),
+            "{received_request}"
+        );
+    });
+}
+
+#[test]
+fn stored_credentials_that_a_server_rejects_are_reported() {
+    const CHALLENGE_RESPONSE: &str = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Negotiate\r\nWWW-Authenticate: Basic realm=\"the realm\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+    run_test(default_options(), async |mut service| {
+        let mut client = connect(&mut service).await;
+        let http_server = TestHttpServer::start(CHALLENGE_RESPONSE).await;
+        let url = format!("http://127.0.0.1:{}/", http_server.port());
+
+        start_for_url(&client, 0, &url);
+        let cookie_request = take_cookie_request(&mut service).await;
+        answer_cookie_request_with_stored_credentials(&service, &cookie_request);
+        let storage_request = wait_for_storage_request(&mut service).await;
+        assert_eq!(
+            storage_request.rejected_authentication_entry_id,
+            Some(STORED_AUTHENTICATION_ENTRY_ID)
+        );
+        assert_eq!(
+            storage_request
+                .rejected_authentication_realm
+                .as_ref()
+                .map(|realm| realm.0.as_slice()),
+            Some(b"the realm".as_slice())
+        );
+
+        client.post(request_server::messages::StartRequest {
+            request_headers: vec![header("Authorization", "Bearer token")],
+            ..request(1, &url)
+        });
+        let cookie_request = take_cookie_request(&mut service).await;
+        answer_cookie_request_with_stored_credentials(&service, &cookie_request);
+        // The response would wait for the Hub process if there were an entry to remove.
+        assert_eq!(client.wait_for_headers(1).await.status_code, Some(401));
+    });
+}
+
+#[test]
+fn a_prompt_for_credentials_goes_to_the_ui_process_and_back() {
+    run_test(default_options(), async |mut service| {
+        let mut client = connect(&mut service).await;
+        let prompt = |prompt_id| request_server::messages::PromptForCredentials {
+            prompt_id,
+            page_id: 3,
+            url: wire_url("http://example.com/protected/page"),
+            network_isolation_key: None,
+            realm: ByteString(b"the realm".to_vec()),
+        };
+        let take_prompt = async |service: &mut TestService| {
+            service
+                .wait_for(|message| match message {
+                    request_server_control_client::Message::PromptForCredentials(prompt) => Some(prompt),
+                    _ => None,
+                })
+                .await
+        };
+        let prompted = |client_id, prompt_id, entry_id| request_server_control::messages::PromptedForCredentials {
+            client_id,
+            prompt_id,
+            entry_id,
+        };
+
+        client.post(prompt(0));
+        let forwarded = take_prompt(&mut service).await;
+        assert_eq!(forwarded.page_id, 3);
+        assert_eq!(forwarded.realm.0, b"the realm");
+        service.post(prompted(forwarded.client_id, forwarded.prompt_id, Some(9)));
+        let outcome = client
+            .wait_for(|message| match message {
+                request_client::Message::PromptedForCredentials(prompted) => Some(prompted),
+                _ => None,
+            })
+            .await;
+        assert_eq!((outcome.prompt_id, outcome.entry_id), (0, Some(9)));
+
+        client.post(prompt(1));
+        let forwarded = take_prompt(&mut service).await;
+        client.post(request_server::messages::ClosePromptForCredentials { prompt_id: 1 });
+        let closed = service
+            .wait_for(|message| match message {
+                request_server_control_client::Message::ClosePromptForCredentials(closed) => Some(closed),
+                _ => None,
+            })
+            .await;
+        assert_eq!((closed.client_id, closed.prompt_id), (forwarded.client_id, 1));
+        service.post(prompted(forwarded.client_id, 1, Some(9)));
+
+        client.post(prompt(2));
+        let forwarded = take_prompt(&mut service).await;
+        service.post(prompted(forwarded.client_id, forwarded.prompt_id, None));
+        let outcome = client
+            .wait_for(|message| match message {
+                request_client::Message::PromptedForCredentials(prompted) => Some(prompted),
+                _ => None,
+            })
+            .await;
+        assert_eq!((outcome.prompt_id, outcome.entry_id), (2, None));
+    });
+}
+
+#[test]
+fn a_response_that_varies_on_authorization_is_not_stored_for_a_request_without_the_header() {
+    let cache_directory = TemporaryDirectory::new("stored-credentials-vary");
+    let options = Options {
+        disk_cache: Some(create_test_disk_cache(&cache_directory)),
+        ..default_options()
+    };
+    run_test(options, async |mut service| {
+        let mut client = connect_ui_client(&mut service).await;
+        let http_server = TestHttpServer::start(
+            "HTTP/1.1 200 OK\r\nCache-Control: max-age=600\r\nVary: Authorization\r\nContent-Length: 2\r\n\
+             Connection: close\r\n\r\nok",
+        )
+        .await;
+        let cacheable_request = |request_id, path| request_server::messages::StartRequest {
+            request_headers: vec![header(TEST_CACHE_ENABLED_HEADER, "1")],
+            network_isolation_key: Some(network_isolation_key("http://localhost", Some("http://localhost"))),
+            ..request(request_id, &http_server.url(path))
+        };
+
+        for request_id in [0, 1] {
+            client.post(cacheable_request(request_id, "/stored"));
+            let cookie_request = take_cookie_request(&mut service).await;
+            answer_cookie_request_with_stored_credentials(&service, &cookie_request);
+            assert_eq!(take_request_finished_error(&mut client, request_id).await, None);
+        }
+
+        // Credentials stored after an anonymous response are sent with the next request for it.
+        client.post(cacheable_request(2, "/plain"));
+        let cookie_request = take_cookie_request(&mut service).await;
+        answer_cookie_request(&service, &cookie_request);
+        assert_eq!(take_request_finished_error(&mut client, 2).await, None);
+        client.post(cacheable_request(3, "/plain"));
+        let cookie_request = take_cookie_request(&mut service).await;
+        answer_cookie_request_with_stored_credentials(&service, &cookie_request);
+        assert_eq!(take_request_finished_error(&mut client, 3).await, None);
+
+        let request_heads = http_server.request_heads();
+        let heads_for = |path: &str| {
+            request_heads
+                .iter()
+                .filter(|head| head.starts_with(&format!("GET {path} ")))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(heads_for("/stored").len(), 2, "{request_heads:?}");
+        let plain_heads = heads_for("/plain");
+        assert_eq!(plain_heads.len(), 2, "{request_heads:?}");
+        assert!(
+            plain_heads[1].contains(&format!("Authorization: {STORED_AUTHORIZATION}")),
+            "{request_heads:?}"
+        );
+    });
+}
+
+/// Runs two services that open the same disk cache, as two sessions do. A disk cache in test mode starts out empty,
+/// so the services open it as a browser does.
+fn run_test_with_an_earlier_and_a_later_session<Test: Future<Output = ()>>(
+    name: &str,
+    test: impl FnOnce(TestService, TestService) -> Test,
+) {
+    let cache_directory = TemporaryDirectory::new(name);
+    let options = || {
+        let deferred_invoke = |function: Box<dyn FnOnce()>| {
+            tokio::task::spawn_local(async move { function() });
+        };
+        Options {
+            disk_cache: DiskCache::create(Mode::Normal, cache_directory.path(), deferred_invoke)
+                .expect("the disk cache is made"),
+            ..default_options()
+        }
+    };
+    run_test_with_two_services(options(), options(), test);
+}
+
+#[test]
+fn a_response_to_stored_credentials_of_an_earlier_session_is_validated() {
+    run_test_with_an_earlier_and_a_later_session(
+        "stored-credentials-earlier-session",
+        async |mut earlier, mut later| {
+            let mut earlier_client = connect_ui_client(&mut earlier).await;
+            let mut later_client = connect_ui_client(&mut later).await;
+            let http_server = TestHttpServer::start(
+                "HTTP/1.1 200 OK\r\nCache-Control: max-age=86400\r\nETag: \"v1\"\r\nContent-Length: 2\r\n\
+             Connection: close\r\n\r\nok",
+            )
+            .await;
+            let cacheable_request = |request_id, path| request_server::messages::StartRequest {
+                network_isolation_key: Some(network_isolation_key("http://localhost", Some("http://localhost"))),
+                ..request(request_id, &http_server.url(path))
+            };
+
+            earlier_client.post(cacheable_request(0, "/stored"));
+            let cookie_request = take_cookie_request(&mut earlier).await;
+            answer_cookie_request_with_stored_credentials(&earlier, &cookie_request);
+            assert_eq!(take_request_finished_error(&mut earlier_client, 0).await, None);
+            earlier_client.post(cacheable_request(1, "/plain"));
+            let cookie_request = take_cookie_request(&mut earlier).await;
+            answer_cookie_request(&earlier, &cookie_request);
+            assert_eq!(take_request_finished_error(&mut earlier_client, 1).await, None);
+
+            later_client.post(cacheable_request(0, "/stored"));
+            let cookie_request = take_cookie_request(&mut later).await;
+            answer_cookie_request(&later, &cookie_request);
+            assert_eq!(take_request_finished_error(&mut later_client, 0).await, None);
+            later_client.post(cacheable_request(1, "/plain"));
+            assert_eq!(take_request_finished_error(&mut later_client, 1).await, None);
+
+            let request_heads = http_server.request_heads();
+            let heads_for = |path: &str| {
+                request_heads
+                    .iter()
+                    .filter(|head| head.starts_with(&format!("GET {path} ")))
+                    .collect::<Vec<_>>()
+            };
+            let stored_heads = heads_for("/stored");
+            assert_eq!(stored_heads.len(), 2, "{request_heads:?}");
+            assert!(stored_heads[1].contains("If-None-Match: \"v1\""), "{request_heads:?}");
+            assert_eq!(heads_for("/plain").len(), 1, "{request_heads:?}");
+        },
+    );
+}
+
+#[test]
+fn a_response_that_stored_credentials_freshened_is_validated_in_a_later_session() {
+    run_test_with_an_earlier_and_a_later_session("stored-credentials-freshened", async |mut earlier, mut later| {
+        let mut earlier_client = connect_ui_client(&mut earlier).await;
+        let mut later_client = connect_ui_client(&mut later).await;
+        let http_server = ScriptedHttpServer::start(|connection_index| {
+            Some(ServerResponse::at_once(if connection_index == 0 {
+                "HTTP/1.1 200 OK\r\nCache-Control: max-age=86400\r\nETag: \"v1\"\r\nContent-Length: 2\r\n\
+                 Connection: close\r\n\r\nok"
+            } else {
+                "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n"
+            }))
+        });
+        let url = http_server.url("/");
+        let cacheable_request = |request_id, cache_mode| request_server::messages::StartRequest {
+            network_isolation_key: Some(network_isolation_key("http://localhost", Some("http://localhost"))),
+            cache_mode: HTTP_CacheMode(cache_mode),
+            ..request(request_id, &url)
+        };
+
+        earlier_client.post(cacheable_request(0, CacheMode::Default));
+        let cookie_request = take_cookie_request(&mut earlier).await;
+        answer_cookie_request(&earlier, &cookie_request);
+        assert_eq!(take_request_finished_error(&mut earlier_client, 0).await, None);
+
+        earlier_client.post(cacheable_request(1, CacheMode::NoCache));
+        let cookie_request = take_cookie_request(&mut earlier).await;
+        answer_cookie_request_with_stored_credentials(&earlier, &cookie_request);
+        assert_eq!(take_request_finished_error(&mut earlier_client, 1).await, None);
+        assert_eq!(http_server.connection_count(), 2);
+
+        later_client.post(cacheable_request(0, CacheMode::Default));
+        let cookie_request = take_cookie_request(&mut later).await;
+        answer_cookie_request(&later, &cookie_request);
+        assert_eq!(take_request_finished_error(&mut later_client, 0).await, None);
+        assert_eq!(http_server.connection_count(), 3);
+    });
+}
+
+#[test]
+fn stored_credentials_do_not_replace_those_of_a_request() {
+    run_test(default_options(), async |mut service| {
+        let client = connect(&mut service).await;
+        let http_server = TestHttpServer::start(SET_COOKIE_RESPONSE).await;
+
+        client.post(request_server::messages::StartRequest {
+            request_headers: vec![header("Authorization", "Bearer token")],
+            ..request(0, &format!("http://127.0.0.1:{}/", http_server.port()))
+        });
+        let cookie_request = take_cookie_request(&mut service).await;
+        assert!(!cookie_request.wants_authorization);
+        answer_cookie_request_with_stored_credentials(&service, &cookie_request);
+        wait_for_storage_request(&mut service).await;
+
+        let received_request = &http_server.request_heads()[0];
+        assert!(
+            received_request.contains("Authorization: Bearer token"),
+            "{received_request}"
+        );
+        assert!(!received_request.contains(STORED_AUTHORIZATION), "{received_request}");
+
+        let url = format!("http://user:secret@127.0.0.1:{}/", http_server.port());
+        start_for_url(&client, 1, &url);
+        let cookie_request = take_cookie_request(&mut service).await;
+        assert!(!cookie_request.wants_authorization);
+        answer_cookie_request(&service, &cookie_request);
+        wait_for_storage_request(&mut service).await;
+
+        client.post(request_server::messages::StartRequest {
+            authentication_entry_id: Some(STORED_AUTHENTICATION_ENTRY_ID),
+            ..request(2, &url)
+        });
+        let cookie_request = take_cookie_request(&mut service).await;
+        assert!(cookie_request.wants_authorization);
+        assert_eq!(
+            cookie_request.authentication_entry_id,
+            Some(STORED_AUTHENTICATION_ENTRY_ID)
+        );
+        answer_cookie_request_with_stored_credentials(&service, &cookie_request);
+        wait_for_storage_request(&mut service).await;
+
+        let received_request = &http_server.request_heads()[2];
+        assert!(
+            received_request.contains(&format!("Authorization: {STORED_AUTHORIZATION}")),
+            "{received_request}"
+        );
+    });
+}
+
 /// Starts a local HTTP server that reads requests and never answers them.
 fn start_silent_server() -> ScriptedHttpServer {
     ScriptedHttpServer::start(|_| None)
@@ -1083,6 +1433,57 @@ fn disconnected_client_requests_stop_while_a_transferred_request_lives_on() {
                 }
             })
             .await;
+        assert!(!is_source_reported_gone);
+
+        stop_request(&mut target, 0).await;
+        wait_until_reported_gone(&mut service, source_client_id).await;
+    });
+}
+
+#[test]
+fn a_disconnected_client_closes_its_prompts_while_a_transferred_request_lives_on() {
+    run_test(default_options(), async |mut service| {
+        let source = connect(&mut service).await;
+        let mut target = connect(&mut service).await;
+        let transferred_server = start_silent_server();
+
+        start_for_url(&source, 0, &transferred_server.url("/"));
+        let cookie_request = take_cookie_request(&mut service).await;
+        answer_cookie_request(&service, &cookie_request);
+        transferred_server.wait_for_requests(1).await;
+
+        source.post(request_server::messages::PromptForCredentials {
+            prompt_id: 4,
+            page_id: 3,
+            url: wire_url("http://example.com/protected/page"),
+            network_isolation_key: None,
+            realm: ByteString(b"the realm".to_vec()),
+        });
+        service
+            .wait_for(|message| match message {
+                request_server_control_client::Message::PromptForCredentials(prompt) => Some(prompt),
+                _ => None,
+            })
+            .await;
+
+        designate_request_adopter(&mut service, &source, 0, target.id).await;
+        adopt(&target, &source, 0, 0, false, None);
+        target.wait_until_messages_are_handled().await;
+        let source_client_id = source.id;
+        drop(source);
+
+        let mut is_source_reported_gone = false;
+        let closed = service
+            .wait_for(|message| match message {
+                request_server_control_client::Message::ClientDisconnected(disconnected) => {
+                    is_source_reported_gone |= disconnected.client_id == source_client_id;
+                    None
+                }
+                request_server_control_client::Message::ClosePromptForCredentials(closed) => Some(closed),
+                _ => None,
+            })
+            .await;
+        assert_eq!((closed.client_id, closed.prompt_id), (source_client_id, 4));
         assert!(!is_source_reported_gone);
 
         stop_request(&mut target, 0).await;

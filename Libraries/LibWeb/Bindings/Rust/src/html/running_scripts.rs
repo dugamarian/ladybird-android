@@ -12,6 +12,7 @@
 use core::ffi::c_void;
 use core::ptr::NonNull;
 
+use libjs_rust::api::NAMES;
 use libjs_rust::api::{
     EmbedderCell, EmbedderClass, EmbedderValue, Environment, Gc, JSONObject, OwnedExecutionContext, ScriptOrModule,
     Throw, ThrowCompletionOr, Trace, Value, Vm, log_exception_if_enabled,
@@ -30,8 +31,8 @@ use crate::html::environments::{clean_up_after_running_script, prepare_to_run_sc
 use crate::html::exception_reporting::{OmitError, report_an_exception, report_an_exception_for_script};
 use crate::html::microtask_queue::{perform_a_microtask_checkpoint, verify_script_is_allowed};
 use crate::html::scripts::javascript_state_of;
-use crate::webidl::dom_exception::DOMExceptionFields;
-use crate::webidl::quota_exceeded_error::{self, QuotaExceededErrorFields};
+use crate::webidl::dom_exception::AnyDOMException;
+use crate::webidl::quota_exceeded_error;
 
 unsafe extern "C" {
     /// Step 2 of running the HTML::ClassicScript, which answers whether it can run script with its settings object,
@@ -211,14 +212,14 @@ fn message_of_thrown_value(vm: &Vm, value: Value) -> ak::Utf16String {
     if !value.is_object() {
         return value.to_utf16_string_without_side_effects();
     }
-    let object = value.as_object();
-    if let Some(fields) = DOMExceptionFields::of_if_dom_exception(object) {
-        return fields.message;
+    if let Some(exception) = AnyDOMException::of_value(value) {
+        return exception.message_string().clone();
     }
-    let has_message = !object.is_proxy_object() && matches!(object.has_own_property(vm, &vm.names.message), Ok(true));
+    let object = value.as_object();
+    let has_message = !object.is_proxy_object() && matches!(object.has_own_property(vm, &NAMES.message), Ok(true));
     if has_message {
         return object
-            .get_without_side_effects(vm, &vm.names.message)
+            .get_without_side_effects(vm, &NAMES.message)
             .to_utf16_string_without_side_effects();
     }
     value.to_utf16_string_without_side_effects()
@@ -375,17 +376,8 @@ pub(crate) fn run_a_module_script(vm: &Vm, script: NonNull<c_void>, prevent_erro
         let evaluation_promise = match record.evaluate(vm) {
             Ok(promise) => promise,
             Err(_) => {
-                let error = quota_exceeded_error::create(
-                    realm,
-                    &QuotaExceededErrorFields {
-                        dom_exception: DOMExceptionFields {
-                            name: ak::Utf16String::from_utf8("QuotaExceededError"),
-                            message: ak::Utf16String::from_utf8("Failed to evaluate module script"),
-                        },
-                        quota: None,
-                        requested: None,
-                    },
-                );
+                let message = ak::Utf16String::from_utf8("Failed to evaluate module script");
+                let error = quota_exceeded_error::create(realm, message);
                 create_rejected_promise(vm, realm, Value::from_object(error))
             }
         };

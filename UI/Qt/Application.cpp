@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/AllOf.h>
 #include <AK/Hex.h>
+#include <AK/Utf8View.h>
+#include <Hub/LaunchArguments.h>
 #include <LibCore/ArgsParser.h>
 #include <LibCore/BrowserVersion.h>
 #include <LibCore/Environment.h>
@@ -112,6 +115,7 @@
 #    include <LibFileSystem/FileSystem.h>
 #    include <LibIPC/HandleBroker.h>
 #    include <LibWebView/MediaSessionPlatformBackendWindows.h>
+#    include <UI/Qt/CaptureAuthorizerWindows.h>
 #    include <UI/Qt/DefaultBrowserWindows.h>
 #    include <UI/Qt/SpellCheckerWindows.h>
 #endif
@@ -330,16 +334,17 @@ public:
 
 static constexpr int new_window_cascade_offset = 32;
 
-#if defined(AK_OS_MACOS)
-static bool has_visible_browser_window()
+static Vector<BrowserWindow*> visible_browser_windows_active_first(BrowserWindow* active_window)
 {
+    Vector<BrowserWindow*> windows;
+    if (active_window && active_window->isVisible())
+        windows.append(active_window);
     for (auto* widget : QApplication::topLevelWidgets()) {
-        if (as_if<BrowserWindow>(widget) && widget->isVisible())
-            return true;
+        if (auto* window = as_if<BrowserWindow>(widget); window && window != active_window && window->isVisible())
+            windows.append(window);
     }
-    return false;
+    return windows;
 }
-#endif
 
 // Whether this process is a browser by now, rather than a launch that may still hand over to another browser and end.
 static bool s_browser_has_started = false;
@@ -431,8 +436,13 @@ public:
         auto handled = QApplication::event(event);
 
 #if defined(AK_OS_MACOS)
-        if (event_type == QEvent::ApplicationActivate && !has_visible_browser_window())
-            application.open_new_window(WebView::IsPrivate::No);
+        if (event_type == QEvent::ApplicationActivate) {
+            auto windows = visible_browser_windows_active_first(application.active_window_if_any());
+            if (windows.is_empty())
+                application.open_new_window(WebView::IsPrivate::No);
+            else if (all_of(windows, [](auto* window) { return window->isMinimized(); }))
+                windows.first()->bring_to_front();
+        }
 #endif
 
         return handled;
@@ -555,6 +565,8 @@ ErrorOr<ByteString> Application::hub_executable_path()
 Hub::UIInfo Application::current_ui_info() const
 {
     Hub::UIInfo info;
+    if (m_application)
+        info.browser_shortcuts = browser_shortcuts();
     info.ui_font_family = ui_font_family();
     info.system_font_family = system_font_family();
     info.interface_color_scheme = interface_color_scheme();
@@ -636,6 +648,7 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
     m_default_browser = make<DefaultBrowserLinux>(move(desktop_id));
 #elif defined(AK_OS_WINDOWS)
     m_spell_checker = create_platform_spell_checker();
+    m_capture_authorizer = make<CaptureAuthorizerWindows>();
     m_default_browser = make<DefaultBrowserWindows>();
 #endif
 
@@ -643,8 +656,10 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
     IPC::Encoder encoder { ui_info_buffer };
     TRY(encoder.encode(current_ui_info()));
 
+    auto browser_arguments = arguments.strings.slice(1);
+    auto options_end = Hub::LaunchArguments::inspect(browser_arguments).options_end;
     Vector<ByteString> hub_arguments;
-    for (auto argument : arguments.strings.slice(1))
+    for (auto argument : browser_arguments)
         hub_arguments.append(argument);
 #if defined(AK_OS_MACOS)
     // NB: When macOS launches the browser to open a URL or a file, such as a link clicked in another app, the URL is in a
@@ -652,9 +667,9 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
     //     hands it to the browser already running for the profile, if there is one.
     hub_arguments.extend(take_urls_from_launch_apple_events());
 #endif
-    // FIXME: Pass the Hub's options before any "--" in the browser arguments so the Hub doesn't treat them as URLs.
-    hub_arguments.append(ByteString::formatted("--ui-info={}", encode_hex(ui_info_buffer.data().span())));
-    hub_arguments.append(ByteString::formatted("--ui-pid={}", Core::System::getpid()));
+    // The Hub treats everything after "--" as a URL, including any options added when retrying a launch.
+    hub_arguments.insert(options_end++, ByteString::formatted("--ui-info={}", encode_hex(ui_info_buffer.data().span())));
+    hub_arguments.insert(options_end++, ByteString::formatted("--ui-pid={}", Core::System::getpid()));
 
 #if defined(AK_OS_MACOS)
     // NB: This must answer while the main thread waits for the Hub to initialize, so it answers on its own thread.
@@ -667,7 +682,7 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
         if (auto result = hub_bootstrap->server.handle_bootstrap_request(request.pid, move(request.reply_port)); result.is_error())
             dbgln("Unable to bootstrap the Hub: {}", result.error());
     };
-    hub_arguments.append(ByteString::formatted("--ui-mach-server={}", bootstrap_listener.server_port_name()));
+    hub_arguments.insert(options_end++, ByteString::formatted("--ui-mach-server={}", bootstrap_listener.server_port_name()));
 #endif
 
     // NB: A browser that is already running for the profile takes what we were asked to open. One that does not answer
@@ -679,7 +694,7 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
     while (!initial_state.has_value()) {
         auto round_arguments = hub_arguments;
         if (replace_browser_from_before.has_value())
-            round_arguments.append(ByteString::formatted("--replace-unresponsive-browser-from-before={}", replace_browser_from_before->milliseconds_since_epoch()));
+            round_arguments.insert(options_end, ByteString::formatted("--replace-unresponsive-browser-from-before={}", replace_browser_from_before->milliseconds_since_epoch()));
         round_arguments.extend(s_urls_opened_before_browser_started);
         // NB: A browser that this round finds unresponsive was there before the round began.
         [[maybe_unused]] auto time_before_round = UnixDateTime::now();
@@ -1742,17 +1757,19 @@ WindowConfiguration Application::configuration_for_new_window() const
 void Application::open_new_tab()
 {
     if (!m_active_window) {
-        new_window({ Application::settings().new_tab_page_url() });
+        open_new_window(WebView::IsPrivate::No);
         return;
     }
 
     m_active_window->open_new_tab();
 }
 
-void Application::open_new_window(WebView::IsPrivate is_private)
+BrowserWindow& Application::open_new_window(WebView::IsPrivate is_private)
 {
     // FIXME: Create a new tab page specific to private windows.
-    new_window({ Application::settings().new_tab_page_url() }, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private);
+    return new_window({}, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private, {}, ShowWindow::Yes, {}, [](BrowserWindow& window) {
+        window.open_new_tab();
+    });
 }
 
 void Application::restart_private_browsing_session()
@@ -1849,7 +1866,7 @@ void Application::cancel_private_session_restart()
 void Application::focus_location_editor()
 {
     if (!m_active_window) {
-        new_window({ Application::settings().new_tab_page_url() });
+        open_new_window(WebView::IsPrivate::No);
         return;
     }
 
@@ -1955,18 +1972,6 @@ void Application::open_file()
     }
 
     m_active_window->open_file();
-}
-
-static Vector<BrowserWindow*> visible_browser_windows_active_first(BrowserWindow* active_window)
-{
-    Vector<BrowserWindow*> windows;
-    if (active_window && active_window->isVisible())
-        windows.append(active_window);
-    for (auto* widget : QApplication::topLevelWidgets()) {
-        if (auto* window = as_if<BrowserWindow>(widget); window && window != active_window && window->isVisible())
-            windows.append(window);
-    }
-    return windows;
 }
 
 // The windows that a quit asks and closes. The browser window that the user looked at last is asked first.
@@ -2320,9 +2325,6 @@ void Application::do_window_request(WebView::WindowRequest const& request, Funct
             configuration.maximized = false;
         }
         auto is_popup = request.is_popup ? BrowserWindow::IsPopupWindow::Yes : BrowserWindow::IsPopupWindow::No;
-        auto urls = request.urls;
-        if (!tab && urls.is_empty())
-            urls.append(Application::settings().new_tab_page_url());
         auto arrange = [&](QWidget& new_window) {
             if (has_bounds)
                 set_window_frame(new_window, request);
@@ -2347,9 +2349,11 @@ void Application::do_window_request(WebView::WindowRequest const& request, Funct
                 return;
             }
         }
-        auto& new_window = this->new_window(tab ? Vector<URL::URL> {} : urls, configuration, is_popup, is_private, {}, ShowWindow::Yes, {}, [&](BrowserWindow& new_window) {
+        auto& new_window = this->new_window(tab ? Vector<URL::URL> {} : request.urls, configuration, is_popup, is_private, {}, ShowWindow::Yes, {}, [&](BrowserWindow& new_window) {
             if (tab)
                 window->move_tab_to_window(window->tab_index(tab), new_window, 0);
+            else if (request.urls.is_empty())
+                new_window.open_new_tab();
             arrange(new_window);
         });
 
@@ -2735,15 +2739,34 @@ void Application::display_update_check_result(WebView::UpdateCheckResult::Kind k
     auto window_for_result = [this]() -> BrowserWindow& {
         if (auto* window = active_window_if_any())
             return *window;
-        return new_window({ Application::settings().new_tab_page_url() }, configuration_for_new_window());
+        return open_new_window(WebView::IsPrivate::No);
+    };
+
+    // An update that was offered earlier may have been withdrawn since.
+    auto withdraw_update_offer = [this] {
+        if (m_update_offer.has_value() && m_update_offer->kind == UpdateOffer::Kind::UpdateAvailable)
+            set_update_offer({});
+    };
+    auto show_result_with_downloads = [&](QString const& title, QString const& text) {
+        MessagePopover::Action downloads { "Go to downloads", [] {
+                                              if (auto url = URL::Parser::basic_parse("https://ladybird.org/download"sv); url.has_value())
+                                                  Application::the().open_url_in_new_tab(*url, Web::HTML::ActivateTab::Yes, {}, WebView::IsPrivate::No);
+                                          } };
+        window_for_result().toolbar().show_update_check_result_popover(title, text, MessagePopover::Action { "Close", {} }, move(downloads));
     };
 
     switch (kind) {
     case WebView::UpdateCheckResult::Kind::UpToDate:
-        // An update that was offered earlier may have been withdrawn since.
-        if (m_update_offer.has_value() && m_update_offer->kind == UpdateOffer::Kind::UpdateAvailable)
-            set_update_offer({});
+        withdraw_update_offer();
         window_for_result().toolbar().show_update_check_result_popover(BROWSER_NAME " is up to date", qformatted("You're on {}, the newest version.", current_version), {});
+        return;
+    case WebView::UpdateCheckResult::Kind::NewerThanReleases:
+        withdraw_update_offer();
+        show_result_with_downloads("Your " BROWSER_NAME " is newer than the latest release", qformatted("You're on {}, and the latest release is {}. You may want to install the latest release instead.", current_version, version.value_or({})));
+        return;
+    case WebView::UpdateCheckResult::Kind::NoReleaseForSystem:
+        withdraw_update_offer();
+        show_result_with_downloads("No release of " BROWSER_NAME " for your system", qformatted("You're on {}. The downloads page may have another version that works on your system.", current_version));
         return;
     case WebView::UpdateCheckResult::Kind::DevelopmentBuild:
         window_for_result().toolbar().show_update_check_result_popover("This is a development build", "Development builds of " BROWSER_NAME " do not check for updates.", {});
@@ -2762,16 +2785,17 @@ void Application::display_update_check_result(WebView::UpdateCheckResult::Kind k
     // offered that as soon as it noticed, so an automatic check does not offer it again.
     if (m_installation_replaced) {
         if (trigger != WebView::UpdateCheckTrigger::Automatic)
-            offer_restart_after_update();
+            offer_restart_after_update(trigger);
         return;
     }
 
     set_update_offer(UpdateOffer { .kind = UpdateOffer::Kind::UpdateAvailable, .version = *version, .release_notes = release_notes, .install_method = install_method, .is_debug = trigger == WebView::UpdateCheckTrigger::Debug });
 
     // An automatic check does not open a window for its offer. Windows that open later show it on their update button.
-    if (trigger == WebView::UpdateCheckTrigger::Automatic && !active_window_if_any())
-        return;
-    show_update_popover(window_for_result());
+    if (trigger == WebView::UpdateCheckTrigger::Automatic)
+        show_automatic_update_offer();
+    else
+        show_update_popover(window_for_result());
 }
 #endif
 
@@ -2791,7 +2815,7 @@ void Application::watch_for_replaced_installation()
         if (m_installation_replaced || executable.is_error() || (executable.value().st_dev == device && executable.value().st_ino == inode))
             return;
         m_installation_replaced = true;
-        offer_restart_after_update();
+        offer_restart_after_update(WebView::UpdateCheckTrigger::Automatic);
     };
 
     // A package manager either renames the new executable over the old one, or removes the old one before it writes the
@@ -2809,14 +2833,29 @@ void Application::watch_for_replaced_installation()
 
 #endif
 
-void Application::offer_restart_after_update()
+void Application::offer_restart_after_update(WebView::UpdateCheckTrigger trigger)
 {
     // Without the path of its executable, Ladybird could quit but not start again.
     if (m_restart_command.executable.is_empty())
         return;
 
     set_update_offer(UpdateOffer { .kind = UpdateOffer::Kind::RestartAfterUpdate, .version = {}, .release_notes = {}, .install_method = {}, .is_debug = false });
-    if (auto* window = active_window_if_any())
+    if (trigger == WebView::UpdateCheckTrigger::Automatic)
+        show_automatic_update_offer();
+    else if (auto* window = active_window_if_any())
+        show_update_popover(*window);
+}
+
+void Application::show_automatic_update_offer()
+{
+    auto* window = active_window_if_any();
+    if (!window)
+        return;
+    if (!is_active()) {
+        alert(*window);
+        return;
+    }
+    if (window->isActiveWindow())
         show_update_popover(*window);
 }
 
@@ -3020,26 +3059,68 @@ public:
     bool ends_partway_through_a_character() const { return state.remainingChars != 0; }
 };
 
-static bool is_utf8_plain_text(Web::MimeSniff::MimeType const& mime_type)
+static ByteString read_plain_text_from_mime_data(QMimeData const& mime_data, QStringList const& formats)
 {
-    auto charset = mime_type.parameters().get("charset"sv);
-    return !charset.has_value() || charset->equals_ignoring_ascii_case("utf-8"sv);
-}
-
-// The page reads plain text as UTF-8, so text in another charset is decoded from that charset first. Text in a charset
-// Qt doesn't know reads as empty, so that another type the text is offered under is read instead.
-static ByteString plain_text_as_utf8(QByteArray const& data, Web::MimeSniff::MimeType const& mime_type)
-{
-    if (is_utf8_plain_text(mime_type))
-        return ak_byte_string_from_qbytearray(data);
-
-    FinishingStringDecoder decoder(mime_type.parameters().get("charset"sv)->to_byte_string().characters());
-    if (!decoder.isValid())
+    // On Wayland, Qt lists "text/plain;charset=utf-8" as "text/plain", but still answers the exact request.
+    auto const utf8_format = QStringLiteral("text/plain;charset=utf-8");
+    Optional<ByteString> invalid_utf8_text;
+    auto read_utf8_text = [&](QString const& format) -> Optional<ByteString> {
+        auto data = mime_data.data(format);
+        if (data.isEmpty())
+            return {};
+        auto text = ak_byte_string_from_qbytearray(data);
+        if (Utf8View { text.view() }.validate(AllowLonelySurrogates::No))
+            return text;
+        if (!invalid_utf8_text.has_value())
+            invalid_utf8_text = move(text);
         return {};
-    QString text = decoder.decode(data);
-    if (decoder.hasError() || decoder.ends_partway_through_a_character())
-        return {};
-    return ak_byte_string_from_qstring(text);
+    };
+    if (auto text = read_utf8_text(utf8_format); text.has_value())
+        return text.release_value();
+
+    struct EncodedText {
+        QString format;
+        String charset;
+    };
+    Vector<EncodedText> other_charsets;
+    QStringList unspecified_charsets;
+    for (auto const& format : formats) {
+        if (format == utf8_format)
+            continue;
+        auto type = Web::MimeSniff::MimeType::parse(ak_string_from_qstring(format));
+        if (!type.has_value() || type->essence() != "text/plain"sv)
+            continue;
+
+        auto charset = type->parameters().get("charset"sv);
+        if (!charset.has_value()) {
+            unspecified_charsets.append(format);
+        } else if (charset->equals_ignoring_ascii_case("utf-8"sv)) {
+            if (auto text = read_utf8_text(format); text.has_value())
+                return text.release_value();
+        } else {
+            other_charsets.append({ format, *charset });
+        }
+    }
+
+    if (formats.contains("UTF8_STRING")) {
+        if (auto text = read_utf8_text(QStringLiteral("UTF8_STRING")); text.has_value())
+            return text.release_value();
+    }
+
+    for (auto const& [format, charset] : other_charsets) {
+        FinishingStringDecoder decoder(charset.to_byte_string().characters());
+        if (!decoder.isValid())
+            continue;
+        QString text = decoder.decode(mime_data.data(format));
+        if (!text.isEmpty() && !decoder.hasError() && !decoder.ends_partway_through_a_character())
+            return ak_byte_string_from_qstring(text);
+    }
+
+    for (auto const& format : unspecified_charsets) {
+        if (auto data = mime_data.data(format); !data.isEmpty())
+            return ak_byte_string_from_qbytearray(data);
+    }
+    return invalid_utf8_text.value_or({});
 }
 
 Web::Clipboard::SystemClipboardItem clipboard_item_from_mime_data(QMimeData const& mime_data)
@@ -3067,7 +3148,8 @@ Web::Clipboard::SystemClipboardItem clipboard_item_from_mime_data(QMimeData cons
     if (representations.is_empty()) {
         bool read_plain_text = false;
 
-        for (auto const& format : mime_data.formats()) {
+        auto const formats = mime_data.formats();
+        for (auto const& format : formats) {
             auto mime_type = ak_string_from_qstring(format);
             if (mime_type == "text/uri-list"sv)
                 continue;
@@ -3075,32 +3157,13 @@ Web::Clipboard::SystemClipboardItem clipboard_item_from_mime_data(QMimeData cons
             // Qt can expose X11 selection targets such as SAVE_TARGETS alongside MIME types. These are clipboard
             // protocol requests, not pasteable data, and reading them can block until Qt's Wayland pipe times out.
             auto parsed_mime_type = Web::MimeSniff::MimeType::parse(mime_type);
-            if (!parsed_mime_type.has_value())
-                continue;
-
-            // An app can offer its text under several types and answer only some of them, as with a password manager
-            // that offers text/plain;charset=utf-8 but answers only UTF8_STRING on X11. So the plain-text types are
-            // read in the order they're offered, and the first text one answers goes over as the one text/plain
-            // representation, rather than one for each type, where a type the app doesn't answer reads as empty text.
-            if (parsed_mime_type->essence() == "text/plain"sv) {
-                if (!exchange(read_plain_text, true)) {
-                    // The UTF-8 types are read first, so that text goes over as it's offered wherever it can.
-                    ByteString text;
-                    for (auto utf8 : { true, false }) {
-                        for (auto const& text_format : mime_data.formats()) {
-                            if (!text.is_empty())
-                                break;
-                            auto text_mime_type = Web::MimeSniff::MimeType::parse(ak_string_from_qstring(text_format));
-                            if (!text_mime_type.has_value() || text_mime_type->essence() != "text/plain"sv)
-                                continue;
-                            if (is_utf8_plain_text(*text_mime_type) == utf8)
-                                text = plain_text_as_utf8(mime_data.data(text_format), *text_mime_type);
-                        }
-                    }
-                    representations.empend("text/plain"_string, move(text));
-                }
+            if (mime_type == "UTF8_STRING"sv || (parsed_mime_type.has_value() && parsed_mime_type->essence() == "text/plain"sv)) {
+                if (!exchange(read_plain_text, true))
+                    representations.empend("text/plain"_string, read_plain_text_from_mime_data(mime_data, formats));
                 continue;
             }
+            if (!parsed_mime_type.has_value())
+                continue;
 
             auto data = ak_byte_string_from_qbytearray(mime_data.data(format));
             representations.empend(move(mime_type), move(data));

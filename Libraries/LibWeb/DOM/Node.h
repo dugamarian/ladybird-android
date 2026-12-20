@@ -266,7 +266,8 @@ public:
         return is_html_olist_element() || is_html_ulist_element() || is_html_menu_element();
     }
     bool is_navigable_container() const { return fast_is<HTML::NavigableContainer>(); }
-    // NB: HTML::LazyLoadingElement asserts that these are its only classes.
+    // NB: HTML::LazyLoadingElement asserts that the image element is its only class. libweb_rust keeps the lazy loading
+    //     state of an iframe element.
     bool is_lazy_loading() const { return fast_is<HTML::HTMLImageElement>() || fast_is<HTML::HTMLIFrameElement>(); }
 
     WebIDL::ExceptionOr<GC::Ref<Node>> pre_insert(GC::Ref<Node>, GC::Ptr<Node>);
@@ -744,10 +745,6 @@ struct CellConstructionHook<T> {
             steps |= NODE_CLASS_HAS_CHILDREN_CHANGED_STEPS;
         if (!IsSame<decltype(&T::adopted_from), void (Node::*)(DOM::Document&)>)
             steps |= NODE_CLASS_HAS_ADOPTING_STEPS;
-        if constexpr (IsBaseOf<HTML::HTMLElement, T>) {
-            if (!IsSame<decltype(&T::reset_algorithm), void (HTML::HTMLElement::*)()>)
-                steps |= NODE_CLASS_HAS_RESET_ALGORITHM;
-        }
         return steps;
     }
 

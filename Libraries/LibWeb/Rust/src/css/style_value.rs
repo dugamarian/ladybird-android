@@ -413,8 +413,21 @@ const SHARED_INTEGERS: usize = 384;
 const SHARED_NUMBERS: usize = 256;
 const SHARED_LENGTHS: usize = 1024;
 const SHARED_PERCENTAGES: usize = 101;
-const SHARED_VALUE_COUNT: usize =
+// Unlike ordinary keywords, display values are stored as an encoded box type.
+const SHARED_DISPLAYS: &[u32] = {
+    use crate::css::display::FfiDisplay;
+    &[
+        FfiDisplay::none().encoded(),
+        FfiDisplay::block().encoded(),
+        FfiDisplay::inline().encoded(),
+        FfiDisplay::inline_block().encoded(),
+        FfiDisplay::flow_root().encoded(),
+        FfiDisplay::contents().encoded(),
+    ]
+};
+const FIRST_SHARED_DISPLAY: usize =
     SHARED_KEYWORDS + SHARED_INTEGERS + SHARED_NUMBERS + SHARED_LENGTHS + SHARED_PERCENTAGES;
+const SHARED_VALUE_COUNT: usize = FIRST_SHARED_DISPLAY + SHARED_DISPLAYS.len();
 static VALUES: [std::sync::OnceLock<StyleValueArc>; SHARED_VALUE_COUNT] =
     [const { std::sync::OnceLock::new() }; SHARED_VALUE_COUNT];
 
@@ -437,6 +450,10 @@ pub(crate) fn shared_style_value(value: StyleValueData) -> StyleValueArc {
         }
         StyleValueData::Percentage { value } => integer_index(*value, SHARED_PERCENTAGES)
             .map(|index| SHARED_KEYWORDS + SHARED_INTEGERS + SHARED_NUMBERS + SHARED_LENGTHS + index),
+        StyleValueData::Display { raw } => SHARED_DISPLAYS
+            .iter()
+            .position(|display| display == raw)
+            .map(|index| FIRST_SHARED_DISPLAY + index),
         _ => None,
     };
     if let Some(index) = index {
@@ -463,6 +480,18 @@ impl RetainedStyleValueData {
     pub(crate) fn none() -> Self {
         Self {
             pointer: std::ptr::null(),
+        }
+    }
+
+    pub const fn none_static() -> Self {
+        Self {
+            pointer: std::ptr::null(),
+        }
+    }
+
+    pub const fn from_static(allocation: &'static crate::css::style_value_arc::StyleValueAllocation) -> Self {
+        Self {
+            pointer: std::ptr::from_ref(allocation.data_ref()).cast(),
         }
     }
 
@@ -555,6 +584,21 @@ impl Drop for RetainedStyleValueData {
     }
 }
 
+/// Compile-time layout matching [`RetainedStyleValueDataList`]: a `usize` count immediately
+/// followed by `N` retained style values.
+#[repr(C)]
+pub struct StaticRetainedStyleValueDataList<const N: usize> {
+    #[allow(dead_code, reason = "read through the pointer to the values, which it precedes")]
+    length: usize,
+    values: [RetainedStyleValueData; N],
+}
+
+impl<const N: usize> StaticRetainedStyleValueDataList<N> {
+    pub const fn new(values: [RetainedStyleValueData; N]) -> Self {
+        Self { length: N, values }
+    }
+}
+
 /// A retained, Rust-owned array of shared style value data references, held by one pointer to its
 /// first element, with the element count in the word before it (null when empty). A list fits in
 /// the value holding it beside a few small fields.
@@ -565,6 +609,27 @@ pub struct RetainedStyleValueDataList {
 
 impl RetainedStyleValueDataList {
     const HEADER: usize = size_of::<usize>();
+
+    pub const fn empty_static() -> Self {
+        Self {
+            pointer: std::ptr::null_mut(),
+        }
+    }
+
+    /// Creates a list backed by static data inside an immortal [`StyleValueAllocation`].
+    ///
+    /// # Safety
+    /// A non-empty returned list must never be dropped, as it would free `list` (e.g. it must live
+    /// inside a static that holds it for the lifetime of the process).
+    pub const unsafe fn from_static<const N: usize>(list: &'static StaticRetainedStyleValueDataList<N>) -> Self {
+        if N == 0 {
+            Self::empty_static()
+        } else {
+            Self {
+                pointer: std::ptr::from_ref(&list.values[0]).cast_mut(),
+            }
+        }
+    }
 
     fn layout(length: usize) -> std::alloc::Layout {
         const _: () = assert!(align_of::<RetainedStyleValueData>() <= size_of::<usize>());
@@ -707,6 +772,25 @@ macro_rules! retained_list {
     ($list:ident, $element:ty) => {
         #[allow(dead_code, reason = "not every list is both built and read on the Rust side")]
         impl $list {
+            /// Creates a list over static elements.
+            ///
+            /// # Safety
+            /// A non-empty returned list must never be dropped, as it would free `elements` (e.g.
+            /// it must live inside a static that holds it for the lifetime of the process).
+            pub const unsafe fn from_static(elements: &'static [$element]) -> Self {
+                if elements.is_empty() {
+                    Self {
+                        pointer: std::ptr::null_mut(),
+                        length: 0,
+                    }
+                } else {
+                    Self {
+                        pointer: elements.as_ptr().cast_mut(),
+                        length: elements.len(),
+                    }
+                }
+            }
+
             pub(crate) fn from_vec(elements: Vec<$element>) -> Self {
                 if elements.is_empty() {
                     return Self {
@@ -1028,9 +1112,9 @@ retained_list!(RetainedByteList, u8);
 #[repr(C)]
 #[derive(Clone, PartialEq)]
 pub struct RetainedCounterDefinition {
-    name: CssString,
-    is_reversed: bool,
-    value: RetainedStyleValueData,
+    pub name: CssString,
+    pub is_reversed: bool,
+    pub value: RetainedStyleValueData,
 }
 
 impl RetainedCounterDefinition {
@@ -1480,9 +1564,9 @@ retained_list!(RetainedShapePointList, RetainedShapePoint);
 #[repr(C)]
 #[derive(Clone, PartialEq)]
 pub struct RetainedNumericRangeByType {
-    value_type: u8,
-    min: f64,
-    max: f64,
+    pub value_type: u8,
+    pub min: f64,
+    pub max: f64,
 }
 
 impl RetainedNumericRangeByType {
@@ -1549,9 +1633,9 @@ impl PartialEq for RetainedGridTrackEntryList {
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq)]
 pub struct ColorBase {
-    pub(crate) has_color_type: bool,
-    pub(crate) color_type: u8,
-    pub(crate) color_syntax: u8,
+    pub has_color_type: bool,
+    pub color_type: u8,
+    pub color_syntax: u8,
 }
 
 /// Fetch context carried by a computed url() image. This is not part of the CSS value's
@@ -1677,6 +1761,18 @@ unsafe impl<T: Send> Send for StyleValueBox<T> {}
 unsafe impl<T: Sync> Sync for StyleValueBox<T> {}
 
 impl<T> StyleValueBox<T> {
+    /// Creates a box pointing to static data inside an immortal [`StyleValueAllocation`].
+    ///
+    /// # Safety
+    /// The returned box must never be dropped, mutated or consumed by `into_inner`, as those free
+    /// or write `payload` (e.g. it must live inside a static that holds it for the lifetime of the
+    /// process). Cloning it makes an owned copy.
+    pub const unsafe fn from_static(payload: &'static T) -> Self {
+        Self {
+            pointer: std::ptr::NonNull::from_ref(payload),
+        }
+    }
+
     pub(crate) fn new(payload: T) -> Self {
         Self {
             pointer: std::ptr::NonNull::from(Box::leak(Box::new(payload))),
@@ -2177,14 +2273,17 @@ pub struct CounterStylePayload {
 #[derive(Clone, PartialEq)]
 pub struct ColorFunctionPayload {
     pub color_base: ColorBase,
+    // NB: Beside the color base, so that both share the first word rather than each padding one of its own.
+    pub has_name: bool,
     pub channel_0: RetainedStyleValueData,
     pub channel_1: RetainedStyleValueData,
     pub channel_2: RetainedStyleValueData,
     pub alpha: RetainedStyleValueData,
-    pub has_name: bool,
     pub name: CssString,
     pub origin_color: RetainedStyleValueData,
 }
+
+const _: () = assert!(size_of::<ColorFunctionPayload>() == 56);
 
 /// What a [`StyleValueData::ColorMix`] holds, boxed so that a style value stays small.
 #[repr(C)]
@@ -2491,7 +2590,49 @@ pub struct UnresolvedPayload {
 
 const _: () = assert!(size_of::<UnresolvedPayload>() == 16);
 
+/// Compile-time layout matching [`UnresolvedPayload`] followed by `N` Latin-1 bytes,
+/// with no custom property references table.
+#[repr(C)]
+pub struct StaticUnresolvedLatin1<const N: usize> {
+    payload: UnresolvedPayload,
+    #[allow(dead_code, reason = "read through the payload, which the text follows")]
+    text: [u8; N],
+}
+
+impl<const N: usize> StaticUnresolvedLatin1<N> {
+    pub const fn new(
+        parsed_value: RetainedStyleValueData,
+        contains_attr_tainted_values: bool,
+        facts_bits: u16,
+        text: [u8; N],
+    ) -> Self {
+        assert!(N <= u32::MAX as usize);
+        assert!(
+            facts_bits & UnresolvedFacts::NAMES_CUSTOM_PROPERTIES == 0,
+            "a static unresolved value has no custom property references table"
+        );
+        Self {
+            payload: UnresolvedPayload {
+                parsed_value,
+                contains_attr_tainted_values,
+                units_are_latin1: true,
+                facts: UnresolvedFacts(facts_bits),
+                length: N as u32,
+            },
+            text,
+        }
+    }
+}
+
 impl UnresolvedPayload {
+    pub(crate) fn raw_facts_bits(&self) -> u16 {
+        self.facts.0
+    }
+
+    pub(crate) fn has_custom_property_references(&self) -> bool {
+        self.facts.names_custom_properties()
+    }
+
     /// The text the value was written as.
     pub(crate) fn source_text(&self) -> TokenizerInput<'_> {
         let length = self.length as usize;
@@ -2640,6 +2781,18 @@ struct UnresolvedTextShape {
 }
 
 impl UnresolvedBox {
+    /// Creates an `UnresolvedBox` pointing to static data inside an immortal [`StyleValueAllocation`].
+    ///
+    /// # Safety
+    /// The returned box must never be dropped or mutated, as those free or write `payload` (e.g.
+    /// it must live inside a static that holds it for the lifetime of the process). Cloning it
+    /// makes an owned copy.
+    pub const unsafe fn from_static<const N: usize>(payload: &'static StaticUnresolvedLatin1<N>) -> Self {
+        Self {
+            pointer: std::ptr::NonNull::from_ref(&payload.payload),
+        }
+    }
+
     /// The payload of a value written as `source_text`, which need not be well-formed UTF-16, and
     /// made of `components`, which uses the substitution functions `presence` says.
     pub(crate) fn new(
@@ -4385,6 +4538,16 @@ mod equality_tests {
         let values = consume_a_list_of_component_values(tokenize_for_parser(source.as_bytes())).unwrap();
         let serialized = serialize_component_values_to_utf16(&values, ComponentSerializationMode::Retokenize);
         unresolved_value(&serialized, &values, Default::default())
+    }
+
+    #[test]
+    fn common_display_values_share_their_storage() {
+        for &raw in SHARED_DISPLAYS {
+            let first = shared_style_value(StyleValueData::Display { raw });
+            let second = shared_style_value(StyleValueData::Display { raw });
+            assert!(StyleValueArc::ptr_eq(&first, &second));
+            assert!(matches!(&*first, StyleValueData::Display { raw: stored } if *stored == raw));
+        }
     }
 
     #[test]

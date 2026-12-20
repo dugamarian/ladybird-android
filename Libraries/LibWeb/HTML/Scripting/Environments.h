@@ -42,9 +42,6 @@ struct WEB_API Environment : public GC::Cell {
     GC_DECLARE_ALLOCATOR(Environment);
 
 public:
-    static GC::Ref<Environment> create(EnvironmentId id, URL::URL creation_url, Optional<URL::URL> top_level_creation_url,
-        Optional<URL::Origin> top_level_origin, GC::Ptr<BrowsingContext> target_browsing_context);
-
     virtual ~Environment() override;
 
     // An id https://html.spec.whatwg.org/multipage/webappapis.html#concept-environment-id
@@ -145,9 +142,6 @@ public:
 
     SerializedEnvironmentSettingsObject serialize();
 
-    GC::Ref<StorageAPI::StorageManager> storage_manager();
-    GC::Ref<WebLocks::LockManager> lock_manager();
-
     [[nodiscard]] bool discarded() const { return m_discarded; }
     void set_discarded(bool b) { m_discarded = b; }
 
@@ -196,14 +190,6 @@ private:
     Fetch::Infrastructure::FetchRecord::List m_fetch_group;
     NonnullRefPtr<Fetch::Infrastructure::KeepaliveQuotaAccountant> m_keepalive_quota_accountant;
 
-    // https://storage.spec.whatwg.org/#api
-    // Each environment settings object has an associated StorageManager object.
-    GC::Ptr<StorageAPI::StorageManager> m_storage_manager;
-
-    // https://w3c.github.io/web-locks/#navigator-mixins
-    // Each environment settings object has a LockManager object.
-    GC::Ptr<WebLocks::LockManager> m_lock_manager;
-
     // https://w3c.github.io/ServiceWorker/#service-worker-client-discarded-flag
     // A service worker client has an associated discarded flag. It is initially unset.
     bool m_discarded { false };
@@ -231,8 +217,6 @@ WEB_API EnvironmentSettingsObject& incumbent_settings_object();
 WEB_API Window& incumbent_window();
 
 EnvironmentSettingsObject& current_settings_object();
-
-WEB_API Window& current_window();
 
 WEB_API EnvironmentSettingsObject& relevant_settings_object(DOM::Node const&);
 WEB_API EnvironmentSettingsObject& relevant_settings_object(Window const&);

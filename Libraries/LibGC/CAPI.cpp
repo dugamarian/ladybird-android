@@ -117,21 +117,18 @@ struct CAPI {
             .identity_hash_state_offset = FFI::IDENTITY_HASH_STATE_OFFSET,
             .identity_hash_hashed = FFI::IDENTITY_HASH_HASHED,
             .identity_hash_moved = FFI::IDENTITY_HASH_MOVED,
+            .card_shift = CARD_SHIFT,
         };
     }
 
     static Cell* allocate_cell(Heap& heap, CellAllocatorDescriptorBase& descriptor)
     {
-        auto* cell = heap.allocate_cell(descriptor);
-        heap.mark_if_allocated_during_incremental_sweep(*cell);
-        return cell;
+        return heap.allocate_cell(descriptor);
     }
 
     static Cell* allocate_storage_cell(Heap& heap, CellAllocatorDescriptorBase& descriptor)
     {
-        auto* cell = heap.allocate_cell(descriptor, Heap::TriggersCollection::No);
-        heap.mark_if_allocated_during_incremental_sweep(*cell);
-        return cell;
+        return heap.allocate_cell(descriptor, Heap::TriggersCollection::No);
     }
 
     // NB: A large cell has blocks of its own, which the incremental sweep never has pending, so it needs no marking.
@@ -153,10 +150,12 @@ struct CAPI {
     static void* foreign_context(Heap& heap) { return heap.m_foreign_context; }
     static void defer_gc(Heap& heap) { heap.defer_gc(); }
     static void undefer_gc(Heap& heap) { heap.undefer_gc(); }
-    static void deferral_state(Heap& heap, size_t*& deferrals, bool*& collect_when_deferrals_end)
+    static void deferral_state(Heap& heap, size_t*& deferrals, uint8_t*& deferred_work)
     {
         deferrals = &heap.m_gc_deferrals;
-        collect_when_deferrals_end = &heap.m_should_gc_when_deferral_ends;
+        // NB: The inline undeferral path only checks for a nonzero byte.
+        static_assert(static_cast<u8>(Heap::DeferredWork::None) == 0);
+        deferred_work = reinterpret_cast<u8*>(&heap.m_deferred_work);
     }
     static StackInfo const& stack_info(Heap const& heap) { return heap.m_stack_info; }
     static FFI::IdentityHashes** identity_hashes(Heap& heap) { return &heap.m_identity_hashes; }
@@ -264,9 +263,16 @@ void gc_heap_destroy(GCHeap* heap)
 
 void gc_heap_collect_garbage(GCHeap* heap, int collection_type, bool print_report)
 {
-    VERIFY(collection_type == GC_COLLECTION_TYPE_COLLECT_GARBAGE || collection_type == GC_COLLECTION_TYPE_COLLECT_EVERYTHING);
-    auto type = collection_type == GC_COLLECTION_TYPE_COLLECT_EVERYTHING ? Heap::CollectionType::CollectEverything : Heap::CollectionType::CollectGarbage;
-    as_heap(heap).collect_garbage(type, print_report);
+    switch (collection_type) {
+    case GC_COLLECTION_TYPE_COLLECT_GARBAGE:
+        return as_heap(heap).collect_garbage(Heap::CollectionType::CollectGarbage, print_report);
+    case GC_COLLECTION_TYPE_COLLECT_YOUNG_GARBAGE:
+        return as_heap(heap).collect_garbage(Heap::CollectionType::CollectYoungGarbage, print_report);
+    case GC_COLLECTION_TYPE_COLLECT_EVERYTHING:
+        return as_heap(heap).collect_garbage(Heap::CollectionType::CollectEverything, print_report);
+    default:
+        VERIFY_NOT_REACHED();
+    }
 }
 
 void gc_heap_collect_garbage_without_scanning_the_stack(GCHeap* heap)
@@ -284,9 +290,9 @@ void gc_heap_set_moves_everything_for_testing(GCHeap* heap, bool moves_everythin
     as_heap(heap).set_moves_everything_for_testing(moves_everything);
 }
 
-bool gc_heap_is_marking_for_collection(GCHeap const* heap)
+bool gc_heap_is_marking_for_full_collection(GCHeap const* heap)
 {
-    return as_heap(heap).is_marking_for_collection();
+    return as_heap(heap).is_marking_for_full_collection();
 }
 
 bool gc_heap_is_returning_memory_to_system(GCHeap const* heap)
@@ -304,9 +310,9 @@ void gc_heap_undefer_gc(GCHeap* heap)
     CAPI::undefer_gc(as_heap(heap));
 }
 
-void gc_heap_deferral_state(GCHeap* heap, size_t** deferrals, bool** collect_when_deferrals_end)
+void gc_heap_deferral_state(GCHeap* heap, size_t** deferrals, uint8_t** deferred_work)
 {
-    CAPI::deferral_state(as_heap(heap), *deferrals, *collect_when_deferrals_end);
+    CAPI::deferral_state(as_heap(heap), *deferrals, *deferred_work);
 }
 
 bool gc_heap_should_collect_on_every_allocation(GCHeap const* heap)
@@ -386,6 +392,11 @@ void gc_allocator_set_movable(GCAllocator* allocator)
 {
     VERIFY(!reinterpret_cast<CAPICellAllocator*>(allocator)->is_large());
     reinterpret_cast<CAPICellAllocator*>(allocator)->set_movable();
+}
+
+void gc_allocator_set_has_write_barriers(GCAllocator* allocator, u32 values_offset)
+{
+    reinterpret_cast<CAPICellAllocator*>(allocator)->set_has_write_barriers(values_offset);
 }
 
 void gc_allocator_set_large(GCAllocator* allocator)

@@ -37,6 +37,7 @@ use crate::runtime::abstract_operations::{
 use crate::runtime::accessor::{Accessor, AccessorPart, NativeAccessor, NativeAccessorFunctions};
 use crate::runtime::array::{ARRAY_OBJECT_METHODS, Array};
 use crate::runtime::class_field_definition::{ClassElementName, ClassFieldDefinition, ClassFieldInitializer};
+use crate::runtime::common_property_names::NAMES;
 use crate::runtime::completion::{Must, ThrowCompletionOr};
 use crate::runtime::ecmascript_function_object::{ECMASCRIPT_FUNCTION_OBJECT_METHODS, as_ecmascript_function_object};
 use crate::runtime::error::{ErrorKind, error_data_of_error};
@@ -492,7 +493,7 @@ fn find_intrinsic_accessor(vm: &Vm, object: &Object, property_key: &PropertyKey)
 
 /// The attributes a property holding `value` gets: accessor properties have no [[Writable]] attribute, so that a shape
 /// tells that its writable properties hold data (which JIT code relies on).
-fn attributes_for(value: Value, mut attributes: PropertyAttributes) -> PropertyAttributes {
+pub(crate) fn attributes_for(value: Value, mut attributes: PropertyAttributes) -> PropertyAttributes {
     // NB: A function placeholder stands for the function of a data property.
     if value.is_accessor() && !value.as_accessor().is_function_placeholder() {
         attributes.set_writable(false);
@@ -794,7 +795,7 @@ impl Object {
         )?;
         let object = Self::create_for_construct(vm, realm, prototype, shared_data);
         if as_ecmascript_function_object(constructor).is_some()
-            && let Some(metadata) = constructor_object.shape().lookup(&vm.names.prototype)
+            && let Some(metadata) = constructor_object.shape().lookup(&NAMES.prototype)
             && let value = constructor_object.get_direct(metadata.offset)
             && value.is_object()
             && value.as_object() == prototype
@@ -962,7 +963,7 @@ impl Object {
             } else if is_ordinary_method!(methods, internal_has_property)
                 && is_ordinary_method!(methods, internal_get)
                 && object.has_ordinary_get_prototype_of()
-                && object.has_ordinary_get_own_property_for(vm, property_key)
+                && object.has_ordinary_get_own_property_for(property_key)
             {
                 object.storage_get(vm, property_key)
             } else if property_key.is_number()
@@ -1258,7 +1259,7 @@ impl Object {
 
     /// What this object's storage says `self.[[GetOwnProperty]](property_key)` gives, for the objects whose storage
     /// decides that and whose [[GetOwnProperty]] has no side effects.
-    pub fn known_own_property(&self, vm: &Vm, property_key: &PropertyKey) -> KnownOwnProperty {
+    pub fn known_own_property(&self, property_key: &PropertyKey) -> KnownOwnProperty {
         // NB: Only dictionary storage holds indexed properties that are not configurable.
         if self.has_unimplemented_properties() || self.indexed_storage_kind() == IndexedStorageKind::Dictionary {
             return KnownOwnProperty::Unknown;
@@ -1269,7 +1270,7 @@ impl Object {
             ARRAY_OBJECT_METHODS.internal_get_own_property,
         ) {
             // NB: The "length" of an array is not in its shape, and never configurable.
-            if *property_key == vm.names.length {
+            if *property_key == NAMES.length {
                 return if cast_ref::<_, Array>(self).length_is_writable() {
                     KnownOwnProperty::WritableData
                 } else {
@@ -1296,7 +1297,7 @@ impl Object {
 
     /// Whether [[GetOwnProperty]] of this object is OrdinaryGetOwnProperty for `property_key`, so that the object's
     /// storage alone decides what it returns.
-    pub fn has_ordinary_get_own_property_for(&self, vm: &Vm, property_key: &PropertyKey) -> bool {
+    pub fn has_ordinary_get_own_property_for(&self, property_key: &PropertyKey) -> bool {
         if self.has_unimplemented_properties() {
             return false;
         }
@@ -1310,9 +1311,9 @@ impl Object {
         core::ptr::fn_addr_eq(
             internal_get_own_property,
             ECMASCRIPT_FUNCTION_OBJECT_METHODS.internal_get_own_property,
-        ) && *property_key != vm.names.prototype
-            && *property_key != vm.names.length
-            && *property_key != vm.names.name
+        ) && *property_key != NAMES.prototype
+            && *property_key != NAMES.length
+            && *property_key != NAMES.name
     }
 
     // 7.3.13 HasOwnProperty ( O, P ), https://tc39.es/ecma262/#sec-hasownproperty
@@ -2054,7 +2055,7 @@ impl Object {
     }
 
     // 7.3.29 PrivateMethodOrAccessorAdd ( O, method ), https://tc39.es/ecma262/#sec-privatemethodoraccessoradd
-    pub fn private_method_or_accessor_add(&self, vm: &Vm, element: PrivateElement) -> ThrowCompletionOr<()> {
+    pub fn private_method_or_accessor_add(&self, vm: &Vm, element: &PrivateElement) -> ThrowCompletionOr<()> {
         // 1. Assert: method.[[Kind]] is either method or accessor.
         assert!(element.kind == PrivateElementKind::Method || element.kind == PrivateElementKind::Accessor);
         assert!((element.kind == PrivateElementKind::Accessor) == element.value.is_accessor());
@@ -2224,6 +2225,16 @@ impl Object {
             ClassFieldInitializer::Empty => {}
         }
 
+        self.define_field_with_value(vm, field_name, init_value)
+    }
+
+    /// Steps 5 to 7 of DefineField.
+    pub fn define_field_with_value(
+        &self,
+        vm: &Vm,
+        field_name: &ClassElementName,
+        init_value: Value,
+    ) -> ThrowCompletionOr<()> {
         match field_name {
             // 5. If fieldName is a Private Name, then
             ClassElementName::PrivateName(private_name) => {
@@ -2248,16 +2259,11 @@ impl Object {
         vm: &Vm,
         constructor: Gc<EcmascriptFunctionObject>,
     ) -> ThrowCompletionOr<()> {
-        // AD-HOC: Avoid lazy instantiation of ECMAScriptFunctionObject::ClassData.
-        if !constructor.has_class_data() {
-            return Ok(());
-        }
-
         // 1. Let methods be the value of constructor.[[PrivateMethods]].
         // 2. For each PrivateElement method of methods, do
         for index in 0..constructor.private_methods_count() {
             // a. Perform ? PrivateMethodOrAccessorAdd(O, method).
-            self.private_method_or_accessor_add(vm, constructor.private_method(index))?;
+            self.private_method_or_accessor_add(vm, &constructor.private_method(index))?;
         }
 
         // 3. Let fields be the value of constructor.[[Fields]].
@@ -2687,7 +2693,7 @@ impl Object {
             // 1. Let hasOwn be ? O.[[GetOwnProperty]](P).
             // OPTIMIZATION: Only the presence of the property matters. Ordinary [[GetOwnProperty]]
             //               needs neither the value nor a descriptor to answer that.
-            let has_own = if object.has_ordinary_get_own_property_for(vm, property_key) {
+            let has_own = if object.has_ordinary_get_own_property_for(property_key) {
                 object.storage_has(property_key)
             } else if property_key.is_number()
                 && let Some(has_own_index) = object.methods().has_own_index
@@ -2745,7 +2751,7 @@ impl Object {
         // OPTIMIZATION: An indexed data property has no offset to cache. For ordinary objects and
         //               arrays we can return its value without making a property descriptor.
         if property_key.is_number()
-            && (self.is_array_exotic_object() || self.has_ordinary_get_own_property_for(vm, property_key))
+            && (self.is_array_exotic_object() || self.has_ordinary_get_own_property_for(property_key))
             && let Some(entry) = self.indexed_get(property_key.as_number())
             && !entry.value.is_accessor()
         {
@@ -3358,8 +3364,7 @@ impl Object {
         }
 
         // NB: Setting a lazy property of a function must find it.
-        if self.is_ecmascript_function_object() && (*property_key == vm.names.length || *property_key == vm.names.name)
-        {
+        if self.is_ecmascript_function_object() && (*property_key == NAMES.length || *property_key == NAMES.name) {
             cast_ref::<Object, EcmascriptFunctionObject>(self).reify_length_and_name(vm);
         }
 
@@ -3468,6 +3473,7 @@ impl Object {
                     named_properties.add(metadata.offset as usize),
                     remaining as usize,
                 );
+                value_storage::remember_range(named_properties.add(metadata.offset as usize), remaining as usize);
             }
         }
         self.write_direct(self.shape().property_count(), Value::UNDEFINED);
@@ -3520,7 +3526,7 @@ impl Object {
             }
 
             if self.has_magical_length_property() {
-                keys.push((NonSymbolPropertyKey::from(vm.names.length.as_string().clone()), false));
+                keys.push((NonSymbolPropertyKey::from(NAMES.length.as_string().clone()), false));
             }
 
             self.shape()
@@ -4230,7 +4236,7 @@ impl Object {
     //     that changes it.
     fn write_direct(&self, index: u32, value: Value) {
         // SAFETY: The index is within the named storage.
-        unsafe { self.named_property_slot(index).write(value) };
+        unsafe { value_storage::store(self.named_property_slot(index), value) };
     }
 
     /// The caller must initialize the slot before anything can observe the object or move its storage.
@@ -4244,7 +4250,7 @@ impl Object {
     /// time it is read.
     pub fn initialize_direct(&self, index: u32, value: Value) {
         // SAFETY: The index is within the named storage.
-        unsafe { self.named_slot_to_initialize(index).write(value) };
+        unsafe { value_storage::store(self.named_slot_to_initialize(index), value) };
     }
 
     /// Initializes a newly created object's named properties in slot order.
@@ -4257,7 +4263,10 @@ impl Object {
         assert!(values.len() <= self.named_storage_capacity() as usize);
         debug_assert!((0..values.len() as u32).all(|offset| !self.shape().is_slot_watched(offset)));
         // SAFETY: The named storage has room for the values, and the caller has the values in a separate slice.
-        unsafe { core::ptr::copy_nonoverlapping(values.as_ptr(), self.named_properties.get(), values.len()) };
+        unsafe {
+            core::ptr::copy_nonoverlapping(values.as_ptr(), self.named_properties.get(), values.len());
+            value_storage::remember_range(self.named_properties.get(), values.len());
+        }
     }
 
     /// Gives the first `count` slots of this object, which just got its shape, the values `from` has in them. Nothing
@@ -4269,6 +4278,7 @@ impl Object {
         // since the objects differ.
         unsafe {
             core::ptr::copy_nonoverlapping(from.named_properties.get(), self.named_properties.get(), count as usize);
+            value_storage::remember_range(self.named_properties.get(), count as usize);
         }
     }
 
@@ -4319,6 +4329,7 @@ impl Object {
                 (existing_count - index) as usize,
             );
             core::ptr::copy_nonoverlapping(values.as_ptr(), insertion_point, values.len());
+            value_storage::remember_range(insertion_point, values.len() + (existing_count - index) as usize);
         }
         self.shape.set(shape);
     }
@@ -4386,7 +4397,7 @@ impl Object {
         unsafe {
             core::ptr::copy_nonoverlapping(self.named_properties.get(), new_storage, old_capacity as usize);
         }
-        self.named_properties.set(new_storage);
+        value_storage::install(&self.named_properties, new_storage);
         if overlapped_indexed_elements {
             self.indexed_elements.set(core::ptr::null_mut());
         }
@@ -4453,6 +4464,8 @@ impl Object {
     }
 
     fn set_indexed_dictionary(&self, dictionary: Gc<IndexedDictionary>) {
+        // SAFETY: This object owns its dictionary, including when the pointer is in the VM's side table.
+        unsafe { libgc_api::member::remember(self) };
         if self.is_ecmascript_function_object() {
             self.vm()
                 .function_indexed_dictionaries
@@ -4506,7 +4519,7 @@ impl Object {
     fn set_indexed_element(&self, index: u32, value: Value) {
         assert!(index < self.indexed_elements_capacity());
         // SAFETY: The index is within the elements buffer.
-        unsafe { self.indexed_elements.get().add(index as usize).write(value) };
+        unsafe { value_storage::store(self.indexed_elements.get().add(index as usize), value) };
     }
 
     fn visit_indexed_elements(&self, count: u32, visitor: &mut Visitor) {
@@ -4527,7 +4540,7 @@ impl Object {
         assert!(!self.is_ecmascript_function_object());
         self.make_room_for_indexed_storage();
         debug_assert!(self.indexed_elements.get().is_null());
-        self.indexed_elements.set(elements);
+        value_storage::install(&self.indexed_elements, elements);
     }
 
     fn free_indexed_elements(&self) {
@@ -4579,7 +4592,7 @@ impl Object {
             unsafe { core::ptr::copy_nonoverlapping(old_elements, new_elements, copy_count as usize) };
         }
 
-        self.indexed_elements.set(new_elements);
+        value_storage::install(&self.indexed_elements, new_elements);
     }
 
     fn transition_to_dictionary(&self) {
@@ -4633,7 +4646,7 @@ impl Object {
         self.indexed_elements.set(core::ptr::null_mut());
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn indexed_get(&self, index: u32) -> Option<ValueAndAttributes> {
         match self.indexed_storage_kind() {
             IndexedStorageKind::None => None,
@@ -4971,6 +4984,7 @@ impl Object {
                 self.indexed_elements.get().add(old_size as usize),
                 values_size as usize,
             );
+            value_storage::remember_range(self.indexed_elements.get().add(old_size as usize), values_size as usize);
         }
         self.indexed_storage_kind.set(IndexedStorageKind::Packed);
         self.set_indexed_array_like_size_field(new_size);
@@ -5000,7 +5014,10 @@ impl Object {
         if available_elements > 1 {
             let elements = self.indexed_elements.get();
             // SAFETY: Both ranges lie within the first available_elements elements of the buffer.
-            unsafe { core::ptr::copy(elements.add(1), elements, available_elements as usize - 1) };
+            unsafe {
+                core::ptr::copy(elements.add(1), elements, available_elements as usize - 1);
+                value_storage::remember_range(elements, available_elements as usize - 1);
+            }
         }
 
         self.set_indexed_array_like_size_field(self.indexed_array_like_size() - 1);
@@ -5211,6 +5228,7 @@ impl Object {
                 (old_size - start - delete_count) as usize,
             );
             core::ptr::copy_nonoverlapping(items.as_ptr(), elements.add(start as usize), items.len());
+            value_storage::remember_range(elements.add(start as usize), (new_size - start) as usize);
             for index in new_size..old_size {
                 elements.add(index as usize).write(Value::EMPTY);
             }

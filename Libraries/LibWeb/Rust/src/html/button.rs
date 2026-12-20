@@ -98,8 +98,9 @@ pub(crate) fn attribute_change_steps(
     };
     match local_name {
         b"type" => {
-            let state =
-                parse_type_attribute(attribute(as_element(main_thread, button), "type").map(|value| value.units()));
+            let state = parse_type_attribute(
+                attribute(as_element(main_thread, button), ak::fly_string_raw!("type")).map(|value| value.units()),
+            );
             button
                 .element_core()
                 .expect("a button element is an element")
@@ -137,7 +138,7 @@ pub(crate) fn attribute_change_steps(
 pub(crate) fn optional_value(main_thread: &mut MainThread<'_>, button: NodeRef) -> Option<ak::Utf16String> {
     // The element's value is the value of the element's value attribute, if there is one; otherwise the empty string.
     // The element's optional value is the value of the element's value attribute, if there is one; otherwise null.
-    attribute(as_element(main_thread, button), "value").map(|value| value.to_utf16_string())
+    attribute(as_element(main_thread, button), ak::fly_string_raw!("value")).map(|value| value.to_utf16_string())
 }
 
 /// https://html.spec.whatwg.org/multipage/form-elements.html#dom-button-type
@@ -172,11 +173,11 @@ pub enum ButtonMember {
 }
 
 impl ButtonMember {
-    /// The local name of the content attribute that the member writes.
-    const fn local_name(self) -> &'static str {
+    /// The raw word of the interned local name of the content attribute that the member writes.
+    const fn local_name(self) -> usize {
         match self {
-            Self::Type => "type",
-            Self::Command => "command",
+            Self::Type => ak::fly_string_raw!("type"),
+            Self::Command => ak::fly_string_raw!("command"),
         }
     }
 }
@@ -198,8 +199,7 @@ pub(crate) fn set_member(
     value: ak::Utf16String,
 ) {
     // NB: Both members are [ReflectSetter], whose setter steps set the content attribute to the given value.
-    let local_name = ak::Utf16FlyString::from_utf8(member.local_name());
-    set_an_attribute_value(main_thread, button, local_name.raw_identity(), value, 0, 0);
+    set_an_attribute_value(main_thread, button, member.local_name(), value, 0, 0);
 }
 
 /// The keywords of the command attribute, and the states they map to, but for the Custom state.
@@ -223,7 +223,7 @@ fn is_custom_command_keyword(value: Utf16StringUnits<'_>) -> bool {
 pub(crate) fn command(main_thread: &MainThread<'_>, button: NodeRef) -> ak::Utf16String {
     // The command getter steps are:
     // 1. Let command be this's command attribute.
-    let Some(command) = attribute(as_element(main_thread, button), "command") else {
+    let Some(command) = attribute(as_element(main_thread, button), ak::fly_string_raw!("command")) else {
         // 3. If command is in the Unknown state, then return the empty string.
         // NB: The attribute's missing value default is the Unknown state.
         return ak::Utf16String::default();
@@ -479,7 +479,7 @@ pub(crate) fn popover_target_element(main_thread: &MainThread<'_>, node: NodeRef
 
     // 6. If popoverElement's popover attribute is in the No Popover state, then return null.
     // NB: The attribute is in the No Popover state exactly where it is missing.
-    attribute(as_element(main_thread, popover_element), "popover")?;
+    attribute(as_element(main_thread, popover_element), ak::fly_string_raw!("popover"))?;
 
     // 7. Return popoverElement.
     Some(popover_element)
@@ -513,7 +513,11 @@ pub(crate) fn popover_target_attribute_activation_behavior(
     // 5. If node's popovertargetaction attribute is in the hide state and popover's popover visibility state is hidden,
     //    then return.
     // NB: The attribute's missing value default and invalid value default are both the toggle state.
-    let action = attribute(as_element(main_thread, node), "popovertargetaction").map(|value| value.units());
+    let action = attribute(
+        as_element(main_thread, node),
+        ak::fly_string_raw!("popovertargetaction"),
+    )
+    .map(|value| value.units());
     let is_show_action = action.is_some_and(|action| equals_ignoring_case(action, "show"));
     let is_hide_action = action.is_some_and(|action| equals_ignoring_case(action, "hide"));
     let is_showing = popover::is_showing(popover);

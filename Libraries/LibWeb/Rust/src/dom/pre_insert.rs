@@ -15,8 +15,6 @@ use super::node::NodeCell;
 use super::node_core::NodeType;
 use super::node_ref::NodeRef;
 use super::node_ref::RawNullableNodeRef;
-use super::rooted_nodes::RootedNodeListCore;
-use super::rooted_nodes::RootedNodes;
 use crate::stage::MainThread;
 
 crate::stage::main_thread_ffi_entries!(without_host);
@@ -82,7 +80,9 @@ pub fn ensure_pre_insert_validity<'a>(
     }
 
     // 2. If node is a host-including inclusive ancestor of parent, then throw a "HierarchyRequestError" DOMException.
-    if node.is_host_including_inclusive_ancestor_of(parent) {
+    // OPTIMIZATION: CharacterData cannot have children or host a shadow root. Step 1 excludes it as parent.
+    let character_data = is_character_data(node);
+    if !character_data && node.is_host_including_inclusive_ancestor_of(parent) {
         return NodeIsAnAncestorOfParent;
     }
 
@@ -98,7 +98,7 @@ pub fn ensure_pre_insert_validity<'a>(
     if !matches!(
         node.node_type(),
         NodeType::DOCUMENT_FRAGMENT_NODE | NodeType::DOCUMENT_TYPE_NODE | NodeType::ELEMENT_NODE
-    ) && !is_character_data(node)
+    ) && !character_data
     {
         return InvalidNodeType;
     }
@@ -120,7 +120,7 @@ pub fn ensure_pre_insert_validity<'a>(
     }
 
     // 7. If node is a CharacterData node, then return.
-    if is_character_data(node) {
+    if character_data {
         return Valid;
     }
 
@@ -259,17 +259,15 @@ pub(super) fn is_character_data(node: Node<'_>) -> bool {
 }
 
 /// Pre-inserts `node` into `parent` before `child`, for DOM::Node, and answers which DOMException to throw if it throws
-/// one. `list` holds the nodes of step 1 of inserting.
+/// one.
 ///
 /// # Safety
 ///
-/// The nodes must be live and rooted for the call, `list` the core of an empty DOM::RootedNodeList that lives for the
-/// call, and the call must be made on the main thread.
+/// The nodes must be live and rooted for the call, and the call must be made on the main thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_dom_pre_insert(
     parent: &NodeCell,
     node: &NodeCell,
-    list: &RootedNodeListCore,
     child: RawNullableNodeRef,
 ) -> PreInsertValidity {
     // SAFETY: Guaranteed by the caller.
@@ -277,11 +275,9 @@ pub unsafe extern "C" fn rust_dom_pre_insert(
     // SAFETY: The nodes are live.
     let reference = |cell| unsafe { NodeRef::from_cell(cell, &main_thread) };
     let (parent, node) = (reference(parent), reference(node));
-    // SAFETY: The list lives for the call, and only this code uses it.
-    let mut list = unsafe { RootedNodes::from_core(list) };
     // NB: The validity checks run no script, so the nodes are the same before and after them.
-    with_nodes_to_insert(node, &mut list, |nodes| {
-        pre_insert(&mut main_thread, node, parent, child.into(), nodes)
+    with_nodes_to_insert(&mut main_thread, node, None, |main_thread, nodes| {
+        pre_insert(main_thread, node, parent, child.into(), nodes)
     })
 }
 
