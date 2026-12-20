@@ -47,6 +47,8 @@ explains how releases are made.
   came into view, about ten times a second.
 
 ### Fixed
+- When an article pins a reading progress indicator to the top, text stays out of the clock and battery
+  area. The status bar follows the color of a pinned panel below the indicator, or the track when it is alone.
 - A link to a site whose app is installed, such as YouTube, or itsme when you sign in with it, asks to open the app.
   Cancel to stay in the browser. Links within a site, and addresses you type, stay in the browser.
 - Links to apps open the app when it's installed. Android hid most apps from the browser, so a link that names a web

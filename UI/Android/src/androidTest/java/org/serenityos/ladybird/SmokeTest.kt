@@ -363,6 +363,17 @@ class SmokeTest {
                 expectBar(Color.rgb(0x17, 0x39, 0x69))
                 onView(withId(R.id.web_container)).perform(click())
                 expectArticleUnderClock()
+
+                // A reading progress track can pin above a poll. Once the poll leaves, use the
+                // track's background even when its moving fill covers the center of the screen.
+                onView(withId(R.id.web_container)).perform(click())
+                expectBar(Color.rgb(0x42, 0x26, 0x78))
+                onView(withId(R.id.web_container)).perform(click())
+                expectBar(Color.rgb(0x24, 0x48, 0x56))
+                onView(withId(R.id.web_container)).perform(click())
+                expectBar(Color.rgb(0x42, 0x26, 0x78))
+                onView(withId(R.id.web_container)).perform(click())
+                expectArticleUnderClock()
             }
         }
     }
@@ -526,16 +537,20 @@ class SmokeTest {
                 #fixed div { height: 100%; }
                 #sticky { position: sticky; top: 0; height: 48px; background: #186336; }
                 #sticky.sliding { top: -40px; height: 40px; contain: strict; transition: transform .2s; }
+                #track { position: sticky; top: 0; height: 4px; background: #244856; contain: strict; z-index: 2; }
+                #track div { height: 100%; background: #108060; transform: translateX(-75%); }
                 article { background: rgb($PAGE_RED, $PAGE_GREEN, $PAGE_BLUE); height: 300vh; }
                 button { position: fixed; top: 0; left: 45%; width: 10%; height: 24px; }
             </style>
             <header></header>
             <button></button>
+            <div id="track" hidden><div></div></div>
             <nav id="sticky"></nav>
             <div id="fixed"><div></div></div>
             <article></article>
             <script>
                 const menu = document.getElementById("sticky");
+                const track = document.getElementById("track");
                 let step = 0;
                 addEventListener("click", () => {
                     switch (++step) {
@@ -555,6 +570,20 @@ class SmokeTest {
                             menu.style.cssText = "position:fixed; inset:0 0 auto; background:#173969";
                             break;
                         case 9: menu.style.transform = "translateY(-100%)"; break;
+                        case 10:
+                            track.hidden = false;
+                            menu.style.cssText = "position:fixed; inset:4px 0 auto; height:56px; background:#422678";
+                            break;
+                        case 11:
+                            menu.hidden = true;
+                            track.firstElementChild.style.transform = "translateX(-25%)";
+                            scrollTo(0, 800);
+                            break;
+                        case 12: menu.hidden = false; break;
+                        case 13:
+                            menu.remove();
+                            track.remove();
+                            break;
                     }
                 });
             </script>

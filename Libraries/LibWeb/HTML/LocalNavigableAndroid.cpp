@@ -43,19 +43,33 @@ enum class BarEdge {
 // Allow a small gap above the bottom of the viewport, e.g. around a floating checkout panel.
 static constexpr CSSPixels bottom_bar_inset = 16;
 
-// Measure the painted position, including transforms. A bottom panel can be much taller than a header,
-// but a floating chat button or a full-screen background should count as neither.
-static bool spans_edge(Layout::NodeWithStyle const& box, CSSPixelSize viewport, BarEdge edge)
+// Measure the painted position, including transforms.
+static CSSPixelRect viewport_rect(Layout::NodeWithStyle const& box)
 {
     if (!box.is_box() || !Painting::has_committed_box(box))
-        return false;
-    auto rect = Painting::rect_to_viewport(box, Painting::absolute_border_box_rect(box), Layout::RustFFI::ViewportSpace::VisualViewport);
+        return {};
+    return Painting::rect_to_viewport(box, Painting::absolute_border_box_rect(box), Layout::RustFFI::ViewportSpace::VisualViewport);
+}
+
+// A bottom panel can be much taller than a header, but a floating chat button or a full-screen
+// background should count as neither.
+static bool spans_edge(CSSPixelRect const& rect, CSSPixelSize viewport, BarEdge edge, CSSPixels top_offset)
+{
     CSSPixels margin = viewport.width() / (edge == BarEdge::Top ? 10 : 5);
     if (rect.left() > margin || rect.right() < viewport.width() - margin)
         return false;
     if (edge == BarEdge::Bottom)
         return rect.bottom() >= viewport.height() - bottom_bar_inset && rect.top() >= viewport.height() / 4 && rect.height() >= 12;
-    return rect.top() <= 1 && rect.bottom() >= 12 && rect.height() <= 160 && rect.height() <= viewport.height() / 2;
+    return rect.top() <= top_offset + 1 && rect.bottom() >= top_offset + 12
+        && rect.height() <= 160 && rect.height() <= viewport.height() / 2;
+}
+
+// A reading progress track must span the whole screen. Don't mistake the last few pixels of a
+// sliding menu, a hairline or a partially filled indicator without a track for a pinned bar.
+static bool is_progress_track(CSSPixelRect const& rect, CSSPixelSize viewport)
+{
+    return rect.left() <= 1 && rect.right() >= viewport.width() - 1
+        && rect.top() >= -1 && rect.top() <= 1 && rect.height() >= 2 && rect.height() < 12 && rect.bottom() >= 2;
 }
 
 static bool is_pinned_to_viewport(Layout::NodeWithStyle const& box, BarEdge edge)
@@ -70,19 +84,29 @@ static bool is_pinned_to_viewport(Layout::NodeWithStyle const& box, BarEdge edge
     return edge == BarEdge::Top ? !inset.top.is_auto : !inset.bottom.is_auto;
 }
 
+struct PinnedBar {
+    Layout::NodeWithStyle const* box { nullptr };
+    CSSPixels track_bottom {};
+};
+
 // The hit may be on a label or button inside the bar. Walking just its ancestors also works for bars made
 // of divs and avoids searching the whole page on every scroll.
-static Layout::NodeWithStyle const* pinned_bar(Layout::Node const* target, CSSPixelSize viewport, BarEdge edge)
+static PinnedBar pinned_bar(Layout::Node const* target, CSSPixelSize viewport, BarEdge edge, CSSPixels top_offset = 0)
 {
-    Layout::NodeWithStyle const* bar = nullptr;
+    PinnedBar bar;
     for (auto const* node = target; node && !node->is_viewport(); node = node->parent_ptr()) {
         auto const* box = as_if<Layout::NodeWithStyle>(node);
         if (!box)
             continue;
         if (box->opacity() == 0)
-            return nullptr;
-        if (!bar && is_pinned_to_viewport(*box, edge) && spans_edge(*box, viewport, edge))
-            bar = box;
+            return {};
+        if (bar.box || !is_pinned_to_viewport(*box, edge))
+            continue;
+        auto rect = viewport_rect(*box);
+        if (spans_edge(rect, viewport, edge, top_offset))
+            bar.box = box;
+        else if (edge == BarEdge::Top && top_offset == 0 && is_progress_track(rect, viewport) && box->background_color().alpha())
+            bar = { box, rect.bottom() };
     }
     return bar;
 }
@@ -93,16 +117,28 @@ static Color top_bar_color(Layout::BegunRead const& read, DOM::Document& documen
     if (!hit.has_value())
         return Color::Transparent;
     auto const* target = hit->layout_node(read);
-    auto const* bar = pinned_bar(target, viewport, BarEdge::Top);
-    if (!bar)
+    auto bar = pinned_bar(target, viewport, BarEdge::Top);
+    if (!bar.box)
         return Color::Transparent;
 
+    // Some articles pin a poll or navigation panel immediately below the reading progress track.
+    // Only probe again when we found a track. Its own background stays constant as the fill moves.
+    auto const top_offset = bar.track_bottom;
+    if (top_offset > 0) {
+        auto below = query.hit_test(read, { viewport.width() / 2, top_offset + 1 });
+        auto const* below_target = below.has_value() ? below->layout_node(read) : nullptr;
+        if (auto panel = pinned_bar(below_target, viewport, BarEdge::Top, top_offset); panel.box) {
+            bar = panel;
+            target = below_target;
+        }
+    }
+
     // A transparent fixed wrapper often has a full-width child that supplies the bar's color.
-    auto color = bar->background_color();
+    auto color = bar.box->background_color();
     if (!color.alpha()) {
-        for (auto const* node = target; node && node != bar; node = node->parent_ptr()) {
+        for (auto const* node = target; node && node != bar.box; node = node->parent_ptr()) {
             auto const* box = as_if<Layout::NodeWithStyle>(node);
-            if (box && box->background_color().alpha() && spans_edge(*box, viewport, BarEdge::Top)) {
+            if (box && box->background_color().alpha() && spans_edge(viewport_rect(*box), viewport, BarEdge::Top, top_offset)) {
                 color = box->background_color();
                 break;
             }
@@ -116,7 +152,7 @@ static bool has_bottom_bar(Layout::BegunRead const& read, Painting::HitTestQuery
     // A thin footer at the edge and one with a gap below it may not cover the same point.
     for (int distance : { 8, 20 }) {
         auto hit = query.hit_test(read, { viewport.width() / 2, viewport.height() - distance });
-        if (hit.has_value() && pinned_bar(hit->layout_node(read), viewport, BarEdge::Bottom))
+        if (hit.has_value() && pinned_bar(hit->layout_node(read), viewport, BarEdge::Bottom).box)
             return true;
     }
     return false;
