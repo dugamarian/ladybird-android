@@ -94,6 +94,8 @@ class EngineSettings(private val readJson: () -> String, private val sendChanges
             if (builtInLists.values.none { it } && subscriptions.none { it.enabled }) {
                 set("contentBlockers.builtInLists.easyList", true)
                 set("contentBlockers.builtInLists.easyPrivacy", true)
+                val (identifier, _, url) = PRESET_LISTS.first { it.first == "adguardCookieNotices" }
+                setPresetList(identifier, url, true)
             }
         }
         set("contentBlockers.enabled", enabled)

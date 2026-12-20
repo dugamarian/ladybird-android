@@ -9,7 +9,7 @@ explains how releases are made.
 
 ### Added
 - AdGuard's Cookie Notices and Annoyances lists, in Settings › Filter lists, to hide more cookie banners, pop-ups and
-  widgets.
+  widgets. Turning on ad blocking for the first time turns on Cookie Notices too, with EasyList and EasyPrivacy.
 
 ## 0.4.1 (2026-12-19)
 
