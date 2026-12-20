@@ -292,6 +292,8 @@
     <string name="sandbox_off_title">Отключить песочницу?</string>
     <string name="clear_data">Очистить данные</string>
     <string name="history_empty">История пуста</string>
+    <string name="recently_closed_tabs">Недавно закрытые вкладки</string>
+    <string name="recently_closed_tabs_empty">Нет недавно закрытых вкладок</string>
     <string name="bookmarks_empty">Закладок нет. Нажмите ☆ в меню, чтобы добавить страницу в закладки.</string>
     <string name="file_will_be_removed">Файл будет удалён с устройства.</string>
     <string name="delete">Удалить</string>

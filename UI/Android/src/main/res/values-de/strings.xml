@@ -292,6 +292,8 @@
     <string name="sandbox_off_title">Sandbox deaktivieren?</string>
     <string name="clear_data">Daten löschen</string>
     <string name="history_empty">Dein Verlauf ist leer</string>
+    <string name="recently_closed_tabs">Kürzlich geschlossene Tabs</string>
+    <string name="recently_closed_tabs_empty">Keine kürzlich geschlossenen Tabs</string>
     <string name="bookmarks_empty">Noch keine Lesezeichen. Tippe im Menü auf ☆, um eine Seite als Lesezeichen zu speichern.</string>
     <string name="file_will_be_removed">Die Datei wird von deinem Gerät entfernt.</string>
     <string name="delete">Löschen</string>

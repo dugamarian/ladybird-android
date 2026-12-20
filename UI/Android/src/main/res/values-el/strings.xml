@@ -292,6 +292,8 @@
     <string name="sandbox_off_title">Απενεργοποίηση του sandbox;</string>
     <string name="clear_data">Διαγραφή δεδομένων</string>
     <string name="history_empty">Το ιστορικό σας είναι κενό</string>
+    <string name="recently_closed_tabs">Πρόσφατα κλεισμένες καρτέλες</string>
+    <string name="recently_closed_tabs_empty">Δεν έκλεισαν καρτέλες πρόσφατα</string>
     <string name="bookmarks_empty">Δεν υπάρχουν σελιδοδείκτες ακόμη. Πατήστε ☆ στο μενού για να προσθέσετε μια σελίδα.</string>
     <string name="file_will_be_removed">Το αρχείο θα αφαιρεθεί από τη συσκευή σας.</string>
     <string name="delete">Διαγραφή</string>

@@ -292,6 +292,8 @@
     <string name="sandbox_off_title">Désactiver le bac à sable ?</string>
     <string name="clear_data">Effacer les données</string>
     <string name="history_empty">Votre historique est vide</string>
+    <string name="recently_closed_tabs">Onglets récemment fermés</string>
+    <string name="recently_closed_tabs_empty">Aucun onglet fermé récemment</string>
     <string name="bookmarks_empty">Aucun favori. Appuyez sur ☆ dans le menu pour ajouter une page aux favoris.</string>
     <string name="file_will_be_removed">Le fichier sera supprimé de votre appareil.</string>
     <string name="delete">Supprimer</string>

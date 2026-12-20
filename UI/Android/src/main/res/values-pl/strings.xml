@@ -292,6 +292,8 @@
     <string name="sandbox_off_title">Wyłączyć piaskownicę?</string>
     <string name="clear_data">Wyczyść dane</string>
     <string name="history_empty">Historia jest pusta</string>
+    <string name="recently_closed_tabs">Ostatnio zamknięte karty</string>
+    <string name="recently_closed_tabs_empty">Brak ostatnio zamkniętych kart</string>
     <string name="bookmarks_empty">Brak zakładek. Dotknij ☆ w menu, aby dodać stronę do zakładek.</string>
     <string name="file_will_be_removed">Plik zostanie usunięty z urządzenia.</string>
     <string name="delete">Usuń</string>

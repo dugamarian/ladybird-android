@@ -297,6 +297,8 @@
     <string name="sandbox_off_title">Sandbox uitzetten?</string>
     <string name="clear_data">Gegevens wissen</string>
     <string name="history_empty">Je geschiedenis is leeg</string>
+    <string name="recently_closed_tabs">Recent gesloten tabbladen</string>
+    <string name="recently_closed_tabs_empty">Geen recent gesloten tabbladen</string>
     <string name="bookmarks_empty">Nog geen bladwijzers. Tik op ☆ in het menu om een pagina als bladwijzer op te slaan.</string>
     <string name="file_will_be_removed">Het bestand wordt van je apparaat verwijderd.</string>
     <string name="delete">Verwijderen</string>

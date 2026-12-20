@@ -292,6 +292,8 @@
     <string name="sandbox_off_title">Desativar o sandbox?</string>
     <string name="clear_data">Limpar dados</string>
     <string name="history_empty">Seu histórico está vazio</string>
+    <string name="recently_closed_tabs">Guias fechadas recentemente</string>
+    <string name="recently_closed_tabs_empty">Nenhuma guia fechada recentemente</string>
     <string name="bookmarks_empty">Nenhum favorito. Toque em ☆ no menu para adicionar uma página aos favoritos.</string>
     <string name="file_will_be_removed">O arquivo será removido do seu dispositivo.</string>
     <string name="delete">Excluir</string>

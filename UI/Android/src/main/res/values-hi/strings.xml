@@ -292,6 +292,8 @@
     <string name="sandbox_off_title">सैंडबॉक्स बंद करें?</string>
     <string name="clear_data">डेटा मिटाएं</string>
     <string name="history_empty">आपका इतिहास खाली है</string>
+    <string name="recently_closed_tabs">हाल ही में बंद किए गए टैब</string>
+    <string name="recently_closed_tabs_empty">हाल ही में कोई टैब बंद नहीं किया गया</string>
     <string name="bookmarks_empty">कोई बुकमार्क नहीं। किसी पेज को बुकमार्क करने के लिए मेन्यू में ☆ पर टैप करें।</string>
     <string name="file_will_be_removed">फ़ाइल आपके डिवाइस से हटा दी जाएगी।</string>
     <string name="delete">मिटाएं</string>

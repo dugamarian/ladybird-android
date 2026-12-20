@@ -7,6 +7,10 @@ explains how releases are made.
 
 ## Unreleased
 
+### Added
+- Recently closed tabs, in the menu and the tab switcher's menu: the last 25 tabs you closed, to open again after the
+  message offering to undo it is gone. Incognito tabs aren't kept, and clearing your history clears them too.
+
 ### Fixed
 - In dark mode, a page that opens in a new tab is dark while it loads, rather than white.
 

@@ -13,6 +13,7 @@ import java.io.File
 
 data class HistoryEntry(val url: String, var title: String, var lastVisit: Long, var visitCount: Int)
 data class Bookmark(val url: String, var title: String, val added: Long)
+data class ClosedTabEntry(val url: String, val title: String, val closed: Long, val tabId: Long)
 
 /** History, bookmarks, settings and the open tabs, kept as small JSON files in the app's private storage. */
 class BrowserStore(context: Context) {
@@ -21,6 +22,9 @@ class BrowserStore(context: Context) {
 
     val history = mutableListOf<HistoryEntry>()
     val bookmarks = mutableListOf<Bookmark>()
+
+    /** The tabs the user closed, most recent first, for reopening them later. Incognito tabs never go here. */
+    val closedTabs = mutableListOf<ClosedTabEntry>()
 
     init {
         readArray("history.json")?.let { array ->
@@ -33,6 +37,12 @@ class BrowserStore(context: Context) {
             for (i in 0 until array.length()) {
                 val o = array.getJSONObject(i)
                 bookmarks.add(Bookmark(o.getString("url"), o.optString("title"), o.optLong("added")))
+            }
+        }
+        readArray("closed_tabs.json")?.let { array ->
+            for (i in 0 until array.length()) {
+                val o = array.getJSONObject(i)
+                closedTabs.add(ClosedTabEntry(o.getString("url"), o.optString("title"), o.optLong("closed"), o.optLong("tabId", -1)))
             }
         }
     }
@@ -179,12 +189,14 @@ class BrowserStore(context: Context) {
     fun clearHistory() {
         history.clear()
         saveHistory()
+        forgetClosedTabs { true }
     }
 
     /** Forgets the pages last visited at or after [since], in milliseconds since the epoch. */
     fun clearHistorySince(since: Long) {
         history.removeAll { it.lastVisit >= since }
         saveHistory()
+        forgetClosedTabs { it.closed >= since }
     }
 
     fun mostVisited(count: Int): List<HistoryEntry> {
@@ -193,6 +205,31 @@ class BrowserStore(context: Context) {
         return history.sortedByDescending { it.visitCount }
             .filter { seenHosts.add(hostOf(it.url)) }
             .take(count)
+    }
+
+    // --- Recently closed tabs ---
+
+    fun recordClosedTab(url: String, title: String, tabId: Long) {
+        if (!isRecordable(url))
+            return
+        // A page closed again moves to the top rather than showing twice.
+        closedTabs.removeAll { it.url == url }
+        closedTabs.add(0, ClosedTabEntry(url, title, System.currentTimeMillis(), tabId))
+        while (closedTabs.size > MAX_CLOSED_TABS)
+            closedTabs.removeAt(closedTabs.lastIndex)
+        saveClosedTabs()
+    }
+
+    /** Forgets the tabs that came back, by undoing their closing or reopening them from the list. */
+    fun forgetClosedTabs(predicate: (ClosedTabEntry) -> Boolean) {
+        if (closedTabs.removeAll(predicate))
+            saveClosedTabs()
+    }
+
+    private fun saveClosedTabs() {
+        val array = JSONArray()
+        closedTabs.forEach { array.put(JSONObject().put("url", it.url).put("title", it.title).put("closed", it.closed).put("tabId", it.tabId)) }
+        writeArray("closed_tabs.json", array)
     }
 
     private fun saveHistory() {
@@ -296,6 +333,7 @@ class BrowserStore(context: Context) {
 
     companion object {
         private const val MAX_HISTORY = 2000
+        private const val MAX_CLOSED_TABS = 25
         private const val KEY_CPU_PAINTING = "cpuPainting"
 
         fun isRecordable(url: String) = url.startsWith("http://") || url.startsWith("https://")

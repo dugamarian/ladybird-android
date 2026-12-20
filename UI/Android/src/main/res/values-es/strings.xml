@@ -292,6 +292,8 @@
     <string name="sandbox_off_title">¿Desactivar el sandbox?</string>
     <string name="clear_data">Borrar datos</string>
     <string name="history_empty">Tu historial está vacío</string>
+    <string name="recently_closed_tabs">Pestañas cerradas recientemente</string>
+    <string name="recently_closed_tabs_empty">No has cerrado pestañas recientemente</string>
     <string name="bookmarks_empty">No hay marcadores. Toca ☆ en el menú para añadir una página a marcadores.</string>
     <string name="file_will_be_removed">El archivo se eliminará de tu dispositivo.</string>
     <string name="delete">Eliminar</string>

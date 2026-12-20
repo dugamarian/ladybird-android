@@ -292,6 +292,8 @@
     <string name="sandbox_off_title">Disattivare la sandbox?</string>
     <string name="clear_data">Cancella dati</string>
     <string name="history_empty">La cronologia è vuota</string>
+    <string name="recently_closed_tabs">Schede chiuse di recente</string>
+    <string name="recently_closed_tabs_empty">Nessuna scheda chiusa di recente</string>
     <string name="bookmarks_empty">Nessun preferito. Tocca ☆ nel menu per aggiungere una pagina ai preferiti.</string>
     <string name="file_will_be_removed">Il file verrà rimosso dal dispositivo.</string>
     <string name="delete">Elimina</string>

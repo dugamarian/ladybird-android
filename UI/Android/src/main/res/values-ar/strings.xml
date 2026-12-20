@@ -292,6 +292,8 @@
     <string name="sandbox_off_title">هل تريد إيقاف وضع الحماية؟</string>
     <string name="clear_data">محو البيانات</string>
     <string name="history_empty">سجلّك فارغ</string>
+    <string name="recently_closed_tabs">علامات التبويب المغلقة مؤخرًا</string>
+    <string name="recently_closed_tabs_empty">لم تُغلق أي علامة تبويب مؤخرًا</string>
     <string name="bookmarks_empty">لا توجد إشارات مرجعية. انقر على ☆ في القائمة لإضافة صفحة.</string>
     <string name="file_will_be_removed">ستتم إزالة الملف من جهازك.</string>
     <string name="delete">حذف</string>

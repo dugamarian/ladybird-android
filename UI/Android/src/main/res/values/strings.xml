@@ -303,6 +303,8 @@
     <string name="sandbox_off_title">Turn off the sandbox?</string>
     <string name="clear_data">Clear data</string>
     <string name="history_empty">Your history is empty</string>
+    <string name="recently_closed_tabs">Recently closed tabs</string>
+    <string name="recently_closed_tabs_empty">No tabs closed lately</string>
     <string name="bookmarks_empty">No bookmarks yet. Tap ☆ in the menu to bookmark a page.</string>
     <string name="file_will_be_removed">The file will be removed from your device.</string>
     <string name="delete">Delete</string>

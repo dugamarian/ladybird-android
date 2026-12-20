@@ -1220,6 +1220,9 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     /** Call before the tab's group may go. */
     private fun rememberClosedTab(tab: Tab, index: Int, wasActive: Boolean) {
         recentlyClosedTabs.add(ClosedTab(tab.id, tab.pageUrl, tab.title, tab.displayTitle, tab.openerId, tab.isIncognito, groupOf(tab), index, wasActive, tab.favicon, tab.thumbnail, tab.webApp))
+        // The recently closed tabs list keeps it after the message goes.
+        if (!tab.isIncognito)
+            store.recordClosedTab(tab.pageUrl, tab.title, tab.id)
         // Tabs that close together, as those of a group, get one message.
         if (undoCloseOfferPending)
             return
@@ -1255,6 +1258,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val closed = recentlyClosedTabs.toList()
         recentlyClosedTabs.clear()
         undoCloseSnackbar = null
+        val reopenedIds = closed.map { it.id }.toSet()
+        store.forgetClosedTabs { it.tabId in reopenedIds }
         var reactivate: Tab? = null
         // Each tab was at its index once those closed before it were gone, so they go back the other way round.
         for (c in closed.asReversed()) {
@@ -2805,7 +2810,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             } else {
                 popup.menu.add(0, 1, 0, if (switcherShowsIncognito) R.string.close_incognito_tabs else R.string.close_all_tabs)
                 popup.menu.add(0, 3, 1, R.string.new_incognito_tab)
-                popup.menu.add(0, 2, 2, R.string.settings)
+                popup.menu.add(0, 7, 2, R.string.recently_closed_tabs)
+                popup.menu.add(0, 2, 3, R.string.settings)
             }
             popup.setOnMenuItemClickListener {
                 when (it.itemId) {
@@ -2818,6 +2824,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                     4 -> group?.let { renameGroup(it) }
                     5 -> group?.let { ungroup(it) }
                     6 -> group?.let { closeGroup(it) }
+                    7 -> showRecentlyClosedTabs()
                 }
                 true
             }
@@ -3340,6 +3347,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             add(R.drawable.ic_incognito, R.string.new_incognito_tab) { createTab(null, activate = true, incognito = true) }
             divider()
             add(R.drawable.ic_history, R.string.history) { showHistory() }
+            add(R.drawable.ic_tab_reopen, R.string.recently_closed_tabs) { showRecentlyClosedTabs() }
             add(R.drawable.ic_download, R.string.downloads) { showDownloads() }
             add(R.drawable.ic_star_border, R.string.bookmarks) { showBookmarks() }
             divider()
@@ -4484,6 +4492,23 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                     "${BrowserStore.hostOf(h.url)} · ${DateUtils.getRelativeTimeSpanString(h.lastVisit)}") { store.removeHistory(h) }
             }
         }, { refresh -> showClearBrowsingData(onCleared = refresh) })
+    }
+
+    /** The tabs closed lately, kept after the message offering to undo it goes; tapping one opens it in a new tab. */
+    private fun showRecentlyClosedTabs() {
+        showListScreen(getString(R.string.recently_closed_tabs), getString(R.string.clear), getString(R.string.recently_closed_tabs_empty), {
+            store.closedTabs.map { c ->
+                ListEntry(c.title.ifBlank { c.url }, c.url, "${BrowserStore.hostOf(c.url)} · ${DateUtils.getRelativeTimeSpanString(c.closed)}", onOpen = {
+                    closeScreens()
+                    store.forgetClosedTabs { it === c }
+                    hideTabSwitcherIfShown()
+                    createTab(c.url, activate = true)
+                }) { store.forgetClosedTabs { it === c } }
+            }
+        }, { refresh ->
+            store.forgetClosedTabs { true }
+            refresh()
+        })
     }
 
     private fun showBookmarks() {
