@@ -298,6 +298,12 @@ void HubConnection::view_request_external_url_confirmation(u64 view_id, u64 answ
     AndroidApplication::request_external_url_confirmation(view_id, answer_id, url.serialize(), initiator, application_name, view->is_private());
 }
 
+void HubConnection::view_offer_refused_external_url(u64 view_id, URL::URL url)
+{
+    if (RemoteViewAndroid::find(view_id))
+        AndroidApplication::offer_refused_external_url(view_id, url.serialize());
+}
+
 #define FOR_VIEW(view_id, action)                       \
     do {                                                \
         if (auto* view = RemoteViewAndroid::find(view_id)) \

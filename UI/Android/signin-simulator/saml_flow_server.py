@@ -63,10 +63,10 @@ FAKE_SAML_RESPONSE = "PHNhbWxwOlJlc3BvbnNlIElEPSJmYWtlIi8+"  # <samlp:Response I
 
 
 class Flow:
-    def __init__(self, sp_origin, idp_origin, app_scheme):
+    def __init__(self, sp_origin, idp_origin, app_url):
         self.sp_origin = sp_origin.rstrip("/")
         self.idp_origin = idp_origin.rstrip("/")
-        self.app_scheme = app_scheme
+        self.app_url = app_url
         self.lock = threading.Lock()
         self.events = []
         # The variant of each fake IdP session, which the IdP keeps on its side as a real one keeps its flow.
@@ -311,13 +311,14 @@ function doLoad() {{
     def sp_complete(self):
         variant = self.query().get("variant", ["default"])[0]
         cookie_present = "sp_session" in self.cookies()
-        app_url = f"{self.flow.app_scheme}://signin/complete?code={secrets.token_hex(6)}"
+        app_url = self.flow.app_url.replace("{code}", secrets.token_hex(6))
         if variant == "web":
             self.record(302, cookie_present=cookie_present, variant=variant)
             return self.send(302, headers=[("Location", f"{self.flow.sp_origin}/sp/done")])
         if variant == "intent":
             fallback = urllib.parse.quote(f"{self.flow.sp_origin}/sp/done", safe="")
-            location = f"intent://signin/complete#Intent;scheme={self.flow.app_scheme};package=org.example.signin.simulator;S.browser_fallback_url={fallback};end"
+            scheme = urllib.parse.urlsplit(app_url).scheme or "testapp"
+            location = f"intent://signin/complete#Intent;scheme={scheme};package=org.example.signin.simulator;S.browser_fallback_url={fallback};end"
             self.record(302, cookie_present=cookie_present, variant=variant)
             return self.send(302, headers=[("Location", location)])
         if variant == "script":
@@ -338,10 +339,13 @@ def main():
     parser.add_argument("--bind", default="0.0.0.0")
     parser.add_argument("--sp-origin", help="the SP's origin as the phone reaches it (default http://127.0.0.1:PORT)")
     parser.add_argument("--idp-origin", help="the IdP's origin as the phone reaches it (default http://localhost:PORT)")
-    parser.add_argument("--app-scheme", default="testapp")
+    parser.add_argument("--app-url", default="testapp://signin/complete?code={code}",
+                        help="where the sign-in hands back to the app; {code} becomes a random code. On a phone, a scheme "
+                             "that an installed app opens shows the browser's offer to open it, e.g. "
+                             "'mailto:signin@example.invalid?subject={code}'")
     arguments = parser.parse_args()
     Handler.flow = Flow(arguments.sp_origin or f"http://127.0.0.1:{arguments.port}",
-                        arguments.idp_origin or f"http://localhost:{arguments.port}", arguments.app_scheme)
+                        arguments.idp_origin or f"http://localhost:{arguments.port}", arguments.app_url)
     server = ThreadingHTTPServer((arguments.bind, arguments.port), Handler)
     print(f"Sign-in simulator on port {arguments.port}: SP {Handler.flow.sp_origin}, IdP {Handler.flow.idp_origin}", file=sys.stderr, flush=True)
     try:

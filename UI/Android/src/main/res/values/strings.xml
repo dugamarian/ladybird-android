@@ -335,6 +335,7 @@
     <string name="no_app_for_link">No app on this phone opens this link</string>
     <string name="open_in_other_app_title">Open in another app?</string>
     <string name="open_in_app_title">Open in %1$s?</string>
+    <string name="page_wants_to_open_app">This page wants to open %1$s.</string>
     <string name="file_create_failed">Couldn\'t create the file</string>
     <string name="file_write_failed">Couldn\'t write the file</string>
     <string name="incognito_channel">Incognito tabs</string>

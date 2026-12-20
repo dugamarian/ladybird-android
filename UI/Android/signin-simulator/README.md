@@ -67,10 +67,18 @@ adb reverse tcp:8800 tcp:8800
    ```
 
    (Leave out the package, so that Android chooses the default browser, as itsme's return does.)
-4. Watch whether the new tab gets past the blank pages. `http://127.0.0.1:8800/log` shows how far the server got; in a
-   browser that works, the last step of the `default` variant is `GET /sp/complete … 302` and then the question whether
-   to open `testapp:` (no app opens it, which is expected).
-5. Settings → Sign-in diagnostics → Share the record, then turn the record off and delete it.
+4. Watch whether the new tab gets past the blank pages. `http://127.0.0.1:8800/log` shows how far the server got: in a
+   browser that works, the last step of the `default` variant is `GET /sp/complete … 302`.
+5. The hand-off back to the app comes from forms that submitted themselves, without a tap, so the browser does not open
+   the app by itself: it offers to, at the bottom of the screen ("This page wants to open …", **Open**), and opens it
+   only if the user taps **Open**. No app opens `testapp:`, so there is nothing to offer and the record says
+   `external-offer-skipped … reason=no-app-opens-it`. To see the offer, hand back to an app that the phone has, for
+   example an email app:
+
+   ```sh
+   python3 saml_flow_server.py --port 8800 --app-url 'mailto:signin@example.invalid?subject={code}'
+   ```
+6. Settings → Sign-in diagnostics → Share the record, then turn the record off and delete it.
 
 The simulator runs over plain HTTP on the phone's own loopback. If the browser's HTTPS-first mode refuses it, turn that
 mode off for the test. The eHealth-specific handling of the return (`AuthenticationReturn.kt`) only applies to

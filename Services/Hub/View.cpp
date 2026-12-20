@@ -262,6 +262,11 @@ void View::forward_callbacks_to_ui(bool is_tab)
             ui->send<Messages::HubClient::ViewRequestExternalUrlConfirmation>(view_id(), answer_id, url, initiator_origin, handler.application_name());
         };
 
+        on_offer_refused_external_url = [this](URL::URL const& url) {
+            if (auto* ui = ConnectionFromUI::the())
+                ui->send<Messages::HubClient::ViewOfferRefusedExternalUrl>(view_id(), url);
+        };
+
         on_request_permission = [this](WebView::PermissionPromptRequest const& request, WebView::PermissionPromptCallback on_outcome) {
             auto* ui = ConnectionFromUI::the();
             if (!ui) {

@@ -1517,6 +1517,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             exitFullscreen(byUser = true)
         if (previous != null && previous !== tab) {
             pendingAuthentication = null
+            refusedExternalUrlOffer?.dismiss()
             if (pendingSamlTab == previous.id)
                 pendingSamlTab = null
             hideFindBar()
@@ -5638,6 +5639,60 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             snackbar(getString(R.string.no_app_for_link), Snackbar.LENGTH_LONG).show()
     }
 
+    /** The offer of a link that a page could not open by itself (see [onOfferRefusedExternalUrl]), and what it was for. */
+    private var refusedExternalUrlOffer: Snackbar? = null
+    private var refusedExternalUrlOfferKey: Pair<Long, String>? = null
+
+    /**
+     * A page tried to open another app without the user's tap, which the engine refused. A sign-in that hands back to
+     * the app that started it often does so from a form that submits itself after the return from another app, such
+     * as an identity app: refused silently, it would leave the user on a blank page. Instead, the browser names the app
+     * that opens the link, and opens it only when the user taps the offer, so that the hand-off stays the user's
+     * decision. Only the active tab's page makes an offer, and leaving the tab withdraws it.
+     */
+    private fun onOfferRefusedExternalUrl(viewId: Long, url: String) {
+        val tab = activeTab
+        if (tab == null || tab.view?.impl?.takeIf { it.isInitialized }?.viewId != viewId) {
+            NavigationDiagnostics.record("external-offer-skipped", "view=$viewId url=${NavigationDiagnostics.describeUrl(url)} reason=not-the-active-tab")
+            return
+        }
+        // A page that keeps trying shows its offer once.
+        if (refusedExternalUrlOfferKey == viewId to url && refusedExternalUrlOffer?.isShownOrQueued == true)
+            return
+        val resolution = ExternalApps.resolve(this, url)
+        if (resolution == null) {
+            NavigationDiagnostics.record("external-offer-skipped", "view=$viewId url=${NavigationDiagnostics.describeUrl(url)} reason=no-app-opens-it")
+            return
+        }
+        val app = resolution.applicationName ?: getString(R.string.another_app)
+        NavigationDiagnostics.record("external-offer-shown", "view=$viewId url=${NavigationDiagnostics.describeUrl(url)} " +
+            "app=${NavigationDiagnostics.describePackage(resolution.intent.`package` ?: resolution.intent.component?.packageName ?: "chooser")}")
+        var text = getString(R.string.page_wants_to_open_app, app)
+        if (tab.isIncognito)
+            text += " " + getString(R.string.external_outside_incognito)
+        refusedExternalUrlOffer?.dismiss()
+        val offer = snackbar(text, REFUSED_EXTERNAL_URL_OFFER_MS)
+        offer.setAction(R.string.action_open) {
+            if (activeTab !== tab)
+                return@setAction
+            val launched = runCatching { startActivity(resolution.intent) }.isSuccess
+            NavigationDiagnostics.record("external-offer-accepted", "view=$viewId url=${NavigationDiagnostics.describeUrl(url)} launched=$launched")
+            if (!launched)
+                snackbar(getString(R.string.no_app_for_link), Snackbar.LENGTH_LONG).show()
+        }
+        offer.addCallback(object : Snackbar.Callback() {
+            override fun onDismissed(transientBottomBar: Snackbar?, event: Int) {
+                if (refusedExternalUrlOffer !== transientBottomBar)
+                    return
+                refusedExternalUrlOffer = null
+                refusedExternalUrlOfferKey = null
+            }
+        })
+        refusedExternalUrlOffer = offer
+        refusedExternalUrlOfferKey = viewId to url
+        offer.show()
+    }
+
     private fun onConfirmExternalUrl(viewId: Long, answerId: Long, url: String, initiator: String, applicationName: String, isPrivate: Boolean) {
         NavigationDiagnostics.record("external-confirm-asked", "view=$viewId url=${NavigationDiagnostics.describeUrl(url)} initiator=${NavigationDiagnostics.describeHost(initiator)} lifecycle=${lifecycle.currentState} private=$isPrivate")
         if (pendingAuthentication?.belongsTo(viewId, SystemClock.elapsedRealtime()) == true)
@@ -5782,6 +5837,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         // WebView::DefaultBrowserStatus.
         private const val DEFAULT_BROWSER_UNAVAILABLE = 1
         private const val DEFAULT_BROWSER_NOT_DEFAULT = 2
+        /** How long the offer of a link that a page could not open stays, as the user may be looking elsewhere. */
+        private const val REFUSED_EXTERNAL_URL_OFFER_MS = 30_000
         private const val DEFAULT_BROWSER_DEFAULT = 3
         /** WebView::CaptureDevice: the microphone and the camera. */
         private const val CAPTURE_DEVICE_CAMERA = 1

@@ -80,6 +80,7 @@ private:
     virtual void external_url_launch(u64, u64, URL::URL) override;
     virtual void external_url_release_handler(u64) override;
     virtual void view_request_external_url_confirmation(u64, u64, URL::URL, URL::Origin, String) override;
+    virtual void view_offer_refused_external_url(u64, URL::URL) override;
     virtual void geolocation_start() override;
     virtual void geolocation_request_position(u64) override;
     virtual void geolocation_cancel_position_request(u64) override;

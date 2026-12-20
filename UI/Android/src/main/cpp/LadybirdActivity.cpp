@@ -51,6 +51,7 @@ static jmethodID s_resolve_external_url_method;
 static jmethodID s_launch_external_url_method;
 static jmethodID s_release_external_url_method;
 static jmethodID s_confirm_external_url_method;
+static jmethodID s_offer_refused_external_url_method;
 static jmethodID s_translator_detect_language_method;
 static jmethodID s_translator_target_languages_method;
 static jmethodID s_translator_create_session_method;
@@ -457,6 +458,14 @@ void AndroidApplication::request_external_url_confirmation(u64 view_id, u64 answ
     env.get()->DeleteLocalRef(jname);
 }
 
+void AndroidApplication::offer_refused_external_url(u64 view_id, String const& url)
+{
+    JavaEnvironment env(global_vm);
+    auto jurl = env.jstring_from_ak_string(url);
+    env.get()->CallVoidMethod(s_java_instance, s_offer_refused_external_url_method, static_cast<jlong>(view_id), jurl);
+    env.get()->DeleteLocalRef(jurl);
+}
+
 }
 
 extern "C" JNIEXPORT jboolean JNICALL Java_org_serenityos_ladybird_LadybirdActivity_initNativeCode(JNIEnv*, jobject, jstring, jstring, jstring, jstring, jstring, jstring, jstring, jobject, jboolean);
@@ -535,7 +544,8 @@ Java_org_serenityos_ladybird_LadybirdActivity_initNativeCode(JNIEnv* env, jobjec
     s_launch_external_url_method = env->GetMethodID(clazz, "onLaunchExternalUrl", "(JJLjava/lang/String;)V");
     s_release_external_url_method = env->GetMethodID(clazz, "onReleaseExternalUrlHandler", "(J)V");
     s_confirm_external_url_method = env->GetMethodID(clazz, "onConfirmExternalUrl", "(JJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V");
-    VERIFY(s_resolve_external_url_method && s_launch_external_url_method && s_release_external_url_method && s_confirm_external_url_method);
+    s_offer_refused_external_url_method = env->GetMethodID(clazz, "onOfferRefusedExternalUrl", "(JLjava/lang/String;)V");
+    VERIFY(s_resolve_external_url_method && s_launch_external_url_method && s_release_external_url_method && s_confirm_external_url_method && s_offer_refused_external_url_method);
     s_translator_detect_language_method = env->GetMethodID(clazz, "onTranslatorDetectLanguage", "(JLjava/lang/String;Ljava/lang/String;)V");
     s_translator_target_languages_method = env->GetMethodID(clazz, "onTranslatorTargetLanguages", "(JLjava/lang/String;[Ljava/lang/String;)V");
     s_translator_create_session_method = env->GetMethodID(clazz, "onTranslatorCreateSession", "(JLjava/lang/String;Ljava/lang/String;)V");

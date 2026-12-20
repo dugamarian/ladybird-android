@@ -1883,6 +1883,7 @@ void ViewImplementation::handle_external_url(URL::URL url, URL::Origin initiator
 
     if (has_authentication_return() && (initiator_origin.is_opaque() || initiator_origin.scheme() != "https"sv)) {
         record_external_url("external-url-blocked"sv, "reason=authentication-return-needs-an-https-initiator"sv);
+        offer_refused_external_url(url, is_top_level_navigation);
         return;
     }
     auto state_before_decision = diagnostics ? m_external_url_request_policy.describe_state() : String {};
@@ -1900,6 +1901,7 @@ void ViewImplementation::handle_external_url(URL::URL url, URL::Origin initiator
                 reason = "browser-ui-allowance-for-another-url"sv;
             record_external_url("external-url-blocked"sv, MUST(String::formatted("reason={} before=({})", reason, state_before_decision)));
         }
+        offer_refused_external_url(url, is_top_level_navigation);
         return;
     }
 
@@ -1993,6 +1995,35 @@ void ViewImplementation::handle_external_url(URL::URL url, URL::Origin initiator
         };
         view->on_request_external_url_confirmation(url, initiator_origin, *handler, move(on_complete));
     });
+}
+
+// A page may open another app only from the user's tap, or from what follows it closely. A refused attempt would
+// otherwise leave nothing on screen: a sign-in that hands back to the app that started it, from a form that submitted
+// itself after the return from another app, stops on a blank page. The UI offers the refused attempt instead, naming
+// the app that would open it, and opens it only if the user taps the offer, so that the hand-off stays the user's
+// decision. Like the allowances, the offer is for the top-level page alone, and never for a scheme the browser denies.
+void ViewImplementation::offer_refused_external_url(URL::URL const& url, bool is_top_level_navigation)
+{
+    auto skip = [&](StringView reason) {
+        if (NavigationDiagnostics::is_enabled())
+            NavigationDiagnostics::record(m_view_id, "external-url-offer-skipped"sv, MUST(String::formatted("url={} reason={}", NavigationDiagnostics::describe_url(url), reason)));
+    };
+    if (!is_top_level_navigation)
+        return skip("child-frame"sv);
+    if (ExternalURLRequestPolicy::is_denied_scheme(url.scheme()))
+        return skip("denied-scheme"sv);
+    if (!on_offer_refused_external_url)
+        return skip("no-offer-ui"sv);
+
+    // A page that keeps trying sends the UI one offer a second at most, which the UI shows once.
+    auto now = MonotonicTime::now();
+    if (m_last_refused_external_url_offer.has_value() && now - *m_last_refused_external_url_offer < AK::Duration::from_seconds(1))
+        return skip("offered-less-than-a-second-ago"sv);
+    m_last_refused_external_url_offer = now;
+
+    if (NavigationDiagnostics::is_enabled())
+        NavigationDiagnostics::record(m_view_id, "external-url-offered"sv, MUST(String::formatted("url={}", NavigationDiagnostics::describe_url(url))));
+    on_offer_refused_external_url(url);
 }
 
 void ViewImplementation::did_return_from_authentication_app()

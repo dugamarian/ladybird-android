@@ -812,6 +812,9 @@ public:
     Function<void(bool is_covered)> on_page_cover_change;
     Function<void()> on_before_browser_initiated_navigation;
     Function<void(URL::URL const&, URL::Origin const&, ExternalURLHandler const&, Function<void(bool)>)> on_request_external_url_confirmation;
+    // A page tried to open another app without the user's tap, which the browser refused. The UI may offer it: the app
+    // opens only if the user taps the offer.
+    Function<void(URL::URL const&)> on_offer_refused_external_url;
     Function<void()> on_request_accept_dialog;
     Function<void()> on_request_website_issue_report;
     Function<void()> on_request_screenshot;
@@ -1141,6 +1144,7 @@ protected:
 
     void send_context_menu_request(ContextMenuRequest, Gfx::IntPoint content_position, Optional<String> const& selected_text = {}, Optional<Web::PageId> selection_page = {});
     void handle_external_url(URL::URL, URL::Origin, bool has_transient_activation, bool is_top_level_navigation = false);
+    void offer_refused_external_url(URL::URL const&, bool is_top_level_navigation);
     bool may_offer_app_link(URL::URL const&) const;
     void handle_external_url_from_user_input(URL::URL const&);
     void complete_external_url_request();
@@ -1328,6 +1332,7 @@ protected:
     size_t m_text_replacement_requests_allowed { 0 };
     void allow_text_replacement_request_for(u32 typed_code_point);
     bool m_external_url_confirmation_pending { false };
+    Optional<MonotonicTime> m_last_refused_external_url_offer;
 
     RefPtr<Core::Timer> m_backing_store_shrink_timer;
 

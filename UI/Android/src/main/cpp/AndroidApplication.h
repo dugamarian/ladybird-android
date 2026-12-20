@@ -66,6 +66,8 @@ struct AndroidApplication {
     static void launch_external_url(u64 handler_id, u64 request_id, String const& url);
     static void release_external_url_handler(u64 handler_id);
     static void request_external_url_confirmation(u64 view_id, u64 answer_id, String const& url, String const& initiator, String const& application_name, bool is_private);
+    // A link of such a scheme that the page tried to open without the user's tap, which the UI may offer to open.
+    static void offer_refused_external_url(u64 view_id, String const& url);
 };
 
 }
