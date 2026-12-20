@@ -166,6 +166,8 @@
     <string name="settings_general">Algemeen</string>
     <string name="search_engine">Zoekmachine</string>
     <string name="theme">Thema</string>
+    <string name="page_zoom">Paginazoom</string>
+    <string name="page_zoom_summary">%1$s op elke site waarop je zelf niet hebt gezoomd</string>
     <string name="autoplay">Automatisch afspelen</string>
     <string name="external_links_incognito">Links uit andere apps incognito openen</string>
     <string name="close_tabs_on_exit">Tabbladen sluiten bij afsluiten</string>

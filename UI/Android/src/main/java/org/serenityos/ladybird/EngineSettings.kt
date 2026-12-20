@@ -187,6 +187,13 @@ class EngineSettings(private val readJson: () -> String, private val sendChanges
 
     fun setConnectionsPerDownload(count: Int) = setConfigVariable(MAXIMUM_CONNECTIONS_PER_DOWNLOAD, count)
 
+    // --- Page zoom ---
+
+    /** How big pages show, text and images alike, on every site the user hasn't zoomed in or out on themselves. */
+    val defaultZoom: Double get() = section("content").optDouble("defaultZoomLevelFactor", 1.0)
+
+    fun setDefaultZoom(factor: Double) = set("content.defaultZoomLevelFactor", factor)
+
     // --- Site settings ---
 
     /** "allow-audio-and-video", "block-audio" or "block-audio-and-video". */

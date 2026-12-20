@@ -165,6 +165,8 @@
     <string name="settings_general">Общие</string>
     <string name="search_engine">Поисковая система</string>
     <string name="theme">Тема</string>
+    <string name="page_zoom">Масштаб страниц</string>
+    <string name="page_zoom_summary">%1$s на всех сайтах, масштаб которых вы не меняли сами</string>
     <string name="autoplay">Автовоспроизведение</string>
     <string name="external_links_incognito">Открывать ссылки из других приложений в режиме инкогнито</string>
     <string name="close_tabs_on_exit">Закрывать вкладки при выходе</string>

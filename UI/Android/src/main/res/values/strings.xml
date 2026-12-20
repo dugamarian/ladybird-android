@@ -172,6 +172,8 @@
     <string name="settings_general">General</string>
     <string name="search_engine">Search engine</string>
     <string name="theme">Theme</string>
+    <string name="page_zoom">Page zoom</string>
+    <string name="page_zoom_summary">%1$s on every site you haven\'t zoomed yourself</string>
     <string name="autoplay">Autoplay</string>
     <string name="external_links_incognito">Open links from other apps in incognito</string>
     <string name="close_tabs_on_exit">Close tabs on exit</string>

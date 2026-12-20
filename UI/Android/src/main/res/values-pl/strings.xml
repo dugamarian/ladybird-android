@@ -165,6 +165,8 @@
     <string name="settings_general">Ogólne</string>
     <string name="search_engine">Wyszukiwarka</string>
     <string name="theme">Motyw</string>
+    <string name="page_zoom">Powiększenie strony</string>
+    <string name="page_zoom_summary">%1$s na każdej stronie, której sam nie powiększyłeś</string>
     <string name="autoplay">Autoodtwarzanie</string>
     <string name="external_links_incognito">Otwieraj linki z innych aplikacji w trybie incognito</string>
     <string name="close_tabs_on_exit">Zamykaj karty przy wyjściu</string>

@@ -165,6 +165,8 @@
     <string name="settings_general">عام</string>
     <string name="search_engine">محرك البحث</string>
     <string name="theme">المظهر</string>
+    <string name="page_zoom">تكبير الصفحة</string>
+    <string name="page_zoom_summary">%1$s في كل موقع لم تغيّر تكبيره بنفسك</string>
     <string name="autoplay">التشغيل التلقائي</string>
     <string name="external_links_incognito">فتح الروابط من التطبيقات الأخرى في وضع التصفح المتخفي</string>
     <string name="close_tabs_on_exit">إغلاق علامات التبويب عند الخروج</string>

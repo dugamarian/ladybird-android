@@ -78,7 +78,6 @@ interface WebViewClient {
     /** The page asks for the window to fill the screen, as for a video, or is done with that. */
     fun onFullscreenWindow(enter: Boolean)
     fun onFullScreenshot(requestId: Long, path: String?)
-    fun onZoomChanged(level: Float)
     /** The user wants to look up text that they selected in the page. */
     fun onSearchText(text: String)
     fun onPageContent(requestId: Long, url: String?, manifestUrl: String?, title: String?, html: String?)
@@ -98,7 +97,6 @@ interface WebViewClient {
 class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     val impl = WebViewImplementation(this)
     var client: WebViewClient? = null
-    private var zoomLevel = 1f
     private var surface: Surface? = null
     /** The size the page lays out at, known before the view is on screen (see [presize]). */
     private var pageWidth = 0
@@ -164,12 +162,13 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
 
     fun loadURL(url: String) = impl.loadURL(url)
 
-    val currentZoom get() = zoomLevel
+    /**
+     * The page's zoom level, asked for each time, as it changes with the site and the settings as well as with the menu's
+     * buttons. Scrolls don't scale by it: the engine takes their deltas in unzoomed CSS pixels.
+     */
+    val currentZoom get() = if (impl.isInitialized) impl.zoomLevel().takeIf { it > 0f } ?: 1f else 1f
 
-    fun zoom(direction: Int): Float {
-        zoomLevel = impl.zoom(direction)
-        return zoomLevel
-    }
+    fun zoom(direction: Int): Float = impl.zoom(direction)
 
     /** Frames received from WebContent, for the frame rate overlay. */
     var framesReceived = 0L
@@ -278,9 +277,9 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     private var momentumRawX = 0f
     private var momentumRawY = 0f
 
-    /** Touch scrolls go to the Compositor as the steps of a gesture, in CSS pixels. */
+    /** Touch scrolls go to the Compositor as the steps of a gesture, in CSS pixels at a zoom of 100%. */
     private fun sendScrollGestureStep(dx: Float, dy: Float, event: MotionEvent) {
-        val scale = pageDensity() * zoomLevel
+        val scale = pageDensity()
         scrollGestureActive = true
         impl.scrollGesture(WebViewImplementation.SCROLL_ONGOING, event.x, event.y, event.rawX, event.rawY, dx / scale, dy / scale)
     }
@@ -326,16 +325,16 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
             lastFlingX = scroller.currX
             lastFlingY = scroller.currY
             if (dx != 0 || dy != 0) {
-                val scale = pageDensity() * zoomLevel
+                val scale = pageDensity()
                 impl.scrollGesture(WebViewImplementation.SCROLL_MOMENTUM, momentumX, momentumY, momentumRawX, momentumRawY, dx / scale, dy / scale)
             }
             postOnAnimation(this)
         }
     }
 
-    /** Wheel deltas are in CSS pixels; finger movement is in device pixels. */
+    /** Wheel deltas are in CSS pixels at a zoom of 100%; finger movement is in device pixels. */
     private fun sendScroll(dx: Float, dy: Float, x: Float, y: Float) {
-        val scale = pageDensity() * zoomLevel
+        val scale = pageDensity()
         wheelRemainderX += dx / scale
         wheelRemainderY += dy / scale
         val wheelX = wheelRemainderX.toInt()
@@ -446,7 +445,7 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
 
     private fun scrollByFinger(distanceX: Float, distanceY: Float, event: MotionEvent) {
         // A gesture that starts by pulling down a page at its top pulls to refresh. One that scrolled first doesn't.
-        if (!pulling && !scrollGestureActive && isScrolledToTop && zoomLevel <= 1.01f && distanceY < 0 && -distanceY >= kotlin.math.abs(distanceX)) {
+        if (!pulling && !scrollGestureActive && isScrolledToTop && distanceY < 0 && -distanceY >= kotlin.math.abs(distanceX)) {
             pulling = true
             pullDistance = 0f
         }

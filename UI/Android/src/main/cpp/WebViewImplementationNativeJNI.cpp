@@ -284,6 +284,12 @@ LADYBIRD_JNI(jfloat, nativeZoom, JNIEnv*, jobject, jlong instance, jint directio
     return static_cast<jfloat>(view.state().zoom_level);
 }
 
+// The zoom level the Hub last told the view of: the site's own, the default one, or what the user chose.
+LADYBIRD_JNI(jfloat, nativeZoomLevel, JNIEnv*, jobject, jlong instance)
+{
+    return static_cast<jfloat>(view_from(instance).state().zoom_level);
+}
+
 // Pinch zoom, which the page shows by scaling its visual viewport.
 LADYBIRD_JNI(void, nativePinch, JNIEnv*, jobject, jlong instance, jfloat focus_x, jfloat focus_y, jfloat scale_delta, jboolean continues_gesture)
 {

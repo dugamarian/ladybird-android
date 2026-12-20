@@ -10,9 +10,13 @@ explains how releases are made.
 ### Added
 - Recently closed tabs, in the menu and the tab switcher's menu: the last 25 tabs you closed, to open again after the
   message offering to undo it is gone. Incognito tabs aren't kept, and clearing your history clears them too.
+- Page zoom, in Settings › General: how big text and images show on every site you haven't zoomed yourself, from 75%
+  to 200%. Open tabs change at once.
 
 ### Fixed
 - In dark mode, a page that opens in a new tab is dark while it loads, rather than white.
+- On a zoomed page, the page moves with your finger, rather than slower, and pulling down at its top refreshes it.
+- The menu's zoom shows the zoom a site keeps from before, rather than 100%.
 
 ## 0.4.1.3 (2026-12-20)
 

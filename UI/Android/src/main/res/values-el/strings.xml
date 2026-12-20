@@ -165,6 +165,8 @@
     <string name="settings_general">Γενικά</string>
     <string name="search_engine">Μηχανή αναζήτησης</string>
     <string name="theme">Θέμα</string>
+    <string name="page_zoom">Ζουμ σελίδας</string>
+    <string name="page_zoom_summary">%1$s σε κάθε ιστότοπο που δεν έχετε μεγεθύνει οι ίδιοι</string>
     <string name="autoplay">Αυτόματη αναπαραγωγή</string>
     <string name="external_links_incognito">Άνοιγμα συνδέσμων από άλλες εφαρμογές σε ανώνυμη περιήγηση</string>
     <string name="close_tabs_on_exit">Κλείσιμο καρτελών κατά την έξοδο</string>

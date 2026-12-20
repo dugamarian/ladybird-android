@@ -165,6 +165,8 @@
     <string name="settings_general">Général</string>
     <string name="search_engine">Moteur de recherche</string>
     <string name="theme">Thème</string>
+    <string name="page_zoom">Zoom des pages</string>
+    <string name="page_zoom_summary">%1$s sur chaque site que vous n\'avez pas zoomé vous-même</string>
     <string name="autoplay">Lecture automatique</string>
     <string name="external_links_incognito">Ouvrir les liens des autres applications en navigation privée</string>
     <string name="close_tabs_on_exit">Fermer les onglets en quittant</string>

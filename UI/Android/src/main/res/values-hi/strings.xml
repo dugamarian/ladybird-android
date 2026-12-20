@@ -165,6 +165,8 @@
     <string name="settings_general">सामान्य</string>
     <string name="search_engine">सर्च इंजन</string>
     <string name="theme">थीम</string>
+    <string name="page_zoom">पेज ज़ूम</string>
+    <string name="page_zoom_summary">%1$s, हर उस साइट पर जिसे आपने खुद ज़ूम नहीं किया</string>
     <string name="autoplay">ऑटोप्ले</string>
     <string name="external_links_incognito">दूसरे ऐप के लिंक गुप्त मोड में खोलें</string>
     <string name="close_tabs_on_exit">बाहर निकलने पर टैब बंद करें</string>

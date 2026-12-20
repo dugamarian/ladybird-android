@@ -165,6 +165,8 @@
     <string name="settings_general">常规</string>
     <string name="search_engine">搜索引擎</string>
     <string name="theme">主题</string>
+    <string name="page_zoom">页面缩放</string>
+    <string name="page_zoom_summary">%1$s，适用于您未自行缩放的所有网站</string>
     <string name="autoplay">自动播放</string>
     <string name="external_links_incognito">在无痕模式下打开来自其他应用的链接</string>
     <string name="close_tabs_on_exit">退出时关闭标签页</string>

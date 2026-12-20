@@ -3379,15 +3379,16 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             fun refreshPercent(level: Float) {
                 percent.text = "${(level * 100).toInt()}%"
             }
-            refreshPercent(tab.zoomLevel)
+            refreshPercent(tab.view?.currentZoom ?: 1f)
             fun zoomButton(icon: Int, direction: Int) = ImageButton(this).apply {
                 setImageResource(icon)
                 setBackgroundResource(android.R.drawable.list_selector_background)
                 layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
                 setOnClickListener {
                     val v = tab.view ?: return@setOnClickListener
-                    tab.zoomLevel = v.zoom(direction)
-                    refreshPercent(tab.zoomLevel)
+                    v.zoom(direction)
+                    // The new level comes back from the Hub a moment later.
+                    percent.postDelayed({ refreshPercent(v.currentZoom) }, ZOOM_ANSWER_DELAY_MS)
                 }
             }
             trailing.addView(zoomButton(R.drawable.ic_remove, -1))
@@ -3598,6 +3599,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             header(getString(R.string.settings_general))
             link(R.drawable.ic_search, getString(R.string.search_engine), store.searchEngine) { chooseSearchEngine() }
             link(R.drawable.ic_contrast, getString(R.string.theme), themeName(store.theme)) { chooseTheme() }
+            link(R.drawable.ic_zoom_in, getString(R.string.page_zoom), getString(R.string.page_zoom_summary, zoomPercent(settings.defaultZoom))) { choosePageZoom() }
             link(R.drawable.ic_play_circle, getString(R.string.autoplay), autoplayName(settings.autoplayPolicy)) { chooseAutoplay() }
             toggle(R.drawable.ic_incognito, getString(R.string.external_links_incognito), checked = store.openExternalLinksInIncognito) {
                 store.openExternalLinksInIncognito = it
@@ -3736,6 +3738,15 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             }
             .setNegativeButton(android.R.string.cancel, null)
             .showAsScreen { chooseSetting(title, labels, values, current, onPick) }
+    }
+
+    private fun zoomPercent(factor: Double): String = java.text.NumberFormat.getPercentInstance().format(factor)
+
+    /** The zoom of every site the user hasn't zoomed themselves; open tabs take it at once. */
+    private fun choosePageZoom() {
+        val settings = engineSettings
+        val factors = listOf(0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0)
+        chooseSetting(getString(R.string.page_zoom), factors.map { zoomPercent(it) }.toTypedArray(), factors, settings.defaultZoom) { settings.setDefaultZoom(it) }
     }
 
     private fun chooseAutoplay() {
@@ -5128,6 +5139,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         private const val VIEW_GROUP = 1
         /** How long closing tabs can be undone for, as in Chrome. */
         private const val UNDO_CLOSE_DURATION_MS = 5000
+        private const val ZOOM_ANSWER_DELAY_MS = 150L
         /** Long enough to read why a download paused and tap Resume. */
         private const val PAUSED_DOWNLOAD_MESSAGE_MS = 15000
 
