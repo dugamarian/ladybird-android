@@ -33,6 +33,24 @@ unsafe extern "C" {
     fn web_css_screen_is_extended(window: *mut c_void) -> bool;
 }
 
+/// The Web-exposed screen area of the window, or its Web-exposed available screen area if `available`.
+/// https://drafts.csswg.org/cssom-view-1/#web-exposed-screen-area
+pub(crate) fn web_exposed_screen_area(window: &CppCell, available: bool) -> IntRect {
+    let mut rect = IntRect::default();
+    // SAFETY: The window is live, and the fields of the rect are lent for the call.
+    unsafe {
+        web_css_screen_area(
+            window.as_ptr(),
+            available,
+            &raw mut rect.x,
+            &raw mut rect.y,
+            &raw mut rect.width,
+            &raw mut rect.height,
+        );
+    }
+    rect
+}
+
 /// Which area of the screen an attribute reports.
 #[derive(Clone, Copy)]
 enum ScreenArea {
@@ -84,19 +102,7 @@ impl Screen {
     }
 
     fn area(&self, area: ScreenArea) -> IntRect {
-        let mut rect = IntRect::default();
-        // SAFETY: The window is live, and the fields of the rect are lent for the call.
-        unsafe {
-            web_css_screen_area(
-                self.window.as_ptr(),
-                matches!(area, ScreenArea::WebExposedAvailable),
-                &raw mut rect.x,
-                &raw mut rect.y,
-                &raw mut rect.width,
-                &raw mut rect.height,
-            );
-        }
-        rect
+        web_exposed_screen_area(&self.window, matches!(area, ScreenArea::WebExposedAvailable))
     }
 
     // https://drafts.csswg.org/cssom-view-1/#dom-screen-availwidth
@@ -147,7 +153,7 @@ impl Screen {
         if let Some(orientation) = *self.orientation.borrow() {
             return Ok(orientation);
         }
-        let orientation = ScreenOrientation::create(cx.vm(), self.realm);
+        let orientation = ScreenOrientation::create(cx.vm(), self.realm, self.window.clone());
         *self.orientation.borrow_mut(cx.vm()) = Some(orientation);
         Ok(orientation)
     }

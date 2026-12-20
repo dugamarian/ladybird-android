@@ -20,6 +20,8 @@ explains how releases are made.
 - The buttons of a video, such as Full screen, work by touch. They stay shown for 3 seconds after a tap, rather than
   hiding after a second, and a tap where they were while they're hidden shows them again rather than pausing the video.
 - A YouTube video in full screen goes on playing, rather than leaving full screen and pausing at once.
+- Pages are told the screen's orientation as it is. A phone held upright is in portrait, where pages were told it was in
+  landscape.
 
 ## 0.4.1 (2026-12-19)
 
