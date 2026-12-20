@@ -349,6 +349,8 @@
     <string name="filter_annoyances">干扰内容（弹窗、新闻通讯）</string>
     <string name="filter_social">社交媒体小部件</string>
     <string name="filter_adblock_warnings">反广告拦截提示</string>
+    <string name="filter_adguard_cookie_notices">AdGuard Cookie Notices（Cookie 横幅）</string>
+    <string name="filter_adguard_annoyances">AdGuard Annoyances（弹窗、Cookie 横幅、小部件）</string>
     <string name="filter_lang_dutch">荷兰语网站</string>
     <string name="filter_lang_german">德语网站</string>
     <string name="filter_lang_french">法语网站</string>

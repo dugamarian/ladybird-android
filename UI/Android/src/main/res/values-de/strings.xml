@@ -349,6 +349,8 @@
     <string name="filter_annoyances">Störendes (Pop-ups, Newsletter)</string>
     <string name="filter_social">Social-Media-Widgets</string>
     <string name="filter_adblock_warnings">Adblocker-Warnungen</string>
+    <string name="filter_adguard_cookie_notices">AdGuard Cookie Notices (Cookie-Banner)</string>
+    <string name="filter_adguard_annoyances">AdGuard Annoyances (Pop-ups, Cookie-Banner, Widgets)</string>
     <string name="filter_lang_dutch">Niederländische Websites</string>
     <string name="filter_lang_german">Deutsche Websites</string>
     <string name="filter_lang_french">Französische Websites</string>

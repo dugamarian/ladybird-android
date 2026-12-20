@@ -361,6 +361,8 @@
     <string name="filter_annoyances">Annoyances (pop-ups, newsletters)</string>
     <string name="filter_social">Social media widgets</string>
     <string name="filter_adblock_warnings">Ad blocker warnings</string>
+    <string name="filter_adguard_cookie_notices">AdGuard Cookie Notices (cookie banners)</string>
+    <string name="filter_adguard_annoyances">AdGuard Annoyances (pop-ups, cookie banners, widgets)</string>
     <string name="filter_lang_dutch">Dutch</string>
     <string name="filter_lang_german">German</string>
     <string name="filter_lang_french">French</string>

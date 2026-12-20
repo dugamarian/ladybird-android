@@ -3774,17 +3774,31 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         openSettingsPage(getString(R.string.filter_lists), reopen = { showFilterLists() }) {
             val settings = engineSettings
             header(getString(R.string.lists))
-            for ((identifier, name, isLanguage) in EngineSettings.BUILT_IN_LISTS) {
-                toggle(null, getString(name).let { if (isLanguage) getString(R.string.websites_in, it) else it }, checked = settings.builtInLists[identifier] == true) { on ->
+            val builtInLists = settings.builtInLists
+            val subscriptions = settings.subscriptions
+            for ((index, list) in EngineSettings.BUILT_IN_LISTS.withIndex()) {
+                val (identifier, name, isLanguage) = list
+                toggle(null, getString(name).let { if (isLanguage) getString(R.string.websites_in, it) else it }, checked = builtInLists[identifier] == true) { on ->
                     settings.setBuiltInList(identifier, on)
                     if (on)
                         settings.downloadFilterLists()
+                }
+                // The preset lists go with the general ones, before those for websites in a language.
+                if (!isLanguage && EngineSettings.BUILT_IN_LISTS.getOrNull(index + 1)?.third != false) {
+                    for ((presetIdentifier, presetName, url) in EngineSettings.PRESET_LISTS) {
+                        toggle(null, getString(presetName), checked = subscriptions.any { it.identifier == presetIdentifier && it.enabled }) { on ->
+                            settings.setPresetList(presetIdentifier, url, on)
+                            if (on)
+                                settings.downloadFilterLists()
+                        }
+                    }
                 }
             }
             note(getString(R.string.filter_lists_note))
 
             header(getString(R.string.own_lists))
-            for (subscription in settings.subscriptions) {
+            val presetIdentifiers = EngineSettings.PRESET_LISTS.map { it.first }
+            for (subscription in subscriptions.filter { it.identifier !in presetIdentifiers }) {
                 link(R.drawable.ic_list, subscription.url, if (subscription.enabled) getString(R.string.on) else getString(R.string.off)) { changeSubscription(subscription) }
             }
             link(R.drawable.ic_add, getString(R.string.subscribe_list)) { subscribeToFilterList() }

@@ -349,6 +349,8 @@
     <string name="filter_annoyances">Fastidi (popup, newsletter)</string>
     <string name="filter_social">Widget dei social</string>
     <string name="filter_adblock_warnings">Avvisi anti-adblock</string>
+    <string name="filter_adguard_cookie_notices">AdGuard Cookie Notices (banner dei cookie)</string>
+    <string name="filter_adguard_annoyances">AdGuard Annoyances (popup, banner dei cookie, widget)</string>
     <string name="filter_lang_dutch">Siti in olandese</string>
     <string name="filter_lang_german">Siti in tedesco</string>
     <string name="filter_lang_french">Siti in francese</string>

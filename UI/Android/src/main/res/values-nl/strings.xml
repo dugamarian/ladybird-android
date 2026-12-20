@@ -355,6 +355,8 @@
     <string name="filter_annoyances">Ergernissen (pop-ups, nieuwsbrieven)</string>
     <string name="filter_social">Widgets van sociale media</string>
     <string name="filter_adblock_warnings">Waarschuwingen over adblockers</string>
+    <string name="filter_adguard_cookie_notices">AdGuard Cookie Notices (cookiebanners)</string>
+    <string name="filter_adguard_annoyances">AdGuard Annoyances (pop-ups, cookiebanners, widgets)</string>
     <string name="filter_lang_dutch">het Nederlands</string>
     <string name="filter_lang_german">het Duits</string>
     <string name="filter_lang_french">het Frans</string>

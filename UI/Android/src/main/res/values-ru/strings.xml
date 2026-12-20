@@ -349,6 +349,8 @@
     <string name="filter_annoyances">Раздражители (всплывающие окна, рассылки)</string>
     <string name="filter_social">Виджеты соцсетей</string>
     <string name="filter_adblock_warnings">Предупреждения о блокировщиках рекламы</string>
+    <string name="filter_adguard_cookie_notices">AdGuard Cookie Notices (баннеры о cookie)</string>
+    <string name="filter_adguard_annoyances">AdGuard Annoyances (всплывающие окна, баннеры о cookie, виджеты)</string>
     <string name="filter_lang_dutch">Нидерландские сайты</string>
     <string name="filter_lang_german">Немецкие сайты</string>
     <string name="filter_lang_french">Французские сайты</string>

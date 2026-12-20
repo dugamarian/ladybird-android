@@ -349,6 +349,8 @@
     <string name="filter_annoyances">परेशान करने वाली चीज़ें (पॉप-अप, न्यूज़लेटर)</string>
     <string name="filter_social">सोशल मीडिया विजेट</string>
     <string name="filter_adblock_warnings">ऐड ब्लॉकर चेतावनियां</string>
+    <string name="filter_adguard_cookie_notices">AdGuard Cookie Notices (कुकी बैनर)</string>
+    <string name="filter_adguard_annoyances">AdGuard Annoyances (पॉप-अप, कुकी बैनर, विजेट)</string>
     <string name="filter_lang_dutch">डच वेबसाइटें</string>
     <string name="filter_lang_german">जर्मन वेबसाइटें</string>
     <string name="filter_lang_french">फ़्रेंच वेबसाइटें</string>
