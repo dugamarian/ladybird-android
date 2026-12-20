@@ -117,6 +117,10 @@ class WebViewImplementation(private val view: WebView) {
     fun mouseEvent(type: Int, x: Float, y: Float, rawX: Float, rawY: Float, button: Int, wheelX: Int = 0, wheelY: Int = 0) =
         nativeMouseEvent(nativeInstance, type, x, y, rawX, rawY, button, wheelX, wheelY)
 
+    /** The finger on the page, with one of the TOUCH_* types. Returns the input ID that its answer comes back with. */
+    fun touchEvent(type: Int, x: Float, y: Float, rawX: Float, rawY: Float): Long =
+        nativeTouchEvent(nativeInstance, type, x, y, rawX, rawY)
+
     fun keyEvent(down: Boolean, key: Int, modifiers: Int, codePoint: Int) =
         nativeKeyEvent(nativeInstance, down, key, modifiers, codePoint)
 
@@ -210,6 +214,11 @@ class WebViewImplementation(private val view: WebView) {
 
     fun onScrolledToTopChange(scrolledToTop: Boolean) {
         view.isScrolledToTop = scrolledToTop
+    }
+
+    /** The page's answer to a touch, one of the TOUCH_* results. */
+    fun onTouchEventHandled(inputId: Long, result: Int) {
+        view.onTouchEventHandled(inputId, result)
     }
 
     fun onFocusedEditableChange(editable: Boolean, inputType: String) {
@@ -361,6 +370,7 @@ class WebViewImplementation(private val view: WebView) {
     private external fun nativeZoom(instance: Long, direction: Int): Float
     private external fun nativeScrollGesture(instance: Long, phase: Int, x: Float, y: Float, rawX: Float, rawY: Float, deltaX: Float, deltaY: Float)
     private external fun nativeMouseEvent(instance: Long, type: Int, x: Float, y: Float, rawX: Float, rawY: Float, button: Int, wheelX: Int, wheelY: Int)
+    private external fun nativeTouchEvent(instance: Long, type: Int, x: Float, y: Float, rawX: Float, rawY: Float): Long
     private external fun nativeKeyEvent(instance: Long, down: Boolean, key: Int, modifiers: Int, codePoint: Int)
     private external fun nativeAlertClosed(instance: Long)
     private external fun nativeConfirmClosed(instance: Long, accepted: Boolean)
@@ -403,6 +413,18 @@ class WebViewImplementation(private val view: WebView) {
         const val MOUSE_SELECT_DOWN = 5
         const val MOUSE_SELECT_MOVE = 6
         const val MOUSE_SELECT_UP = 7
+
+        // Touch types, mirrored in WebViewImplementationNativeJNI.cpp.
+        const val TOUCH_DOWN = 0
+        const val TOUCH_MOVE = 1
+        const val TOUCH_UP = 2
+        /** The finger is taken from the page, which hears its touch cancelled. */
+        const val TOUCH_CANCEL = 3
+
+        // The page's answers to touches: Web::EventResult, mirrored in RemoteViewAndroid.cpp.
+        /** The page had the event coalesced into a later one, or had no document for it: the later one answers. */
+        const val TOUCH_RESULT_DROPPED = 2
+        const val TOUCH_RESULT_CANCELLED = 3
 
         // Scroll gesture phases, mirrored in WebViewImplementationNativeJNI.cpp.
         const val SCROLL_ONGOING = 0

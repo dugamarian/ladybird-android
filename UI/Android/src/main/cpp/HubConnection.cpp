@@ -407,6 +407,13 @@ void HubConnection::view_scrolled_to_top_change(u64 view_id, bool scrolled_to_to
     FOR_VIEW(view_id, did_change_scrolled_to_top(scrolled_to_top));
 }
 
+// Only the answers to touches matter here, which tell whether the page took the finger's drag.
+void HubConnection::view_finish_handling_mouse_event(u64 view_id, u64 input_id, Web::MouseEvent event, Web::EventResult result)
+{
+    if (auto const* pointer = event.pointer_data.ptr(); pointer && pointer->pointer_type == Web::PointerType::Touch)
+        FOR_VIEW(view_id, did_finish_handling_touch_event(input_id, result));
+}
+
 void HubConnection::view_autofill_form_change(u64 view_id, Optional<WebView::AutofillFormOfSite> form)
 {
     FOR_VIEW(view_id, did_change_autofill_form(form));

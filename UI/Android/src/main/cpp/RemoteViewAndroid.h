@@ -84,6 +84,7 @@ public:
     void set_visible(bool);
 
     void mouse_event(Web::MouseEvent::Type, float x, float y, float screen_x, float screen_y, Web::UIEvents::MouseButton, int wheel_delta_x, int wheel_delta_y, bool is_touch, int click_count);
+    u64 touch_event(Web::MouseEvent::Type, float x, float y, float screen_x, float screen_y);
     void scroll_gesture(Web::ScrollGesturePhase, float x, float y, float screen_x, float screen_y, double delta_x, double delta_y);
     void key_event(Web::KeyEvent::Type, Web::UIEvents::KeyCode, Web::UIEvents::KeyModifier, u32 code_point);
 
@@ -109,6 +110,7 @@ public:
     void did_change_favicon(Optional<Gfx::ShareableBitmap> const&);
     void did_change_theme_color(Gfx::Color);
     void did_change_scrolled_to_top(bool);
+    void did_finish_handling_touch_event(u64 input_id, Web::EventResult);
     void did_change_input_method_state();
     void did_change_autofill_form(Optional<WebView::AutofillFormOfSite> const&);
     void did_submit_autofill_form(WebView::AutofillFormOfSite const&);

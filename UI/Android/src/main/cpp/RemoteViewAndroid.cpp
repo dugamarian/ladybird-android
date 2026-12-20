@@ -35,6 +35,7 @@ static struct {
     jmethodID on_navigation_buttons_state_changed;
     jmethodID on_theme_color_change;
     jmethodID on_scrolled_to_top_change;
+    jmethodID on_touch_event_handled;
     jmethodID on_focused_editable_change;
     jmethodID on_autofill_form;
     jmethodID on_no_autofill_form;
@@ -83,6 +84,7 @@ void RemoteViewAndroid::cache_java_methods(JNIEnv* env, jclass clazz)
     s_methods.on_navigation_buttons_state_changed = get("onNavigationButtonsStateChanged", "(ZZ)V");
     s_methods.on_theme_color_change = get("onThemeColorChange", "(I)V");
     s_methods.on_scrolled_to_top_change = get("onScrolledToTopChange", "(Z)V");
+    s_methods.on_touch_event_handled = get("onTouchEventHandled", "(JI)V");
     s_methods.on_focused_editable_change = get("onFocusedEditableChange", "(ZLjava/lang/String;)V");
     s_methods.on_autofill_form = get("onAutofillForm", "(JJLjava/lang/String;Ljava/lang/String;[J[Ljava/lang/String;[IIZ)V");
     s_methods.on_no_autofill_form = get("onNoAutofillForm", "()V");
@@ -503,6 +505,37 @@ void RemoteViewAndroid::mouse_event(Web::MouseEvent::Type type, float x, float y
     }
 
     HubConnection::the().async_view_enqueue_mouse_event(m_view_id, m_next_input_id++, event);
+}
+
+// The finger on the page, as the one touch pointer the page sees. It returns the event's input ID, by which the page's
+// answer comes back: whether it cancelled the touch, which then scrolls nothing.
+u64 RemoteViewAndroid::touch_event(Web::MouseEvent::Type type, float x, float y, float screen_x, float screen_y)
+{
+    auto pressed = type == Web::MouseEvent::Type::MouseDown || type == Web::MouseEvent::Type::MouseMove;
+    Web::MouseEvent event {
+        .type = type,
+        .position = Gfx::IntPoint { static_cast<int>(x), static_cast<int>(y) }.to_type<Web::DevicePixels>(),
+        .screen_position = Gfx::IntPoint { static_cast<int>(screen_x), static_cast<int>(screen_y) }.to_type<Web::DevicePixels>(),
+        .button = Web::UIEvents::MouseButton::Primary,
+        .buttons = pressed ? Web::UIEvents::MouseButton::Primary : Web::UIEvents::MouseButton::None,
+    };
+    if (type == Web::MouseEvent::Type::MouseDown || type == Web::MouseEvent::Type::MouseUp)
+        event.click_count = 1;
+    // NB: See mouse_event() for the pointer's ID and pressure.
+    event.pointer_data = Web::PointerInputData { Web::PointerProperties {
+        .pointer_id = 2,
+        .pointer_type = Web::PointerType::Touch,
+        .pressure = pressed ? 0.5 : 0.0,
+    } };
+    auto input_id = m_next_input_id++;
+    HubConnection::the().async_view_enqueue_mouse_event(m_view_id, input_id, event);
+    return input_id;
+}
+
+void RemoteViewAndroid::did_finish_handling_touch_event(u64 input_id, Web::EventResult result)
+{
+    // NB: The answers are mirrored in WebViewImplementation.kt.
+    call_java(s_methods.on_touch_event_handled, static_cast<jlong>(input_id), static_cast<jint>(to_underlying(result)));
 }
 
 void RemoteViewAndroid::scroll_gesture(Web::ScrollGesturePhase phase, float x, float y, float screen_x, float screen_y, double delta_x, double delta_y)
