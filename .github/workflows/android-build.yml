@@ -131,6 +131,12 @@ jobs:
           # An APK is a zip already.
           compression-level: 0
 
+      # The JVM unit tests of the app's Kotlin code, such as the sign-in diagnostics' removal of identifiers. They run
+      # after the APK is saved, so that a failing test still leaves the APK to try.
+      - name: Run the unit tests
+        working-directory: UI/Android
+        run: ./gradlew --no-daemon testDebugUnitTest "-PladybirdNativeBuildDir=$GITHUB_WORKSPACE/Build/android-$ABI"
+
       - name: Save unstripped libraries for Simpleperf
         if: inputs.frame_tracing
         uses: actions/upload-artifact@v7.0.2
