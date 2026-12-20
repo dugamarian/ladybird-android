@@ -856,7 +856,6 @@ static ErrorOr<size_t> count_threads()
     closedir(directory);
     return thread_count;
 }
-#    endif
 
 // The names of the threads other than this one, which say what started them.
 static ByteString describe_other_threads()
@@ -887,6 +886,7 @@ static ByteString describe_other_threads()
     closedir(directory);
     return builder.to_byte_string();
 }
+#    endif
 
 static bool s_signals_stay_within_the_process_tree = false;
 
