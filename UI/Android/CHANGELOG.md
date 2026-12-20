@@ -7,6 +7,8 @@ explains how releases are made.
 
 ## Unreleased
 
+## 0.4.1.3 (2026-12-20)
+
 ### Added
 - AdGuard's Cookie Notices and Annoyances lists, in Settings › Filter lists, to hide more cookie banners, pop-ups and
   widgets. They're off until you turn them on.
