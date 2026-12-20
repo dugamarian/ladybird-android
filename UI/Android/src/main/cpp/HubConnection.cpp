@@ -481,7 +481,7 @@ void HubConnection::view_request_authentication(u64 view_id, u64 request_id, URL
 {
     // NB: The app has no dialog for HTTP authentication yet. A navigation that gets no credentials shows the 401 response
     //     of the server, as it did before the Hub asked for them, rather than waiting for an answer under a covered page.
-    async_view_authentication_closed(view_id, request_id, {}, {});
+    async_view_authentication_closed(view_id, request_id, {}, Utf16String {});
 }
 
 void HubConnection::view_request_select_dropdown(u64 view_id, u64 request_id, Gfx::IntRect, float, Vector<Web::HTML::SelectItem> items)
