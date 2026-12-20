@@ -521,7 +521,17 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     // The display refreshes as fast as it can while the finger scrolls and while a flick scrolls on. Android otherwise slows
     // it down soon after the last touch, in the middle of a fling, to the rate that it thinks the page needs.
     private var prefersFastRefresh = false
-    private val stopPreferringFastRefresh = Runnable { preferFastRefresh(false) }
+    private var fastRefreshUntil = 0L
+    private val stopPreferringFastRefresh = object : Runnable {
+        override fun run() {
+            // A fling can hit an edge well before its predicted end. Keep the usual grace period after the last frame.
+            val remaining = min(fastRefreshUntil, lastFrameAt + FAST_REFRESH_AFTER_TOUCH_MS) - SystemClock.uptimeMillis()
+            if (remaining > 0)
+                postDelayed(this, remaining)
+            else
+                preferFastRefresh(false)
+        }
+    }
 
     private fun preferFastRefresh(prefer: Boolean) {
         removeCallbacks(stopPreferringFastRefresh)
@@ -535,7 +545,8 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     /** Keeps the display fast for a while after the finger lifted, for as long as the page may still move by itself. */
     private fun keepFastRefreshFor(milliseconds: Long) {
         removeCallbacks(stopPreferringFastRefresh)
-        postDelayed(stopPreferringFastRefresh, milliseconds)
+        fastRefreshUntil = SystemClock.uptimeMillis() + milliseconds
+        postDelayed(stopPreferringFastRefresh, min(milliseconds, FAST_REFRESH_AFTER_TOUCH_MS))
     }
 
     /** Wheel deltas are in CSS pixels at the zoom level 1; finger movement is in device pixels. */
