@@ -19,6 +19,8 @@ explains how releases are made.
   for fingers, and no longer hide menus behind hovering.
 
 ### Fixed
+- A download whose server stops sending on one of its connections goes on over fewer, rather than giving up once that
+  connection stalled a few times.
 - The buttons of a video, such as Full screen, work by touch. They stay shown for 3 seconds after a tap, rather than
   hiding after a second, and a tap where they were while they're hidden shows them again rather than pausing the video.
 - A YouTube video in full screen goes on playing, rather than leaving full screen and pausing at once.

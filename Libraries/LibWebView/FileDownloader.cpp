@@ -143,6 +143,8 @@ struct FileDownloader::ActiveDownload {
 
     u8 restart_count { 0 };
     u64 last_request_generation { 0 };
+    // How many connections the download may have at once, once one of them stalled. It has the setting's until then.
+    Optional<u32> connection_limit;
     Optional<MonotonicTime> rate_sample_time;
     u64 rate_sample_downloaded_size { 0 };
 };
@@ -205,6 +207,11 @@ static u32 maximum_allowed_download_connections()
     return min(
         Application::settings().config_variable_as_integer<u32>(ConfigVariableID::MaximumConnectionsPerDownload),
         most_connections_we_are_willing_to_open);
+}
+
+static u32 allowed_download_connections(Optional<u32> connection_limit)
+{
+    return min(maximum_allowed_download_connections(), connection_limit.value_or(NumericLimits<u32>::max()));
 }
 
 static String status_to_error_string(Optional<Requests::NetworkError> const& network_error, Optional<u32> response_code, Optional<String> const& reason_phrase)
@@ -583,7 +590,7 @@ void FileDownloader::maybe_split_download(u64 download_id)
         return;
 
     DownloadSegmentationParameters parameters;
-    parameters.maximum_connections = maximum_allowed_download_connections();
+    parameters.maximum_connections = allowed_download_connections(active->connection_limit);
 
     auto plan = plan_download_segments(*download->total_size, active->segments[0].next_offset, parameters);
     if (plan.is_empty())
@@ -671,8 +678,18 @@ void FileDownloader::maybe_redistribute_segments(u64 download_id)
         if (segment.request && !segment.is_complete())
             ++live_requests;
     }
-    if (live_requests >= maximum_allowed_download_connections())
+    if (live_requests >= allowed_download_connections(active->connection_limit))
         return;
+
+    // The rest of a stalled connection's range waits for a connection to come free, which takes it up before it
+    // splits another.
+    for (size_t i = 0; i < active->segments.size(); ++i) {
+        auto const& segment = active->segments[i];
+        if (!segment.is_complete() && !segment.request && !segment.retry_timer) {
+            start_segment_request(download_id, i);
+            return;
+        }
+    }
 
     Optional<size_t> donor_index;
     u64 donor_remaining = 0;
@@ -755,6 +772,20 @@ void FileDownloader::check_for_stalled_segments(u64 download_id)
             continue;
         if (now - segment.last_activity < stalled_connection_timeout)
             continue;
+
+        // A server or network that stalls one connection of several may serve fewer of them, so the download goes on
+        // with one fewer. The others take up the rest of its range as they come free. The last connection restarts.
+        size_t live_requests = 0;
+        for (auto const& other : active->segments) {
+            if (other.request && !other.is_complete())
+                ++live_requests;
+        }
+        if (live_requests > 1) {
+            active->connection_limit = static_cast<u32>(live_requests - 1);
+            stop_segment_request(*active, segment_index);
+            dbgln("FileDownloader: A connection of download {} stalled, which goes on over {}", download_id, live_requests - 1);
+            continue;
+        }
 
         if (segment.stall_restart_count >= maximum_stall_restarts) {
             fail_or_pause_download(download_id, "The download stalled and could not be revived"_string);
@@ -1298,11 +1329,17 @@ void FileDownloader::resume_download(u64 id)
     download->error = {};
     active->rate_sample_time = {};
 
+    // The others wait for a connection to come free, see maybe_redistribute_segments().
+    auto connections = allowed_download_connections(active->connection_limit);
+    u32 started_connections = 0;
     for (size_t i = 0; i < active->segments.size(); ++i) {
         auto& segment = active->segments[i];
         segment.retry_count = 0;
         segment.stall_restart_count = 0;
+        if (segment.is_complete() || started_connections >= connections)
+            continue;
         start_segment_request(id, i);
+        ++started_connections;
     }
 
     if (active->segments.size() > 1)

@@ -209,7 +209,7 @@ static auto const& CONFIG_VARIABLE_DEFINITIONS = *new Array<ConfigVariableDefini
         .id = ConfigVariableID::RestartStalledConnections,
         .name = "downloads.restart_stalled_connections"sv,
         .title = "Restart stalled download connections"sv,
-        .description = "When one connection of a multi-connection download stops receiving data, drop it and request the rest of its byte range over a new connection."sv,
+        .description = "When one connection of a multi-connection download stops receiving data, drop it and go on with one fewer, leaving the rest of its byte range to the others. A download's last connection is restarted instead."sv,
         .default_value = true,
         .array_element_type = {},
     },
