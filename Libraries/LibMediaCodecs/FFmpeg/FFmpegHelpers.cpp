@@ -57,10 +57,26 @@ static void start_binder_thread_pool()
     start_thread_pool();
 }
 
-void prepare_to_open_codec(CodecID codec_id)
+char const* android_decoder_name(CodecID codec_id)
+{
+    switch (codec_id) {
+    case CodecID::H264:
+        return "h264_mediacodec";
+    case CodecID::H265:
+        return "hevc_mediacodec";
+    case CodecID::VP9:
+        return "vp9_mediacodec";
+    case CodecID::AAC:
+        return "aac_mediacodec";
+    default:
+        return nullptr;
+    }
+}
+
+void prepare_to_open_codec(AVCodec const& codec)
 {
     s_codec_open_errors_length = 0;
-    if (codec_id != CodecID::H264 && codec_id != CodecID::AAC)
+    if (!StringView { codec.name, strlen(codec.name) }.ends_with("_mediacodec"sv))
         return;
 
     static pthread_once_t once = PTHREAD_ONCE_INIT;

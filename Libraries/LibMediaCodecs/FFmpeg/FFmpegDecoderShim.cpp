@@ -24,7 +24,8 @@ static_assert(IsPOD<LadybirdMediaFFmpegAudioFrame>);
 static_assert(sizeof(LadybirdMediaFFmpegResult) == 24);
 static_assert(offsetof(LadybirdMediaFFmpegResult, error_code) == 4);
 static_assert(offsetof(LadybirdMediaFFmpegResult, message) == 8);
-static_assert(sizeof(LadybirdMediaFFmpegDecoderOptions) == 40);
+static_assert(sizeof(LadybirdMediaFFmpegDecoderOptions) == 48);
+static_assert(offsetof(LadybirdMediaFFmpegDecoderOptions, prefers_android_decoder) == 40);
 static_assert(offsetof(LadybirdMediaFFmpegDecoderOptions, max_pixel_count) == 8);
 static_assert(offsetof(LadybirdMediaFFmpegDecoderOptions, sample_rate) == 20);
 static_assert(offsetof(LadybirdMediaFFmpegDecoderOptions, channel_map) == 24);
@@ -194,6 +195,12 @@ LadybirdMediaFFmpegResult ladybird_media_ffmpeg_decoder_create(FFmpegFunctions c
     };
 
     auto const* codec = functions.avcodec_find_decoder(functions.ffmpeg_codec_id(codec_id));
+#if defined(AK_OS_ANDROID)
+    if (options->prefers_android_decoder) {
+        auto const* name = android_decoder_name(codec_id);
+        codec = name ? functions.avcodec_find_decoder_by_name(name) : nullptr;
+    }
+#endif
     if (!codec)
         return with_status(LadybirdMediaFFmpegStatus::DecoderNotFound);
 
@@ -230,9 +237,9 @@ LadybirdMediaFFmpegResult ladybird_media_ffmpeg_decoder_create(FFmpegFunctions c
     }
 
 #if defined(AK_OS_ANDROID)
-    prepare_to_open_codec(codec_id);
+    prepare_to_open_codec(*codec);
     if (auto result = functions.avcodec_open2(codec_context, codec, nullptr); result < 0) {
-        warnln("Could not open FFmpeg codec {}: {}: {}", codec_id, av_error_code_to_string(result), codec_open_errors());
+        warnln("Could not open FFmpeg codec {} with {}: {}: {}", codec_id, codec->name, av_error_code_to_string(result), codec_open_errors());
         return with_status(LadybirdMediaFFmpegStatus::CodecOpenFailed);
     }
 #else

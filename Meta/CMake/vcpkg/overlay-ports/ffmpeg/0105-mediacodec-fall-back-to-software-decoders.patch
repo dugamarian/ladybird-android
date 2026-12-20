@@ -6,9 +6,9 @@
  
 -    if ((ret = ff_mediacodec_dec_init(avctx, s->ctx, codec_mime, format)) < 0) {
 +    ret = ff_mediacodec_dec_init(avctx, s->ctx, codec_mime, format);
-+    if (ret < 0 && avctx->codec_id == AV_CODEC_ID_H264 && s->use_ndk_codec) {
++    if (ret < 0 && (avctx->codec_id == AV_CODEC_ID_H264 || avctx->codec_id == AV_CODEC_ID_HEVC) && s->use_ndk_codec) {
 +        // The device's own decoder can't be used, so try Android's software decoder.
-+        av_log(avctx, AV_LOG_WARNING, "Falling back to c2.android.avc.decoder\n");
++        av_log(avctx, AV_LOG_WARNING, "Falling back to Android's software decoder\n");
 +        s->ctx = av_mallocz(sizeof(*s->ctx));
 +        if (!s->ctx) {
 +            ret = AVERROR(ENOMEM);
@@ -31,7 +31,7 @@
  
 -    s->codec_name = ff_AMediaCodecList_getCodecNameByType(mime, profile, 0, avctx);
 +    if (s->use_software_codec)
-+        s->codec_name = av_strdup("c2.android.avc.decoder");
++        s->codec_name = av_strdup(avctx->codec_id == AV_CODEC_ID_HEVC ? "c2.android.hevc.decoder" : "c2.android.avc.decoder");
 +    else
 +        s->codec_name = ff_AMediaCodecList_getCodecNameByType(mime, profile, 0, avctx);
      if (!s->codec_name && (avctx->hwaccel_flags & AV_HWACCEL_FLAG_ALLOW_PROFILE_MISMATCH)) {

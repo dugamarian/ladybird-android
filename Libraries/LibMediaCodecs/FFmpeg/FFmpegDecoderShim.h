@@ -51,6 +51,8 @@ struct LadybirdMediaFFmpegDecoderOptions {
     // FFmpeg leaves to the demuxer to tell.
     u32 coded_width;
     u32 coded_height;
+    // Decode with one of Android's decoders, through FFmpeg's, rather than with the one FFmpeg prefers for the codec.
+    bool prefers_android_decoder;
 };
 
 struct LadybirdMediaFFmpegPacket {

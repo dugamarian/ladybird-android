@@ -7,8 +7,8 @@
 
 use crate::ffi::{AcquiredSlot, VideoFramePool};
 use crate::ffmpeg::ffmpeg_decoder_shim::{
-    FFmpegDecoderOptions, FFmpegDecoderSession, FFmpegLibrary, FFmpegPixelFormat, FFmpegStatus, FFmpegVideoFrame,
-    decodes_h265_alpha_layers,
+    FFmpegDecoderOptions, FFmpegDecoderSession, FFmpegLibrary, FFmpegPixelFormat, FFmpegResult, FFmpegStatus,
+    FFmpegVideoFrame, decodes_h265_alpha_layers,
 };
 use crate::ffmpeg::ffmpeg_helpers::{
     ffmpeg_decoder_name, hardware_concurrency, hexadecimal_with_sign, send_coded_frame,
@@ -41,6 +41,45 @@ pub struct FFmpegVideoDecoder {
     pending_frame: Option<Frame>,
     frames_awaiting_output: VideoFramesAwaitingOutput,
     bitstream_analysis: VideoBitstreamAnalysis,
+    // What one of Android's decoders would be opened with, until the first frame was sent.
+    #[cfg(target_os = "android")]
+    android_decoder_candidate: Option<AndroidDecoderCandidate>,
+}
+
+#[cfg(target_os = "android")]
+struct AndroidDecoderCandidate {
+    library: FFmpegLibrary,
+    codec_id: CodecID,
+    codec_initialization_data: Vec<u8>,
+}
+
+fn decoder_options() -> FFmpegDecoderOptions<'static> {
+    FFmpegDecoderOptions {
+        thread_count: hardware_concurrency().min(4),
+        // Frame threading and dav1d's frame delay hold decoded frames back until more coded data arrives.
+        decodes_with_low_delay: true,
+        limits_pixel_count: true,
+        max_pixel_count: MAX_VIDEO_FRAME_AREA as i64,
+        ..FFmpegDecoderOptions::default()
+    }
+}
+
+fn session_creation_error(codec_id: CodecID, result: FFmpegResult) -> DecoderError {
+    match result.status() {
+        FFmpegStatus::DecoderNotFound => DecoderError::format(
+            DecoderErrorCategory::NotImplemented,
+            format_args!("Could not find FFmpeg decoder for codec {codec_id}"),
+        ),
+        FFmpegStatus::CodecContextAllocationFailed => DecoderError::format(
+            DecoderErrorCategory::Memory,
+            format_args!("Failed to allocate FFmpeg codec context for codec {codec_id}"),
+        ),
+        FFmpegStatus::CodecOpenFailed => DecoderError::format(
+            DecoderErrorCategory::Unknown,
+            format_args!("Unknown error occurred when opening FFmpeg codec {codec_id}"),
+        ),
+        _ => result.to_decoder_error(),
+    }
 }
 
 impl FFmpegVideoDecoder {
@@ -51,13 +90,22 @@ impl FFmpegVideoDecoder {
         if !library.has_decoder(codec.codec_id()) {
             return None;
         }
-        // H.264 is decoded by the device, and few devices go beyond 8 bits with 4:2:0 chroma, which are the profiles up
-        // to High.
+        // H.264 and H.265 are decoded by the device, and few devices go beyond 8 bits with 4:2:0 chroma, which are the
+        // profiles up to High and Main. FFmpeg can't read the frames of more bits that they would give either.
         #[cfg(target_os = "android")]
-        if codec.codec_id() == CodecID::H264
-            && codec.h264_parameters().is_some_and(|parameters| parameters.profile_idc > 100)
         {
-            return None;
+            let profile_is_beyond_8_bits = match codec.codec_id() {
+                CodecID::H264 => codec
+                    .h264_parameters()
+                    .is_some_and(|parameters| parameters.profile_idc > 100),
+                CodecID::H265 => codec
+                    .h265_parameters()
+                    .is_some_and(|parameters| parameters.profile_idc > 1),
+                _ => false,
+            };
+            if profile_is_beyond_8_bits {
+                return None;
+            }
         }
         Some(DecoderCapabilities {
             smooth: true,
@@ -98,44 +146,18 @@ impl FFmpegVideoDecoder {
         if let Some(restricted_configuration) = &restricted_configuration {
             configuration_for_ffmpeg = restricted_configuration;
         }
-        let options = FFmpegDecoderOptions {
-            thread_count: hardware_concurrency().min(4),
-            // Frame threading and dav1d's frame delay hold decoded frames back until more coded data arrives.
-            decodes_with_low_delay: true,
-            limits_pixel_count: true,
-            max_pixel_count: MAX_VIDEO_FRAME_AREA as i64,
-            ..FFmpegDecoderOptions::default()
-        };
+        #[allow(unused_mut)]
+        let mut options = decoder_options();
         // Android's decoders are configured with the size of the frames, which FFmpeg leaves to the demuxer to tell.
         #[cfg(target_os = "android")]
-        let options = {
-            let mut options = options;
-            if let Some((width, height)) = h264_frame_size(codec_id, codec_initialization_data) {
-                options.coded_width = width;
-                options.coded_height = height;
-            }
-            options
-        };
+        if let Some((width, height)) = configured_frame_size(codec_id, configuration_for_ffmpeg) {
+            options.coded_width = width;
+            options.coded_height = height;
+        }
 
         let session = match FFmpegDecoderSession::create(library, codec_id, configuration_for_ffmpeg, &options) {
             Ok(session) => session,
-            Err(result) => {
-                return Err(match result.status() {
-                    FFmpegStatus::DecoderNotFound => DecoderError::format(
-                        DecoderErrorCategory::NotImplemented,
-                        format_args!("Could not find FFmpeg decoder for codec {codec_id}"),
-                    ),
-                    FFmpegStatus::CodecContextAllocationFailed => DecoderError::format(
-                        DecoderErrorCategory::Memory,
-                        format_args!("Failed to allocate FFmpeg codec context for codec {codec_id}"),
-                    ),
-                    FFmpegStatus::CodecOpenFailed => DecoderError::format(
-                        DecoderErrorCategory::Unknown,
-                        format_args!("Unknown error occurred when opening FFmpeg codec {codec_id}"),
-                    ),
-                    _ => result.to_decoder_error(),
-                });
-            }
+            Err(result) => return Err(session_creation_error(codec_id, result)),
         };
 
         let frame_pool = match VideoFramePool::create() {
@@ -150,15 +172,65 @@ impl FFmpegVideoDecoder {
 
         let bitstream_analysis =
             VideoBitstreamAnalysis::new(codec_id, codec_initialization_data, base_layer_restriction.is_some())?;
+        // Our FFmpeg decodes H.264 and H.265 only with Android's decoders.
+        let kind = if cfg!(target_os = "android") && matches!(codec_id, CodecID::H264 | CodecID::H265) {
+            "Android"
+        } else {
+            "Software"
+        };
         Ok(FFmpegVideoDecoder {
-            name: ffmpeg_decoder_name(library, "Software", codec_id),
+            name: ffmpeg_decoder_name(library, kind, codec_id),
             decodes_alpha_layers: codec_id == CodecID::H265 && base_layer_restriction.is_none(),
             session,
             frame_pool,
             pending_frame: None,
             frames_awaiting_output: VideoFramesAwaitingOutput::default(),
             bitstream_analysis,
+            #[cfg(target_os = "android")]
+            android_decoder_candidate: (codec_id == CodecID::VP9).then(|| AndroidDecoderCandidate {
+                library,
+                codec_id,
+                codec_initialization_data: codec_initialization_data.to_vec(),
+            }),
         })
+    }
+
+    /// Moves to one of Android's decoders, if the stream has one, before its first frame goes to the software decoder:
+    /// they're configured with the size of the frames, which only the first frame tells for VP9. A stream that none
+    /// decodes, or whose frames FFmpeg can't read from it, stays with the software decoder.
+    #[cfg(target_os = "android")]
+    fn try_moving_to_android_decoder(&mut self, coded_frame: &CodedFrame) {
+        use libmedia_rust::codecs::vp9;
+        let Some(candidate) = self.android_decoder_candidate.take() else {
+            return;
+        };
+        let Some(header) = vp9::parse_frame_header(coded_frame.data()) else {
+            return;
+        };
+        // Profile 0 is 8 bits with 4:2:0 chroma, which Android's decoders give frames FFmpeg can read.
+        if header.profile != 0 || header.size.width() <= 0 || header.size.height() <= 0 {
+            return;
+        }
+        let mut options = decoder_options();
+        options.coded_width = header.size.width() as u32;
+        options.coded_height = header.size.height() as u32;
+        options.prefers_android_decoder = true;
+        match FFmpegDecoderSession::create(
+            candidate.library,
+            candidate.codec_id,
+            &candidate.codec_initialization_data,
+            &options,
+        ) {
+            Ok(session) => {
+                self.session = session;
+                self.name = ffmpeg_decoder_name(candidate.library, "Android", candidate.codec_id);
+            }
+            Err(result) => ak::dbgln!(
+                "FFmpegVideoDecoder: Decoding {} in software, as Android's decoder couldn't be opened: {}",
+                candidate.codec_id,
+                session_creation_error(candidate.codec_id, result)
+            ),
+        }
     }
 
     pub fn capabilities(codec: &ParsedCodec) -> Option<DecoderCapabilities> {
@@ -274,16 +346,30 @@ impl Drop for FFmpegVideoDecoder {
     }
 }
 
-/// The size of the frames that the configuration record of an H.264 stream tells.
+/// The size of the frames that the configuration record of an H.264 or H.265 stream tells.
 #[cfg(target_os = "android")]
-fn h264_frame_size(codec_id: CodecID, codec_initialization_data: &[u8]) -> Option<(u32, u32)> {
-    use libmedia_rust::codecs::h264;
-    if codec_id != CodecID::H264 {
-        return None;
+fn configured_frame_size(codec_id: CodecID, codec_initialization_data: &[u8]) -> Option<(u32, u32)> {
+    use libmedia_rust::codecs::{h264, h265};
+    match codec_id {
+        CodecID::H264 => {
+            let parameter_sets = h264::parse_parameter_sets_from_configuration_record(codec_initialization_data)?;
+            let sequence_parameter_set = h264::parse_sequence_parameter_set(parameter_sets.sequence.first()?)?;
+            Some((sequence_parameter_set.width, sequence_parameter_set.height))
+        }
+        CodecID::H265 => {
+            let parameter_sets = h265::parse_parameter_sets_from_configuration_record(codec_initialization_data)?;
+            let sequence_parameter_set = h265::parse_sequence_parameter_set(parameter_sets.sequence.first()?)?;
+            // The size within the conformance window is zero when the window is out of range.
+            if sequence_parameter_set.width == 0 || sequence_parameter_set.height == 0 {
+                return Some((
+                    sequence_parameter_set.pic_width_in_luma_samples,
+                    sequence_parameter_set.pic_height_in_luma_samples,
+                ));
+            }
+            Some((sequence_parameter_set.width, sequence_parameter_set.height))
+        }
+        _ => None,
     }
-    let parameter_sets = h264::parse_parameter_sets_from_configuration_record(codec_initialization_data)?;
-    let sequence_parameter_set = h264::parse_sequence_parameter_set(parameter_sets.sequence.first()?)?;
-    Some((sequence_parameter_set.width, sequence_parameter_set.height))
 }
 
 /// Copies the U (`component` 0) or V (`component` 1) samples of an NV12 frame, which take turns in its second plane, into
@@ -369,6 +455,8 @@ impl VideoDecoder for FFmpegVideoDecoder {
         bitstream_metadata: &VideoBitstreamMetadata,
         intent: DecodeIntent,
     ) -> DecoderErrorOr<()> {
+        #[cfg(target_os = "android")]
+        self.try_moving_to_android_decoder(coded_frame);
         let key = self
             .frames_awaiting_output
             .add(coded_frame, bitstream_metadata, intent)?;
