@@ -82,6 +82,11 @@ fn ratio(numerator: f64, denominator: f64) -> FfiMediaFeatureValue {
     value(FfiMediaFeatureValueKind::Ratio, numerator, denominator)
 }
 
+/// Whether the primary pointer is a touchscreen, which is coarse and cannot hover, as on a phone. Sites lay themselves
+/// out for touch and take taps rather than hovering when it is.
+// FIXME: Ask the platform, as a phone may have a mouse attached and a computer may have a touchscreen.
+const PRIMARY_POINTER_IS_TOUCHSCREEN: bool = cfg!(target_os = "android");
+
 /// The value of the media feature whose ID is `id` in `environment`.
 fn query_media_feature(environment: &MediaFeatureEnvironment, id: usize) -> FfiMediaFeatureValue {
     let high_or_standard = if environment.screen_shows_high_dynamic_range {
@@ -92,10 +97,21 @@ fn query_media_feature(environment: &MediaFeatureEnvironment, id: usize) -> FfiM
 
     // FIXME: Many of these should be dependent on the hardware
 
+    let hover = if PRIMARY_POINTER_IS_TOUCHSCREEN {
+        keyword::NONE
+    } else {
+        keyword::HOVER
+    };
+    let pointer = if PRIMARY_POINTER_IS_TOUCHSCREEN {
+        keyword::COARSE
+    } else {
+        keyword::FINE
+    };
+
     // https://www.w3.org/TR/mediaqueries-5/#media-descriptor-table
     match id {
-        media_feature_id::ANY_HOVER => ident(keyword::HOVER),
-        media_feature_id::ANY_POINTER => ident(keyword::FINE),
+        media_feature_id::ANY_HOVER => ident(hover),
+        media_feature_id::ANY_POINTER => ident(pointer),
         media_feature_id::ASPECT_RATIO => {
             ratio(f64::from(environment.inner_width), f64::from(environment.inner_height))
         }
@@ -124,7 +140,7 @@ fn query_media_feature(environment: &MediaFeatureEnvironment, id: usize) -> FfiM
         media_feature_id::GRID => integer(0.0),
         media_feature_id::HEIGHT => length_from_integer(environment.inner_height),
         media_feature_id::HORIZONTAL_VIEWPORT_SEGMENTS => integer(1.0),
-        media_feature_id::HOVER => ident(keyword::HOVER),
+        media_feature_id::HOVER => ident(hover),
         media_feature_id::INVERTED_COLORS => ident(keyword::NONE),
         media_feature_id::MONOCHROME => integer(0.0),
         media_feature_id::NAV_CONTROLS => ident(keyword::BACK),
@@ -135,7 +151,7 @@ fn query_media_feature(environment: &MediaFeatureEnvironment, id: usize) -> FfiM
         }),
         media_feature_id::OVERFLOW_BLOCK => ident(keyword::SCROLL),
         media_feature_id::OVERFLOW_INLINE => ident(keyword::SCROLL),
-        media_feature_id::POINTER => ident(keyword::FINE),
+        media_feature_id::POINTER => ident(pointer),
         // https://github.com/w3c/csswg-drafts/issues/7213
         // An SVG used as an image answers with the used `color-scheme` of the element referencing
         // it rather than with the page's preference, and the same image can be referenced twice on

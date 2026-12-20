@@ -15,6 +15,8 @@ explains how releases are made.
 ### Changed
 - VP9 videos, which YouTube and many other sites use, are decoded by the phone where it can, as H.264 videos already
   were, rather than by the app itself. That takes less battery.
+- Sites are told that the phone has a touchscreen, as Chrome tells them, rather than a mouse. They lay themselves out
+  for fingers, and no longer hide menus behind hovering.
 
 ### Fixed
 - The buttons of a video, such as Full screen, work by touch. They stay shown for 3 seconds after a tap, rather than
