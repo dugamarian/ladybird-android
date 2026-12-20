@@ -9,6 +9,7 @@
 #include "HardwareBufferReader.h"
 #include "JNIHelpers.h"
 #include <AK/HashMap.h>
+#include <AK/Math.h>
 #include <LibCore/Resource.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/SharedImageBuffer.h>
@@ -418,6 +419,7 @@ void RemoteViewAndroid::set_viewport_size(int width, int height)
         return;
     m_viewport_size = { width, height };
     HubConnection::the().async_view_set_viewport(m_view_id, Web::DevicePixelSize { width, height }, m_device_pixel_ratio);
+    update_window_size();
 }
 
 void RemoteViewAndroid::set_device_pixel_ratio(double device_pixel_ratio)
@@ -425,6 +427,21 @@ void RemoteViewAndroid::set_device_pixel_ratio(double device_pixel_ratio)
     m_device_pixel_ratio = device_pixel_ratio;
     if (!m_viewport_size.is_empty())
         HubConnection::the().async_view_set_viewport(m_view_id, Web::DevicePixelSize { m_viewport_size.width(), m_viewport_size.height() }, m_device_pixel_ratio);
+    update_window_size();
+}
+
+// Pages read the size of the client window as outerWidth and outerHeight, in CSS pixels. As in Chrome on Android, the
+// client window of a tab is the area that shows its page, without the toolbar. Some pages take a client window that is
+// much smaller than the screen for one that the user shrank: YouTube's player then leaves full screen and pauses.
+void RemoteViewAndroid::update_window_size()
+{
+    if (m_viewport_size.is_empty() || m_device_pixel_ratio <= 0)
+        return;
+    Gfx::IntSize size { round_to<int>(m_viewport_size.width() / m_device_pixel_ratio), round_to<int>(m_viewport_size.height() / m_device_pixel_ratio) };
+    if (size == m_window_size)
+        return;
+    m_window_size = size;
+    HubConnection::the().async_view_set_window_size(m_view_id, size);
 }
 
 void RemoteViewAndroid::set_screen_size(int width, int height)
