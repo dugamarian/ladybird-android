@@ -16,6 +16,10 @@ explains how releases are made.
 - VP9 videos, which YouTube and many other sites use, are decoded by the phone where it can, as H.264 videos already
   were, rather than by the app itself. That takes less battery.
 
+### Fixed
+- The buttons of a video, such as Full screen, work by touch. They stay shown for 3 seconds after a tap, rather than
+  hiding after a second, and a tap where they were while they're hidden shows them again rather than pausing the video.
+
 ## 0.4.1 (2026-12-19)
 
 This release brings the changes of the 0.3.5.1, 0.4.0 and 0.4.0.1 prereleases.

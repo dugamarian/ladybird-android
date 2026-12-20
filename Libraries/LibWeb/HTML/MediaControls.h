@@ -138,6 +138,8 @@ private:
     bool m_hovering_controls { false };
     bool m_picture_in_picture_window_controls_in_use { false };
     bool m_control_bar_is_shown { false };
+    bool m_input_is_touch { false };
+    bool m_touch_began_with_controls_hidden { false };
 
     bool m_had_audio { true };
     bool m_was_muted { false };
