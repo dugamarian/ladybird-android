@@ -41,14 +41,31 @@ bool ExternalURLRequestPolicy::is_denied_scheme(StringView scheme)
 }
 
 static constexpr auto request_allowance_lifetime = AK::Duration::from_seconds(5);
+static constexpr auto authentication_return_lifetime = AK::Duration::from_seconds(15);
 
-ExternalURLAction ExternalURLRequestPolicy::decide(URL::URL const& url, bool has_transient_activation, MonotonicTime now)
+bool ExternalURLRequestPolicy::has_authentication_return(MonotonicTime now) const
+{
+    return m_request_allowance.has_value()
+        && m_request_allowance->source == ExternalURLRequestSource::AuthenticationReturn
+        && now - m_request_allowance->granted_at <= authentication_return_lifetime;
+}
+
+void ExternalURLRequestPolicy::cancel_authentication_return()
+{
+    if (m_request_allowance.has_value() && m_request_allowance->source == ExternalURLRequestSource::AuthenticationReturn)
+        m_request_allowance.clear();
+}
+
+ExternalURLAction ExternalURLRequestPolicy::decide(URL::URL const& url, bool has_transient_activation, MonotonicTime now, bool is_top_level_navigation)
 {
     if (is_denied_scheme(url.scheme()))
         return ExternalURLAction::Block;
 
     if (!m_request_allowance.has_value())
         return ExternalURLAction::Block;
+
+    if (m_request_allowance->source == ExternalURLRequestSource::AuthenticationReturn)
+        return is_top_level_navigation && has_authentication_return(now) ? ExternalURLAction::Prompt : ExternalURLAction::Block;
 
     if (now - m_request_allowance->granted_at > request_allowance_lifetime) {
         m_request_allowance.clear();
@@ -83,14 +100,22 @@ Optional<ExternalURLRequestSource> ExternalURLRequestPolicy::take_request_allowa
 
 void ExternalURLRequestPolicy::clear_page_request_allowance(MonotonicTime now)
 {
-    if (!m_request_allowance.has_value() || m_request_allowance->source != ExternalURLRequestSource::Page)
+    if (!m_request_allowance.has_value() || m_request_allowance->source == ExternalURLRequestSource::BrowserUI)
         return;
+
+    // A SAML return can load an auto-submitting form and then a callback page. Do not extend
+    // the deadline at each hop, or give this allowance to subsequent browsing.
+    if (m_request_allowance->source == ExternalURLRequestSource::AuthenticationReturn) {
+        if (!has_authentication_return(now) || ++m_request_allowance->documents_loaded > 2)
+            m_request_allowance.clear();
+        return;
+    }
 
     // NB: A link the user taps can lead to a page that hands them on to an app, as wa.me and many "open in the app"
     //     links do, by a script or a meta refresh. That page gets the tap's allowance once, and as long again to use
     //     it, as other browsers let such a redirect go on; it still only ever prompts, as it has no activation.
-    if (!m_request_allowance->carried_across_navigation && now - m_request_allowance->granted_at <= request_allowance_lifetime) {
-        m_request_allowance->carried_across_navigation = true;
+    if (!m_request_allowance->documents_loaded && now - m_request_allowance->granted_at <= request_allowance_lifetime) {
+        ++m_request_allowance->documents_loaded;
         m_request_allowance->granted_at = now;
         return;
     }

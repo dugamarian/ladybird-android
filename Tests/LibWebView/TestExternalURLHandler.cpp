@@ -89,6 +89,42 @@ TEST_CASE(requests_require_an_interaction)
     EXPECT_EQ(policy.decide(url, true), WebView::ExternalURLAction::Block);
 }
 
+TEST_CASE(authentication_return_can_only_prompt_once_for_top_level_navigation)
+{
+    WebView::ExternalURLRequestPolicy policy;
+    auto now = MonotonicTime::now();
+    auto callback = parse_url("example-app://signin/complete"sv);
+    policy.allow_authentication_return(now);
+    EXPECT(!policy.has_page_request_allowance(now));
+    EXPECT_EQ(policy.decide(callback, false, now), WebView::ExternalURLAction::Block);
+    EXPECT_EQ(policy.decide(parse_url("file:///example"sv), false, now, true), WebView::ExternalURLAction::Block);
+    EXPECT_EQ(policy.decide(parse_url("mailto:test@example.com"sv), true, now, true), WebView::ExternalURLAction::Prompt);
+    policy.clear_page_request_allowance(now + AK::Duration::from_seconds(2));
+    policy.clear_page_request_allowance(now + AK::Duration::from_seconds(4));
+    EXPECT_EQ(policy.decide(callback, false, now + AK::Duration::from_seconds(7), true), WebView::ExternalURLAction::Prompt);
+    EXPECT(policy.take_request_allowance() == WebView::ExternalURLRequestSource::AuthenticationReturn);
+    EXPECT_EQ(policy.decide(callback, false, now + AK::Duration::from_seconds(8), true), WebView::ExternalURLAction::Block);
+}
+
+TEST_CASE(authentication_return_is_bounded_even_across_documents)
+{
+    WebView::ExternalURLRequestPolicy policy;
+    auto now = MonotonicTime::now();
+    policy.allow_authentication_return(now);
+    policy.clear_page_request_allowance(now + AK::Duration::from_seconds(10));
+    EXPECT(!policy.has_authentication_return(now + AK::Duration::from_seconds(16)));
+    policy.allow_authentication_return(now);
+    for (int i = 0; i < 3; ++i)
+        policy.clear_page_request_allowance(now);
+    EXPECT(!policy.has_authentication_return(now));
+    policy.allow_authentication_return(now);
+    policy.cancel_authentication_return();
+    EXPECT(!policy.has_authentication_return(now));
+    policy.allow_next_request(now);
+    policy.cancel_authentication_return();
+    EXPECT(policy.has_page_request_allowance(now));
+}
+
 TEST_CASE(request_allowances_expire)
 {
     WebView::ExternalURLRequestPolicy policy;

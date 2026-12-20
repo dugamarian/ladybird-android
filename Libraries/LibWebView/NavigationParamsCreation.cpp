@@ -418,7 +418,11 @@ bool NavigationParamsCreation::may_open_in_an_app(Optional<u16> redirect_status)
         return false;
     if (!Web::Fetch::Infrastructure::is_http_or_https_scheme(m_current_url.scheme()))
         return false;
-    if (m_request->user_agent_initiated())
+    // The URL sent back by an authentication app loads in the browser. A subsequent HTTPS
+    // redirect can lead back to the original app even though the UI started this navigation.
+    auto view = m_navigable.top_level_traversable().view();
+    auto returning = view.has_value() && view->has_authentication_return();
+    if (m_request->user_agent_initiated() && !(returning && redirect_status.has_value()))
         return false;
     // NB: The redirect that follows a form, as a sign-in's does, is fetched with GET, though the request still names
     //     POST until it is.
@@ -427,6 +431,11 @@ bool NavigationParamsCreation::may_open_in_an_app(Optional<u16> redirect_status)
         || (redirect_status.has_value() && (*redirect_status == 303 || (first_is_one_of(*redirect_status, 301, 302) && method == "POST"sv)));
     if (!fetched_with_get)
         return false;
+    if (returning) {
+        auto const& source = m_response_origin.value_or(m_navigable.active_document_url().origin());
+        return !source.is_opaque() && source.scheme() == "https"sv && m_current_url.scheme() == "https"sv
+            && !source.is_same_origin(m_current_url.origin());
+    }
     auto const& active_document_url = m_navigable.active_document_url();
     if (Web::Fetch::Infrastructure::is_http_or_https_scheme(active_document_url.scheme())
         && URL::Site::obtain(active_document_url.origin()).is_same_site(URL::Site::obtain(m_current_url.origin())))
@@ -445,7 +454,9 @@ void NavigationParamsCreation::fetch_the_next_response_unless_an_app_opens_it(Op
     // NB: Without a response, a change of the ongoing navigation while the user answers cancels this as it would a
     //     fetch.
     m_response = nullptr;
-    auto const& initiator_origin = m_population_request.history_entry.document_state.initiator_origin;
+    auto const& initiator_origin = view->has_authentication_return() && m_response_origin.has_value()
+        ? m_response_origin
+        : m_population_request.history_entry.document_state.initiator_origin;
     view->offer_to_open_navigation_in_app(m_current_url, initiator_origin.value_or(m_navigable.active_document_url().origin()), [weak_this = make_weak_ptr()](bool opened) {
         auto self = weak_this.strong_ref();
         if (!self || self->m_cancelled || !self->m_completion_steps)

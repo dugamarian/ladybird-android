@@ -410,7 +410,7 @@ void NavigationLoader::hand_off_to_external_software(URL::URL const& url, URL::O
     // AD-HOC: The launch policy also checks whether the activation is still live.
     auto has_transient_activation = m_source_page && m_source_page->is_open() && m_source_page->has_traversable() && m_source_page->has_transient_user_activation();
     if (m_population_page->is_open())
-        m_population_page->handle_external_url_from_navigation(url, initiator_origin, has_transient_activation);
+        m_population_page->handle_external_url_from_navigation(url, initiator_origin, has_transient_activation, m_navigable->is_top_level_traversable());
 }
 
 void NavigationLoader::report_navigation_failed(URL::URL const& url)

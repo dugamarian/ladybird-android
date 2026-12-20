@@ -50,15 +50,20 @@ enum class ExternalURLAction : u8 {
 enum class ExternalURLRequestSource : u8 {
     Page,
     BrowserUI,
+    AuthenticationReturn,
 };
 
 class WEBVIEW_API ExternalURLRequestPolicy {
 public:
-    ExternalURLAction decide(URL::URL const&, bool has_transient_activation, MonotonicTime now = MonotonicTime::now());
+    ExternalURLAction decide(URL::URL const&, bool has_transient_activation, MonotonicTime now = MonotonicTime::now(), bool is_top_level_navigation = false);
     void allow_next_request(MonotonicTime now = MonotonicTime::now()) { m_request_allowance = RequestAllowance { ExternalURLRequestSource::Page, {}, now }; }
     void allow_request_from_browser_ui(URL::URL const& url, MonotonicTime now = MonotonicTime::now()) { m_request_allowance = RequestAllowance { ExternalURLRequestSource::BrowserUI, url, now }; }
     // Whether a tap on the page allows a request now, without using it up.
     bool has_page_request_allowance(MonotonicTime now = MonotonicTime::now()) const;
+    // Coming back from a sign-in app can offer one more app, but never activates the document.
+    void allow_authentication_return(MonotonicTime now = MonotonicTime::now()) { m_request_allowance = RequestAllowance { ExternalURLRequestSource::AuthenticationReturn, {}, now }; }
+    bool has_authentication_return(MonotonicTime now = MonotonicTime::now()) const;
+    void cancel_authentication_return();
     Optional<ExternalURLRequestSource> take_request_allowance();
     void clear_page_request_allowance(MonotonicTime now = MonotonicTime::now());
 
@@ -69,7 +74,7 @@ private:
         ExternalURLRequestSource source;
         Optional<URL::URL> expected_url;
         MonotonicTime granted_at;
-        bool carried_across_navigation { false };
+        unsigned documents_loaded { 0 };
     };
 
     Optional<RequestAllowance> m_request_allowance;

@@ -408,6 +408,7 @@ endpoint HubServer
     media_pause_all(bool resume_later) =|
     set_upgrades_to_https(bool upgrades) =|
     view_allow_host_without_https(u64 view_id, String host) =|
+    view_did_return_from_authentication_app(u64 view_id) =|
     media_resume_paused() =|
     platform_authenticator_set_state(bool can_verify_user, Optional<ByteString> credentials_json) =|
     platform_authenticator_user_verified(u64 verification_id, bool is_verified) =|

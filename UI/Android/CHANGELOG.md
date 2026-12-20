@@ -47,6 +47,8 @@ explains how releases are made.
   came into view, about ten times a second.
 
 ### Fixed
+- When itsme returns to an eHealth sign-in, the browser keeps the original tab and can ask to reopen
+  the app that started the sign-in, such as Helena.
 - When an article pins a reading progress indicator to the top, text stays out of the clock and battery
   area. The status bar follows the color of a pinned panel below the indicator, or the track when it is alone.
 - A link to a site whose app is installed, such as YouTube, or itsme when you sign in with it, asks to open the app.

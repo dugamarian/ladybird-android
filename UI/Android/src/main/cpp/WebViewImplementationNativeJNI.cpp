@@ -264,6 +264,11 @@ LADYBIRD_JNI(void, nativeLoadURL, JNIEnv* env, jobject, jlong instance, jstring 
     view_from(instance).load(string_from_jstring(env, url));
 }
 
+LADYBIRD_JNI(void, nativeDidReturnFromAuthenticationApp, JNIEnv*, jobject, jlong instance)
+{
+    HubConnection::the().async_view_did_return_from_authentication_app(view_from(instance).view_id());
+}
+
 LADYBIRD_JNI(void, nativeLoadHtml, JNIEnv* env, jobject, jlong instance, jstring html)
 {
     view_from(instance).load_html(string_from_jstring(env, html));

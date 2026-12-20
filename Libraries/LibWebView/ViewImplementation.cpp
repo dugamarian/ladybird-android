@@ -707,6 +707,7 @@ void ViewImplementation::set_system_visibility_state(Web::HTML::VisibilityState 
         m_discard_requested = false;
         ExtensionIdentity::view_did_become_visible(*this);
     } else {
+        m_external_url_request_policy.cancel_authentication_return();
         cancel_paste_confirmation();
         start_being_hidden();
     }
@@ -1043,6 +1044,7 @@ void ViewImplementation::set_has_system_focus(bool has_system_focus)
 
 void ViewImplementation::load_from_browser_ui(URL::URL const& url, Web::Bindings::NavigationHistoryBehavior history_handling)
 {
+    m_external_url_request_policy.cancel_authentication_return();
     load(traversable().prepare_navigation(url, {}, history_handling), StartedInBrowserUI::Yes);
 }
 
@@ -1819,9 +1821,9 @@ void ViewImplementation::send_input_event(size_t index)
         });
 }
 
-void ViewImplementation::handle_external_url(Badge<WebContentPage>, URL::URL url, URL::Origin initiator_origin, bool has_transient_activation)
+void ViewImplementation::handle_external_url(Badge<WebContentPage>, URL::URL url, URL::Origin initiator_origin, bool has_transient_activation, bool is_top_level_navigation)
 {
-    handle_external_url(move(url), move(initiator_origin), has_transient_activation);
+    handle_external_url(move(url), move(initiator_origin), has_transient_activation, is_top_level_navigation);
 }
 
 void ViewImplementation::handle_external_url_from_user_input(URL::URL const& url)
@@ -1856,12 +1858,14 @@ void ViewImplementation::complete_external_url_request()
     });
 }
 
-void ViewImplementation::handle_external_url(URL::URL url, URL::Origin initiator_origin, bool has_transient_activation)
+void ViewImplementation::handle_external_url(URL::URL url, URL::Origin initiator_origin, bool has_transient_activation, bool is_top_level_navigation)
 {
     if (m_external_url_confirmation_pending)
         return;
 
-    auto action = m_external_url_request_policy.decide(url, has_transient_activation);
+    if (has_authentication_return() && (initiator_origin.is_opaque() || initiator_origin.scheme() != "https"sv))
+        return;
+    auto action = m_external_url_request_policy.decide(url, has_transient_activation, MonotonicTime::now(), is_top_level_navigation);
     if (action == ExternalURLAction::Block)
         return;
 
@@ -1948,11 +1952,16 @@ void ViewImplementation::handle_external_url(URL::URL url, URL::Origin initiator
     });
 }
 
+bool ViewImplementation::may_offer_app_link(URL::URL const& url) const
+{
+    return m_external_url_request_policy.has_page_request_allowance()
+        || (url.scheme() == "https"sv && has_authentication_return());
+}
+
 void ViewImplementation::offer_to_open_navigation_in_app(URL::URL const& url, URL::Origin const& initiator_origin, Function<void(bool)> on_complete)
 {
-    // NB: Only a tap on the page offers it, as for links of other schemes, and it uses the tap up. A page cannot send the
-    //     user to an app by itself.
-    if (m_external_url_confirmation_pending || !on_request_external_url_confirmation || !m_external_url_request_policy.has_page_request_allowance()) {
+    // Both a tap and a return from authentication are single-use and require confirmation.
+    if (m_external_url_confirmation_pending || !on_request_external_url_confirmation || !may_offer_app_link(url)) {
         on_complete(false);
         return;
     }
@@ -1961,7 +1970,7 @@ void ViewImplementation::offer_to_open_navigation_in_app(URL::URL const& url, UR
     Application::the().resolve_app_link_handler(url, [view_id, url, initiator_origin, on_complete = move(on_complete)](RefPtr<ExternalURLHandler> handler) mutable {
         auto view = ViewImplementation::find_view_by_id(view_id);
         if (!view.has_value() || !handler || handler->is_ladybird() || view->m_external_url_confirmation_pending
-            || !view->on_request_external_url_confirmation || !view->m_external_url_request_policy.has_page_request_allowance()) {
+            || !view->on_request_external_url_confirmation || !view->may_offer_app_link(url)) {
             on_complete(false);
             return;
         }

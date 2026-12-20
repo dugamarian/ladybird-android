@@ -274,7 +274,12 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        val returning = pendingAuthentication
+        pendingAuthentication = null
         if (sharedSiteNotifications?.handleClick(intent) == true)
+            return
+        if (returning != null && intent.action == Intent.ACTION_VIEW && intent.data != null &&
+            !intent.hasExtra(EXTRA_SHORTCUT_TOKEN) && resumeAuthentication(returning, intent.dataString))
             return
         // The browser's own icon opens the browser, even where an installed site was on screen.
         if (intent.action == Intent.ACTION_MAIN && activeTab?.webApp != null)
@@ -465,6 +470,11 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     override fun onResume() {
         super.onResume()
         activeTab?.view?.impl?.takeIf { it.isInitialized }?.setVisible(true)
+        // Some sign-ins resume the waiting page instead of sending a new ACTION_VIEW.
+        val returning = pendingAuthentication
+        pendingAuthentication = null
+        if (returning != null)
+            resumeAuthentication(returning, null)
         // The user may have changed whether the app can use the location or the microphone in Android's settings.
         sharedGeolocation?.refresh()
         if (nativeStarted) {
@@ -5344,7 +5354,25 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     // --- Links that other apps open ---
 
     private var nextExternalUrlHandler = 1L
-    private val externalUrlHandlers = mutableMapOf<Long, Intent>()
+    private class ExternalTarget(val url: String, val intent: Intent) {
+        var authentication: AuthenticationReturn? = null
+    }
+
+    private val externalUrlHandlers = mutableMapOf<Long, ExternalTarget>()
+    private var pendingAuthentication: AuthenticationReturn? = null
+
+    private fun resumeAuthentication(returning: AuthenticationReturn, callback: String?): Boolean {
+        val tab = activeTab ?: return false
+        val view = tab.view?.impl?.takeIf { it.isInitialized } ?: return false
+        if (!returning.matches(view.viewId, callback ?: tab.url, SystemClock.elapsedRealtime()))
+            return false
+        // Keep the entire callback intact, including path parameters. Loading from the UI clears
+        // previous allowances, so tell the Hub about this return immediately after the load.
+        if (callback != null)
+            tab.load(this, callback)
+        view.didReturnFromAuthenticationApp()
+        return true
+    }
 
     private fun onResolveExternalUrl(requestId: Long, url: String) {
         val resolution = ExternalApps.resolve(this, url)
@@ -5356,13 +5384,15 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             return
         }
         val handler = nextExternalUrlHandler++
-        externalUrlHandlers[handler] = resolution.intent
+        externalUrlHandlers[handler] = ExternalTarget(url, resolution.intent)
         nativeExternalUrlHandlerResolved(requestId, handler, resolution.applicationName ?: getString(R.string.another_app))
     }
 
     private fun onLaunchExternalUrl(handler: Long, requestId: Long, url: String) {
-        val intent = externalUrlHandlers[handler] ?: ExternalApps.intentFor(this, url)
+        val target = externalUrlHandlers[handler]
+        val intent = target?.intent ?: ExternalApps.intentFor(this, url)
         val launched = intent != null && runCatching { startActivity(intent) }.isSuccess
+        pendingAuthentication = if (launched) target?.authentication else null
         if (!launched)
             noAppOpens(url)
         nativeExternalUrlLaunched(requestId, launched)
@@ -5412,7 +5442,17 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             .setPositiveButton(getString(R.string.action_open)) { _, _ -> accepted = true }
             .setNegativeButton(android.R.string.cancel, null)
             .create()
-            .showForPage({ nativeAnswerView(viewId, answerId, accepted) }) {
+            .showForPage({
+                // Tie the confirmation to the resolved handler. Only a successful launch can arm
+                // a return, and neither a different pending link nor its app can inherit it.
+                if (accepted) {
+                    externalUrlHandlers.values.singleOrNull { it.url == url }?.let { target ->
+                        val destination = target.intent.`package` ?: runCatching { target.intent.resolveActivity(packageManager)?.packageName }.getOrNull()
+                        target.authentication = AuthenticationReturn.forLaunch(destination, viewId, initiator, SystemClock.elapsedRealtime())
+                    }
+                }
+                nativeAnswerView(viewId, answerId, accepted)
+            }) {
                 onConfirmExternalUrl(viewId, answerId, url, initiator, applicationName, isPrivate)
             }
         dialog.holdAllowingButtons()

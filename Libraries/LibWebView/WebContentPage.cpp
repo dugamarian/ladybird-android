@@ -1264,10 +1264,10 @@ void WebContentPage::did_middle_click_link(Web::HTML::PreparedNavigationDescript
     view().open_navigation_in_new_tab(verified_navigation.release_value(), Web::HTML::ActivateTab::No);
 }
 
-void WebContentPage::handle_external_url_from_navigation(URL::URL const& url, URL::Origin const& initiator_origin, bool has_transient_activation)
+void WebContentPage::handle_external_url_from_navigation(URL::URL const& url, URL::Origin const& initiator_origin, bool has_transient_activation, bool is_top_level_navigation)
 {
     if (auto* view = view_if_exists())
-        view->handle_external_url({}, url, initiator_origin, has_transient_activation);
+        view->handle_external_url({}, url, initiator_origin, has_transient_activation, is_top_level_navigation);
 }
 
 void WebContentPage::did_inspect_storage(u64 request_id, String storage_items)

@@ -52,12 +52,15 @@ class WebViewImplementation(private val view: WebView) {
     fun declineDiscard() = nativeDeclineDiscard(nativeInstance)
 
     /** What a page names this tab by when it opens a view in it. */
-    val handle: String get() = nativeViewId(nativeInstance).toString()
+    val handle: String get() = viewId.toString()
+    val viewId: Long get() = nativeViewId(nativeInstance)
 
     fun loadURL(url: String) {
         view.autofill.cancel()
         nativeLoadURL(nativeInstance, url)
     }
+
+    fun didReturnFromAuthenticationApp() = nativeDidReturnFromAuthenticationApp(nativeInstance)
 
     /** Shows a page of the browser's own, as about:srcdoc. */
     fun loadHtml(html: String) {
@@ -384,6 +387,7 @@ class WebViewImplementation(private val view: WebView) {
     private external fun nativeSetHasFocus(instance: Long, focus: Boolean)
     private external fun nativeSetVisible(instance: Long, visible: Boolean)
     private external fun nativeLoadURL(instance: Long, url: String)
+    private external fun nativeDidReturnFromAuthenticationApp(instance: Long)
     private external fun nativeLoadHtml(instance: Long, html: String)
     private external fun nativeReload(instance: Long)
     private external fun nativeStopLoading(instance: Long)

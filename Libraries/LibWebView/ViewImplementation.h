@@ -449,7 +449,9 @@ public:
     void did_not_dispatch_input_event_through_compositor(Badge<WebContentPage>, u64 event_id);
     void did_dispatch_input_event_through_compositor(Badge<WebContentPage>, u64 event_id, bool performed_default_action);
     void discard_input_events_routed_through_lost_compositor(Badge<Application>);
-    void handle_external_url(Badge<WebContentPage>, URL::URL, URL::Origin, bool has_transient_activation);
+    void handle_external_url(Badge<WebContentPage>, URL::URL, URL::Origin, bool has_transient_activation, bool is_top_level_navigation = false);
+    void did_return_from_authentication_app() { m_external_url_request_policy.allow_authentication_return(); }
+    bool has_authentication_return() const { return m_external_url_request_policy.has_authentication_return(); }
     // Offers to open a page that the user tapped a link to in the app that claims it. Answers whether the app opened.
     void offer_to_open_navigation_in_app(URL::URL const&, URL::Origin const& initiator_origin, Function<void(bool)> on_complete);
     void did_request_cursor_change(Badge<WebContentPage>, Gfx::Cursor);
@@ -1131,7 +1133,8 @@ protected:
     virtual void config_variable_changed(ConfigVariableID) override;
 
     void send_context_menu_request(ContextMenuRequest, Gfx::IntPoint content_position, Optional<String> const& selected_text = {}, Optional<Web::PageId> selection_page = {});
-    void handle_external_url(URL::URL, URL::Origin, bool has_transient_activation);
+    void handle_external_url(URL::URL, URL::Origin, bool has_transient_activation, bool is_top_level_navigation = false);
+    bool may_offer_app_link(URL::URL const&) const;
     void handle_external_url_from_user_input(URL::URL const&);
     void complete_external_url_request();
     void process_next_external_url_request();
