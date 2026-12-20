@@ -409,7 +409,15 @@ impl ScrollFlingBooster {
             UIKIT_CARRIED_SPEED_FACTOR * math::pow(fling_speed, UIKIT_CARRIED_SPEED_EXPONENT),
             MAXIMUM_FLING_SPEED,
         );
-        with_speed_capped(velocity + interrupted_fling.velocity.scaled((carried_speed / fling_speed) as f32))
+        // A diagonal fling must not reintroduce sideways movement after Android locked the new drag to one axis.
+        let mut carried = interrupted_fling.velocity.scaled((carried_speed / fling_speed) as f32);
+        if velocity.x == 0.0 {
+            carried.x = 0.0;
+        }
+        if velocity.y == 0.0 {
+            carried.y = 0.0;
+        }
+        with_speed_capped(velocity + carried)
     }
 
     pub fn reset(&mut self) {
@@ -552,6 +560,11 @@ mod tests {
             boosted_velocity.y
         );
         assert_eq!(boosted_velocity.x, 0.0);
+
+        booster.fling_was_interrupted(FloatPoint { x: 2000.0, y: 3000.0 }, now);
+        let boosted = booster.boosted_velocity_as_uikit_does(flick_velocity, soon_after);
+        assert!(boosted.y > flick_velocity.y);
+        assert_eq!(boosted.x, 0.0);
 
         // Once fast, a few flicks reach the fastest speed of a fling.
         booster.fling_was_interrupted(FloatPoint { x: 0.0, y: 15000.0 }, now);

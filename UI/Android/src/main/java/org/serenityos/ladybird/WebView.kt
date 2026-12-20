@@ -456,8 +456,10 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
             && x * stoppedFlingVelocityX + y * stoppedFlingVelocityY > 0
         ) {
             val carriedSpeed = min(CARRIED_SPEED_FACTOR * stoppedSpeed.pow(CARRIED_SPEED_EXPONENT), FASTEST_FLING_SPEED)
-            x += stoppedFlingVelocityX * carriedSpeed / stoppedSpeed
-            y += stoppedFlingVelocityY * carriedSpeed / stoppedSpeed
+            if (velocityX != 0f)
+                x += stoppedFlingVelocityX * carriedSpeed / stoppedSpeed
+            if (velocityY != 0f)
+                y += stoppedFlingVelocityY * carriedSpeed / stoppedSpeed
         }
         stoppedFlingVelocityX = 0.0
         stoppedFlingVelocityY = 0.0
