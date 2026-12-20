@@ -167,6 +167,32 @@ class SmokeTest {
     }
 
     @Test
+    fun slowVerticalDragOverHorizontalCarouselScrollsThePage() {
+        PageServer().use { server ->
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(server.url + "carousel"))
+                .setClass(instrumentation.targetContext, LadybirdActivity::class.java)
+            ActivityScenario.launch<LadybirdActivity>(intent).use { scenario ->
+                dismissDefaultBrowserPrompt()
+                val area = visiblePageArea(scenario)
+                assertTrue("Carousel never painted", waitUntil(LOAD_TIMEOUT_SECONDS) { pageColorCovers(area) })
+                val drag = GeneralSwipeAction(Swipe.SLOW, GeneralLocation.CENTER, { view ->
+                    val start = GeneralLocation.CENTER.calculateCoordinates(view)
+                    floatArrayOf(start[0] + view.width * 0.02f, start[1] - view.height * 0.3f)
+                }, Press.FINGER)
+                onView(withId(R.id.web_container)).perform(drag)
+                assertTrue("The horizontal carousel captured the vertical drag", waitUntil(PAINT_TIMEOUT_SECONDS) {
+                    var moved = false
+                    scenario.onActivity {
+                        val page = it.findViewById<ViewGroup>(R.id.web_container).getChildAt(0) as WebView
+                        moved = !page.isScrolledToTop
+                    }
+                    moved
+                })
+            }
+        }
+    }
+
+    @Test
     fun pulsingHeaderLetsThePageGoIdleBeforeAndAfterScrolling() {
         PageServer().use { server ->
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(server.url + "pulse"))
@@ -487,6 +513,17 @@ class SmokeTest {
             </script>
         """.trimIndent().toByteArray()
 
+        private val carousel = """
+            <!doctype html>
+            <meta name="viewport" content="width=device-width">
+            <style>
+                body { margin: 0; height: 300vh; background: rgb($PAGE_RED, $PAGE_GREEN, $PAGE_BLUE); }
+                section { overflow-x: auto; overflow-y: hidden; }
+                div { width: 300vw; height: 100vh; }
+            </style>
+            <section><div></div></section>
+        """.trimIndent().toByteArray()
+
         private val pulse = """
             <!doctype html>
             <meta name="viewport" content="width=device-width">
@@ -612,6 +649,7 @@ class SmokeTest {
                     }
                     Triple("204 No Content", "text/plain", ByteArray(0))
                 }
+                path == "/carousel" -> Triple("200 OK", "text/html; charset=utf-8", carousel)
                 path == "/pulse" -> Triple("200 OK", "text/html; charset=utf-8", pulse)
                 path == "/toolbar" -> Triple("200 OK", "text/html; charset=utf-8", toolbar)
                 path == "/headers" -> Triple("200 OK", "text/html; charset=utf-8", headers)
