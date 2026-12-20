@@ -480,6 +480,27 @@ mod tests {
         ScrollFling::start_as_uikit_does(velocity, MonotonicTime::from_nanoseconds(0))
     }
 
+    #[test]
+    fn touchscreen_distance_is_independent_of_refresh_rate_and_missed_frames() {
+        for speed in [12.0_f32, 500.0, 8000.0] {
+            let reference: f64 = steps_of(uikit_fling(speed).unwrap()).iter().sum();
+            for hz in [60, 90, 120] {
+                let mut fling = uikit_fling(speed).unwrap();
+                let mut distance = 0.0;
+                for frame in 1..=600 {
+                    if frame % 7 == 0 {
+                        continue;
+                    }
+                    let now = MonotonicTime::from_nanoseconds(frame * 1_000_000_000 / hz);
+                    let Some(step) = fling.step(now) else { break };
+                    assert!(step.y >= 0.0);
+                    distance += step.y as f64;
+                }
+                assert!((distance - reference).abs() <= reference * 0.02);
+            }
+        }
+    }
+
     // A fling of UIKit's scroll views goes as far as its speed times the time constant of its decay, which is about half a
     // second, and glides on until it would only crawl.
     #[test]

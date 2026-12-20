@@ -387,6 +387,10 @@ void ChoreographerState::start_frame_that_has_not_started()
     performance_hint.did_start_frame(refresh_rate);
     refresh_of_last_frame = refresh.time;
     frame_timeline_of_last_frame = refresh.frame_timeline;
+#ifdef LADYBIRD_ANDROID_FRAME_TRACING
+    if (input_arrived_since_last_frame_started && time_input_last_arrived.has_value() && ATrace_isEnabled())
+        ATrace_setCounter("Ladybird.InputToTickNs", (MonotonicTime::now() - *time_input_last_arrived).to_nanoseconds());
+#endif
     input_arrived_since_last_frame_started = false;
     // NB: A system trace names the refresh that the frame is for, which the frame timeline of the app's layer is named by.
     if (ATrace_isEnabled()) {

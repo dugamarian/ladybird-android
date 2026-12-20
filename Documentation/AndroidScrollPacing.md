@@ -31,8 +31,9 @@ done
 
 ## Reading a trace
 
-- `frames.sql` derives intervals from FrameTimeline display frames for the direct `Ladybird page` layer. Check missing matches and trace data loss. Its 12.5 ms threshold corresponds to one and a half refreshes at 120 Hz. Adjust it for other refresh rates.
+- `frames.sql` derives intervals from FrameTimeline display frames for the direct `Ladybird page` layer. Check missing matches and trace data loss. Use the late_60hz, late_90hz or late_120hz column matching the actual display mode. Each counts gaps exceeding 1.5 refresh periods. Split captures at refresh-rate changes. Compare the count divided by presented minus one across runs of the same gesture.
 - `Ladybird.CallbackDelayNs` measures delay on the Choreographer thread. `TickIntervalNs` measures the gaps between refreshes processed on the event loop, including coalescing. `TickAgeNs` includes the wait for input. A long gap can also mean the scheduler was idle.
+- `Ladybird.InputToTickNs` measures the time from the most recent input notification in the compositor to the tick consuming it. It excludes touch delivery to the compositor and downstream presentation. Compare its median and p95 alongside the presentation intervals.
 - Match `Ladybird.FrameTimelineId` in the compositor and UI when present. A value of -1 indicates an unavailable timeline. `FrameToken` tracks GPU work within the compositor. `Page` and `Bitmap` identify a store until reuse. Several inputs can contribute to one frame.
 - `FramePresent` spans a new buffer transaction up to OnComplete. Check actual presentation in FrameTimeline. `PendingTransactions`, `BuffersInFlight`, `ReleaseFenceWait` and `NoFreeStore` help distinguish pending consumption from buffer starvation. Replacing a pending request can be normal coalescing.
 - `FullRepaints` and `PartialRepaints` classify composition damage against the shown rectangle. Use the tile counters to check how much rasterization occurred. Existing `Compositor:` sections can enclose the added `Ladybird.` sections.
