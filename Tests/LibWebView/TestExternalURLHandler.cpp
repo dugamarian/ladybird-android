@@ -114,8 +114,12 @@ TEST_CASE(authentication_return_is_bounded_even_across_documents)
     policy.clear_page_request_allowance(now + AK::Duration::from_seconds(10));
     EXPECT(!policy.has_authentication_return(now + AK::Duration::from_seconds(16)));
     policy.allow_authentication_return(now);
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 3; ++i) {
         policy.clear_page_request_allowance(now);
+        policy.clear_page_request_allowance(now, false);
+    }
+    EXPECT(policy.has_authentication_return(now));
+    policy.clear_page_request_allowance(now);
     EXPECT(!policy.has_authentication_return(now));
     policy.allow_authentication_return(now);
     policy.cancel_authentication_return();

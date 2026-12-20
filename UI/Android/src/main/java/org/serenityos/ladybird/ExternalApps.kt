@@ -9,7 +9,10 @@ package org.serenityos.ladybird
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.verify.domain.DomainVerificationManager
+import android.content.pm.verify.domain.DomainVerificationUserState
 import android.net.Uri
+import android.os.Build
 
 /**
  * Links that other apps open, such as mailto:, tel:, geo: and Android's intent: links, and web addresses that an app
@@ -90,6 +93,31 @@ object ExternalApps {
     }
 
     fun isWebAddress(url: String) = Uri.parse(url).scheme?.lowercase().let { it == "http" || it == "https" }
+
+    /** A sign-in link may carry a one-time code. Rebuild a browsable intent from the address alone
+     * and offer only the app Android associates with this host, never itsme itself or a chooser. */
+    internal fun resolveAuthenticationLink(context: Context, url: String): Resolution? {
+        val uri = Uri.parse(url)
+        val host = uri.host?.lowercase() ?: return null
+        if (!uri.scheme.equals("https", ignoreCase = true) || uri.userInfo != null)
+            return null
+        val resolution = resolveAppLink(context, url) ?: return null
+        val target = resolution.intent.`package` ?: return null
+        if (target == AuthenticationReturn.ITSME_PACKAGE || resolution.applicationName == null)
+            return null
+        val associated = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val domains = context.getSystemService(DomainVerificationManager::class.java)
+            val state = runCatching { domains.getDomainVerificationUserState(target) }.getOrNull() ?: return null
+            state.isLinkHandlingAllowed && state.hostToStateMap.any { (domain, status) ->
+                (status == DomainVerificationUserState.DOMAIN_STATE_VERIFIED || status == DomainVerificationUserState.DOMAIN_STATE_SELECTED) &&
+                    (host == domain || (domain.startsWith("*.") && host.endsWith(domain.substring(1))))
+            }
+        } else {
+            val link = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+            link.resolveActivity(context.packageManager)?.packageName == target
+        }
+        return resolution.takeIf { associated }
+    }
 
     /**
      * The app other than a browser that claims a web address, such as YouTube's app for youtube.com: its name, or null

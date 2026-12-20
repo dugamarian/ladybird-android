@@ -98,15 +98,15 @@ Optional<ExternalURLRequestSource> ExternalURLRequestPolicy::take_request_allowa
     return m_request_allowance.release_value().source;
 }
 
-void ExternalURLRequestPolicy::clear_page_request_allowance(MonotonicTime now)
+void ExternalURLRequestPolicy::clear_page_request_allowance(MonotonicTime now, bool changed_document)
 {
     if (!m_request_allowance.has_value() || m_request_allowance->source == ExternalURLRequestSource::BrowserUI)
         return;
 
-    // A SAML return can load an auto-submitting form and then a callback page. Do not extend
-    // the deadline at each hop, or give this allowance to subsequent browsing.
+    // A sign-in can load the IdP, a SAML form and the requesting site's callback page.
+    // A history update in one of them isn't another document. Never extend the deadline.
     if (m_request_allowance->source == ExternalURLRequestSource::AuthenticationReturn) {
-        if (!has_authentication_return(now) || ++m_request_allowance->documents_loaded > 2)
+        if (!has_authentication_return(now) || (changed_document && ++m_request_allowance->documents_loaded > 3))
             m_request_allowance.clear();
         return;
     }

@@ -65,7 +65,7 @@ public:
     bool has_authentication_return(MonotonicTime now = MonotonicTime::now()) const;
     void cancel_authentication_return();
     Optional<ExternalURLRequestSource> take_request_allowance();
-    void clear_page_request_allowance(MonotonicTime now = MonotonicTime::now());
+    void clear_page_request_allowance(MonotonicTime now = MonotonicTime::now(), bool changed_document = true);
 
     static bool is_denied_scheme(StringView);
 
