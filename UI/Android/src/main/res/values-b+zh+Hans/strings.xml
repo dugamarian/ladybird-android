@@ -39,7 +39,6 @@
     <string name="close_incognito_tabs">关闭无痕标签页</string>
     <string name="tabs">标签页</string>
     <string name="incognito">无痕模式</string>
-    <string name="most_visited">最常访问</string>
     <string name="sad_tab_title">此网页已崩溃</string>
     <string name="sad_tab_message">Ladybird 为此标签页运行的网页内容进程意外停止。</string>
     <string name="sad_tab_reload">重新加载</string>

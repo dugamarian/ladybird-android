@@ -16,10 +16,15 @@ import androidx.test.espresso.action.GeneralSwipeAction
 import androidx.test.espresso.action.Press
 import androidx.test.espresso.action.Swipe
 import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.action.ViewActions.replaceText
+import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.action.ViewActions.swipeDown
+import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.ViewMatchers.Visibility.GONE
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.withEffectiveVisibility
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -59,6 +64,36 @@ class SmokeTest {
     fun showsThePageArea() {
         ActivityScenario.launch(LadybirdActivity::class.java).use {
             onView(withId(R.id.web_container)).check(matches(isDisplayed()))
+        }
+    }
+
+    @Test
+    fun newTabShowsFavoritesAndSuggestsHistoryOnlyWhileTyping() {
+        val context = instrumentation.targetContext
+        val store = BrowserStore(context)
+        val favorite = "https://favorite.example.test/"
+        val visited = "https://visited.example.test/"
+        store.addFavorite(favorite, "Saved site")
+        store.recordVisit(visited, "Visited page")
+        try {
+            val intent = Intent(IncognitoTabs.ACTION_NEW_TAB).setClass(context, LadybirdActivity::class.java)
+            ActivityScenario.launch<LadybirdActivity>(intent).use {
+                dismissDefaultBrowserPrompt()
+                fun checkFavorites() {
+                    onView(withId(R.id.suggestions)).check(matches(withEffectiveVisibility(GONE)))
+                    onView(withText("Saved site")).perform(scrollTo()).check(matches(isDisplayed()))
+                }
+                checkFavorites()
+                onView(withText("Visited page")).check(doesNotExist())
+                onView(withId(R.id.url_field)).perform(replaceText("visited.ex"))
+                onView(withText("Visited page")).check(matches(isDisplayed()))
+                onView(withId(R.id.clear_button)).perform(click())
+                checkFavorites()
+            }
+        } finally {
+            val updated = BrowserStore(context)
+            updated.removeFavorite(favorite)
+            updated.history.find { it.url == visited }?.let { updated.removeHistory(it) }
         }
     }
 

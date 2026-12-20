@@ -46,7 +46,6 @@
     <string name="close_incognito_tabs">Close incognito tabs</string>
     <string name="tabs">Tabs</string>
     <string name="incognito">Incognito</string>
-    <string name="most_visited">Most visited</string>
     <string name="sad_tab_title">This page crashed</string>
     <string name="sad_tab_message">Ladybird\'s web content process for this tab stopped unexpectedly.</string>
     <string name="sad_tab_reload">Reload</string>

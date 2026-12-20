@@ -39,7 +39,6 @@
     <string name="close_incognito_tabs">Inkognito-Tabs schließen</string>
     <string name="tabs">Tabs</string>
     <string name="incognito">Inkognito</string>
-    <string name="most_visited">Meistbesucht</string>
     <string name="sad_tab_title">Diese Seite ist abgestürzt</string>
     <string name="sad_tab_message">Der Webinhaltsprozess von Ladybird für diesen Tab wurde unerwartet beendet.</string>
     <string name="sad_tab_reload">Neu laden</string>

@@ -5,7 +5,7 @@
 <p><b>Browsing</b></p>
 <ul>
 <li>Tabs with a tab switcher, incognito tabs, and swiping sideways on the browser bar to switch tabs</li>
-<li>A new tab page with your most visited sites, plus history, bookmarks, downloads, find in page, sharing and zoom</li>
+<li>A new tab page with your favorite sites, plus history, bookmarks, downloads, find in page, sharing and zoom</li>
 <li>Pull to refresh, Android's own fling scrolling, and pinch to zoom</li>
 <li>Light and dark themes; in dark mode, sites without a dark theme of their own are darkened</li>
 </ul>

@@ -39,7 +39,6 @@
     <string name="close_incognito_tabs">Chiudi schede in incognito</string>
     <string name="tabs">Schede</string>
     <string name="incognito">Incognito</string>
-    <string name="most_visited">Più visitati</string>
     <string name="sad_tab_title">Questa pagina si è bloccata</string>
     <string name="sad_tab_message">Il processo dei contenuti web di Ladybird per questa scheda si è interrotto in modo imprevisto.</string>
     <string name="sad_tab_reload">Ricarica</string>

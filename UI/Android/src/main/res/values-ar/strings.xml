@@ -39,7 +39,6 @@
     <string name="close_incognito_tabs">إغلاق علامات التبويب المتخفية</string>
     <string name="tabs">علامات التبويب</string>
     <string name="incognito">التصفح المتخفي</string>
-    <string name="most_visited">الأكثر زيارة</string>
     <string name="sad_tab_title">تعطّلت هذه الصفحة</string>
     <string name="sad_tab_message">توقفت عملية محتوى الويب في Ladybird لعلامة التبويب هذه بشكل غير متوقع.</string>
     <string name="sad_tab_reload">إعادة التحميل</string>

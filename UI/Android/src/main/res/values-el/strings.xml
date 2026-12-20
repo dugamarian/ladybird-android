@@ -39,7 +39,6 @@
     <string name="close_incognito_tabs">Κλείσιμο καρτελών ανώνυμης περιήγησης</string>
     <string name="tabs">Καρτέλες</string>
     <string name="incognito">Ανώνυμη περιήγηση</string>
-    <string name="most_visited">Πιο δημοφιλείς</string>
     <string name="sad_tab_title">Αυτή η σελίδα κατέρρευσε</string>
     <string name="sad_tab_message">Η διεργασία περιεχομένου ιστού του Ladybird για αυτήν την καρτέλα σταμάτησε απροσδόκητα.</string>
     <string name="sad_tab_reload">Επαναφόρτωση</string>

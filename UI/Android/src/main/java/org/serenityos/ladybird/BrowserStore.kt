@@ -210,14 +210,6 @@ class BrowserStore(context: Context) {
         saveHistory()
     }
 
-    fun mostVisited(count: Int): List<HistoryEntry> {
-        // One tile per site, most visited first.
-        val seenHosts = HashSet<String>()
-        return history.sortedByDescending { it.visitCount }
-            .filter { seenHosts.add(hostOf(it.url)) }
-            .take(count)
-    }
-
     private fun saveHistory() {
         val array = JSONArray()
         history.forEach { array.put(JSONObject().put("url", it.url).put("title", it.title).put("lastVisit", it.lastVisit).put("visitCount", it.visitCount)) }

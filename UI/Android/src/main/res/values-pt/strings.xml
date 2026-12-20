@@ -39,7 +39,6 @@
     <string name="close_incognito_tabs">Fechar guias anônimas</string>
     <string name="tabs">Guias</string>
     <string name="incognito">Anônima</string>
-    <string name="most_visited">Mais visitados</string>
     <string name="sad_tab_title">Esta página travou</string>
     <string name="sad_tab_message">O processo de conteúdo web do Ladybird para esta guia parou inesperadamente.</string>
     <string name="sad_tab_reload">Recarregar</string>

@@ -891,7 +891,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val topBarColor = activeTab?.topBarColor ?: Color.TRANSPARENT
         binding.statusBarBackground.setBackgroundColor(topBarColor)
         val lightStatusBar = when {
-            switcherVisible || isEditingUrl -> !isNight
+            switcherVisible || binding.suggestions.isVisible -> !isNight
             binding.incognitoNtp.root.isVisible -> false
             // Its band is dark, and what's below it has the page's color.
             binding.ntp.root.isVisible -> !isNight && ntpHeroIsAboveStatusBar()
@@ -1123,7 +1123,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         binding.newTabButton.isVisible = !editing && activeTab?.let { it.webApp == null && it.customTab == null } == true
         binding.tabSwitcherButton.isVisible = !editing
         binding.menuButton.isVisible = !editing
-        binding.suggestions.isVisible = editing
+        // Make room for favorites above the keyboard once the address bar has focus.
+        binding.ntp.ntpSearch.isVisible = !editing
         if (editing) {
             updateToolbarVisibility()
             val fullUrl = if (tab == null || tab.url == Tab.NEW_TAB_URL) "" else tab.url
@@ -1134,6 +1135,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             updateSuggestions("")
             showKeyboard(binding.urlField)
         } else {
+            binding.suggestions.isVisible = false
             binding.clearButton.isVisible = false
             hideKeyboard(binding.urlField)
             updateToolbar()
@@ -1170,12 +1172,19 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 items.add(SuggestionItem(s.title.ifBlank { s.url }, BrowserStore.stripScheme(s.url), if (s.isBookmark) R.drawable.ic_star else R.drawable.ic_history, s.url))
             if (looksLikeUrl)
                 items.add(SuggestionItem(trimmed, getString(R.string.search_with, store.searchEngine), R.drawable.ic_search, "search:$trimmed"))
-        } else if (activeTab?.isIncognito != true) {
-            // With nothing typed yet, offer recent pages (but don't put history on screen in incognito).
-            for (h in store.history.take(8))
-                items.add(SuggestionItem(h.title.ifBlank { h.url }, BrowserStore.stripScheme(h.url), R.drawable.ic_history, h.url))
+        } else if (!binding.ntp.root.isVisible && activeTab?.isIncognito == false) {
+            // On a new tab the favorites are already on the page, including the tile to add one.
+            for (favorite in store.favorites) {
+                val title = favorite.title.ifBlank { BrowserStore.hostOf(favorite.url) }
+                items.add(SuggestionItem(title, BrowserStore.stripScheme(favorite.url), R.drawable.ic_home, favorite.url))
+            }
         }
         suggestionAdapter.submit(items)
+        val showSuggestions = items.isNotEmpty()
+        if (binding.suggestions.isVisible != showSuggestions) {
+            binding.suggestions.isVisible = showSuggestions
+            applySystemBarAppearance()
+        }
     }
 
     private data class SuggestionItem(val title: String, val subtitle: String, val icon: Int, val target: String)
@@ -1313,15 +1322,6 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         for (favorite in store.favorites.toList())
             addNtpTile(favorites, favorite.url, favorite.title, onLongClick = { showFavoriteOptions(favorite) })
         addNtpTile(favorites, null, getString(R.string.add_site), onLongClick = null) { editFavorite(null) }
-
-        // The sites that are favorites already show above.
-        val favoriteHosts = store.favorites.map { BrowserStore.hostOf(it.url) }.toSet()
-        val entries = store.mostVisited(8 + favoriteHosts.size).filter { BrowserStore.hostOf(it.url) !in favoriteHosts }.take(8)
-        val grid = binding.ntp.ntpTiles
-        grid.removeAllViews()
-        binding.ntp.ntpTilesLabel.isVisible = entries.isNotEmpty()
-        for (entry in entries)
-            addNtpTile(grid, entry.url, entry.title, onLongClick = { showMostVisitedOptions(entry.url, entry.title) })
     }
 
     /** A tile of the new tab page for a site, or the tile that adds one where [url] is null. */
@@ -1355,16 +1355,6 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                     store.removeFavorite(favorite.url)
                     refreshNewTabPage()
                 }
-            }
-            .show()
-    }
-
-    private fun showMostVisitedOptions(url: String, title: String) {
-        menuDialog()
-            .setTitle(title.ifBlank { BrowserStore.hostOf(url) })
-            .setItems(arrayOf(getString(R.string.add_to_favorites))) { _, _ ->
-                store.addFavorite(url, title)
-                refreshNewTabPage()
             }
             .show()
     }
@@ -4677,8 +4667,6 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 val since = if (span == 0L) 0L else System.currentTimeMillis() - span
                 if (history.isChecked) {
                     if (since == 0L) store.clearHistory() else store.clearHistorySince(since)
-                    if (activeTab?.isNewTabPage == true)
-                        refreshNewTabPage()
                 }
                 if (history.isChecked || siteData.isChecked || cache.isChecked) {
                     nativeClearBrowsingData(since, history.isChecked, cache.isChecked, siteData.isChecked)

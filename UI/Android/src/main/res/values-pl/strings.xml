@@ -39,7 +39,6 @@
     <string name="close_incognito_tabs">Zamknij karty incognito</string>
     <string name="tabs">Karty</string>
     <string name="incognito">Incognito</string>
-    <string name="most_visited">Najczęściej odwiedzane</string>
     <string name="sad_tab_title">Ta strona uległa awarii</string>
     <string name="sad_tab_message">Proces treści stron Ladybird dla tej karty nieoczekiwanie się zatrzymał.</string>
     <string name="sad_tab_reload">Odśwież</string>

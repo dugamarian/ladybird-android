@@ -39,7 +39,6 @@
     <string name="close_incognito_tabs">Закрыть вкладки инкогнито</string>
     <string name="tabs">Вкладки</string>
     <string name="incognito">Инкогнито</string>
-    <string name="most_visited">Часто посещаемые</string>
     <string name="sad_tab_title">Страница аварийно завершила работу</string>
     <string name="sad_tab_message">Процесс веб-содержимого Ladybird для этой вкладки неожиданно остановился.</string>
     <string name="sad_tab_reload">Обновить</string>

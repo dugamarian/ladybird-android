@@ -39,7 +39,6 @@
     <string name="close_incognito_tabs">Cerrar pestañas de incógnito</string>
     <string name="tabs">Pestañas</string>
     <string name="incognito">Incógnito</string>
-    <string name="most_visited">Más visitados</string>
     <string name="sad_tab_title">Esta página ha fallado</string>
     <string name="sad_tab_message">El proceso de contenido web de Ladybird para esta pestaña se detuvo de forma inesperada.</string>
     <string name="sad_tab_reload">Recargar</string>

@@ -40,7 +40,6 @@
     <string name="close_incognito_tabs">Incognitotabbladen sluiten</string>
     <string name="tabs">Tabbladen</string>
     <string name="incognito">Incognito</string>
-    <string name="most_visited">Meest bezocht</string>
     <string name="sad_tab_title">Deze pagina is gecrasht</string>
     <string name="sad_tab_message">Het webinhoudproces van Ladybird voor dit tabblad is onverwacht gestopt.</string>
     <string name="sad_tab_reload">Opnieuw laden</string>

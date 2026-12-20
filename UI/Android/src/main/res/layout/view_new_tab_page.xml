@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The new tab page, after ladybird.org: its brand band carries the toolbar's indigo into a hero with the logo and a
-     search field, then the most visited sites follow under a light-weight heading, as subtle cards. -->
+     search field, followed by the user's favorite sites. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -121,26 +121,6 @@
         <!-- The user's own sites, then a tile to add one. A long press edits or removes a site. -->
         <GridLayout
             android:id="@+id/ntp_favorites"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
-            android:layout_marginEnd="12dp"
-            android:columnCount="4" />
-
-        <TextView
-            android:id="@+id/ntp_tiles_label"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="24dp"
-            android:layout_marginTop="28dp"
-            android:layout_marginEnd="24dp"
-            android:layout_marginBottom="8dp"
-            android:text="@string/most_visited"
-            android:textAppearance="@style/TextAppearance.Ladybird.Title"
-            android:textColor="@color/ntp_label" />
-
-        <GridLayout
-            android:id="@+id/ntp_tiles"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginStart="12dp"

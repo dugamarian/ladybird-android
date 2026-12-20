@@ -39,7 +39,6 @@
     <string name="close_incognito_tabs">Fermer les onglets privés</string>
     <string name="tabs">Onglets</string>
     <string name="incognito">Navigation privée</string>
-    <string name="most_visited">Les plus visités</string>
     <string name="sad_tab_title">Cette page a planté</string>
     <string name="sad_tab_message">Le processus de contenu web de Ladybird pour cet onglet s\'est arrêté de manière inattendue.</string>
     <string name="sad_tab_reload">Actualiser</string>
