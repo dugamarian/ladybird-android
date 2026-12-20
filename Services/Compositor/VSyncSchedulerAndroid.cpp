@@ -348,14 +348,11 @@ void ChoreographerState::did_reach_refresh()
     if (!tick_requested.load())
         return;
 
-    auto input_keeps_arriving = time_input_last_arrived.has_value() && refresh_before.has_value() && *time_input_last_arrived > *refresh_before;
-    // Input that came too late for the last frame is what this one shows. When the last refresh had no frame, such as when
-    // a finger starts to move, nothing on screen moves yet, so the frame waits to show the newest step too, as the ones
-    // after it then do. Otherwise, the page would follow the finger a refresh late for as long as the finger moves.
-    auto last_frame_was_for_refresh_before = refresh_before.has_value() && refresh_of_last_frame.has_value() && *refresh_of_last_frame == *refresh_before;
-    auto has_input_to_show = input_arrived_since_last_frame_started && last_frame_was_for_refresh_before;
+    auto should_wait = refresh_before.has_value() && time_input_last_arrived.has_value()
+        && android_should_wait_for_input(refresh_before->nanoseconds(), refresh.time.nanoseconds(), time_input_last_arrived->nanoseconds(),
+            input_arrived_since_last_frame_started, refresh_of_last_frame == refresh_before);
     auto time_left_to_wait = end_of_wait_for_input - MonotonicTime::now();
-    if (!input_keeps_arriving || has_input_to_show || time_left_to_wait <= AK::Duration::zero()) {
+    if (!should_wait || time_left_to_wait <= AK::Duration::zero()) {
         start_frame_that_has_not_started();
         return;
     }
@@ -372,8 +369,9 @@ void ChoreographerState::did_receive_input_that_next_frame_shows()
         return;
 
     // NB: The Compositor is still taking the input, and a frame must not start inside of that.
-    event_loop.deferred_invoke([state = NonnullRefPtr { *this }] {
-        if (state->valid)
+    // A later refresh may already have consumed this input by the time the event loop calls us.
+    event_loop.deferred_invoke([state = NonnullRefPtr { *this }, refresh_time = refresh_whose_frame_has_not_started->time] {
+        if (state->valid && state->refresh_whose_frame_has_not_started.has_value() && state->refresh_whose_frame_has_not_started->time == refresh_time)
             state->start_frame_that_has_not_started();
     });
 }

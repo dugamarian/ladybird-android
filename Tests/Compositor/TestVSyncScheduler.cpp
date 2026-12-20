@@ -84,3 +84,19 @@ TEST_CASE(android_refresh_intervals_are_independent_of_callback_latency)
     EXPECT_EQ(Compositor::android_frame_time_ns(0, start), start);
     EXPECT_EQ(Compositor::android_frame_time_ns(start + 1, start), start);
 }
+
+TEST_CASE(android_waits_only_for_missing_input)
+{
+    constexpr i64 refresh = 1'000'000'000;
+    for (auto hz : { 60, 90, 120 }) {
+        auto previous = refresh - refresh / hz;
+        // A sample can reach the event loop before the Choreographer notification.
+        EXPECT(!Compositor::android_should_wait_for_input(previous, refresh, refresh, true, false));
+        EXPECT(!Compositor::android_should_wait_for_input(previous, refresh, refresh + 1, true, false));
+        // After a pause, catch up with the current sample. During a drag, show a pending late step immediately.
+        EXPECT(Compositor::android_should_wait_for_input(previous, refresh, refresh - 1, true, false));
+        EXPECT(!Compositor::android_should_wait_for_input(previous, refresh, refresh - 1, true, true));
+        EXPECT(Compositor::android_should_wait_for_input(previous, refresh, refresh - 1, false, true));
+        EXPECT(!Compositor::android_should_wait_for_input(previous, refresh, previous, false, true));
+    }
+}
