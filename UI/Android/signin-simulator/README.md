@@ -70,8 +70,9 @@ adb reverse tcp:8800 tcp:8800
 4. Watch whether the new tab gets past the blank pages. `http://127.0.0.1:8800/log` shows how far the server got: in a
    browser that works, the last step of the `default` variant is `GET /sp/complete … 302`.
 5. The hand-off back to the app comes from forms that submitted themselves, without a tap, so the browser does not open
-   the app by itself: it offers to, at the bottom of the screen ("This page wants to open …", **Open**), and opens it
-   only if the user taps **Open**. No app opens `testapp:`, so there is nothing to offer and the record says
+   the app by itself: it asks, in the window it shows for the other links that open an app ("Open in …?"), and opens
+   it only if the user taps **Open**. A page whose offer the user turned down gets only a message at the bottom of the
+   screen after that. No app opens `testapp:`, so there is nothing to offer and the record says
    `external-offer-skipped … reason=no-app-opens-it`. To see the offer, hand back to an app that the phone has, for
    example an email app:
 

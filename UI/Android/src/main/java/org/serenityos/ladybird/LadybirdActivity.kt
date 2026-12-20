@@ -5639,16 +5639,21 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             snackbar(getString(R.string.no_app_for_link), Snackbar.LENGTH_LONG).show()
     }
 
-    /** The offer of a link that a page could not open by itself (see [onOfferRefusedExternalUrl]), and what it was for. */
-    private var refusedExternalUrlOffer: Snackbar? = null
+    /** The link that a page could not open by itself whose offer is on screen (see [onOfferRefusedExternalUrl]). */
     private var refusedExternalUrlOfferKey: Pair<Long, String>? = null
+    private var refusedExternalUrlOffer: Snackbar? = null
+    /**
+     * The pages, by view and scheme, whose offer the user turned down. They get only a message at the bottom from then
+     * on, so that a page can't bring the window back again and again.
+     */
+    private val declinedRefusedExternalUrls = mutableSetOf<Pair<Long, String>>()
 
     /**
      * A page tried to open another app without the user's tap, which the engine refused. A sign-in that hands back to
      * the app that started it often does so from a form that submits itself after the return from another app, such
-     * as an identity app: refused silently, it would leave the user on a blank page. Instead, the browser names the app
-     * that opens the link, and opens it only when the user taps the offer, so that the hand-off stays the user's
-     * decision. Only the active tab's page makes an offer, and leaving the tab withdraws it.
+     * as an identity app: refused silently, it would leave the user on a blank page. Instead, the browser asks, in the
+     * same window as for the other links that open an app, naming the app that opens the link, and opens it only if
+     * the user taps Open, so that the hand-off stays the user's decision. Only the active tab's page makes an offer.
      */
     private fun onOfferRefusedExternalUrl(viewId: Long, url: String) {
         val tab = activeTab
@@ -5657,7 +5662,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             return
         }
         // A page that keeps trying shows its offer once.
-        if (refusedExternalUrlOfferKey == viewId to url && refusedExternalUrlOffer?.isShownOrQueued == true)
+        val key = viewId to url
+        if (refusedExternalUrlOfferKey == key)
             return
         val resolution = ExternalApps.resolve(this, url)
         if (resolution == null) {
@@ -5665,21 +5671,37 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             return
         }
         val app = resolution.applicationName ?: getString(R.string.another_app)
-        NavigationDiagnostics.record("external-offer-shown", "view=$viewId url=${NavigationDiagnostics.describeUrl(url)} " +
+        val pageAndScheme = viewId to (Uri.parse(url).scheme?.lowercase() ?: "")
+        val declined = pageAndScheme in declinedRefusedExternalUrls
+        NavigationDiagnostics.record("external-offer-shown", "view=$viewId url=${NavigationDiagnostics.describeUrl(url)} as=${if (declined) "message" else "window"} " +
             "app=${NavigationDiagnostics.describePackage(resolution.intent.`package` ?: resolution.intent.component?.packageName ?: "chooser")}")
+        val open: () -> Unit = {
+            if (activeTab === tab) {
+                val launched = runCatching { startActivity(resolution.intent) }.isSuccess
+                NavigationDiagnostics.record("external-offer-accepted", "view=$viewId url=${NavigationDiagnostics.describeUrl(url)} launched=$launched")
+                if (!launched)
+                    snackbar(getString(R.string.no_app_for_link), Snackbar.LENGTH_LONG).show()
+            }
+        }
+        refusedExternalUrlOffer?.dismiss()
+        refusedExternalUrlOffer = null
+        refusedExternalUrlOfferKey = key
+        if (!declined) {
+            confirmOpenApp(url, tab.url, app, tab.isIncognito) { accepted ->
+                if (refusedExternalUrlOfferKey == key)
+                    refusedExternalUrlOfferKey = null
+                if (accepted)
+                    open()
+                else
+                    declinedRefusedExternalUrls += pageAndScheme
+            }
+            return
+        }
         var text = getString(R.string.page_wants_to_open_app, app)
         if (tab.isIncognito)
             text += " " + getString(R.string.external_outside_incognito)
-        refusedExternalUrlOffer?.dismiss()
         val offer = snackbar(text, REFUSED_EXTERNAL_URL_OFFER_MS)
-        offer.setAction(R.string.action_open) {
-            if (activeTab !== tab)
-                return@setAction
-            val launched = runCatching { startActivity(resolution.intent) }.isSuccess
-            NavigationDiagnostics.record("external-offer-accepted", "view=$viewId url=${NavigationDiagnostics.describeUrl(url)} launched=$launched")
-            if (!launched)
-                snackbar(getString(R.string.no_app_for_link), Snackbar.LENGTH_LONG).show()
-        }
+        offer.setAction(R.string.action_open) { open() }
         offer.addCallback(object : Snackbar.Callback() {
             override fun onDismissed(transientBottomBar: Snackbar?, event: Int) {
                 if (refusedExternalUrlOffer !== transientBottomBar)
@@ -5689,7 +5711,6 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             }
         })
         refusedExternalUrlOffer = offer
-        refusedExternalUrlOfferKey = viewId to url
         offer.show()
     }
 
@@ -5837,7 +5858,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         // WebView::DefaultBrowserStatus.
         private const val DEFAULT_BROWSER_UNAVAILABLE = 1
         private const val DEFAULT_BROWSER_NOT_DEFAULT = 2
-        /** How long the offer of a link that a page could not open stays, as the user may be looking elsewhere. */
+        /** How long the message offering a link that a page could not open stays, as the user may be looking elsewhere. */
         private const val REFUSED_EXTERNAL_URL_OFFER_MS = 30_000
         private const val DEFAULT_BROWSER_DEFAULT = 3
         /** WebView::CaptureDevice: the microphone and the camera. */
