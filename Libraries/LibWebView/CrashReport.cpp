@@ -331,7 +331,8 @@ static bool frame_fits_its_record(ReportFrame const& frame)
     return frame.binary.size <= frame.binary.bytes.size() && frame.description_length <= frame.description.size();
 }
 
-#if defined(AK_OS_LINUX)
+// Android has no symbolizer helper to start: an app can only start its own services.
+#if defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)
 static Vector<BinaryID> binaries_loaded_in_this_process()
 {
     Vector<BinaryID> binaries;
@@ -518,7 +519,9 @@ ErrorOr<void> CrashReport::save(int exit_status, ByteString const& path, Optiona
     }
 #if defined(AK_OS_LINUX)
     auto module_files = read_module_files(*m_file);
+#    if !defined(AK_OS_ANDROID)
     name_frames_with_module_files(frames, module_files);
+#    endif
 #endif
 
     auto append_frame = [&](ReportFrame const& frame) {
