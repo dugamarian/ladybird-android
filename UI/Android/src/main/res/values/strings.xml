@@ -189,6 +189,17 @@
     <string name="site_permissions_summary">Camera, microphone, location, notifications</string>
     <string name="clear_browsing_data">Clear browsing data</string>
     <string name="clear_browsing_data_summary">History, cookies and site data, cached files</string>
+    <string name="signin_diagnostics">Sign-in diagnostics</string>
+    <string name="signin_diagnostics_on">Recording sign-ins</string>
+    <string name="signin_diagnostics_off">Off. A temporary record of how a sign-in moves between sites and apps, to report a problem</string>
+    <string name="signin_diagnostics_record">Record sign-ins</string>
+    <string name="signin_diagnostics_record_summary">The sites, redirects, tabs, forms and app switches of what you do next</string>
+    <string name="signin_diagnostics_export">Share the record</string>
+    <string name="signin_diagnostics_export_summary">%1$s recorded</string>
+    <string name="signin_diagnostics_nothing">Nothing recorded yet</string>
+    <string name="signin_diagnostics_clear">Delete the record</string>
+    <string name="signin_diagnostics_cleared">The record was deleted</string>
+    <string name="signin_diagnostics_note">The record keeps the sites a sign-in goes through, whether each request is a GET or a POST, status codes, redirects, tabs, Android\'s hand-offs between apps, the forms of a page (how many fields and which sign-in protocol fields, never what is in them), script errors and why an app was or wasn\'t opened. It never keeps cookies, passwords, tokens, session identifiers, SAMLResponse or RelayState values, OAuth codes, what forms send or what pages show. It stays on this device until you share it. Turn it off and delete it when you are done.</string>
     <string name="settings_advanced">Advanced</string>
     <string name="show_advanced">Show advanced settings</string>
     <string name="show_advanced_summary">Sandbox, home network, certificates, new code, tabs, downloads</string>

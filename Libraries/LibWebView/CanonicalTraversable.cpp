@@ -17,6 +17,7 @@
 #include <LibWebView/CanonicalDocument.h>
 #include <LibWebView/CanonicalEnvironmentSettingsObject.h>
 #include <LibWebView/CanonicalTraversable.h>
+#include <LibWebView/NavigationDiagnostics.h>
 #include <LibWebView/CanonicalWindow.h>
 #include <LibWebView/ExtensionContentScripts.h>
 #include <LibWebView/ExtensionWebNavigation.h>
@@ -1777,6 +1778,11 @@ void CanonicalTraversable::did_activate_history_entry(HistoryOperation& operatio
         ServiceWorkerRegistry::navigable_did_activate_document(navigable, navigation_id);
     }
 
+    if (&navigable != this && NavigationDiagnostics::is_enabled()) {
+        if (auto view = this->view(); view.has_value())
+            NavigationDiagnostics::record(view->view_id(), "commit-in-frame"sv, MUST(String::formatted("url={} new-document={}", NavigationDiagnostics::describe_url(navigable.active_document_url()), &navigable.active_document() != replaced_document ? "yes"sv : "no"sv)));
+    }
+
     if (&navigable == this) {
         if (auto view = this->view(); view.has_value()) {
             if (&navigable.active_document() != replaced_document)
@@ -1785,7 +1791,10 @@ void CanonicalTraversable::did_activate_history_entry(HistoryOperation& operatio
             //     is still visible. Only apply the destination's zoom after its document is activated.
             view->apply_zoom_for_current_host();
             view->send_force_dark_to_embedded_pages();
+            auto state_before_commit = NavigationDiagnostics::is_enabled() ? view->m_external_url_request_policy.describe_state() : String {};
             view->m_external_url_request_policy.clear_page_request_allowance(MonotonicTime::now(), &navigable.active_document() != replaced_document);
+            if (NavigationDiagnostics::is_enabled())
+                NavigationDiagnostics::record(view->view_id(), "commit"sv, MUST(String::formatted("url={} new-document={} origin={} external-url-before=({}) external-url-after=({})", NavigationDiagnostics::describe_url(navigable.active_document_url()), &navigable.active_document() != replaced_document ? "yes"sv : "no"sv, NavigationDiagnostics::describe_origin(navigable.active_document_url().origin()), state_before_commit, view->m_external_url_request_policy.describe_state())));
             if (view->on_top_level_navigation_commit)
                 view->on_top_level_navigation_commit();
         }

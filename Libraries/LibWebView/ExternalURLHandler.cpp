@@ -98,6 +98,27 @@ Optional<ExternalURLRequestSource> ExternalURLRequestPolicy::take_request_allowa
     return m_request_allowance.release_value().source;
 }
 
+String ExternalURLRequestPolicy::describe_state(MonotonicTime now) const
+{
+    if (!m_request_allowance.has_value())
+        return "allowance=none"_string;
+    StringView source;
+    switch (m_request_allowance->source) {
+    case ExternalURLRequestSource::Page:
+        source = "page-input"sv;
+        break;
+    case ExternalURLRequestSource::BrowserUI:
+        source = "browser-ui"sv;
+        break;
+    case ExternalURLRequestSource::AuthenticationReturn:
+        source = "authentication-return"sv;
+        break;
+    }
+    auto age = now - m_request_allowance->granted_at;
+    auto lifetime = m_request_allowance->source == ExternalURLRequestSource::AuthenticationReturn ? authentication_return_lifetime : request_allowance_lifetime;
+    return MUST(String::formatted("allowance={} age-ms={} expired={} documents={}", source, age.to_milliseconds(), age > lifetime ? "yes"sv : "no"sv, m_request_allowance->documents_loaded));
+}
+
 void ExternalURLRequestPolicy::clear_page_request_allowance(MonotonicTime now, bool changed_document)
 {
     if (!m_request_allowance.has_value() || m_request_allowance->source == ExternalURLRequestSource::BrowserUI)

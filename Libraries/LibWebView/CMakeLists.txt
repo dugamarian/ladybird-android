@@ -71,6 +71,7 @@ set(SOURCES
     ImageDecoderManager.cpp
     LingeringIndicator.cpp
     MediaSessionCoordinator.cpp
+    NavigationDiagnostics.cpp
     NavigationLoader.cpp
     NavigationParamsCreation.cpp
     NavigationRequest.cpp

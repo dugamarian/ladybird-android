@@ -20,6 +20,7 @@
 #include <LibHTTP/Cookie/ParsedCookie.h>
 #include <LibHTTP/Method.h>
 #include <LibURL/Parser.h>
+#include <LibWebCommon/WebView/ConsoleOutput.h>
 #include <LibWakeLock/SystemSleepInhibitor.h>
 #include <LibWebCommon/Fetch/Infrastructure/URL.h>
 #include <LibWebCommon/Geolocation/GeolocationPositionErrorCode.h>
@@ -75,6 +76,7 @@
 #include <LibWebView/Utilities.h>
 #include <LibWebView/ViewImplementation.h>
 #include <LibWebView/WebContentClient.h>
+#include <LibWebView/NavigationDiagnostics.h>
 #include <LibWebView/WebContentPage.h>
 #include <LibWebView/WebContentTestClient.h>
 #include <LibWebView/WebDriverBiDi.h>
@@ -1452,6 +1454,21 @@ void WebContentPage::did_execute_js_console_input(DebuggerValue result)
 void WebContentPage::did_output_js_console_message(ConsoleOutput console_output)
 {
     if (displays_tab()) {
+        auto const* error = console_output.output.get_pointer<ConsoleError>();
+        if (error && NavigationDiagnostics::is_enabled()) {
+            StringBuilder message;
+            message.appendff("name={} message={} in-promise={}", NavigationDiagnostics::describe_message(error->name), NavigationDiagnostics::describe_message(error->message), error->inside_promise ? "yes"sv : "no"sv);
+            if (!error->trace.is_empty()) {
+                auto const& frame = error->trace.first();
+                auto file_url = frame.file.has_value() ? URL::Parser::basic_parse(*frame.file) : Optional<URL::URL> {};
+                message.appendff(" script={} line={}", file_url.has_value() ? NavigationDiagnostics::describe_url(*file_url) : "<unknown>"_string, frame.line.value_or(0));
+            }
+            NavigationDiagnostics::record(view().view_id(), "js-error"sv, message.string_view());
+        }
+        // NB: Sign-in diagnostics ask for errors on their own, which a DevTools client that did not ask for them never
+        //     gets.
+        if (error && !view().devtools_takes_console_errors())
+            return;
         if (view().on_console_message)
             view().on_console_message(move(console_output));
     }
@@ -4003,6 +4020,10 @@ void WebContentPage::did_request_close_of_traversable(Web::HTML::CrossProcessId 
 void WebContentPage::did_inspect_dom_tree(String dom_tree)
 {
     if (displays_tab()) {
+        if (view().wants_diagnostics_dom_tree()) {
+            view().take_diagnostics_dom_tree(parse_json(dom_tree, "DOM tree"sv));
+            return;
+        }
         if (view().on_received_dom_tree)
             view().on_received_dom_tree(parse_json(dom_tree, "DOM tree"sv));
     }
@@ -5043,6 +5064,13 @@ void WebContentPage::did_finish_loading(Web::HTML::CrossProcessId navigable_id, 
 
         view().did_finish_navigation();
 
+        if (NavigationDiagnostics::is_enabled()) {
+            // Errors that the page's scripts threw while it loaded come first, as WebContent kept them.
+            async_start_sending_console_output(false, true);
+            NavigationDiagnostics::record(view().view_id(), "load-finished"sv, MUST(String::formatted("url={} error-page={}", NavigationDiagnostics::describe_url(committed_url), shows_error_page(view()) ? "yes"sv : "no"sv)));
+            view().schedule_diagnostics_document_summaries(document_id);
+        }
+
         if (view().on_load_finish)
             view().on_load_finish(committed_url);
 
@@ -5432,13 +5460,22 @@ Messages::WebContentClient::DidRequestNewWebViewResponse WebContentPage::did_req
         //     configured to not show popups
         // NB: The popup blocker runs in the renderer, which a compromised renderer skips, so the UI process checks the
         //     activation of the input it delivered to the page.
-        if (Application::the().blocks_pop_ups() && !has_transient_user_activation())
+        if (Application::the().blocks_pop_ups() && !has_transient_user_activation()) {
+            if (NavigationDiagnostics::is_enabled())
+                NavigationDiagnostics::record(view().view_id(), "new-window-blocked"sv, MUST(String::formatted("reason=pop-up-without-user-activation page-url={} named-target={} no-opener={}", NavigationDiagnostics::describe_url(current_navigable->active_document_url()), name.is_empty() ? "no"sv : "yes"sv, no_opener ? "yes"sv : "no"sv)));
             return { {}, {}, {}, {}, {}, {}, {}, Web::HTML::VisibilityState::Hidden, {} };
+        }
 
         // --> If sandboxingFlagSet has the sandboxed auxiliary navigation browsing context flag set
         // NB: The renderer checks this too. The Hub checks its own record of the active document's sandboxing.
-        if (has_flag(current_navigable->active_document().active_sandboxing_flag_set(), Web::HTML::SandboxingFlagSet::SandboxedAuxiliaryNavigation))
+        if (has_flag(current_navigable->active_document().active_sandboxing_flag_set(), Web::HTML::SandboxingFlagSet::SandboxedAuxiliaryNavigation)) {
+            if (NavigationDiagnostics::is_enabled())
+                NavigationDiagnostics::record(view().view_id(), "new-window-blocked"sv, "reason=sandboxed-auxiliary-navigation"sv);
             return { {}, {}, {}, {}, {}, {}, {}, Web::HTML::VisibilityState::Hidden, {} };
+        }
+
+        if (NavigationDiagnostics::is_enabled())
+            NavigationDiagnostics::record(view().view_id(), "new-window-requested"sv, MUST(String::formatted("page-url={} named-target={} no-opener={} user-activation={} activate-tab={}", NavigationDiagnostics::describe_url(current_navigable->active_document_url()), name.is_empty() ? "no"sv : "yes"sv, no_opener ? "yes"sv : "no"sv, has_transient_user_activation() ? "yes"sv : "no"sv, activate_tab == Web::HTML::ActivateTab::Yes ? "yes"sv : "no"sv)));
     }
 
     auto root_navigable_id = Application::the().allocate_ui_process_cross_process_id();
@@ -5458,6 +5495,9 @@ Messages::WebContentClient::DidRequestNewWebViewResponse WebContentPage::did_req
     } else if (view().on_new_web_view) {
         window_handle = view().on_new_web_view(activate_tab, hints, traversable);
     }
+
+    if (NavigationDiagnostics::is_enabled() && !picture_in_picture_navigable.has_value())
+        NavigationDiagnostics::record(view().view_id(), "new-window-result"sv, MUST(String::formatted("new-view={} window-type={}", traversable.view().has_value() ? String::number(traversable.view()->view_id()) : "none"_string, window_type == Web::HTML::WindowType::ExistingOrNone ? "existing"sv : "new"sv)));
 
     if (!traversable.view().has_value()) {
         client().discard_page_of_undisplayed_top_level_traversable(new_page_id);

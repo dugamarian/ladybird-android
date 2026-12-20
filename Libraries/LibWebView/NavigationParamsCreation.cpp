@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/AllOf.h>
 #include <AK/GenericShorthands.h>
 #include <LibCore/EventLoop.h>
 #include <LibFetch/ContentSecurityPolicy/Directives/DirectiveOperations.h>
@@ -30,6 +31,7 @@
 #include <LibWebView/CanonicalNavigable.h>
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/ExtensionIdentity.h>
+#include <LibWebView/NavigationDiagnostics.h>
 #include <LibWebView/NavigationParamsCreation.h>
 #include <LibWebView/NavigationRequest.h>
 #include <LibWebView/RequestServerManager.h>
@@ -362,6 +364,7 @@ void NavigationParamsCreation::fetch_the_next_response()
     // 3. If the result of should navigation request of type be blocked by Content Security Policy? given request and
     //    cspNavigationType is "Blocked", then set response to a network error and break.
     if (should_the_request_be_blocked_by_content_security_policy()) {
+        record_diagnostic("navigation-blocked"sv, MUST(String::formatted("reason=content-security-policy url={}", NavigationDiagnostics::describe_url(m_current_url))));
         m_response = Web::Fetch::Infrastructure::Response::network_error("Blocked by Content Security Policy"_string);
         finish();
         return;
@@ -457,10 +460,12 @@ void NavigationParamsCreation::fetch_the_next_response_unless_an_app_opens_it(Op
     auto const& initiator_origin = view->has_authentication_return() && m_response_origin.has_value()
         ? m_response_origin
         : m_population_request.history_entry.document_state.initiator_origin;
+    record_diagnostic("app-offer"sv, MUST(String::formatted("url={} redirect-status={} authentication-return={} initiator={}", NavigationDiagnostics::describe_url(m_current_url), redirect_status.has_value() ? String::number(*redirect_status) : "none"_string, view->has_authentication_return() ? "yes"sv : "no"sv, NavigationDiagnostics::describe_origin(initiator_origin))));
     view->offer_to_open_navigation_in_app(m_current_url, initiator_origin.value_or(m_navigable.active_document_url().origin()), [weak_this = make_weak_ptr()](bool opened) {
         auto self = weak_this.strong_ref();
         if (!self || self->m_cancelled || !self->m_completion_steps)
             return;
+        self->record_diagnostic("app-offer-result"sv, opened ? "opened=yes the tab keeps its page"sv : "opened=no the browser continues"sv);
         if (!opened) {
             self->fetch_the_next_response();
             return;
@@ -663,6 +668,7 @@ void NavigationParamsCreation::continue_after_response()
         if (target_sandboxing_flags != Web::HTML::SandboxingFlagSet {} && m_response_coop.value != Web::HTML::OpenerPolicyValue::UnsafeNone) {
             // AD-HOC: Stop the fetch, as nothing will consume the response this replaces.
             m_fetch_controller->cancel();
+            record_diagnostic("navigation-blocked"sv, "reason=opener-policy-on-sandboxed-navigation"sv);
             m_response = Web::Fetch::Infrastructure::Response::network_error("Opener policy on a sandboxed navigation response"_string);
             finish();
             return;
@@ -681,6 +687,7 @@ void NavigationParamsCreation::continue_after_response()
         if (Web::Fetch::Fetching::cross_origin_resource_policy_check(container_document->origin(), container_document->embedder_policy(), *response, Web::Fetch::Fetching::ForNavigation::Yes) == Web::Fetch::Infrastructure::RequestOrResponseBlocking::Blocked) {
             // AD-HOC: Stop the fetch, as nothing will consume the response this replaces.
             m_fetch_controller->cancel();
+            record_diagnostic("navigation-blocked"sv, "reason=cross-origin-resource-policy"sv);
             m_response = Web::Fetch::Infrastructure::Response::network_error("Blocked by Cross-Origin-Resource-Policy"_string);
             finish();
             return;
@@ -692,6 +699,8 @@ void NavigationParamsCreation::continue_after_response()
     //         status is 0. The redirect to follow is that of its internal response.
     auto redirect_response = response->type() == Web::Fetch::Infrastructure::Response::Type::OpaqueRedirect ? response->unsafe_response() : response;
     m_location_url = redirect_response->location_url(m_current_url.fragment());
+    if (NavigationDiagnostics::is_enabled())
+        record_response(*response, *redirect_response);
 
     // 15. If locationURL is failure or null, then break.
     if (m_location_url.is_error() || !m_location_url.value().has_value()) {
@@ -702,6 +711,7 @@ void NavigationParamsCreation::continue_after_response()
     // 16. Assert: locationURL is a URL.
     auto location_url = m_location_url.value().value();
     if (ExtensionIdentity::intercept_navigation(m_navigable, location_url)) {
+        record_diagnostic("navigation-intercepted"sv, "reason=extension-identity-redirect"sv);
         cancel();
         auto completion_steps = move(m_completion_steps);
         completion_steps(null_navigation_population_result());
@@ -775,6 +785,59 @@ void NavigationParamsCreation::continue_after_response()
     set_entry_url(m_current_url, replaces_fragment);
 
     fetch_the_next_response_unless_an_app_opens_it(redirect_response->status());
+}
+
+void NavigationParamsCreation::record_diagnostic(StringView stage, StringView message) const
+{
+    if (!NavigationDiagnostics::is_enabled())
+        return;
+    auto view = m_navigable.top_level_traversable().view();
+    NavigationDiagnostics::record(view.has_value() ? Optional<u64> { view->view_id() } : Optional<u64> {}, stage, message);
+}
+
+void NavigationParamsCreation::record_response(Web::Fetch::Infrastructure::Response const& response, Web::Fetch::Infrastructure::Response const& redirect_response) const
+{
+    StringBuilder message;
+    message.appendff("url={} method={} frame={} status={}",
+        NavigationDiagnostics::describe_url(m_current_url),
+        m_request->method(),
+        m_navigable.is_top_level_traversable() ? "top"sv : "child"sv,
+        static_cast<unsigned>(redirect_response.status()));
+
+    if (response.is_network_error()) {
+        auto const& error = response.network_error_message();
+        message.appendff(" network-error={}", error.has_value() ? NavigationDiagnostics::describe_message(*error) : "unknown"_string);
+    }
+
+    if (auto content_type = redirect_response.header_list()->get("Content-Type"sv); content_type.has_value()) {
+        auto essence = content_type->view().find_first_split_view(';').trim_whitespace();
+        bool plain = essence.length() <= 64 && all_of(essence.bytes(), [](auto byte) { return is_ascii_alphanumeric(byte) || byte == '/' || byte == '+' || byte == '-' || byte == '.'; });
+        message.appendff(" content-type={}", plain ? essence : "<unusual>"sv);
+    }
+
+    if (m_location_url.is_error()) {
+        message.append(" location=invalid"sv);
+    } else if (auto const& location = m_location_url.value(); location.has_value()) {
+        auto status = static_cast<unsigned>(redirect_response.status());
+        auto const& method = m_request->method();
+        // https://fetch.spec.whatwg.org/#http-redirect-fetch step 12: the method the redirect is followed with.
+        bool becomes_get = (status == 303 && method != "GET"sv && method != "HEAD"sv) || ((status == 301 || status == 302) && method == "POST"sv);
+        bool keeps_body = !becomes_get && !m_request->body().has<Empty>();
+        message.appendff(" location={} next-method={} request-body={}",
+            NavigationDiagnostics::describe_url(*location),
+            becomes_get ? "GET"sv : method.view(),
+            keeps_body ? "kept"sv : "none"sv);
+        if (!Web::Fetch::Infrastructure::is_http_or_https_scheme(location->scheme()))
+            message.append(" next=external-scheme"sv);
+        else if (!location->origin().is_same_origin(m_current_url.origin()))
+            message.append(" next=cross-origin-redirect"sv);
+        else
+            message.append(" next=same-origin-redirect"sv);
+    } else if (!response.is_network_error()) {
+        message.append(" next=document"sv);
+    }
+
+    record_diagnostic(response.is_network_error() ? "response-network-error"sv : "response"sv, message.string_view());
 }
 
 // DevTools shows the RequestServer requests of the navigation in the navigable's tab, of those that start while it

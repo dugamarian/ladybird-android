@@ -169,6 +169,9 @@ private:
     };
 
     Vector<HTTP::Cookie::Cookie> get_matching_cookies(URL::URL const& url, HTTP::Cookie::Source source, Utf16String const& partition_key, HTTP::Cookie::SameSiteContext, MatchingCookiesSpecMode mode = MatchingCookiesSpecMode::RFC6265);
+    // Sign-in diagnostics: how many cookies a top-level navigation sends, and how many it would have sent but for
+    // their SameSite attribute or their partition. Never a cookie's name or value.
+    void record_navigation_cookie_diagnostics(URL::URL const&, Utf16String const& partition_key, HTTP::Cookie::SameSiteContext, size_t sent_cookies);
 
     Optional<PersistedStorage> m_persisted_storage;
     TransientStorage m_transient_storage;

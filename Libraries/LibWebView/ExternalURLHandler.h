@@ -69,6 +69,10 @@ public:
 
     static bool is_denied_scheme(StringView);
 
+    // For the sign-in diagnostics record: which allowance there is, how old it is and how many documents it has seen.
+    // Never the URL it expects.
+    String describe_state(MonotonicTime now = MonotonicTime::now()) const;
+
 private:
     struct RequestAllowance {
         ExternalURLRequestSource source;

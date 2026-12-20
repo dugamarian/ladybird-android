@@ -18,6 +18,7 @@
 #include <LibURL/Site.h>
 #include <LibURL/URL.h>
 #include <LibWebView/CookieJar.h>
+#include <LibWebView/NavigationDiagnostics.h>
 #include <LibWebView/ViewImplementation.h>
 
 namespace WebView {
@@ -213,7 +214,10 @@ String CookieJar::get_cookie(URL::URL const& url, HTTP::Cookie::Source source, O
 {
     m_transient_storage.purge_expired_cookies();
 
-    auto cookie_list = get_matching_cookies(url, source, partition_key_for(url, context), same_site_context);
+    auto partition_key = partition_key_for(url, context);
+    auto cookie_list = get_matching_cookies(url, source, partition_key, same_site_context);
+    if (source == HTTP::Cookie::Source::Http && same_site_context.is_top_level_navigation && NavigationDiagnostics::is_enabled())
+        record_navigation_cookie_diagnostics(url, partition_key, same_site_context, cookie_list.size());
 
     // 6. Serialize the cookie-list into a cookie-string by processing each cookie in the cookie-list in order:
     StringBuilder builder;
@@ -738,6 +742,56 @@ Vector<HTTP::Cookie::Cookie> CookieJar::get_matching_cookies(URL::URL const& url
         m_transient_storage.purge_expired_cookies();
 
     return cookie_list;
+}
+
+void CookieJar::record_navigation_cookie_diagnostics(URL::URL const& url, Utf16String const& partition_key, HTTP::Cookie::SameSiteContext same_site_context, size_t sent_cookies)
+{
+    auto retrieval_host_canonical = HTTP::Cookie::canonicalize_domain(url);
+    if (!retrieval_host_canonical.has_value())
+        return;
+
+    // The context in which every cookie of the URL goes: a same-site, top-level navigation with a safe method.
+    HTTP::Cookie::SameSiteContext most_permissive_context {
+        .status = HTTP::Cookie::SameSiteStatus::SameSite,
+        .is_top_level_navigation = true,
+        .is_safe_method = true,
+    };
+
+    unsigned withheld_default = 0;
+    unsigned withheld_lax = 0;
+    unsigned withheld_strict = 0;
+    unsigned withheld_other = 0;
+    unsigned in_other_partitions = 0;
+    m_transient_storage.for_each_cookie([&](HTTP::Cookie::Cookie& cookie) {
+        if (!HTTP::Cookie::cookie_matches_url(cookie, url, *retrieval_host_canonical, HTTP::Cookie::Source::Http, most_permissive_context))
+            return;
+        if (cookie.partition_key != partition_key) {
+            ++in_other_partitions;
+            return;
+        }
+        if (HTTP::Cookie::cookie_matches_url(cookie, url, *retrieval_host_canonical, HTTP::Cookie::Source::Http, same_site_context))
+            return;
+        switch (cookie.same_site) {
+        case HTTP::Cookie::SameSite::Default:
+            ++withheld_default;
+            break;
+        case HTTP::Cookie::SameSite::Lax:
+            ++withheld_lax;
+            break;
+        case HTTP::Cookie::SameSite::Strict:
+            ++withheld_strict;
+            break;
+        case HTTP::Cookie::SameSite::None:
+            ++withheld_other;
+            break;
+        }
+    });
+
+    NavigationDiagnostics::record({}, "navigation-cookies"sv, MUST(String::formatted("url={} context={} method={} sent={} withheld-by-same-site=(unspecified={} lax={} strict={} none={}) in-other-partitions={}",
+        NavigationDiagnostics::describe_url(url),
+        same_site_context.status == HTTP::Cookie::SameSiteStatus::SameSite ? "same-site"sv : "cross-site"sv,
+        same_site_context.is_safe_method ? "safe(GET)"sv : "unsafe(POST)"sv,
+        sent_cookies, withheld_default, withheld_lax, withheld_strict, withheld_other, in_other_partitions)));
 }
 
 CookieJar::TransientStorage::TransientStorage(IsPrivate is_private)

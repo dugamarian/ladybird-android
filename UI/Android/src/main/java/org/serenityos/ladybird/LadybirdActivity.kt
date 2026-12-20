@@ -181,6 +181,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        NavigationDiagnostics.init(cacheDir)
+        NavigationDiagnostics.record("activity-create", "recreated=${savedInstanceState != null} first-in-process=${current == null} intent=(${describeIntent(intent)})")
 
         resourceDir = File(filesDir, "Lagom").absolutePath
         extractAssetsIfNeeded()
@@ -274,6 +276,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        NavigationDiagnostics.record("activity-new-intent", "intent=(${describeIntent(intent)}) lifecycle=${lifecycle.currentState} pending-authentication=${pendingAuthentication != null} active=(${describeTab(activeTab)})")
         val returning = pendingAuthentication
         pendingAuthentication = null
         if (sharedSiteNotifications?.handleClick(intent) == true)
@@ -283,6 +286,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             if (intent.action == Intent.ACTION_MAIN && intent.data == null && view != null &&
                 returning.belongsTo(view.viewId, SystemClock.elapsedRealtime())) {
                 // Bringing the task forward can precede delivering the link to the custom tab.
+                NavigationDiagnostics.record("intent-decision", "main-intent-while-returning: keep waiting for the link")
                 pendingAuthentication = returning
                 return
             }
@@ -327,8 +331,10 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         // know the secret that it carries.
         val fromShortcut = intent.getStringExtra(EXTRA_SHORTCUT_TOKEN) == store.shortcutToken ||
             (acceptsShortcutWithoutToken && intent.getBooleanExtra(EXTRA_FROM_SHORTCUT, false))
-        if (url.scheme?.lowercase() !in setOf("http", "https") || url.host.isNullOrEmpty())
+        if (url.scheme?.lowercase() !in setOf("http", "https") || url.host.isNullOrEmpty()) {
+            NavigationDiagnostics.record("intent-decision", "ignored: not a web address url=${NavigationDiagnostics.describeUrl(url.toString())}")
             return
+        }
         // Only a shortcut opens an installed site, and only on the site's own addresses.
         val webApp = intent.getStringExtra(EXTRA_WEB_APP)?.takeIf { fromShortcut }?.let { webApps[it] }?.takeIf { it.isInScope(url.toString()) }
         if (webApp != null) {
@@ -341,11 +347,14 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val followReturn = !fromShortcut && returning != null && isReturningFromAuthentication(returning)
         // Android may have recreated the activity or itsme may have been opened through the
         // system chooser. In either case there may be no pending app handler to match.
+        NavigationDiagnostics.record("intent-open", "url=${NavigationDiagnostics.describeUrl(address)} incognito=$incognito from-shortcut=$fromShortcut " +
+            "saml-return=$samlReturn follow-return=$followReturn custom-tab=${CustomTab.isCustomTabIntent(intent)} active=(${describeTab(activeTab)})")
         if (samlReturn) {
             val waiting = activeTab?.takeIf {
                 it.isIncognito == incognito && it.webApp == null && AuthenticationReturn.isEHealthSignIn(it.url)
             }
             if (waiting != null) {
+                NavigationDiagnostics.record("intent-decision", "continue in the waiting tab ${describeTab(waiting)}")
                 hideTabSwitcherIfShown()
                 continueAuthentication(waiting, address)
                 return
@@ -355,9 +364,10 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             openCustomTab(address, CustomTab.fromIntent(intent, isNight), incognito)
         else
             openInNewTab(address, incognito)
+        NavigationDiagnostics.record("intent-decision", "opened in a new ${if (CustomTab.isCustomTabIntent(intent)) "custom tab" else "tab"}: ${describeTab(activeTab)}")
         // A fresh tab must receive the same single, confirmation-only handoff as a reused one.
         if (samlReturn)
-            activeTab?.view?.impl?.didReturnFromAuthenticationApp()
+            tellReturnFromAuthentication(activeTab?.view?.impl, "saml-return-in-new-tab")
         else if (followReturn)
             pendingSamlTab = activeTab?.id
     }
@@ -450,8 +460,14 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         showActiveTab()
     }
 
+    override fun onStart() {
+        super.onStart()
+        NavigationDiagnostics.record("activity-start", "active=(${describeTab(activeTab)})")
+    }
+
     override fun onPause() {
         super.onPause()
+        NavigationDiagnostics.record("activity-pause", "active=(${describeTab(activeTab)}) picture-in-picture=$isInPictureInPictureMode")
         saveTabs()
         // In picture-in-picture, the page stays on screen.
         if (!isInPictureInPictureMode)
@@ -460,6 +476,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     override fun onStop() {
         super.onStop()
+        NavigationDiagnostics.record("activity-stop", "active=(${describeTab(activeTab)}) changing-configurations=$isChangingConfigurations")
         trimEngineLog()
         // Such as when the picture-in-picture window was closed, which stops the activity without pausing it again.
         activeTab?.view?.impl?.takeIf { it.isInitialized }?.setVisible(false)
@@ -500,6 +517,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     override fun onResume() {
         super.onResume()
         val tab = activeTab
+        NavigationDiagnostics.record("activity-resume", "active=(${describeTab(tab)}) pending-authentication=${pendingAuthentication != null}")
         val view = tab?.view?.impl?.takeIf { it.isInitialized }
         view?.setVisible(true)
         // A waiting page can resume directly, or ACTION_VIEW can arrive just after this resume.
@@ -507,7 +525,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val now = SystemClock.elapsedRealtime()
         if (returning != null && view != null && returning.resumeOnce(view.viewId, now)) {
             if (returning.matches(view.viewId, tab.url, now))
-                view.didReturnFromAuthenticationApp()
+                tellReturnFromAuthentication(view, "resume-on-the-sign-in-page")
             binding.root.postDelayed({
                 if (pendingAuthentication === returning)
                     pendingAuthentication = null
@@ -533,6 +551,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     override fun onDestroy() {
+        NavigationDiagnostics.record("activity-destroy", "finishing=$isFinishing changing-configurations=$isChangingConfigurations")
         if (!nativeStarted) {
             super.onDestroy()
             return
@@ -1482,6 +1501,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         keepGroupsTogether()
         if (url != null)
             tab.load(this, url)
+        NavigationDiagnostics.record("tab-create", "${describeTab(tab)} activate=$activate opener=${opener?.id ?: "none"}")
         if (activate)
             activateTab(tab)
         else
@@ -1491,6 +1511,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     private fun activateTab(tab: Tab) {
         val previous = activeTab
+        if (previous !== tab)
+            NavigationDiagnostics.record("tab-activate", "${describeTab(tab)} previous=(${describeTab(previous)})")
         if (fullscreenTab != null && fullscreenTab !== tab)
             exitFullscreen(byUser = true)
         if (previous != null && previous !== tab) {
@@ -1521,6 +1543,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val index = tabs.indexOf(tab)
         if (index < 0)
             return
+        NavigationDiagnostics.record("tab-close", "${describeTab(tab)} was-active=${activeTab === tab}")
         if (fullscreenTab === tab)
             exitFullscreen(byUser = true)
         val wasActive = activeTab === tab
@@ -2243,7 +2266,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             if (AuthenticationReturn.isSamlFormNavigation(tab.url)) {
                 pendingSamlTab = null
                 // This new window already has a navigation, possibly a POST. Preserve its body.
-                tab.view?.impl?.didReturnFromAuthenticationApp()
+                tellReturnFromAuthentication(tab.view?.impl, "saml-form-in-a-new-window")
             } else if (!tab.isLoading) {
                 pendingSamlTab = null
             }
@@ -2283,6 +2306,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         tabs.add(index.coerceIn(0, tabs.size), tab)
         keepGroupsTogether()
         tab.ensureView(this, pageIndex)
+        NavigationDiagnostics.record("tab-opened-by-page", "${describeTab(tab)} opener=(${describeTab(opener)}) activate=$activate")
         if (activate)
             activateTab(tab)
         else
@@ -3987,6 +4011,80 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         }
     }
 
+    /** The temporary record of sign-ins (see [NavigationDiagnostics]): turning it on and off, sharing and deleting it. */
+    private fun showSignInDiagnostics() {
+        openSettingsPage(getString(R.string.signin_diagnostics), reopen = { showSignInDiagnostics() }) {
+            toggle(R.drawable.ic_list, getString(R.string.signin_diagnostics_record), getString(R.string.signin_diagnostics_record_summary), NavigationDiagnostics.isEnabled) {
+                NavigationDiagnostics.setEnabled(it)
+                if (it)
+                    NavigationDiagnostics.record("diagnostics-context", diagnosticsContext())
+                refreshSettingsPages()
+            }
+            val size = NavigationDiagnostics.recordedSize()
+            link(R.drawable.ic_share, getString(R.string.signin_diagnostics_export),
+                if (size > 0) getString(R.string.signin_diagnostics_export_summary, android.text.format.Formatter.formatShortFileSize(this@LadybirdActivity, size))
+                else getString(R.string.signin_diagnostics_nothing)) { exportSignInDiagnostics() }
+            link(R.drawable.ic_delete, getString(R.string.signin_diagnostics_clear)) {
+                NavigationDiagnostics.clear()
+                File(cacheDir, NavigationDiagnostics.EXPORT_DIRECTORY).listFiles()?.forEach { it.delete() }
+                Toast.makeText(this@LadybirdActivity, getString(R.string.signin_diagnostics_cleared), Toast.LENGTH_SHORT).show()
+                binding.root.postDelayed({ refreshSettingsPages() }, 200)
+            }
+            note(getString(R.string.signin_diagnostics_note))
+        }
+    }
+
+    /** What the record needs to know of the browser's settings, which change how a sign-in goes. */
+    private fun diagnosticsContext(): String {
+        val settings = engineSettings
+        val defaultBrowser = when (defaultBrowserStatus()) {
+            DEFAULT_BROWSER_NOT_DEFAULT -> "no"
+            else -> "yes-or-unknown"
+        }
+        return "app=${BuildConfig.VERSION_NAME} android-sdk=${Build.VERSION.SDK_INT} device=${Build.MANUFACTURER} ${Build.MODEL} " +
+            "default-browser=$defaultBrowser sandbox=${store.sandbox} https-first=${store.httpsFirst} " +
+            "external-links-in-incognito=${store.openExternalLinksInIncognito} content-blocking=${settings.contentBlockingEnabled} " +
+            "hide-cookie-banners=${settings.hideCookieBanners} tabs=${tabs.size}"
+    }
+
+    /** Shares the record as a text file, through the app's FileProvider, with the app that the user picks. */
+    private fun exportSignInDiagnostics() {
+        val settingsSummary = diagnosticsContext()
+        Thread {
+            val lines = NavigationDiagnostics.collect()
+            val directory = File(cacheDir, NavigationDiagnostics.EXPORT_DIRECTORY)
+            directory.listFiles()?.forEach { it.delete() }
+            val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT).format(java.util.Date())
+            val file = File(directory, "signin-diagnostics-$stamp.txt")
+            val written = lines.isNotEmpty() && runCatching {
+                directory.mkdirs()
+                file.writeText(buildString {
+                    append("Vedalia sign-in diagnostics\n")
+                    append(NavigationDiagnostics.scrub(settingsSummary)).append('\n')
+                    append("Columns: local time, process (ui = Android app, engine = Hub), view, stage, details.\n")
+                    append("Addresses keep their site, path words and parameter names only; values are * or <redacted>.\n\n")
+                    for (line in lines)
+                        append(line).append('\n')
+                })
+            }.isSuccess
+            runOnUiThread {
+                if (!written) {
+                    Toast.makeText(this, getString(R.string.signin_diagnostics_nothing), Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                val uri = runCatching { FileProvider.getUriForFile(this, "$packageName.files", file) }.getOrNull() ?: return@runOnUiThread
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, getString(R.string.signin_diagnostics))
+                    clipData = ClipData.newRawUri(null, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(intent, getString(R.string.signin_diagnostics_export)))
+            }
+        }.start()
+    }
+
     /** Whether the settings show the advanced ones, which they fold away each time they open. */
     private var showsAdvancedSettings = false
     private var versionTaps = 0
@@ -4050,6 +4148,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 showSitePermissions()
             }
             link(R.drawable.ic_delete, getString(R.string.clear_browsing_data), getString(R.string.clear_browsing_data_summary)) { showClearBrowsingData() }
+            link(R.drawable.ic_list, getString(R.string.signin_diagnostics),
+                getString(if (NavigationDiagnostics.isEnabled) R.string.signin_diagnostics_on else R.string.signin_diagnostics_off)) { showSignInDiagnostics() }
 
             header(getString(R.string.settings_advanced))
             if (!showsAdvancedSettings) {
@@ -5412,7 +5512,42 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     private val externalUrlHandlers = mutableMapOf<Long, ExternalTarget>()
     private var pendingAuthentication: AuthenticationReturn? = null
+        set(value) {
+            if (field !== value)
+                NavigationDiagnostics.record("pending-authentication", if (value == null) "cleared" else "armed")
+            field = value
+        }
     private var pendingSamlTab: Long? = null
+        set(value) {
+            if (field != value)
+                NavigationDiagnostics.record("pending-saml-tab", value?.let { "tab=$it" } ?: "cleared")
+            field = value
+        }
+
+    /** Tells the view's engine that the user came back from a sign-in app, which [NavigationDiagnostics] records. */
+    private fun tellReturnFromAuthentication(view: WebViewImplementation?, reason: String) {
+        NavigationDiagnostics.record("authentication-return", "reason=$reason view=${view?.takeIf { it.isInitialized }?.viewId ?: "not-ready"}")
+        view?.didReturnFromAuthenticationApp()
+    }
+
+    private fun describeTab(tab: Tab?): String {
+        if (tab == null)
+            return "none"
+        val view = tab.view?.impl?.takeIf { it.isInitialized }
+        return "tab=${tab.id} view=${view?.viewId ?: "none"} url=${NavigationDiagnostics.describeUrl(tab.url)} custom=${tab.customTab != null} " +
+            "incognito=${tab.isIncognito} loading=${tab.isLoading} error-page=${tab.isErrorPage}"
+    }
+
+    private fun describeIntent(intent: Intent?): String {
+        if (intent == null)
+            return "none"
+        val categories = intent.categories.orEmpty().joinToString(",") { it.substringAfterLast('.') }
+        val referrer = runCatching { referrer?.takeIf { it.scheme == "android-app" }?.host }.getOrNull()
+        return "action=${intent.action?.substringAfterLast('.') ?: "none"} data=${NavigationDiagnostics.describeUrl(intent.dataString)} categories=[$categories] " +
+            "flags=0x${Integer.toHexString(intent.flags)} custom-tab=${CustomTab.isCustomTabIntent(intent)} referrer=${NavigationDiagnostics.describePackage(referrer)} " +
+            "application-id=${NavigationDiagnostics.describePackage(runCatching { intent.getStringExtra(android.provider.Browser.EXTRA_APPLICATION_ID) }.getOrNull())} " +
+            "shortcut=${runCatching { intent.hasExtra(EXTRA_SHORTCUT_TOKEN) || intent.hasExtra(EXTRA_FROM_SHORTCUT) }.getOrDefault(false)} extras=${runCatching { intent.extras?.size() ?: 0 }.getOrDefault(-1)}"
+    }
 
     private fun isReturningFromAuthentication(returning: AuthenticationReturn): Boolean {
         val view = activeTab?.view?.impl?.takeIf { it.isInitialized } ?: return false
@@ -5422,17 +5557,21 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private fun continueAuthentication(tab: Tab, callback: String) {
         // Never replace an in-flight SAML submission with a GET of its URL. The document may
         // already be posting the form while Android is delivering the same return link.
-        if (tab.url != callback || tab.view == null || tab.isErrorPage)
+        val reload = tab.url != callback || tab.view == null || tab.isErrorPage
+        NavigationDiagnostics.record("authentication-continue", "${describeTab(tab)} loads-the-link-again=$reload")
+        if (reload)
             tab.load(this, callback)
         // Loading from the UI clears previous allowances. Tell the receiving view afterwards.
-        tab.view?.impl?.didReturnFromAuthenticationApp()
+        tellReturnFromAuthentication(tab.view?.impl, "continue-in-the-waiting-tab")
     }
 
     private fun resumeAuthentication(returning: AuthenticationReturn, callback: String): Boolean {
         val tab = activeTab ?: return false
         val view = tab.view?.impl?.takeIf { it.isInitialized } ?: return false
         val app by lazy { ExternalApps.resolveAuthenticationLink(this, callback) }
-        when (returning.destination(view.viewId, callback, SystemClock.elapsedRealtime()) { app != null }) {
+        val returnDestination = returning.destination(view.viewId, callback, SystemClock.elapsedRealtime()) { app != null }
+        NavigationDiagnostics.record("authentication-return-link", "url=${NavigationDiagnostics.describeUrl(callback)} destination=$returnDestination verified-app=${NavigationDiagnostics.describePackage(if (returnDestination == AuthenticationReturn.Destination.ConfirmApp) app?.intent?.`package` else null)}")
+        when (returnDestination) {
             AuthenticationReturn.Destination.Unrelated -> return false
             AuthenticationReturn.Destination.OriginalTab -> continueAuthentication(tab, callback)
             AuthenticationReturn.Destination.ConfirmApp -> {
@@ -5453,6 +5592,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     private fun onResolveExternalUrl(requestId: Long, url: String) {
         val resolution = ExternalApps.resolve(this, url)
+        NavigationDiagnostics.record("external-resolve", "url=${NavigationDiagnostics.describeUrl(url)} app=${if (resolution == null) "none" else NavigationDiagnostics.describePackage(resolution.intent.`package` ?: resolution.intent.component?.packageName ?: "chooser")}")
         if (resolution == null) {
             nativeExternalUrlHandlerResolved(requestId, -1, "")
             // A web address that no app claims just loads in the tab.
@@ -5469,6 +5609,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val target = externalUrlHandlers[handler]
         val intent = target?.intent ?: ExternalApps.intentFor(this, url)
         val launched = intent != null && runCatching { startActivity(intent) }.isSuccess
+        NavigationDiagnostics.record("external-launch", "url=${NavigationDiagnostics.describeUrl(url)} launched=$launched app=${NavigationDiagnostics.describePackage(intent?.`package` ?: intent?.component?.packageName)} arms-authentication-return=${launched && target?.authentication != null}")
         pendingAuthentication = if (launched) target?.authentication else null
         if (!launched)
             noAppOpens(url)
@@ -5485,6 +5626,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
      */
     private fun noAppOpens(url: String) {
         val fallback = ExternalApps.fallbackUrl(url)
+        NavigationDiagnostics.record("external-no-app", "url=${NavigationDiagnostics.describeUrl(url)} fallback=${NavigationDiagnostics.describeUrl(fallback)}")
         if (fallback != null) {
             activeTab?.load(this, fallback)
             return
@@ -5497,9 +5639,11 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     private fun onConfirmExternalUrl(viewId: Long, answerId: Long, url: String, initiator: String, applicationName: String, isPrivate: Boolean) {
+        NavigationDiagnostics.record("external-confirm-asked", "view=$viewId url=${NavigationDiagnostics.describeUrl(url)} initiator=${NavigationDiagnostics.describeHost(initiator)} lifecycle=${lifecycle.currentState} private=$isPrivate")
         if (pendingAuthentication?.belongsTo(viewId, SystemClock.elapsedRealtime()) == true)
             pendingAuthentication = null
         confirmOpenApp(url, initiator, applicationName, isPrivate) { accepted ->
+            NavigationDiagnostics.record("external-confirm-answer", "view=$viewId url=${NavigationDiagnostics.describeUrl(url)} accepted=$accepted")
             // Only a successful launch of the confirmed handler can arm a return.
             if (accepted) {
                 externalUrlHandlers.values.singleOrNull { it.url == url }?.let { target ->

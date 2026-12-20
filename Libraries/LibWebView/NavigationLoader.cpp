@@ -28,6 +28,7 @@
 #include <LibWebView/CanonicalEnvironmentSettingsObject.h>
 #include <LibWebView/CanonicalNavigable.h>
 #include <LibWebView/CanonicalSessionHistoryEntry.h>
+#include <LibWebView/NavigationDiagnostics.h>
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/CanonicalWindow.h>
 #include <LibWebView/NavigationLoader.h>
@@ -248,15 +249,55 @@ bool NavigationLoader::attempt_to_populate_the_history_entrys_document(Canonical
             m_creator_content_script_precursor = precursor->precursor;
     }
     m_population_completion_steps = move(completion_steps);
+    if (NavigationDiagnostics::is_enabled())
+        record_navigation_start(navigable, population_page, source, started_in_browser_ui);
     m_navigation_params_creation = population_page.start_creating_navigation_params(navigable, m_request, m_expected_ongoing_navigation, source, allow_POST, may_read_local_file, started_in_browser_ui, entry.document_state->held_extension_uuid, [weak_this = make_weak_ptr()](NavigationPopulationResult result) {
         if (weak_this)
             weak_this->did_create_navigation_params(move(result));
     });
     if (!m_navigation_params_creation) {
+        if (NavigationDiagnostics::is_enabled())
+            NavigationDiagnostics::record(population_page.view().view_id(), "navigation-not-started"sv, "the navigation could not start fetching"sv);
         m_population_completion_steps = nullptr;
         return false;
     }
     return true;
+}
+
+void NavigationLoader::record_navigation_start(CanonicalNavigable const& navigable, WebContentPage const& population_page, Optional<WebContentPage::SourceOfNavigation> const& source, StartedInBrowserUI started_in_browser_ui) const
+{
+    auto const& history_entry = m_request.history_entry;
+    auto const& document_state = history_entry.document_state;
+
+    StringView method = document_state.resource.has<Web::HTML::POSTResource>() ? "POST"sv : "GET"sv;
+    StringView involvement;
+    switch (m_request.user_involvement) {
+    case Web::HTML::UserNavigationInvolvement::BrowserUI:
+        involvement = "browser-ui"sv;
+        break;
+    case Web::HTML::UserNavigationInvolvement::Activation:
+        involvement = "activation"sv;
+        break;
+    case Web::HTML::UserNavigationInvolvement::None:
+        involvement = "none"sv;
+        break;
+    }
+
+    StringBuilder message;
+    message.appendff("url={} method={} frame={} involvement={} transient-activation={} browser-ui={} history={} initiator={} same-site={} user-agent-initiated={} source-document={} reload={}",
+        NavigationDiagnostics::describe_url(history_entry.url),
+        method,
+        navigable.is_top_level_traversable() ? "top"sv : "child"sv,
+        involvement,
+        m_request.source_snapshot_params.has_transient_activation ? "yes"sv : "no"sv,
+        started_in_browser_ui == StartedInBrowserUI::Yes ? "yes"sv : "no"sv,
+        m_request.history_handling == Web::HTML::HistoryHandlingBehavior::Replace ? "replace"sv : "push"sv,
+        NavigationDiagnostics::describe_origin(document_state.initiator_origin),
+        document_state.navigation_same_site_status == HTTP::Cookie::SameSiteStatus::SameSite ? "yes"sv : "no"sv,
+        document_state.user_agent_initiated == Web::HTML::UserAgentInitiated::Yes ? "yes"sv : "no"sv,
+        source.has_value() ? "present"sv : "none"sv,
+        document_state.reload_pending ? "yes"sv : "no"sv);
+    NavigationDiagnostics::record(population_page.view().view_id(), "navigation-start"sv, message.string_view());
 }
 
 void NavigationLoader::did_create_navigation_params(NavigationPopulationResult result)
@@ -400,8 +441,11 @@ void NavigationLoader::hand_off_to_external_software(URL::URL const& url, URL::O
     //    then return without invoking the external software package.
     if (!m_navigable->is_top_level_traversable()
         && has_flag(sandboxing_flags, Web::HTML::SandboxingFlagSet::SandboxedCustomProtocols)
-        && (has_flag(sandboxing_flags, Web::HTML::SandboxingFlagSet::SandboxedTopLevelNavigationWithUserActivation) || !source_snapshot_has_transient_activation))
+        && (has_flag(sandboxing_flags, Web::HTML::SandboxingFlagSet::SandboxedTopLevelNavigationWithUserActivation) || !source_snapshot_has_transient_activation)) {
+        if (NavigationDiagnostics::is_enabled() && m_population_page)
+            NavigationDiagnostics::record(m_population_page->view().view_id(), "external-handoff-blocked"sv, MUST(String::formatted("url={} reason=sandboxed-frame initiator={}", NavigationDiagnostics::describe_url(url), NavigationDiagnostics::describe_origin(initiator_origin))));
         return;
+    }
 
     // 2. Perform the appropriate handoff of resource while attempting to mitigate the risk that this is an attempt to
     //    exploit the target software. For example, user agents could prompt the user to confirm that initiatorOrigin
@@ -409,6 +453,8 @@ void NavigationLoader::hand_off_to_external_software(URL::URL const& url, URL::O
     //    false, then the user agent should not invoke the external software package without prior user confirmation.
     // AD-HOC: The launch policy also checks whether the activation is still live.
     auto has_transient_activation = m_source_page && m_source_page->is_open() && m_source_page->has_traversable() && m_source_page->has_transient_user_activation();
+    if (NavigationDiagnostics::is_enabled())
+        NavigationDiagnostics::record(m_population_page->view().view_id(), "external-handoff"sv, MUST(String::formatted("url={} frame={} transient-activation={} snapshot-activation={} initiator={} page-open={}", NavigationDiagnostics::describe_url(url), m_navigable->is_top_level_traversable() ? "top"sv : "child"sv, has_transient_activation ? "yes"sv : "no"sv, source_snapshot_has_transient_activation ? "yes"sv : "no"sv, NavigationDiagnostics::describe_origin(initiator_origin), m_population_page->is_open() ? "yes"sv : "no"sv)));
     if (m_population_page->is_open())
         m_population_page->handle_external_url_from_navigation(url, initiator_origin, has_transient_activation, m_navigable->is_top_level_traversable());
 }

@@ -105,6 +105,9 @@ private:
     bool should_the_request_be_blocked_by_content_security_policy();
     void report_violation_of_request(Web::ContentSecurityPolicy::RequestViolation const&);
     void report_transport_activity(Web::Fetch::Engine::Event::TransportActivity const&);
+    // The sign-in diagnostics record, which names the stage and the sanitized addresses only.
+    void record_diagnostic(StringView stage, StringView message) const;
+    void record_response(Web::Fetch::Infrastructure::Response const& response, Web::Fetch::Infrastructure::Response const& redirect_response) const;
     void process_response(NonnullRefPtr<Web::Fetch::Infrastructure::Response const> const&, Web::Fetch::Engine::LocalBodyPresentation);
     bool prompt_for_credentials();
     void cancel_the_prompt_for_credentials();

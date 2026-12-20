@@ -53,6 +53,7 @@
 #include <LibWebView/TabPerformanceMonitor.h>
 #include <LibWebView/URL.h>
 #include <LibWebView/UserAgent.h>
+#include <LibWebView/NavigationDiagnostics.h>
 #include <LibWebView/ViewImplementation.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebDriverBiDi.h>
@@ -702,6 +703,9 @@ void ViewImplementation::set_system_visibility_state(Web::HTML::VisibilityState 
     Application::the().update_compositor_context_visibility(page().compositor_context_id(), visibility_state);
     report_permission_presence();
 
+    if (NavigationDiagnostics::is_enabled())
+        NavigationDiagnostics::record(m_view_id, "view-visibility"sv, MUST(String::formatted("{} url={} {}", visibility_state == Web::HTML::VisibilityState::Visible ? "visible"sv : "hidden"sv, NavigationDiagnostics::describe_url(url()), m_external_url_request_policy.describe_state())));
+
     if (visibility_state == Web::HTML::VisibilityState::Visible) {
         m_hidden_since.clear();
         m_discard_requested = false;
@@ -1044,6 +1048,8 @@ void ViewImplementation::set_has_system_focus(bool has_system_focus)
 
 void ViewImplementation::load_from_browser_ui(URL::URL const& url, Web::Bindings::NavigationHistoryBehavior history_handling)
 {
+    if (NavigationDiagnostics::is_enabled())
+        NavigationDiagnostics::record(m_view_id, "browser-ui-load"sv, MUST(String::formatted("url={} replace={} before=({})", NavigationDiagnostics::describe_url(url), history_handling == Web::Bindings::NavigationHistoryBehavior::Replace ? "yes"sv : "no"sv, m_external_url_request_policy.describe_state())));
     m_external_url_request_policy.cancel_authentication_return();
     load(traversable().prepare_navigation(url, {}, history_handling), StartedInBrowserUI::Yes);
 }
@@ -1860,18 +1866,49 @@ void ViewImplementation::complete_external_url_request()
 
 void ViewImplementation::handle_external_url(URL::URL url, URL::Origin initiator_origin, bool has_transient_activation, bool is_top_level_navigation)
 {
-    if (m_external_url_confirmation_pending)
-        return;
+    auto const diagnostics = NavigationDiagnostics::is_enabled();
+    auto record_external_url = [&](StringView stage, StringView details) {
+        if (!diagnostics)
+            return;
+        NavigationDiagnostics::record(m_view_id, stage, MUST(String::formatted("url={} initiator={} transient-activation={} frame={} {} {}",
+            NavigationDiagnostics::describe_url(url), NavigationDiagnostics::describe_origin(initiator_origin),
+            has_transient_activation ? "yes"sv : "no"sv, is_top_level_navigation ? "top"sv : "child"sv,
+            m_external_url_request_policy.describe_state(), details)));
+    };
 
-    if (has_authentication_return() && (initiator_origin.is_opaque() || initiator_origin.scheme() != "https"sv))
+    if (m_external_url_confirmation_pending) {
+        record_external_url("external-url-ignored"sv, "reason=another-confirmation-is-pending"sv);
         return;
+    }
+
+    if (has_authentication_return() && (initiator_origin.is_opaque() || initiator_origin.scheme() != "https"sv)) {
+        record_external_url("external-url-blocked"sv, "reason=authentication-return-needs-an-https-initiator"sv);
+        return;
+    }
+    auto state_before_decision = diagnostics ? m_external_url_request_policy.describe_state() : String {};
     auto action = m_external_url_request_policy.decide(url, has_transient_activation, MonotonicTime::now(), is_top_level_navigation);
-    if (action == ExternalURLAction::Block)
+    if (action == ExternalURLAction::Block) {
+        if (diagnostics) {
+            StringView reason = "no-allowance"sv;
+            if (ExternalURLRequestPolicy::is_denied_scheme(url.scheme()))
+                reason = "denied-scheme"sv;
+            else if (state_before_decision.contains("expired=yes"sv))
+                reason = "allowance-expired"sv;
+            else if (state_before_decision.contains("authentication-return"sv) && !is_top_level_navigation)
+                reason = "authentication-return-only-for-top-level"sv;
+            else if (state_before_decision.contains("browser-ui"sv))
+                reason = "browser-ui-allowance-for-another-url"sv;
+            record_external_url("external-url-blocked"sv, MUST(String::formatted("reason={} before=({})", reason, state_before_decision)));
+        }
         return;
+    }
 
     auto const headless_mode = Application::browser_options().headless_mode.has_value();
-    if (!headless_mode && action == ExternalURLAction::Prompt && !on_request_external_url_confirmation)
+    if (!headless_mode && action == ExternalURLAction::Prompt && !on_request_external_url_confirmation) {
+        record_external_url("external-url-blocked"sv, "reason=no-confirmation-ui"sv);
         return;
+    }
+    record_external_url("external-url-allowed"sv, action == ExternalURLAction::Launch ? "action=launch"sv : "action=ask-the-user"sv);
 
     // Reserve the allowance while the handler is resolved. Browser UI allowances are specific to one navigation and
     // are never restored.
@@ -1892,6 +1929,10 @@ void ViewImplementation::handle_external_url(URL::URL url, URL::Origin initiator
         if (!view.has_value())
             return;
 
+        if (NavigationDiagnostics::is_enabled()) {
+            StringView handler_kind = !handler ? "none"sv : (handler->is_ladybird() ? "this-browser"sv : "app"sv);
+            NavigationDiagnostics::record(view_id, "external-url-handler"sv, MUST(String::formatted("url={} handler={} confirmation-ui={}", NavigationDiagnostics::describe_url(url), handler_kind, view->on_request_external_url_confirmation ? "yes"sv : "no"sv)));
+        }
         if (!handler) {
             // This is step 4 of this algorithm:
             // https://html.spec.whatwg.org/multipage/browsing-the-web.html#attempt-to-create-a-non-fetch-scheme-document
@@ -1936,6 +1977,8 @@ void ViewImplementation::handle_external_url(URL::URL url, URL::Origin initiator
 
         auto on_complete = [view_id, url, handler](bool accepted) {
             auto view = ViewImplementation::find_view_by_id(view_id);
+            if (NavigationDiagnostics::is_enabled())
+                NavigationDiagnostics::record(view_id, "external-url-answer"sv, MUST(String::formatted("url={} accepted={} view-open={}", NavigationDiagnostics::describe_url(url), accepted ? "yes"sv : "no"sv, view.has_value() ? "yes"sv : "no"sv)));
             if (!view.has_value())
                 return;
 
@@ -1952,6 +1995,44 @@ void ViewImplementation::handle_external_url(URL::URL url, URL::Origin initiator
     });
 }
 
+void ViewImplementation::did_return_from_authentication_app()
+{
+    m_external_url_request_policy.allow_authentication_return();
+    if (NavigationDiagnostics::is_enabled())
+        NavigationDiagnostics::record(m_view_id, "authentication-return-allowance"sv, MUST(String::formatted("granted page-url={} {}", NavigationDiagnostics::describe_url(url()), m_external_url_request_policy.describe_state())));
+}
+
+void ViewImplementation::schedule_diagnostics_document_summaries(Web::HTML::CrossProcessId document_id)
+{
+    auto make_timer = [this, document_id](u32 delay_ms) {
+        return Core::Timer::create_single_shot(AK::Duration::from_milliseconds(delay_ms), [this, document_id, delay_ms] {
+            if (!NavigationDiagnostics::is_enabled())
+                return;
+            // A document that was replaced is in the record already, as the next navigation's start and commit.
+            if (traversable().active_document().id() != document_id)
+                return;
+            auto const& ongoing_navigation = traversable().ongoing_navigation();
+            StringView ongoing = ongoing_navigation.has<Empty>() ? "none"sv : (ongoing_navigation.has<OngoingTraversal>() ? "traversal"sv : "navigation"sv);
+            NavigationDiagnostics::record(m_view_id, "still-on-document"sv, MUST(String::formatted("after-ms={} url={} ongoing={} loading={} {}", delay_ms, NavigationDiagnostics::describe_url(url()), ongoing, is_loading() ? "yes"sv : "no"sv, m_external_url_request_policy.describe_state())));
+            ++m_diagnostics_dom_trees_requested;
+            page().async_inspect_dom_tree();
+        });
+    };
+    m_diagnostics_early_summary_timer = make_timer(2000);
+    m_diagnostics_early_summary_timer->start();
+    m_diagnostics_late_summary_timer = make_timer(8000);
+    m_diagnostics_late_summary_timer->start();
+}
+
+void ViewImplementation::take_diagnostics_dom_tree(JsonObject const& dom_tree)
+{
+    if (m_diagnostics_dom_trees_requested == 0)
+        return;
+    --m_diagnostics_dom_trees_requested;
+    if (NavigationDiagnostics::is_enabled())
+        NavigationDiagnostics::record(m_view_id, "document-summary"sv, NavigationDiagnostics::describe_dom_tree(dom_tree, url()));
+}
+
 bool ViewImplementation::may_offer_app_link(URL::URL const& url) const
 {
     return m_external_url_request_policy.has_page_request_allowance()
@@ -1962,6 +2043,8 @@ void ViewImplementation::offer_to_open_navigation_in_app(URL::URL const& url, UR
 {
     // Both a tap and a return from authentication are single-use and require confirmation.
     if (m_external_url_confirmation_pending || !on_request_external_url_confirmation || !may_offer_app_link(url)) {
+        if (NavigationDiagnostics::is_enabled())
+            NavigationDiagnostics::record(m_view_id, "app-offer-skipped"sv, MUST(String::formatted("url={} confirmation-pending={} confirmation-ui={} {}", NavigationDiagnostics::describe_url(url), m_external_url_confirmation_pending ? "yes"sv : "no"sv, on_request_external_url_confirmation ? "yes"sv : "no"sv, m_external_url_request_policy.describe_state())));
         on_complete(false);
         return;
     }
@@ -1969,6 +2052,10 @@ void ViewImplementation::offer_to_open_navigation_in_app(URL::URL const& url, UR
     auto view_id = m_view_id;
     Application::the().resolve_app_link_handler(url, [view_id, url, initiator_origin, on_complete = move(on_complete)](RefPtr<ExternalURLHandler> handler) mutable {
         auto view = ViewImplementation::find_view_by_id(view_id);
+        if (NavigationDiagnostics::is_enabled()) {
+            StringView handler_kind = !handler ? "none"sv : (handler->is_ladybird() ? "this-browser"sv : "app"sv);
+            NavigationDiagnostics::record(view_id, "app-link-handler"sv, MUST(String::formatted("url={} handler={} still-allowed={}", NavigationDiagnostics::describe_url(url), handler_kind, view.has_value() && view->may_offer_app_link(url) ? "yes"sv : "no"sv)));
+        }
         if (!view.has_value() || !handler || handler->is_ladybird() || view->m_external_url_confirmation_pending
             || !view->on_request_external_url_confirmation || !view->may_offer_app_link(url)) {
             on_complete(false);
@@ -4580,6 +4667,8 @@ void ViewImplementation::did_start_navigation()
 
 void ViewImplementation::did_cancel_loading(Badge<CanonicalNavigable>, bool canceled_navigation)
 {
+    if (NavigationDiagnostics::is_enabled())
+        NavigationDiagnostics::record(m_view_id, "loading-canceled"sv, MUST(String::formatted("canceled-navigation={} shown-url={} ongoing={}", canceled_navigation ? "yes"sv : "no"sv, NavigationDiagnostics::describe_url(url()), traversable().ongoing_navigation().has<Empty>() ? "none"sv : "some"sv)));
     set_loading_state(false);
     if (canceled_navigation)
         did_end_uncommitted_navigation("did-cancel-navigation"sv);
@@ -4974,8 +5063,10 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
     // DevTools inspects the page that displays the tab, and no other. A client that took the console's messages or
     // errors takes those of this page too.
     page.async_set_has_devtools_client(m_devtools_connected);
-    if (m_devtools_takes_console_messages || m_devtools_takes_console_errors)
-        page.async_start_sending_console_output(m_devtools_takes_console_messages, m_devtools_takes_console_errors);
+    // NB: Sign-in diagnostics take the errors of each page the tab shows, from its start.
+    auto diagnostics_take_errors = NavigationDiagnostics::is_enabled();
+    if (m_devtools_takes_console_messages || m_devtools_takes_console_errors || diagnostics_take_errors)
+        page.async_start_sending_console_output(m_devtools_takes_console_messages, m_devtools_takes_console_errors || diagnostics_take_errors);
     handle_resize();
     update_ui_overlays();
 

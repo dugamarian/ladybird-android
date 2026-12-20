@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- What the app hands other apps: only images that the user copied or shared from a page. -->
+<!-- What the app hands other apps: only images that the user copied or shared from a page, and the sign-in diagnostics
+     record that the user shares from the settings. -->
 <paths>
     <cache-path name="images" path="shared-images/" />
+    <cache-path name="diagnostics" path="navigation-diagnostics-export/" />
 </paths>

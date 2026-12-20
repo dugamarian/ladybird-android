@@ -134,6 +134,7 @@ public:
     void reclaim_response_body_after_failed_handoff();
 
 private:
+    void record_navigation_start(CanonicalNavigable const&, WebContentPage const& population_page, Optional<WebContentPage::SourceOfNavigation> const& source, StartedInBrowserUI) const;
     explicit NavigationLoader(Web::HTML::NavigationPopulationRequest);
 
     struct ResponseBodyBytesToRead {

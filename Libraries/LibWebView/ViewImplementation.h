@@ -450,8 +450,14 @@ public:
     void did_dispatch_input_event_through_compositor(Badge<WebContentPage>, u64 event_id, bool performed_default_action);
     void discard_input_events_routed_through_lost_compositor(Badge<Application>);
     void handle_external_url(Badge<WebContentPage>, URL::URL, URL::Origin, bool has_transient_activation, bool is_top_level_navigation = false);
-    void did_return_from_authentication_app() { m_external_url_request_policy.allow_authentication_return(); }
+    void did_return_from_authentication_app();
     bool has_authentication_return() const { return m_external_url_request_policy.has_authentication_return(); }
+    // Sign-in diagnostics: while they are on, a document that is still shown a while after it loaded gets its forms
+    // summarized, which tells a sign-in page that should have submitted itself from one that waits for the user.
+    void schedule_diagnostics_document_summaries(Web::HTML::CrossProcessId document_id);
+    // Whether the next DOM tree WebContent sends answers a request for a diagnostics summary.
+    bool wants_diagnostics_dom_tree() const { return m_diagnostics_dom_trees_requested > 0; }
+    void take_diagnostics_dom_tree(JsonObject const&);
     // Offers to open a page that the user tapped a link to in the app that claims it. Answers whether the app opened.
     void offer_to_open_navigation_in_app(URL::URL const&, URL::Origin const& initiator_origin, Function<void(bool)> on_complete);
     void did_request_cursor_change(Badge<WebContentPage>, Gfx::Cursor);
@@ -583,6 +589,7 @@ public:
     void did_connect_devtools_client();
     void did_disconnect_devtools_client();
     void start_sending_console_output(bool messages, bool errors);
+    bool devtools_takes_console_errors() const { return m_devtools_takes_console_errors; }
     void get_dom_node_inner_html(Web::UniqueNodeID node_id);
     void get_dom_node_outer_html(Web::UniqueNodeID node_id);
     void set_dom_node_outer_html(Web::UniqueNodeID node_id, String const& html);
@@ -1381,6 +1388,9 @@ protected:
 
     size_t m_crash_count = 0;
     RefPtr<Core::Timer> m_repeated_crash_timer;
+    RefPtr<Core::Timer> m_diagnostics_early_summary_timer;
+    RefPtr<Core::Timer> m_diagnostics_late_summary_timer;
+    unsigned m_diagnostics_dom_trees_requested { 0 };
 
     RefPtr<Core::Promise<LexicalPath>> m_pending_screenshot;
     Optional<LexicalPath> m_pending_screenshot_destination;
