@@ -1,0 +1,9 @@
+- Recently closed tabs: reopen the last 25 tabs you closed, from the menu.
+
+- Page zoom in Settings: make text and images bigger or smaller on every site.
+
+- In dark mode, new tabs no longer flash white while they load.
+
+- Zoomed pages move with your finger, and pull to refresh works on them.
+
+- The Light theme starts in light colors while the phone is in dark mode.
