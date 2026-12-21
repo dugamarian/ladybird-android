@@ -7,6 +7,8 @@ explains how releases are made.
 
 ## Unreleased
 
+## 0.4.1.6 (2026-12-21)
+
 ### Added
 - Recently closed tabs, in the menu and the tab switcher's menu: the last 25 tabs you closed, to open again after the
   message offering to undo it is gone. Incognito tabs aren't kept, and clearing your history clears them too.
