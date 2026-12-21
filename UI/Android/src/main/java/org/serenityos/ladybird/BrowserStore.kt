@@ -336,6 +336,9 @@ class BrowserStore(context: Context) {
         private const val MAX_CLOSED_TABS = 25
         private const val KEY_CPU_PAINTING = "cpuPainting"
 
+        /** The theme setting, for before the store exists: [theme]'s value, from the same preferences. */
+        fun themeOf(context: Context) = context.getSharedPreferences("browser", Context.MODE_PRIVATE).getInt("theme", 0)
+
         fun isRecordable(url: String) = url.startsWith("http://") || url.startsWith("https://")
 
         fun stripScheme(url: String) = url.removePrefix("https://").removePrefix("http://").removePrefix("www.").removeSuffix("/")

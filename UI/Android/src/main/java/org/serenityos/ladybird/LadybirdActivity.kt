@@ -166,6 +166,14 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         }
     }
 
+    override fun attachBaseContext(newBase: Context) {
+        // AppCompat chooses light or dark as it attaches the context. Chosen later, in onCreate, the window and the theme
+        // are already those of the system's mode, and as the activity handles uiMode changes itself, AppCompat only
+        // changes the resources under them: a light theme over a dark system starts with a mix of both.
+        applyNightMode(BrowserStore.themeOf(newBase))
+        super.attachBaseContext(newBase)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -201,7 +209,6 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             engineSettings.setGlobalPrivacyControl(true)
             store.turnedOnGlobalPrivacyControl = true
         }
-        applyNightMode()
         setDarkMode(isNight)
         // The volume keys change how loud pages are, also while nothing plays.
         volumeControlStream = AudioManager.STREAM_MUSIC
@@ -675,9 +682,9 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         stamp.writeText(version)
     }
 
-    private fun applyNightMode() {
+    private fun applyNightMode(theme: Int = store.theme) {
         AppCompatDelegate.setDefaultNightMode(
-            when (store.theme) {
+            when (theme) {
                 WebViewImplementation.COLOR_SCHEME_DARK -> AppCompatDelegate.MODE_NIGHT_YES
                 WebViewImplementation.COLOR_SCHEME_LIGHT -> AppCompatDelegate.MODE_NIGHT_NO
                 else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM

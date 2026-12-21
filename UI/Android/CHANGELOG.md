@@ -17,6 +17,8 @@ explains how releases are made.
 - In dark mode, a page that opens in a new tab is dark while it loads, rather than white.
 - On a zoomed page, the page moves with your finger, rather than slower, and pulling down at its top refreshes it.
 - The menu's zoom shows the zoom a site keeps from before, rather than 100%.
+- With the Light theme while the phone is in dark mode, the app starts in light colors, rather than a mix of light and
+  dark ones.
 
 ## 0.4.1.3 (2026-12-20)
 
