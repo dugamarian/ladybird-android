@@ -602,7 +602,7 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
                 pulling = true
                 pullDistance = 0f
             }
-            touchScroll.start(e2.x, e2.y, distanceX, distanceY, ViewConfiguration.get(context).scaledTouchSlop)
+            touchScroll.start(e2.x, e2.y, distanceX, distanceY, ViewConfiguration.get(context).scaledTouchSlop, e2.eventTime)
             sendTouchScrollStep(e2)
             return true
         }
@@ -612,7 +612,9 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
             if (!scrollGestureActive)
                 return false
-            // The page flies on along the axis that the gesture kept to.
+            // A slow release goes through the normal gesture end below, with no momentum.
+            if (!touchScroll.canFling(e2.eventTime, velocityX, velocityY, ViewConfiguration.get(context).scaledMinimumFlingVelocity))
+                return true
             val flingX = touchScroll.alongX(velocityX)
             val flingY = touchScroll.alongY(velocityY)
             endScrollGesture(e2, flingX, flingY)
@@ -863,9 +865,9 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         if (touchIsMultiFinger)
             return true
         // Once the detector recognizes a drag, follow even subpixel moves that it filters out.
-        // Deliver the final position before the detector can start a fling.
-        if (touchScroll.active && (event.actionMasked == MotionEvent.ACTION_MOVE || event.actionMasked == MotionEvent.ACTION_UP)) {
-            touchScroll.moveTo(event.x, event.y)
+        // UP may repeat an older position than the last resampled MOVE. It ends the drag without moving the page.
+        if (touchScroll.active && event.actionMasked == MotionEvent.ACTION_MOVE) {
+            touchScroll.moveTo(event.x, event.y, event.eventTime)
             sendTouchScrollStep(event)
         }
         val handled = gestureDetector.onTouchEvent(event)

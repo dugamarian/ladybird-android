@@ -15,6 +15,7 @@ internal class TouchScroll {
     private var axis = Axis.FREE
     private var lastX = 0f
     private var lastY = 0f
+    private var lastMovementAt = 0L
     private var remainderX = 0f
     private var remainderY = 0f
 
@@ -28,6 +29,8 @@ internal class TouchScroll {
     fun reset() {
         active = false
         axis = Axis.FREE
+        dx = 0f
+        dy = 0f
         remainderX = 0f
         remainderY = 0f
     }
@@ -35,11 +38,12 @@ internal class TouchScroll {
     fun alongX(value: Float) = if (axis == Axis.VERTICAL) 0f else value
     fun alongY(value: Float) = if (axis == Axis.HORIZONTAL) 0f else value
 
-    fun start(x: Float, y: Float, distanceX: Float, distanceY: Float, slop: Int) {
+    fun start(x: Float, y: Float, distanceX: Float, distanceY: Float, slop: Int, time: Long) {
         reset()
         active = true
         lastX = x
         lastY = y
+        lastMovementAt = time
         // Choose the axis before subtracting touch slop, even if the first step rounds down to zero.
         axis = when {
             abs(distanceX) <= abs(distanceY) * AXIS_LOCK_SLOPE -> Axis.VERTICAL
@@ -62,17 +66,31 @@ internal class TouchScroll {
         }
     }
 
-    // GestureDetector does not call onScroll for ACTION_UP. Include its position before handing off to momentum.
-    fun moveTo(x: Float, y: Float) {
+    fun moveTo(x: Float, y: Float, time: Long) {
+        if (x == lastX && y == lastY) {
+            dx = 0f
+            dy = 0f
+            return
+        }
         dx = alongX(lastX - x + remainderX)
         dy = alongY(lastY - y + remainderY)
         lastX = x
         lastY = y
         remainderX = 0f
         remainderY = 0f
+        if (dx != 0f || dy != 0f)
+            lastMovementAt = time
+    }
+
+    // GestureDetector can call onFling for speed on the axis we discarded. Check the remaining velocity.
+    fun canFling(liftTime: Long, velocityX: Float, velocityY: Float, minimumVelocity: Int): Boolean {
+        return active && liftTime - lastMovementAt in 0L until STOPPED_BEFORE_LIFT_MS &&
+            (abs(alongX(velocityX)) > minimumVelocity || abs(alongY(velocityY)) > minimumVelocity)
     }
 
     private companion object {
         const val AXIS_LOCK_SLOPE = 0.57735f // tan(30 degrees)
+        // Chromium's VelocityTracker allows for delayed UP delivery, then discards stale movement.
+        const val STOPPED_BEFORE_LIFT_MS = 80L
     }
 }
