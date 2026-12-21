@@ -641,13 +641,16 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
                 pulling = true
                 pullDistance = 0f
             }
-            // The finger moves some way before that counts as a scroll, all of which the first step has. The page starts to
-            // follow the finger from there, as in Chrome, rather than jump to where it would be without that.
+            // The finger moves some way before that counts as a scroll, all of which the first step has: the touch slop, or
+            // twice that by default while Android can't tell yet whether the finger means to scroll (an ambiguous gesture).
+            // The page starts to follow the finger from there rather than jump to where it would be without that, and eases
+            // into it: the first step only goes a little way. The frame that first moves the page often shows the step after
+            // it too, which would otherwise move it further than the frames after it do.
             var share = 1f
             if (isFirstStep) {
                 val distance = hypot(distanceX, distanceY)
                 val slop = ViewConfiguration.get(context).scaledTouchSlop
-                share = if (distance > slop) (distance - slop) / distance else 0f
+                share = if (distance > slop) min(distance - slop, FIRST_SCROLL_STEP_DP * density) / distance else 0f
             }
             sendTouchScrollStep(distanceX * share, distanceY * share, isFirstStep, e2)
             // NB: The page stretches past its top by what the finger pulls it down by, and scrolls back by what goes back up.
@@ -1143,6 +1146,8 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         private const val TAP_STOPS_FLING_SPEED = 20.0
         /** How long a fling that still scrolls a page can go without showing a new frame. */
         private const val LONGEST_FRAME_GAP_OF_A_FLING_MS = 100L
+        /** How far the first step of a touch scroll moves the page at most, as the page eases into following the finger. */
+        private const val FIRST_SCROLL_STEP_DP = 1f
         /**
          * How far a finger can start off sideways for each step that it moves along an axis, and still scroll along that
          * axis only: the tangent of 30°, as in Firefox.
