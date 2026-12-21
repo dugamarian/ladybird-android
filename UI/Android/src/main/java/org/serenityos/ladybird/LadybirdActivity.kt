@@ -720,10 +720,11 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         nativeSetEnvironment("LADYBIRD_GUARD_LOCAL_NETWORK", if (store.guardLocalNetwork) "1" else null)
         nativeSetEnvironment("LADYBIRD_FORBID_NEW_EXECUTABLE_MEMORY", if (store.forbidNewCode) "1" else null)
         // Neither JIT may make code where pages can't: it would fail to map its first code.
-        nativeSetEnvironment("LIBWASM_JIT", if (store.forbidNewCode) "off" else null)
-        // Each compile thread reserves 16 GiB of address space while it compiles, and by default there is one per core
-        // but one. Phones whose kernel gives a process 512 GiB (39-bit addresses) have little of it to spare: the
-        // process of a page reserves most of it for its heap and for the threads that parse its scripts.
+        // Each compile thread of the JavaScript JIT reserves 16 GiB of address space while it compiles, and each one of
+        // the WebAssembly JIT 5 GiB. By default each JIT has one per core but one. Phones whose kernel gives a process
+        // 512 GiB (39-bit addresses) have little of it to spare: the process of a page reserves most of it for its heap
+        // and for the threads that parse its scripts.
+        nativeSetEnvironment("LIBWASM_JIT", if (store.forbidNewCode) "off" else "threads=2")
         nativeSetEnvironment("LIBJS_JIT", if (store.forbidNewCode) "off" else "compile-threads=2")
         engineIsSandboxed = store.sandbox
         nativeSetEnvironment("LADYBIRD_DISABLE_SANDBOX", if (store.sandbox) null else "1")
