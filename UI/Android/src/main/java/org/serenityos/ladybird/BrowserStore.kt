@@ -94,10 +94,11 @@ class BrowserStore(context: Context) {
 
     /**
      * Keeps the processes of pages from making new code, which leaves JavaScript and WebAssembly to their interpreters.
-     * On by default, as in GrapheneOS's Vanadium: the optimizing JITs are where many engine exploits are found.
+     * Off by default, so that pages run their scripts as fast as in other browsers. GrapheneOS's Vanadium turns it on,
+     * as the optimizing JITs are where many engine exploits are found. A choice made before stays as it was.
      */
     var forbidNewCode: Boolean
-        get() = prefs.getBoolean("forbidNewCode", true)
+        get() = prefs.getBoolean("forbidNewCode", false)
         set(value) = prefs.edit().putBoolean("forbidNewCode", value).apply()
 
     /** Keeps the processes of pages, images and the network from the app's files and the rest of the system. */

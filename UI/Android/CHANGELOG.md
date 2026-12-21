@@ -50,6 +50,9 @@ explains how releases are made.
   one. The threads that lay out a page also wait less for each other to get memory.
 - The processes that run each site's pages and decode its images run on the processor cores of the app on screen, as
   the rest of the browser does. They used to run with foreground work, which a phone may keep off its fastest cores.
+- **Block new code in pages** is off by default, so pages run JavaScript and WebAssembly faster. It turns off the
+  engines that compile them as they run, where most attacks on browsers are found, so turn it on under **Settings →
+  Advanced** for more protection. A choice you made before stays.
 
 ### Fixed
 - When itsme returns to an eHealth sign-in, the browser keeps the waiting tab when available. It can
