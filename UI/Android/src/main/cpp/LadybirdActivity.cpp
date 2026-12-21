@@ -637,7 +637,7 @@ Java_org_serenityos_ladybird_LadybirdActivity_initNativeCode(JNIEnv* env, jobjec
     // The downloads that the Hub has from the start: those it took up again, paused, from before the app last ended.
     // They are listed for the user to resume, cancel or remove, as any other.
     for (auto const& download : s_hub_connection->initial_state().downloads)
-        AndroidApplication::download_changed(download, AndroidApplication::DownloadEvent::Existing);
+        Ladybird::AndroidApplication::download_changed(download, Ladybird::AndroidApplication::DownloadEvent::Existing);
     return true;
 }
 
