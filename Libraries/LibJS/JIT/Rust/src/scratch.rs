@@ -38,6 +38,13 @@ impl Default for Scratch {
 
 /// The most bytes that a zone of a compile gives out. It is address space, which costs nothing before it is used, and
 /// it is far above what the largest function that the builder accepts takes.
+// NB: Many Android kernels give a process 512 GiB of address space (39-bit addresses), and a renderer reserves most of
+//     it for its heap, the cage of its primitive storage and the zones of the threads that parse its scripts. Four
+//     zones of 16 GiB for each compile thread could ask for more than was left while a page loads, and a reservation
+//     that fails ends the process. A compile that used 4 GiB of one zone would run a phone out of memory anyway.
+#[cfg(target_os = "android")]
+const ZONE_LIMIT: usize = 1 << 32;
+#[cfg(not(target_os = "android"))]
 const ZONE_LIMIT: usize = 1 << 34;
 
 /// The most bytes of memory that each zone keeps for the next compile of the thread. A compile that needs more takes
@@ -74,12 +81,11 @@ impl Scratch {
         }
     }
 
-    /// Gives the memory of the scratch back to the system. The next compile takes memory again.
+    /// Gives the memory of the scratch back to the system, and its address space too, which a process with little of
+    /// it needs for other work while its compile threads are idle (see `ZONE_LIMIT`). The next compile takes both
+    /// again.
     pub fn release_memory(&mut self) {
-        let [step, other_step] = &mut self.steps;
-        for zone in [&mut self.zone, &mut self.work, step, other_step] {
-            zone.reset();
-            zone.trim(0);
-        }
+        // NB: A zone that is only trimmed keeps its address space. New zones have none until they give out memory.
+        *self = Self::new();
     }
 }

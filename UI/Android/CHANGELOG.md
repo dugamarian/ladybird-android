@@ -122,6 +122,10 @@ explains how releases are made.
 - Pages with videos or animations stutter less when a video starts to play, and when one plays after half a minute
   without any. The browser keeps showing frames while the processes that decode video and play sound start. It used
   to stop for up to a fifth of a second for each of them.
+- Pages crashed with **Block new code in pages** turned off on many phones, whose Android gives each process 512 GiB
+  of addresses. Each of the two threads that compile a page's scripts set aside 64 GiB of them, which with the rest of
+  the page's process could come to more than there was. A thread now sets aside 16 GiB while it compiles, and none
+  once it is idle.
 
 ## 0.4.1 (2026-12-19)
 
