@@ -45,6 +45,9 @@ explains how releases are made.
   As in other apps, what you see follows the finger one refresh later than it could.
 - What is about to scroll into view is drawn ahead, a part after each frame. Frames were late when a new row of the page
   came into view, about ten times a second.
+- The processes that load, lay out and draw pages use memory as the app does. They used to clear each block of memory
+  before using it, and hand a large one back to Android as soon as they freed it, only to ask for it again for the next
+  one. The threads that lay out a page also wait less for each other to get memory.
 
 ### Fixed
 - When itsme returns to an eHealth sign-in, the browser keeps the waiting tab when available. It can

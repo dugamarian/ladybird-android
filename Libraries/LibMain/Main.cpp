@@ -16,6 +16,21 @@
 #if defined(AK_OS_WINDOWS)
 #    include <AK/Windows.h>
 #endif
+#if defined(AK_OS_ANDROID)
+#    include <malloc.h>
+#    include <unistd.h>
+
+// NB: An NDK may not name these yet, and a version of Android that doesn't know one ignores it.
+#    ifndef M_DECAY_TIME
+#        define M_DECAY_TIME (-100)
+#    endif
+#    ifndef M_TSDS_COUNT_MAX
+#        define M_TSDS_COUNT_MAX (-202)
+#    endif
+#    ifndef M_BIONIC_ZERO_INIT
+#        define M_BIONIC_ZERO_INIT (-203)
+#    endif
+#endif
 
 namespace Main {
 
@@ -28,10 +43,31 @@ int return_code_for_errors()
 
 }
 
+#if defined(AK_OS_ANDROID)
+// The app starts each helper from an executable, so bionic gives the helper's allocator the settings of the system's
+// own native processes rather than those the zygote gives every app process, the app's own included. Give it an app's:
+// - Don't clear each block before handing it out, which the zygote turns off for apps as it costs time and memory.
+// - Keep the pages of a freed large block for a while, rather than giving them back to the system at once, so that the
+//   next large block, such as the next buffer a page decodes or lays out text into, doesn't fault each page in again.
+// Scudo also shares two caches of free blocks between all the threads of a process, which the threads that style and
+// lay out a page then wait on each other to lock, so let it keep one for each processor, up to the most it can.
+static void use_the_allocator_settings_of_an_app()
+{
+    (void)mallopt(M_BIONIC_ZERO_INIT, 0);
+    (void)mallopt(M_DECAY_TIME, 1);
+    if (auto processors = sysconf(_SC_NPROCESSORS_CONF); processors > 0)
+        (void)mallopt(M_TSDS_COUNT_MAX, static_cast<int>(processors));
+}
+#endif
+
 // NB: A process that is made as a copy of another gets a new value to guard its stack with, while this is running.
 //     See Core::Zygote::serve_if_started_as_zygote().
 NO_STACK_PROTECTOR int main(int argc, char** argv)
 {
+#if defined(AK_OS_ANDROID)
+    use_the_allocator_settings_of_an_app();
+#endif
+
     tzset();
 
 #if defined(AK_OS_WINDOWS)
