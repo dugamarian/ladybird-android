@@ -48,6 +48,8 @@ explains how releases are made.
 - The processes that load, lay out and draw pages use memory as the app does. They used to clear each block of memory
   before using it, and hand a large one back to Android as soon as they freed it, only to ask for it again for the next
   one. The threads that lay out a page also wait less for each other to get memory.
+- The processes that run each site's pages and decode its images run on the processor cores of the app on screen, as
+  the rest of the browser does. They used to run with foreground work, which a phone may keep off its fastest cores.
 
 ### Fixed
 - When itsme returns to an eHealth sign-in, the browser keeps the waiting tab when available. It can

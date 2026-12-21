@@ -136,9 +136,14 @@ class IsolatedHelperService : Service() {
                 }
             }
             val bound = try {
+                // Without BIND_IMPORTANT, Android puts the process in the CPU group of foreground work rather than in
+                // that of the app on screen, even while the app is on screen, and a phone may keep the former off its
+                // fastest cores or boost it less. The helper is forked from the process and stays in the group it was
+                // forked in, so a page would load in a slower group than the Hub and the helpers it starts itself,
+                // which are in the app's. In the background, the process still goes where the app goes.
                 context.bindIsolatedService(
                     Intent(context, IsolatedHelperService::class.java),
-                    Context.BIND_AUTO_CREATE,
+                    Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
                     "helper${nextInstance++}",
                     executor,
                     connection,
