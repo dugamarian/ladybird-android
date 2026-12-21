@@ -15,4 +15,12 @@
         <item quantity="one">%d incognitotabblad is geopend</item>
         <item quantity="other">%d incognitotabbladen zijn geopend</item>
     </plurals>
+    <plurals name="downloading_files">
+        <item quantity="one">%d bestand wordt gedownload</item>
+        <item quantity="other">%d bestanden worden gedownload</item>
+    </plurals>
+    <plurals name="incognito_downloads_canceled">
+        <item quantity="one">%d incognitodownload is geannuleerd</item>
+        <item quantity="other">%d incognitodownloads zijn geannuleerd</item>
+    </plurals>
 </resources>

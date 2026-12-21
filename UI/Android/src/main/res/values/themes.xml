@@ -159,6 +159,26 @@
         <item name="android:scaleType">matrix</item>
     </style>
 
+    <!-- The chips that pick a kind of file on the downloads page: pills with a hairline border, tinted when chosen. -->
+    <style name="Widget.Ladybird.Chip.Filter" parent="Widget.Material3.Chip.Filter">
+        <item name="chipBackgroundColor">@color/download_chip_background</item>
+        <item name="chipStrokeColor">@color/download_chip_stroke</item>
+        <item name="chipStrokeWidth">1dp</item>
+        <item name="chipIconTint">@color/icon_tint</item>
+        <item name="chipIconSize">18dp</item>
+        <item name="chipIconVisible">true</item>
+        <item name="checkedIconVisible">false</item>
+        <item name="android:textColor">@color/text_primary</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="shapeAppearance">@style/ShapeAppearance.Ladybird.Pill</item>
+        <item name="ensureMinTouchTargetSize">false</item>
+    </style>
+
+    <style name="ShapeAppearance.Ladybird.Pill" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">50%</item>
+    </style>
+
     <!-- Type, after the site's scale: display at weight 300, emphasis at ~520, body at ~450. -->
     <style name="TextAppearance.Ladybird.Display" parent="">
         <item name="android:fontFamily">sans-serif-light</item>

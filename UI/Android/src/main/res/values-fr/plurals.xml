@@ -19,4 +19,14 @@
         <item quantity="many">%d d\'onglets privés sont ouverts</item>
         <item quantity="other">%d onglets privés sont ouverts</item>
     </plurals>
+    <plurals name="downloading_files">
+        <item quantity="one">Téléchargement de %d fichier</item>
+        <item quantity="many">Téléchargement de %d de fichiers</item>
+        <item quantity="other">Téléchargement de %d fichiers</item>
+    </plurals>
+    <plurals name="incognito_downloads_canceled">
+        <item quantity="one">%d téléchargement privé a été annulé</item>
+        <item quantity="many">%d de téléchargements privés ont été annulés</item>
+        <item quantity="other">%d téléchargements privés ont été annulés</item>
+    </plurals>
 </resources>

@@ -23,6 +23,8 @@
     <!-- Media keeps playing while the app is out of sight. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+    <!-- Downloads go on while the app is out of sight (DownloadService.kt). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <!-- Android's installer ignores APKs that apps without this open, such as downloaded ones. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- The fingerprint, face or screen lock prompt before a passkey is made or used. -->
@@ -147,6 +149,11 @@
             android:name=".MediaPlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+        <!-- Keeps the app running while it downloads, with the notification of the downloads (DownloadService.kt). -->
+        <service
+            android:name=".DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <!-- Runs a helper of the engine, such as a site's pages, with a user ID of its own (IsolatedHelperService.kt). -->
         <service
             android:name=".IsolatedHelperService"

@@ -1018,6 +1018,8 @@ void RemoteViewAndroid::did_request_context_menu(WebView::ContextMenuRequest con
         kind = 3;
     }
     auto has_image = kind == 2 && request.image_can_be_copied;
+    m_context_menu_image_url = kind == 2 ? url : Optional<URL::URL> {};
+    m_context_menu_image_mime_type = kind == 2 ? request.image_mime_type : Optional<String> {};
 
     JavaEnvironment env(global_vm);
     jstring url_string = nullptr;
@@ -1033,6 +1035,19 @@ void RemoteViewAndroid::did_request_context_menu(WebView::ContextMenuRequest con
 void RemoteViewAndroid::request_context_menu_image()
 {
     HubConnection::the().async_view_copy_context_menu_image(m_view_id);
+}
+
+void RemoteViewAndroid::download_url(StringView url_string)
+{
+    auto url = URL::Parser::basic_parse(url_string);
+    if (!url.has_value()) {
+        warnln("Not a URL to download: {}", url_string);
+        return;
+    }
+    Optional<String> image_mime_type;
+    if (m_context_menu_image_url == url)
+        image_mime_type = m_context_menu_image_mime_type;
+    HubConnection::the().async_view_download_url(m_view_id, *url, false, image_mime_type);
 }
 
 void RemoteViewAndroid::did_request_alert(Utf16String const& message)

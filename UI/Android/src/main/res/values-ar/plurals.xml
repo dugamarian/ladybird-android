@@ -31,4 +31,20 @@
         <item quantity="many">%d علامة تبويب متخفية مفتوحة</item>
         <item quantity="other">%d علامة تبويب متخفية مفتوحة</item>
     </plurals>
+    <plurals name="downloading_files">
+        <item quantity="zero">جارٍ تنزيل %d ملف</item>
+        <item quantity="one">جارٍ تنزيل ملف واحد</item>
+        <item quantity="two">جارٍ تنزيل ملفين</item>
+        <item quantity="few">جارٍ تنزيل %d ملفات</item>
+        <item quantity="many">جارٍ تنزيل %d ملفًا</item>
+        <item quantity="other">جارٍ تنزيل %d ملف</item>
+    </plurals>
+    <plurals name="incognito_downloads_canceled">
+        <item quantity="zero">أُلغي %d تنزيل متخفٍ</item>
+        <item quantity="one">أُلغي تنزيل متخفٍ واحد</item>
+        <item quantity="two">أُلغي تنزيلان متخفيان</item>
+        <item quantity="few">أُلغيت %d تنزيلات متخفية</item>
+        <item quantity="many">أُلغي %d تنزيلًا متخفيًا</item>
+        <item quantity="other">أُلغي %d تنزيل متخفٍ</item>
+    </plurals>
 </resources>

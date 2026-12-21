@@ -23,4 +23,16 @@
         <item quantity="many">Открыто %d вкладок инкогнито</item>
         <item quantity="other">Открыто %d вкладки инкогнито</item>
     </plurals>
+    <plurals name="downloading_files">
+        <item quantity="one">Загружается %d файл</item>
+        <item quantity="few">Загружаются %d файла</item>
+        <item quantity="many">Загружаются %d файлов</item>
+        <item quantity="other">Загружаются %d файла</item>
+    </plurals>
+    <plurals name="incognito_downloads_canceled">
+        <item quantity="one">Отменена %d загрузка инкогнито</item>
+        <item quantity="few">Отменены %d загрузки инкогнито</item>
+        <item quantity="many">Отменено %d загрузок инкогнито</item>
+        <item quantity="other">Отменены %d загрузки инкогнито</item>
+    </plurals>
 </resources>

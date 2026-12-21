@@ -19,6 +19,9 @@ explains how releases are made.
   layers were drawn again most often, and names the elements that made them.
 - A system trace, such as one recorded with **System Tracing** in Android's developer options, shows what the
   compositor does for each frame, and which refresh of the display each frame is for.
+- Downloads go on when you switch to another app. A notification shows how they go, with buttons to pause or cancel
+  them, and while you're in another app, one says when a file is ready, or a download failed or paused. **Download
+  settings**, at the bottom of the downloads page, lead to these notifications and to the connections per download.
 
 ### Changed
 - Pages from your browsing history appear as suggestions only once you start typing in the address bar.
@@ -53,6 +56,15 @@ explains how releases are made.
 - **Block new code in pages** is off by default, so pages run JavaScript and WebAssembly faster. It turns off the
   engines that compile them as they run, where most attacks on browsers are found, so turn it on under **Settings →
   Advanced** for more protection. A choice you made before stays.
+- The downloads page shows downloads while they go, with their progress, size and time left, and pauses, resumes,
+  cancels or retries them. It groups them by day, searches them by name or site, and filters them by kind, such as
+  videos, images or documents. A file that was moved or deleted since shows as not found, and each download's menu
+  opens, shares or deletes the file, copies its link, or downloads it again. When notifications are off, the page
+  offers to turn them on.
+- Ladybird asks whether to keep a file that can install an app, or a page's second download, as soon as the download
+  starts, rather than once it is done.
+- **Download link** downloads with the site's cookies, as a download that the page starts does, so a link that needs
+  you to be signed in to the site gets the file.
 
 ### Fixed
 - When itsme returns to an eHealth sign-in, the browser keeps the waiting tab when available. It can
@@ -130,6 +142,14 @@ explains how releases are made.
   compile its WebAssembly, one for each core but one, 17 GiB, which with the rest of the page's process could come to
   more than there was. A thread for scripts now sets aside 16 GiB while it compiles, and none once it is idle, and two
   threads compile WebAssembly, with 5 GiB each.
+- A file that the browser said it was downloading could not be found afterwards. Downloads went to a folder that only
+  the app can see, and were copied to Downloads once done, but only while the app was open and once you had answered
+  its questions. When Android stopped the app in the background, or the question about a file that can install an app
+  was dismissed, the file was lost, and a download that had stopped never showed again. Downloads now go to a folder
+  that Android doesn't clear and go on in the background. One that stopped shows again when the app restarts, ready
+  to resume, and a file that finished without being copied is copied then.
+- Copying a large download into Downloads no longer freezes the app.
+- Closing the last incognito tab says how many incognito downloads it canceled.
 
 ## 0.4.1 (2026-12-19)
 

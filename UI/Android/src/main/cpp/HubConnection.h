@@ -49,6 +49,7 @@ private:
     virtual void app_insert_clipboard_item(Web::Clipboard::SystemClipboardItem) override;
     virtual void download_added(Hub::DownloadState) override;
     virtual void download_updated(Hub::DownloadState) override;
+    virtual void download_removed(u64, WebView::IsPrivate) override;
     virtual void media_is_any_playing_change(bool) override;
     virtual void media_session_update(Optional<Web::MediaSession::MediaSessionState>) override;
     virtual void view_fullscreen_window(u64) override;

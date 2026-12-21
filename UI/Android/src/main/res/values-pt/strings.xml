@@ -384,4 +384,34 @@
     <string name="invalid_site_address">Insira um endereço web</string>
     <string name="edit">Editar</string>
     <string name="add">Adicionar</string>
+    <!-- The downloads page, and the notifications of downloads -->
+    <string name="downloads_search">Pesquisar downloads</string>
+    <string name="downloads_filter_all">Tudo</string>
+    <string name="downloads_filter_videos">Vídeos</string>
+    <string name="downloads_filter_audio">Áudio</string>
+    <string name="downloads_filter_images">Imagens</string>
+    <string name="downloads_filter_pages">Páginas</string>
+    <string name="downloads_filter_documents">Documentos</string>
+    <string name="downloads_filter_other">Outros</string>
+    <string name="downloads_notify_title">Saiba quando os downloads estiverem prontos</string>
+    <string name="downloads_notify_message">Receba uma notificação quando seus downloads terminarem.</string>
+    <string name="downloads_notify_me">Notifique-me</string>
+    <string name="downloads_today">Hoje – %1$s</string>
+    <string name="downloads_yesterday">Ontem – %1$s</string>
+    <string name="downloads_no_match">Nenhum download corresponde</string>
+    <string name="download_settings">Configurações de download</string>
+    <string name="download_notifications">Notificações</string>
+    <string name="download_notifications_summary">O progresso dos downloads e quais estão prontos</string>
+    <string name="download_state_saving">Salvando em Downloads…</string>
+    <string name="download_state_asking">Aguardando sua resposta</string>
+    <string name="download_state_canceled">Cancelado</string>
+    <string name="download_state_paused_error">Pausado: %1$s</string>
+    <string name="download_state_missing">Arquivo não encontrado</string>
+    <string name="download_not_saved">Não foi possível salvar em Downloads: %1$s</string>
+    <string name="download_failed_notification">Falha no download</string>
+    <string name="download_time_left">Faltam %1$s</string>
+    <string name="download_speed">%1$s/s</string>
+    <string name="retry">Tentar novamente</string>
+    <string name="remove_from_list">Remover da lista</string>
+    <string name="download_again">Baixar novamente</string>
 </resources>

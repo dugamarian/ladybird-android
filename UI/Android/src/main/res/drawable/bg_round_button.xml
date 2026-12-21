@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A round button on a page, such as the one that closes the downloads. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="@color/border">
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="@color/subtle_bg" />
+            <stroke android:width="1dp" android:color="@color/border_light" />
+        </shape>
+    </item>
+</ripple>

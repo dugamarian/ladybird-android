@@ -390,4 +390,34 @@
     <string name="invalid_site_address">Voer een webadres in</string>
     <string name="edit">Bewerken</string>
     <string name="add">Toevoegen</string>
+    <!-- The downloads page, and the notifications of downloads -->
+    <string name="downloads_search">Downloads zoeken</string>
+    <string name="downloads_filter_all">Alles</string>
+    <string name="downloads_filter_videos">Video\'s</string>
+    <string name="downloads_filter_audio">Audio</string>
+    <string name="downloads_filter_images">Afbeeldingen</string>
+    <string name="downloads_filter_pages">Pagina\'s</string>
+    <string name="downloads_filter_documents">Documenten</string>
+    <string name="downloads_filter_other">Overig</string>
+    <string name="downloads_notify_title">Weet wanneer downloads klaar zijn</string>
+    <string name="downloads_notify_message">Krijg een melding als je downloads klaar zijn.</string>
+    <string name="downloads_notify_me">Meld het me</string>
+    <string name="downloads_today">Vandaag – %1$s</string>
+    <string name="downloads_yesterday">Gisteren – %1$s</string>
+    <string name="downloads_no_match">Geen downloads gevonden</string>
+    <string name="download_settings">Downloadinstellingen</string>
+    <string name="download_notifications">Meldingen</string>
+    <string name="download_notifications_summary">Hoe downloads vorderen, en welke klaar zijn</string>
+    <string name="download_state_saving">Opslaan in Downloads…</string>
+    <string name="download_state_asking">Wacht op je antwoord</string>
+    <string name="download_state_canceled">Geannuleerd</string>
+    <string name="download_state_paused_error">Gepauzeerd: %1$s</string>
+    <string name="download_state_missing">Bestand niet gevonden</string>
+    <string name="download_not_saved">Kan niet opslaan in Downloads: %1$s</string>
+    <string name="download_failed_notification">Download mislukt</string>
+    <string name="download_time_left">Nog %1$s</string>
+    <string name="download_speed">%1$s/s</string>
+    <string name="retry">Opnieuw proberen</string>
+    <string name="remove_from_list">Uit lijst verwijderen</string>
+    <string name="download_again">Opnieuw downloaden</string>
 </resources>

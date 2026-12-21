@@ -15,4 +15,12 @@
         <item quantity="one">%d गुप्त टैब खुला है</item>
         <item quantity="other">%d गुप्त टैब खुले हैं</item>
     </plurals>
+    <plurals name="downloading_files">
+        <item quantity="one">%d फ़ाइल डाउनलोड हो रही है</item>
+        <item quantity="other">%d फ़ाइलें डाउनलोड हो रही हैं</item>
+    </plurals>
+    <plurals name="incognito_downloads_canceled">
+        <item quantity="one">%d गुप्त डाउनलोड रद्द किया गया</item>
+        <item quantity="other">%d गुप्त डाउनलोड रद्द किए गए</item>
+    </plurals>
 </resources>

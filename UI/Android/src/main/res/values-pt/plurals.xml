@@ -19,4 +19,14 @@
         <item quantity="many">%d de guias anônimas abertas</item>
         <item quantity="other">%d guias anônimas abertas</item>
     </plurals>
+    <plurals name="downloading_files">
+        <item quantity="one">Baixando %d arquivo</item>
+        <item quantity="many">Baixando %d de arquivos</item>
+        <item quantity="other">Baixando %d arquivos</item>
+    </plurals>
+    <plurals name="incognito_downloads_canceled">
+        <item quantity="one">%d download anônimo foi cancelado</item>
+        <item quantity="many">%d de downloads anônimos foram cancelados</item>
+        <item quantity="other">%d downloads anônimos foram cancelados</item>
+    </plurals>
 </resources>

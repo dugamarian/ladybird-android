@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The card of the downloads page that offers notifications of finished downloads, while the app can't post them. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginStart="16dp"
+    android:layout_marginTop="16dp"
+    android:layout_marginEnd="16dp"
+    android:background="@drawable/bg_download_card"
+    android:orientation="vertical"
+    android:padding="20dp">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/downloads_notify_title"
+        android:textAppearance="@style/TextAppearance.Ladybird.Emphasis"
+        android:textSize="17sp" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:text="@string/downloads_notify_message"
+        android:textAppearance="@style/TextAppearance.Ladybird.Muted"
+        android:textSize="14sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/downloads_notify_yes"
+            style="@style/Widget.Ladybird.Button"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingStart="20dp"
+            android:paddingEnd="24dp"
+            android:text="@string/downloads_notify_me"
+            app:icon="@drawable/ic_notifications"
+            app:iconPadding="8dp"
+            app:iconSize="18dp"
+            app:iconTint="@color/on_accent" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/downloads_notify_later"
+            style="@style/Widget.Ladybird.Button.Text"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:text="@string/not_now" />
+    </LinearLayout>
+</LinearLayout>

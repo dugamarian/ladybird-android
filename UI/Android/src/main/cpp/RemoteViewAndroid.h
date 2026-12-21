@@ -146,6 +146,9 @@ public:
     // Asks the page for the image of the last image context menu, which comes back as a PNG through the Hub's
     // app_insert_clipboard_item.
     void request_context_menu_image();
+    // Has the Hub download a link or an image of the page into the downloads, with the cookies of the link's site, as
+    // the page's own downloads are. An image of the last image context menu gets the extension of its type.
+    void download_url(StringView url);
     void translate_to(String const& language);
     void show_original();
     void download_translation_languages(String const& language);
@@ -174,6 +177,9 @@ private:
     jobject m_java_instance { nullptr };
     u64 m_view_id { 0 };
     u64 m_select_dropdown_request_id { 0 };
+    // The image of the last context menu, and its type, which names a download of it.
+    Optional<URL::URL> m_context_menu_image_url;
+    Optional<String> m_context_menu_image_mime_type;
     WebView::IsPrivate m_is_private { WebView::IsPrivate::No };
     Hub::ViewState m_state;
 

@@ -15,4 +15,12 @@
         <item quantity="one">%d Inkognito-Tab ist geöffnet</item>
         <item quantity="other">%d Inkognito-Tabs sind geöffnet</item>
     </plurals>
+    <plurals name="downloading_files">
+        <item quantity="one">%d Datei wird heruntergeladen</item>
+        <item quantity="other">%d Dateien werden heruntergeladen</item>
+    </plurals>
+    <plurals name="incognito_downloads_canceled">
+        <item quantity="one">%d Inkognito-Download wurde abgebrochen</item>
+        <item quantity="other">%d Inkognito-Downloads wurden abgebrochen</item>
+    </plurals>
 </resources>
