@@ -301,12 +301,8 @@ impl ContextState {
     }
 
     /// The wheel event of the next step of the fling, which is scrolled by like a wheel event from the UI.
-    pub fn take_scroll_fling_step(
-        &mut self,
-        frame_time: MonotonicTime,
-        presentation_time: MonotonicTime,
-    ) -> Option<MouseEvent> {
-        self.scroll_fling_controller.take_step(frame_time, presentation_time)
+    pub fn take_scroll_fling_step(&mut self, frame_time: MonotonicTime) -> Option<MouseEvent> {
+        self.scroll_fling_controller.take_step(frame_time)
     }
     pub fn end_scroll_fling(&mut self) -> Option<MouseEvent> {
         self.scroll_fling_controller.end()

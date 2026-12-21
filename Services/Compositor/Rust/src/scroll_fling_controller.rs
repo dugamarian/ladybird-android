@@ -7,13 +7,21 @@
 //! Synthesizes the momentum of a touchpad flick as wheel events, for platforms that send no momentum scroll events.
 
 use crate::input_event::wheel_tick_120ths_from_pixel_delta;
-use ak::time::MonotonicTime;
+use ak::time::{Duration, MonotonicTime};
 use libcompositing_rust::scrolling::scroll_fling::{ScrollFling, ScrollFlingBooster, ScrollVelocityTracker};
 use libcompositing_rust::scrolling::{
     DevicePixelPoint, KeyModifier, MouseButton, MouseEvent, MouseEventType, PointerInputData, ScrollFeel,
     ScrollGesturePhase, WheelDeltaPrecision, WheelGestureMark,
 };
 use libgfx_rust::FloatPoint;
+
+// The fling of a flick that says when the page was where the finger lifted goes on from then, on the clock of the frames,
+// which is the clock that the steps of the finger moved the page by. The lift reaches the Compositor a few milliseconds
+// after that time, or just before it. One that took much longer than that, such as while the UI was busy, would have the
+// fling leap to catch up with the finger, so the fling goes on from no earlier than this before the lift arrived.
+const LONGEST_DELAY_OF_A_LIFT: Duration = Duration::from_milliseconds(20);
+// No frame that shows the finger's last step can be for a refresh as far after the lift arrived as this.
+const LONGEST_WAIT_FOR_THE_FRAME_OF_A_LIFT: Duration = Duration::from_milliseconds(20);
 
 #[derive(Default)]
 pub struct ScrollFlingController {
@@ -25,7 +33,6 @@ pub struct ScrollFlingController {
 
 struct ActiveFling {
     fling: ScrollFling,
-    from_touchscreen: bool,
     // The fling steps use the position, modifiers and gesture of the gesture end event.
     position: DevicePixelPoint,
     screen_position: DevicePixelPoint,
@@ -74,14 +81,20 @@ impl ScrollFlingController {
                 x: flick.velocity_x as f32,
                 y: flick.velocity_y as f32,
             };
+            let start = flick.lift_frame_time.map_or(now, |lift_frame_time| {
+                lift_frame_time.clamp(
+                    now - LONGEST_DELAY_OF_A_LIFT,
+                    now + LONGEST_WAIT_FOR_THE_FRAME_OF_A_LIFT,
+                )
+            });
             match self.feel {
                 ScrollFeel::Touchpad => {
                     let velocity = self.booster.boosted_velocity(velocity, now);
-                    ScrollFling::start_as_android_does(velocity, flick.deceleration, now)
+                    ScrollFling::start_as_android_does(velocity, flick.deceleration, start)
                 }
                 ScrollFeel::Touchscreen => {
                     let velocity = self.booster.boosted_velocity_as_uikit_does(velocity, now);
-                    ScrollFling::start_as_uikit_does(velocity, now)
+                    ScrollFling::start_as_uikit_does(velocity, start)
                 }
             }
         } else {
@@ -92,7 +105,6 @@ impl ScrollFlingController {
         };
         self.active_fling = Some(ActiveFling {
             fling,
-            from_touchscreen: gesture_end_event.scroll_flick.is_some() && self.feel == ScrollFeel::Touchscreen,
             position: gesture_end_event.position,
             screen_position: gesture_end_event.screen_position,
             modifiers: gesture_end_event.modifiers,
@@ -112,20 +124,16 @@ impl ScrollFlingController {
     }
 
     // The next momentum step of the fling, or the end of its gesture once the fling has run out or was told to end.
-    pub fn take_step(&mut self, frame_time: MonotonicTime, presentation_time: MonotonicTime) -> Option<MouseEvent> {
+    // NB: Each frame moves the page on to where the fling is at the frame's time, as the steps of the finger moved it to
+    //     where the finger was at about that time. Sampled at the time that the frame is shown instead, the fling would be
+    //     ahead of the finger by as long as frames take to be shown, and the page would leap by that as the finger lifts.
+    pub fn take_step(&mut self, frame_time: MonotonicTime) -> Option<MouseEvent> {
         let active = self.active_fling.as_mut()?;
         if active.ends_on_next_step {
             return self.end();
         }
 
-        // Android can report the lift after the tick that starts this frame. Sample the known trajectory at
-        // the refresh that can show it, so the first frame already moves and later steps use the same clock.
-        let sample_time = if active.from_touchscreen {
-            presentation_time
-        } else {
-            frame_time
-        };
-        let Some(delta) = active.fling.step(sample_time) else {
+        let Some(delta) = active.fling.step(frame_time) else {
             return self.end();
         };
         if delta.is_zero() {
@@ -223,9 +231,17 @@ mod tests {
                 velocity_x: 0.0,
                 velocity_y,
                 deceleration,
+                lift_frame_time: None,
             }),
             ends_middle_button_scroll: false,
         }
+    }
+
+    // The same, from a platform that says as of which frame time its frames show the page where the finger lifted.
+    fn end_of_flick_shown_as_of(velocity_y: f64, lift_frame_time: MonotonicTime) -> MouseEvent {
+        let mut event = end_of_flick(velocity_y, 4000.0);
+        event.scroll_flick.as_mut().unwrap().lift_frame_time = Some(lift_frame_time);
+        event
     }
 
     // How far and for how long the fling of the flick scrolls, at 120 frames a second.
@@ -239,7 +255,7 @@ mod tests {
         loop {
             frame_time = frame_time + Duration::from_nanoseconds(8_333_333);
             assert!(frame_time - start < Duration::from_milliseconds(10_000));
-            let Some(step) = controller.take_step(frame_time, frame_time) else {
+            let Some(step) = controller.take_step(frame_time) else {
                 continue;
             };
             if step.scroll_gesture_phase == ScrollGesturePhase::Ended {
@@ -249,46 +265,97 @@ mod tests {
         }
     }
 
+    // A finger that scrolls a page at a steady speed until it lifts, with a step for each refresh, as Android gives them:
+    // each frame shows the page where the finger was a little before the refresh that the frame is for. The fling that
+    // takes over goes on from where the finger lifted as fast as it went, however soon or late the lift arrives, rather
+    // than leap ahead of it.
     #[test]
-    fn a_touchscreen_fling_moves_on_the_frame_that_receives_the_lift() {
-        let tick = MonotonicTime::from_nanoseconds(1_000_000_000);
-        let lift = tick + Duration::from_milliseconds(3);
+    fn a_touchscreen_fling_takes_over_from_the_finger_without_a_leap() {
+        let velocity = FloatPoint { x: 0.0, y: 2000.0 };
         for rate in [60.0, 90.0, 120.0, 144.0] {
             let interval = Duration::from_seconds_f64(1.0 / rate);
-            let mut controller = ScrollFlingController::default();
-            controller.set_feel(ScrollFeel::Touchscreen);
-            assert!(controller.start_if_flicked(&end_of_flick(2000.0, 4000.0), lift));
-            let mut trajectory = ScrollFling::start_as_uikit_does(FloatPoint { x: 0.0, y: 2000.0 }, lift).unwrap();
-            let at = |step: i64| tick + Duration::from_nanoseconds(interval.to_nanoseconds() * step);
-            // Android can pick the same presentation time twice or move it several refreshes ahead.
-            // Each step must cover just the distance since the last presentation.
-            for (frame, presentation) in [(0, 1), (1, 3), (2, 3), (3, 5), (5, 7)] {
-                let expected = trajectory.step(at(presentation)).unwrap();
-                let event = controller.take_step(at(frame), at(presentation));
-                if expected.is_zero() {
-                    assert!(event.is_none());
-                } else {
-                    let event = event.unwrap();
-                    assert_eq!(event.scroll_gesture_phase, ScrollGesturePhase::Momentum);
-                    assert_eq!(event.wheel_delta_y, expected.y as f64);
+            let refresh =
+                |index: i64| MonotonicTime::from_nanoseconds(1_000_000_000 + interval.to_nanoseconds() * index);
+            // What a frame of the finger moved the page by, which no frame of the fling may exceed.
+            let finger_step = velocity.y as f64 * interval.to_seconds_f64();
+            for lift_after_refresh in [1, 3, 5] {
+                let lift_frame_time = refresh(0) + Duration::from_milliseconds(lift_after_refresh);
+                for arrival_after_lift in [-2, 0, 3, 8] {
+                    let arrival = lift_frame_time + Duration::from_milliseconds(arrival_after_lift);
+                    let mut controller = ScrollFlingController::default();
+                    controller.set_feel(ScrollFeel::Touchscreen);
+                    assert!(
+                        controller
+                            .start_if_flicked(&end_of_flick_shown_as_of(velocity.y as f64, lift_frame_time), arrival)
+                    );
+                    let mut trajectory = ScrollFling::start_as_uikit_does(velocity, lift_frame_time).unwrap();
+                    for index in 1..=4 {
+                        let expected = trajectory.step(refresh(index)).unwrap();
+                        let event = controller.take_step(refresh(index)).unwrap();
+                        assert_eq!(event.scroll_gesture_phase, ScrollGesturePhase::Momentum);
+                        assert_eq!(event.wheel_delta_y, expected.y as f64);
+                        assert!(
+                            event.wheel_delta_y > 0.0 && event.wheel_delta_y <= finger_step,
+                            "{rate} Hz: {}",
+                            event.wheel_delta_y
+                        );
+                    }
                 }
             }
         }
     }
 
+    // A lift that arrives long after the finger lifted, as when the UI was busy, goes on from shortly before it arrived,
+    // rather than leap to where the fling would be by then. A frame time from the future goes no further ahead either.
     #[test]
-    fn a_touchpad_fling_keeps_sampling_at_the_tick() {
-        let mut controller = ScrollFlingController::default();
-        let tick = MonotonicTime::default();
-        let lift = tick + Duration::from_milliseconds(3);
-        assert!(controller.start_if_flicked(&end_of_flick(2000.0, 4000.0), lift));
-        let next = tick + Duration::from_milliseconds(16);
-        assert!(controller.take_step(tick, next).is_none());
-        assert!(
-            controller
-                .take_step(next, next + Duration::from_milliseconds(16))
-                .is_some()
-        );
+    fn a_fling_whose_lift_arrived_late_does_not_leap_to_catch_up() {
+        let velocity = FloatPoint { x: 0.0, y: 2000.0 };
+        let arrival = MonotonicTime::from_nanoseconds(1_000_000_000);
+        let next_refresh = arrival + Duration::from_milliseconds(8);
+        for (lift_frame_time, takes_over_at) in [
+            (
+                arrival - Duration::from_milliseconds(200),
+                arrival - LONGEST_DELAY_OF_A_LIFT,
+            ),
+            (
+                arrival + Duration::from_milliseconds(200),
+                arrival + LONGEST_WAIT_FOR_THE_FRAME_OF_A_LIFT,
+            ),
+        ] {
+            let mut controller = ScrollFlingController::default();
+            controller.set_feel(ScrollFeel::Touchscreen);
+            assert!(
+                controller.start_if_flicked(&end_of_flick_shown_as_of(velocity.y as f64, lift_frame_time), arrival)
+            );
+            let mut trajectory = ScrollFling::start_as_uikit_does(velocity, takes_over_at).unwrap();
+            for refresh in [
+                next_refresh,
+                next_refresh + Duration::from_milliseconds(16),
+                arrival + Duration::from_milliseconds(40),
+            ] {
+                let expected = trajectory.step(refresh).unwrap();
+                let event = controller.take_step(refresh);
+                if expected.is_zero() {
+                    assert!(event.is_none());
+                } else {
+                    assert_eq!(event.unwrap().wheel_delta_y, expected.y as f64);
+                }
+            }
+        }
+    }
+
+    // Without a frame time, a fling goes on from when the lift arrived, and moves nothing in a frame from before that.
+    #[test]
+    fn a_fling_moves_nothing_in_a_frame_from_before_it_takes_over() {
+        for feel in [ScrollFeel::Touchpad, ScrollFeel::Touchscreen] {
+            let mut controller = ScrollFlingController::default();
+            controller.set_feel(feel);
+            let tick = MonotonicTime::from_nanoseconds(1_000_000_000);
+            let lift = tick + Duration::from_milliseconds(3);
+            assert!(controller.start_if_flicked(&end_of_flick(2000.0, 4000.0), lift));
+            assert!(controller.take_step(tick).is_none());
+            assert!(controller.take_step(tick + Duration::from_milliseconds(16)).is_some());
+        }
     }
 
     #[test]

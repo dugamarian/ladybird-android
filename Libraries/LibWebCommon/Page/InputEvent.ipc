@@ -48,6 +48,7 @@ struct Web::ScrollFlick {
     [Finite] double velocity_x;
     [Finite] double velocity_y;
     [Finite] double deceleration;
+    Optional<MonotonicTime> lift_frame_time;
 }
 
 [ExistingCpp]

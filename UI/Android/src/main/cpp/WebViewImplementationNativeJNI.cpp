@@ -313,13 +313,17 @@ LADYBIRD_JNI(void, nativeScrollGestureStep, JNIEnv*, jobject, jlong instance, jf
     view_from(instance).scroll_gesture_step(x, y, raw_x, raw_y, delta_x, delta_y);
 }
 
-// The end of a touch scroll gesture, as the finger lifts. The Compositor scrolls on if it lifts with a flick.
-LADYBIRD_JNI(void, nativeEndScrollGesture, JNIEnv*, jobject, jlong instance, jfloat x, jfloat y, jfloat raw_x, jfloat raw_y, jfloat velocity_x, jfloat velocity_y, jfloat deceleration)
+// The end of a touch scroll gesture, as the finger lifts. The Compositor scrolls on if it lifts with a flick, from the frame
+// time as of which the frames show the page where the finger lifted, on the clock of MonotonicTime, unless that is 0.
+LADYBIRD_JNI(void, nativeEndScrollGesture, JNIEnv*, jobject, jlong instance, jfloat x, jfloat y, jfloat raw_x, jfloat raw_y, jfloat velocity_x, jfloat velocity_y, jfloat deceleration, jlong lift_frame_time_nanoseconds)
 {
 #ifdef LADYBIRD_ANDROID_FRAME_TRACING
     Core::AndroidTrace trace { "Ladybird.ScrollInput" };
 #endif
-    view_from(instance).end_scroll_gesture(x, y, raw_x, raw_y, { .velocity_x = velocity_x, .velocity_y = velocity_y, .deceleration = deceleration });
+    Optional<MonotonicTime> lift_frame_time;
+    if (lift_frame_time_nanoseconds > 0)
+        lift_frame_time = MonotonicTime {} + AK::Duration::from_nanoseconds(lift_frame_time_nanoseconds);
+    view_from(instance).end_scroll_gesture(x, y, raw_x, raw_y, { .velocity_x = velocity_x, .velocity_y = velocity_y, .deceleration = deceleration, .lift_frame_time = lift_frame_time });
 }
 
 // Mouse event types, mirrored in WebViewImplementation.kt.

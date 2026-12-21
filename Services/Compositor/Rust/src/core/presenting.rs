@@ -1544,13 +1544,7 @@ impl CompositorCore {
         );
     }
 
-    pub fn vsync(
-        &self,
-        display_id: Option<u64>,
-        frame_time: MonotonicTime,
-        expected_presentation_time: Option<MonotonicTime>,
-        now: MonotonicTime,
-    ) {
+    pub fn vsync(&self, display_id: Option<u64>, frame_time: MonotonicTime, now: MonotonicTime) {
         #[cfg(ladybird_android_frame_tracing)]
         let _trace = libcore_rust::android_trace::section(c"Ladybird.DisplayTick");
         #[cfg(ladybird_android_frame_tracing)]
@@ -1630,7 +1624,6 @@ impl CompositorCore {
                     clock_tick_interval_in_milliseconds,
                     rendering_opportunity_interval_in_milliseconds: rendering_opportunity,
                     display_refresh_rate,
-                    expected_presentation_time,
                     ambient_frame_waits,
                 },
             );

@@ -1041,15 +1041,12 @@ impl CompositorCore {
             });
         };
         if presents_on_display {
-            // The earliest this frame can reach the display is the next refresh.
-            let next_refresh_time = frame_time + Duration::from_seconds_f64(1.0 / inputs.display_refresh_rate);
             if inputs.context_is_on_tick_display {
-                let presentation_time = inputs.expected_presentation_time.unwrap_or(next_refresh_time);
-                let event = context
-                    .borrow_mut()
-                    .take_scroll_fling_step(frame_time, presentation_time);
+                let event = context.borrow_mut().take_scroll_fling_step(frame_time);
                 self.dispatch_scroll_fling_step(context_id, context, event, frame_time);
             }
+            // The earliest this frame can reach the display is the next refresh.
+            let next_refresh_time = frame_time + Duration::from_seconds_f64(1.0 / inputs.display_refresh_rate);
             let animation_frame = context.borrow_mut().advance_smooth_scroll_animations(next_refresh_time);
             if animation_frame.is_some() {
                 present_with_this_tick(animation_frame);

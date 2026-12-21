@@ -113,10 +113,11 @@ class WebViewImplementation(private val view: WebView) {
         nativeScrollGestureStep(nativeInstance, x, y, rawX, rawY, deltaX, deltaY)
     /**
      * The end of a touch scroll gesture. The Compositor scrolls on from the velocity, and slows down by the deceleration.
-     * Both are in CSS pixels at the zoom level 1, and seconds.
+     * Both are in CSS pixels at the zoom level 1, and seconds. It scrolls on from the frame time as of which the frames show
+     * the page where the finger lifted, in [System.nanoTime], or from when the end reaches it for 0.
      */
-    fun endScrollGesture(x: Float, y: Float, rawX: Float, rawY: Float, velocityX: Float, velocityY: Float, deceleration: Float) =
-        nativeEndScrollGesture(nativeInstance, x, y, rawX, rawY, velocityX, velocityY, deceleration)
+    fun endScrollGesture(x: Float, y: Float, rawX: Float, rawY: Float, velocityX: Float, velocityY: Float, deceleration: Float, liftFrameTimeNanos: Long) =
+        nativeEndScrollGesture(nativeInstance, x, y, rawX, rawY, velocityX, velocityY, deceleration, liftFrameTimeNanos)
     /** The page includes the strip under the status bar. Only the surface extends behind the address bar. */
     fun setViewportGeometry(w: Int, surfaceHeight: Int, pageHeight: Int, shownAboveViewport: Int) =
         nativeSetViewportGeometry(nativeInstance, w, surfaceHeight, pageHeight, shownAboveViewport)
@@ -394,7 +395,7 @@ class WebViewImplementation(private val view: WebView) {
     private external fun nativeTraverseHistory(instance: Long, delta: Int)
     private external fun nativeZoom(instance: Long, direction: Int): Float
     private external fun nativeScrollGestureStep(instance: Long, x: Float, y: Float, rawX: Float, rawY: Float, deltaX: Float, deltaY: Float)
-    private external fun nativeEndScrollGesture(instance: Long, x: Float, y: Float, rawX: Float, rawY: Float, velocityX: Float, velocityY: Float, deceleration: Float)
+    private external fun nativeEndScrollGesture(instance: Long, x: Float, y: Float, rawX: Float, rawY: Float, velocityX: Float, velocityY: Float, deceleration: Float, liftFrameTimeNanos: Long)
     private external fun nativeMouseEvent(instance: Long, type: Int, x: Float, y: Float, rawX: Float, rawY: Float, button: Int, wheelX: Int, wheelY: Int)
     private external fun nativeKeyEvent(instance: Long, down: Boolean, key: Int, modifiers: Int, codePoint: Int)
     private external fun nativeAlertClosed(instance: Long)

@@ -306,6 +306,8 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     private var isScrolling = false
     /** Set while a touch scroll gesture is open in the Compositor, which it ends when the finger lifts. */
     private var scrollGestureActive = false
+    /** When the finger was where the last step of the touch scroll gesture moved the page to, in [System.nanoTime]. */
+    private var lastScrollStepTime = 0L
 
     /**
      * Set while the finger pulls down a page from its top. The Compositor stretches the page past its top as Safari does,
@@ -484,6 +486,7 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         if (!scrollGestureActive)
             gestureGoesToThePage = null
         scrollGestureActive = true
+        lastScrollStepTime = if (Build.VERSION.SDK_INT >= 34) event.eventTimeNanos else event.eventTime * 1_000_000L
         impl.scrollGestureStep(event.x, event.y, event.rawX, event.rawY, dx / scale, dy / scale)
     }
 
@@ -545,8 +548,12 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         scrollGestureActive = false
         mayBeFlinging = velocityX != 0f || velocityY != 0f
         val scale = pageDensity()
+        // The page flies on from where the finger lifted as if the finger went on, from the frame time as of which the frames
+        // show the page there, rather than from when the lift reaches the Compositor, which is sooner or later than that.
+        // Android has the finger in each frame where it was a little before the frame's time.
+        val liftFrameTime = if (mayBeFlinging) lastScrollStepTime + INPUT_RESAMPLE_LATENCY_NS else 0L
         // NB: The page scrolls against the movement of the finger.
-        impl.endScrollGesture(event.x, event.y, event.rawX, event.rawY, -velocityX / scale, -velocityY / scale, flingDeceleration / scale)
+        impl.endScrollGesture(event.x, event.y, event.rawX, event.rawY, -velocityX / scale, -velocityY / scale, flingDeceleration / scale, liftFrameTime)
         if (mayBeFlinging)
             noteFling(-velocityX / scale, -velocityY / scale, event.eventTime)
     }
@@ -1115,6 +1122,11 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
          */
         private const val FAST_REFRESH_AFTER_TOUCH_MS = 1500L
         private const val INCHES_PER_METER = 39.37f
+        /**
+         * How long before the time of a frame the finger was where Android has it in that frame (RESAMPLE_LATENCY of its
+         * InputConsumer), which gives the view the moves of the finger before each frame as one move to where it was then.
+         */
+        private const val INPUT_RESAMPLE_LATENCY_NS = 5_000_000L
 
         // The Compositor's flings under a finger, as LibCompositing's scroll_fling.rs has them. A fling keeps this share of its
         // speed each millisecond, and stops once it is slower than the slowest one. A flick that comes soon after the finger

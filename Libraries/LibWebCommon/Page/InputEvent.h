@@ -9,6 +9,7 @@
 #include <AK/GenericShorthands.h>
 #include <AK/Math.h>
 #include <AK/OwnPtr.h>
+#include <AK/Time.h>
 #include <AK/Vector.h>
 #include <LibGfx/Point.h>
 #include <LibWebCommon/Export.h>
@@ -177,6 +178,10 @@ struct ScrollFlick {
     double velocity_y { 0 };
     // In wheel delta units per second squared.
     double deceleration { 0 };
+    // The frame time, as of which the frames of the gesture show the page where the finger lifted, if the platform knows.
+    // A fling goes on from there by the frame times of the frames after it, as the steps of the finger did, and so moves
+    // the page on from the finger without a jump.
+    Optional<MonotonicTime> lift_frame_time {};
 };
 
 struct WEBCOMMON_API MouseEvent {
