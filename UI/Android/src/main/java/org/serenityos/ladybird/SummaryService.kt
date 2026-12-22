@@ -13,6 +13,7 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.SharedMemory
+import android.os.SystemClock
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
@@ -22,8 +23,12 @@ import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import java.util.concurrent.Executors
+import org.serenityos.ladybird.OnlineSummary.toJson
 
-/** Bound only while the summary dialog is open. Keep HTML parsing and native inference out of the UI process. */
+/**
+ * Bound only while the summary dialog is open. Keep HTML parsing, native inference and the requests to the Gemini API
+ * out of the UI process. A request with a "key" summarizes with Gemini, one without with the model on the device.
+ */
 class SummaryService : Service() {
     companion object {
         const val INSTALL = 1
@@ -37,6 +42,7 @@ class SummaryService : Service() {
         const val DONE = 9
         const val SUMMARIZE_TEXT = 10
         const val RETRY_TEXT = 11
+        const val RESULT_ONLINE = 12
 
         // Do not open two engines, or overwrite a download still winding down after the dialog closed.
         private val worker = Executors.newSingleThreadExecutor()
@@ -53,13 +59,14 @@ class SummaryService : Service() {
             val romanian = message.arg1 == 1
             val page = message.obj as? SharedMemory
             val inlineSource = message.data.getString("source")
+            val key = message.data.getString("key")
             val request = Request(client)
             if (current != null) {
                 page?.close()
                 runCatching { request.send(ERROR, getString(R.string.summary_busy)) }
             } else {
                 current = request
-                worker.execute { request.run(command, page, inlineSource, romanian) }
+                worker.execute { request.run(command, page, inlineSource, romanian, key) }
             }
         }
         true
@@ -75,17 +82,24 @@ class SummaryService : Service() {
     private inner class Request(val client: Messenger) {
         @Volatile private var canceled = false
         private var conversation: Conversation? = null
+        private var gemini: GeminiClient? = null
+        private var europePmc: EuropePmc? = null
 
         @Synchronized fun cancel() {
             canceled = true
             conversation?.cancelProcess()
+            gemini?.cancel()
+            europePmc?.cancel()
         }
 
         private fun checkActive() = check(!canceled)
 
-        fun send(kind: Int, text: String = "", index: Int = 0, count: Int = 0) {
+        fun send(kind: Int, text: String = "", index: Int = 0, count: Int = 0, numbers: List<String> = emptyList()) {
             checkActive()
-            client.send(Message.obtain(null, kind, index, count).apply { data.putString("text", text) })
+            client.send(Message.obtain(null, kind, index, count).apply {
+                data.putString("text", text)
+                data.putStringArrayList("numbers", ArrayList(numbers))
+            })
         }
 
         private fun readText(page: SharedMemory): String {
@@ -97,14 +111,28 @@ class SummaryService : Service() {
             }
         }
 
-        fun run(command: Int, page: SharedMemory?, inlineSource: String?, romanian: Boolean) {
+        // A wait for the limit per minute of the Gemini API, which the dialog's Stop ends.
+        private fun pause(millis: Long) {
+            val end = SystemClock.elapsedRealtime() + millis
+            while (true) {
+                checkActive()
+                val left = end - SystemClock.elapsedRealtime()
+                if (left <= 0) return
+                Thread.sleep(minOf(left, 250))
+            }
+        }
+
+        fun run(command: Int, page: SharedMemory?, inlineSource: String?, romanian: Boolean, key: String?) {
             val model = SummaryModel(this@SummaryService)
-            var error = when (command) {
+            var error: String? = getString(when (command) {
                 INSTALL -> R.string.summary_download_failed
                 REMOVE -> R.string.summary_remove_failed
                 else -> R.string.summary_failed
-            }
+            })
+            var retryText = false
             var result: String? = null
+            var online: String? = null
+            var numbers = emptyList<String>()
             try {
                 checkActive()
                 when (command) {
@@ -114,50 +142,115 @@ class SummaryService : Service() {
                     }
                     REMOVE -> check(model.delete())
                     SUMMARIZE, SUMMARIZE_TEXT -> {
-                        error = R.string.summary_transfer_failed
+                        retryText = command == SUMMARIZE
+                        error = getString(R.string.summary_transfer_failed)
                         val source = inlineSource ?: readText(checkNotNull(page))
-                        error = R.string.summary_empty
-                        val text = if (command == SUMMARIZE_TEXT) source else ArticleSummary.extract(source)
-                        check(text.isNotBlank())
-                        error = R.string.summary_failed
-                        val parts = ArticleSummary.split(text)
-                        send(STATUS, getString(R.string.summary_loading))
-                        val engine = Engine(EngineConfig(
-                            modelPath = model.model.absolutePath,
-                            backend = Backend.CPU(threadCount = 4),
-                            maxNumTokens = ArticleSummary.CONTEXT,
-                            cacheDir = ":nocache"
-                        ))
-                        engine.initialize()
-                        result = engine.use {
-                            ArticleSummary.summarize(parts, romanian, { index, count ->
-                                if (index == 0) send(STATUS, getString(R.string.summary_combining))
-                                else send(PASSAGE, parts[index - 1], index, count)
-                            }) { prompt, final -> generate(engine, prompt, final) }
+                        error = getString(R.string.summary_empty)
+                        val article = if (command == SUMMARIZE_TEXT) ArticleSource(ScholarlyArticle.tidy(source))
+                            else ScholarlyArticle.read(source)
+                        check(article.text.isNotBlank())
+                        retryText = false
+                        if (key != null) {
+                            error = getString(R.string.summary_online_unknown)
+                            online = summarizeOnline(article, romanian, key).toJson()
+                        } else {
+                            error = getString(R.string.summary_failed)
+                            val text = summarizeOnDevice(model, article.text, romanian)
+                            // The device's model cites passages as [1] or [2, 3], which aren't figures of the article.
+                            numbers = Evidence.Source(article.text).unsupportedNumbers(text.replace(Regex("\\[[\\d,\\s–-]+]"), ""))
+                            result = text
                         }
                     }
                 }
-                error = 0
+                error = null
+            } catch (failure: GeminiClient.Failure) {
+                error = when (failure.problem) {
+                    GeminiClient.Problem.Key -> getString(R.string.summary_key_rejected)
+                    GeminiClient.Problem.DailyLimit -> getString(R.string.summary_daily_limit)
+                    GeminiClient.Problem.Network -> getString(R.string.summary_offline)
+                    GeminiClient.Problem.Declined -> getString(R.string.summary_declined)
+                    // Google's explanation, which has no page data, such as that the country has no free use.
+                    else -> getString(R.string.summary_online_failed, failure.message.orEmpty())
+                }
             } catch (_: SummaryModel.NoSpace) {
-                error = R.string.summary_space
+                error = getString(R.string.summary_space)
             } catch (_: SummaryModel.Metered) {
-                error = R.string.summary_metered
+                error = getString(R.string.summary_metered)
             } catch (_: Exception) {
                 // Don't log the prompt or exceptions containing page data.
             } catch (_: LinkageError) {
-                error = R.string.summary_failed
+                error = getString(R.string.summary_failed)
             } finally {
                 page?.close()
                 Handler(mainLooper).post {
                     current = null
                     runCatching {
-                        if (command == SUMMARIZE && (error == R.string.summary_empty || error == R.string.summary_transfer_failed))
-                            send(RETRY_TEXT)
-                        else if (error != 0) send(ERROR, getString(error))
-                        else if (result != null) send(RESULT, result)
-                        else send(DONE)
+                        when {
+                            retryText -> send(RETRY_TEXT)
+                            error != null -> send(ERROR, error!!)
+                            online != null -> send(RESULT_ONLINE, online!!)
+                            result != null -> send(RESULT, result!!, numbers = numbers)
+                            else -> send(DONE)
+                        }
                     }
                 }
+            }
+        }
+
+        private fun summarizeOnline(source: ArticleSource, romanian: Boolean, key: String): OnlineSummary.Result {
+            var article = source
+            var fromEuropePmc = false
+            if (article.abstractOnly && (article.doi != null || article.pmid != null)) {
+                send(STATUS, getString(R.string.summary_europe_pmc))
+                val europePmc = EuropePmc()
+                synchronized(this) {
+                    checkActive()
+                    this.europePmc = europePmc
+                }
+                europePmc.fullText(article.doi, article.pmid)?.takeIf { it.length > article.text.length }?.let {
+                    article = article.withText(it)
+                    fromEuropePmc = true
+                }
+            }
+            val client = GeminiClient(key)
+            synchronized(this) {
+                checkActive()
+                gemini = client
+            }
+            val preferences = getSharedPreferences("summary_models", MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            val memory = OnlineSummary.Memory(
+                preferences.getString("preferred", null),
+                preferences.all.mapNotNull { (name, value) ->
+                    if (name.startsWith("until:") && value is Long && value > now) name.removePrefix("until:") to value else null
+                }.toMap(mutableMapOf())
+            )
+            try {
+                return OnlineSummary.summarize(client, article, romanian, memory, fromEuropePmc, sleep = ::pause) { model, wait ->
+                    send(STATUS, if (wait > 0) getString(R.string.summary_waiting, wait) else getString(R.string.summary_asking, model))
+                }
+            } finally {
+                val editor = preferences.edit().clear().putString("preferred", memory.preferred)
+                memory.unavailableUntil.forEach { (model, until) -> editor.putLong("until:$model", until) }
+                editor.apply()
+            }
+        }
+
+        private fun summarizeOnDevice(model: SummaryModel, text: String, romanian: Boolean): String {
+            val parts = ArticleSummary.split(text)
+            send(STATUS, getString(R.string.summary_loading))
+            val engine = Engine(EngineConfig(
+                modelPath = model.model.absolutePath,
+                backend = Backend.CPU(threadCount = 4),
+                maxNumTokens = ArticleSummary.CONTEXT,
+                cacheDir = ":nocache"
+            ))
+            engine.initialize()
+            return engine.use {
+                ArticleSummary.summarize(parts, romanian, { index, count ->
+                    if (index == 0) send(STATUS, getString(R.string.summary_combining))
+                    else send(PASSAGE, parts[index - 1], index, count)
+                }) { prompt, final -> generate(engine, prompt, final) }
             }
         }
 

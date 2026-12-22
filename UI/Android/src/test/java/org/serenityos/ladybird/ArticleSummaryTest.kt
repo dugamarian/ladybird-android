@@ -51,7 +51,7 @@ class ArticleSummaryTest {
         """
         val text = ArticleSummary.extract(html)
         assertFalse(text.contains("skip"))
-        assertTrue(text.contains("Study\nResults\nn = 321, p < 0.01; 10^(2) mg"))
+        assertTrue(text.contains("# Study\n## Results\nn = 321, p < 0.01; 10^(2) mg"))
         assertTrue(text.contains("12.5"))
         assertTrue(text.contains("95% CI 1–3"))
     }

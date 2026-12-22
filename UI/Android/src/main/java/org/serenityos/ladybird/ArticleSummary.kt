@@ -6,12 +6,6 @@
 
 package org.serenityos.ladybird
 
-import org.jsoup.Jsoup
-import org.jsoup.nodes.Element
-import org.jsoup.nodes.Node
-import org.jsoup.nodes.TextNode
-import org.jsoup.select.NodeVisitor
-
 /** No scripts, external resources or second request to the publisher. Keep captions and table rows. */
 internal object ArticleSummary {
     // A publisher may move the viewport to an anchor without changing the article.
@@ -20,43 +14,7 @@ internal object ArticleSummary {
         return current.substringBefore('#') == page && received.substringBefore('#') == page
     }
 
-    fun extract(html: String): String {
-        val body = Jsoup.parse(html).body()
-        body.select(
-            "script, style, template, noscript, nav, aside, footer, form, input, textarea, select, button, iframe, svg, " +
-                "[hidden], [aria-hidden=true], [contenteditable], [role=navigation], [role=doc-bibliography], " +
-                ".references, .ref-list, .advertisement, .social-share, .comments"
-        ).remove()
-        val main = body.selectFirst("main, [role=main]") ?: body
-        val article = main.select("[itemprop=articleBody], article").maxByOrNull { it.text().length }
-        val root = article?.takeIf { it.text().length >= main.text().length / 2 } ?: main
-        val text = StringBuilder()
-        // Unlike Element.text(), preserve paragraph boundaries, without adding spaces around inline exponents.
-        root.traverse(object : NodeVisitor {
-            override fun head(node: Node, depth: Int) {
-                when (node) {
-                    is TextNode -> text.append(node.text())
-                    is Element -> when (node.normalName()) {
-                        "sup" -> text.append("^(")
-                        "sub" -> text.append("_(")
-                        "td", "th" -> Unit
-                        else -> if (node.isBlock || node.normalName() == "br") text.append('\n')
-                    }
-                }
-            }
-
-            override fun tail(node: Node, depth: Int) {
-                if (node is Element) {
-                    when (node.normalName()) {
-                        "sup", "sub" -> text.append(')')
-                        "td", "th" -> text.append(" | ")
-                        else -> if (node.isBlock) text.append('\n')
-                    }
-                }
-            }
-        })
-        return text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
-    }
+    fun extract(html: String): String = ScholarlyArticle.read(html).text
 
     // Budget in UTF-8 bytes, conservatively allowing a token per byte and room for the template and
     // response in a 16K context. Prefer whole paragraphs, even when the page is one long section.

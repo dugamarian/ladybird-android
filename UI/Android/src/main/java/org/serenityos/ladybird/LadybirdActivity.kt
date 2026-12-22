@@ -438,7 +438,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         binding.urlField.requestFocus()
     }
 
-    private fun openInNewTab(url: String, incognito: Boolean = false) {
+    internal fun openInNewTab(url: String, incognito: Boolean = false) {
         val tab = createTab(null, activate = true, incognito = incognito)
         tab.load(this, url)
         showActiveTab()

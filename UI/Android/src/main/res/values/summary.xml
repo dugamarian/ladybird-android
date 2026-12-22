@@ -1,10 +1,50 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="summary_action">Summarize on device</string>
-    <string name="summary_setup">Download Gemma 4 E2B (2.6 GB) from Hugging Face on an unmetered connection. You can resume an interrupted download here. Only the model is downloaded. Article text stays on this device.</string>
-    <string name="summary_language">Summary language · Gemma 4 E2B</string>
+    <string name="summary_action">Summarize</string>
+    <string name="summary_engine">Model</string>
+    <string name="summary_engine_online">Gemini · online, free with an API key</string>
+    <string name="summary_engine_device">Gemma 4 E2B · on this device</string>
+    <string name="summary_engine_device_download">Gemma 4 E2B · on this device (2.6 GB download)</string>
+    <string name="summary_language">Language</string>
     <string name="summary_start">Summarize</string>
-    <string name="summary_remove">Remove model</string>
+    <string name="summary_manage">Manage</string>
+    <string name="summary_on_device">On device</string>
+
+    <string name="summary_set_key">Add a Gemini API key</string>
+    <string name="summary_change_key">Change the Gemini API key</string>
+    <string name="summary_remove_key">Remove the Gemini API key</string>
+    <string name="summary_key_title">Gemini API key</string>
+    <string name="summary_key_message">Gemini summarizes with a free API key from Google AI Studio (Get a key). The browser then sends the text of the page, its title and its DOI to Google. On the free tier, Google may use what it gets to improve its products, and people may read it, so don\'t summarize private pages this way. For an article that the page shows only the abstract of, the browser first asks Europe PMC for the full text by its DOI. The key stays on this device, encrypted.</string>
+    <string name="summary_key_hint">API key</string>
+    <string name="summary_get_key">Get a key</string>
+    <string name="summary_key_invalid">This doesn\'t look like an API key.</string>
+    <string name="summary_key_unsaved">Couldn\'t save the key.</string>
+    <string name="summary_key_rejected">Gemini didn\'t accept the API key. Check it under Manage.</string>
+    <string name="summary_daily_limit">The free requests to Gemini for today are used up for every model that the key can use. They start again at midnight in California. Until then, summarize on the device.</string>
+    <string name="summary_offline">Couldn\'t reach Gemini. Check the connection and try again.</string>
+    <string name="summary_declined">Gemini declined to summarize this page.</string>
+    <string name="summary_online_failed">Gemini couldn\'t summarize the page: %1$s</string>
+    <string name="summary_online_unknown">Gemini couldn\'t summarize the page. Try again.</string>
+    <string name="summary_europe_pmc">Looking for the full text in Europe PMC…</string>
+    <string name="summary_asking">Summarizing with %1$s…</string>
+    <string name="summary_waiting">Gemini\'s limit per minute is reached. Trying again in %1$d s…</string>
+
+    <string name="summary_quotes">Quotes</string>
+    <string name="summary_quote">Quote</string>
+    <string name="summary_quote_none">None: this is the model\'s own observation.</string>
+    <string name="summary_quote_missing">This quote isn\'t in the article as the browser read it. Check the point before you rely on it.</string>
+    <string name="summary_quote_context">In the article</string>
+    <string name="summary_quote_numbers">Figures</string>
+    <string name="summary_numbers_missing">Figures not found in the article: %1$s. Check them.</string>
+    <string name="summary_note_preprint">This is a preprint, which hasn\'t been peer reviewed.</string>
+    <string name="summary_note_europe_pmc">The page showed only the abstract, so this summarizes the full text from Europe PMC.</string>
+    <string name="summary_note_abstract">The page showed only %1$d words, likely just the abstract. The summary can\'t say more than they do.</string>
+    <string name="summary_note_shortened">The article was too long for one request: Gemini read its first %1$d%%.</string>
+    <string name="summary_legend">✓ the quote is in the article · ≈ it is, with small changes · ⚠ a quote or figure that isn\'t: check it · ∗ the model\'s own observation</string>
+    <string name="summary_by_gemini">Summarized by %1$s through the Gemini API, from %2$d words of text. Check figures, citations and conclusions against the article.</string>
+
+    <string name="summary_setup">Download Gemma 4 E2B (2.6 GB) from Hugging Face on an unmetered connection. You can resume an interrupted download here. Only the model is downloaded. Article text stays on this device.</string>
+    <string name="summary_remove">Remove the on-device model</string>
     <string name="summary_remove_question">Delete Gemma 4 E2B and any partial download from this device?</string>
     <string name="summary_remove_failed">Could not remove the model.</string>
     <string name="summary_space">Free at least 3 GB of storage before downloading the model.</string>
@@ -17,7 +57,7 @@
     <string name="summary_empty">No readable text was returned by the page. Try opening the article in Reader view.</string>
     <string name="summary_unavailable">The page is unavailable. Wait for it to finish loading and try again.</string>
     <string name="summary_changed">The page changed. Start the summary again on the current page.</string>
-    <string name="summary_transfer_failed">Could not transfer the article to the local summary service. Try again.</string>
+    <string name="summary_transfer_failed">Could not transfer the article to the summary service. Try again.</string>
     <string name="summary_failed">Could not run the local model. Free some memory and try again.</string>
     <string name="summary_preparing">Preparing…</string>
     <string name="summary_loading">Loading Gemma 4 E2B…</string>

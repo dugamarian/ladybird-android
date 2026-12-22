@@ -8,10 +8,14 @@ explains how releases are made.
 ## Unreleased
 
 ### Added
-- **Summarize on device** creates a Romanian or English summary of an HTML article, even offline. Download Gemma 4
-  E2B (2.6 GB) once over an unmetered connection. You can remove it from the same menu. For long articles the
-  browser combines notes from numbered passages. Open **Passages** to check the evidence against the text.
-  The model can make mistakes and cannot read figures or PDF files.
+- **Summarize** creates a Romanian or English summary of a page, made for scientific articles: question, methods and
+  sample, results with their figures, limitations and conclusion. It uses Google's Gemini API, free with a key from
+  Google AI Studio, which reads the whole article at once, or Gemma 4 E2B on the device (a 2.6 GB download), even
+  offline. With Gemini, each point comes with a quote from the article, and the browser marks the points whose quote
+  or figures it doesn't find in the article; **Quotes** shows each in its paragraph. It also says when a page showed
+  only the abstract, and looks for the full text in Europe PMC by DOI, and when an article is a preprint. When one
+  Gemini model's free requests are used up, the next one takes over. Summaries can still be wrong and can't read
+  figures or PDF files. **Summarize → Manage** changes or removes the key and the model on the device.
 - The new tab page shows your favorites. Add the current page from the menu or enter an address with the + tile.
   Long-press a favorite to edit or remove it.
 - **Settings → General → Keep address bar visible** keeps the page at the same height as you scroll.
