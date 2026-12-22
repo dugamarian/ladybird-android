@@ -32,6 +32,8 @@ explains how releases are made.
 ### Fixed
 - A link opened from another app shows its page also when a list, the settings, the menu or the tab switcher was open in
   this one. Before, the page loaded behind it.
+- A tap elsewhere on a page clears the text selected on it, as in other mobile browsers. Before, it stayed selected until
+  the page was reloaded or other text was selected. A tap on a button leaves the selection, as pages may act on it.
 
 ## 0.4.1.8 (2026-12-22)
 
