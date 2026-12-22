@@ -18,13 +18,11 @@ import org.json.JSONObject
 /**
  * Google's Gemini API, which a key from Google AI Studio lets anyone use without paying, within limits per model and
  * per minute and day. Google changes which models those are, and their limits, so the client asks the API for the
- * models it has and the summary moves on to the next when one is used up.
+ * models it has.
  */
 internal class GeminiClient(
     private val key: String,
     private val base: String = "https://generativelanguage.googleapis.com/v1beta/",
-    // How long a model may stay silent, while it reads and thinks or between two parts of its answer.
-    private val silenceMillis: Int = 60_000,
 ) {
     class Model(val id: String, val inputTokens: Int)
 
@@ -38,22 +36,39 @@ internal class GeminiClient(
         require(base.startsWith("https://") || base.startsWith("http://127.0.0.1:"))
     }
 
-    @Volatile private var connection: HttpURLConnection? = null
-    @Volatile var canceled = false
-        private set
+    /** A request, for another thread to cancel. */
+    class Call {
+        @Volatile internal var connection: HttpURLConnection? = null
+        @Volatile private var canceled = false
 
-    fun cancel() {
-        canceled = true
-        connection?.disconnect()
+        fun cancel() {
+            canceled = true
+            connection?.disconnect()
+        }
+
+        internal fun checkActive() {
+            if (canceled) throw Failure(Problem.Other, "Canceled")
+        }
     }
 
-    /** The models that can summarize text, the likeliest to give a good summary for free first. */
-    fun models(): List<Model> {
+    /** Connects to the API before there's something to ask, for the first request to go out at once. */
+    fun connect() {
+        runCatching {
+            val connection = URL(URL(base), "/generate_204").openConnection() as HttpURLConnection
+            connection.connectTimeout = 5_000
+            connection.readTimeout = 5_000
+            // Its answer is empty, and the connection stays open for the next request.
+            connection.inputStream.close()
+        }
+    }
+
+    /** The models that can summarize text, in the order to ask them. */
+    fun models(call: Call = Call()): List<Model> {
         val models = mutableListOf<Model>()
         var page = ""
         do {
             val query = "models?pageSize=1000" + if (page.isEmpty()) "" else "&pageToken=" + URLEncoder.encode(page, "UTF-8")
-            val json = parse(call("GET", query, null) { it.readBytes().toString(Charsets.UTF_8) })
+            val json = parse(send(call, "GET", query, null) { it.readBytes().toString(Charsets.UTF_8) })
             val list = json.optJSONArray("models") ?: break
             for (i in 0 until list.length()) {
                 val model = list.optJSONObject(i) ?: continue
@@ -67,12 +82,13 @@ internal class GeminiClient(
     }
 
     /** The answer, which arrives in parts: [progress] gets what there is of it after each. */
-    fun generate(model: String, request: JSONObject, progress: (String) -> Unit = {}): Reply {
+    fun generate(model: String, request: JSONObject, call: Call = Call(), progress: (String) -> Unit = {}): Reply {
         val text = StringBuilder()
         var finishReason = ""
         var answered = false
-        call("POST", "models/${URLEncoder.encode(model, "UTF-8")}:streamGenerateContent?alt=sse", request.toString()) { input ->
+        send(call, "POST", "models/${URLEncoder.encode(model, "UTF-8")}:streamGenerateContent?alt=sse", request.toString()) { input ->
             input.bufferedReader().forEachLine { line ->
+                call.checkActive()
                 if (!line.startsWith("data:")) return@forEachLine
                 val json = parse(line.removePrefix("data:"))
                 json.optJSONObject("error")?.let { throw failure(it.optInt("code", 500), json.toString()) }
@@ -101,15 +117,18 @@ internal class GeminiClient(
         throw Failure(Problem.Other, "Unreadable response")
     }
 
-    private fun <T> call(method: String, path: String, body: String?, read: (InputStream) -> T): T {
-        if (canceled) throw Failure(Problem.Other, "Canceled")
+    private fun <T> send(call: Call, method: String, path: String, body: String?, read: (InputStream) -> T): T {
         val connection = URL(base + path).openConnection() as HttpURLConnection
-        this.connection = connection
         var connected = false
         try {
+            call.connection = connection
+            // One canceled before this had no connection to close.
+            call.checkActive()
             connection.requestMethod = method
-            connection.connectTimeout = 20_000
-            connection.readTimeout = silenceMillis
+            // This is for each address of the host, and the first may be an IPv6 one on a network where that's broken.
+            connection.connectTimeout = 5_000
+            // The race that a model is in lets go of it well before.
+            connection.readTimeout = 60_000
             connection.useCaches = false
             connection.instanceFollowRedirects = false
             // Unlike the URL, a header doesn't end up in the logs of proxies.
@@ -133,28 +152,45 @@ internal class GeminiClient(
             // Reached but silent, it is the model that is stuck and not the network.
             throw Failure(if (connected) Problem.Unavailable else Problem.Network, "No answer in time")
         } catch (e: IOException) {
-            throw Failure(if (canceled) Problem.Other else Problem.Network, e.message.orEmpty())
+            call.checkActive()
+            throw Failure(Problem.Network, e.message.orEmpty())
         } finally {
             connection.disconnect()
-            this.connection = null
+            call.connection = null
         }
     }
 
     companion object {
         private val unsuitable = Regex("image|tts|audio|live|embedding|robotics|computer-use|native|thinking|vision|-8b|aqa")
+        // Little or no free use, or slow by design.
+        private val heavy = Regex("pro|ultra|carbon|argon|neon|deep")
         private val preview = Regex("preview|exp")
+        // What names another release of a model rather than another model.
+        private val release = Regex("-(?:latest|\\d{3}|(?:preview|exp).*)$")
 
-        private fun version(id: String) =
-            if (id.endsWith("-latest")) Double.MAX_VALUE
-            else Regex("gemini-(\\d+(?:\\.\\d+)?)").find(id)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+        // An alias such as gemini-flash-latest has no version, and stands for a model that the list has too.
+        private fun version(id: String) = Regex("gemini-(\\d+(?:\\.\\d+)?)").find(id)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
 
         /**
-         * Flash models first, newest first, as the Pro models have little or no free use. Flash-Lite models come last:
-         * they're weaker, but each model has limits of its own, and theirs are the highest.
+         * The models to ask for a summary, in the order to ask them. The Flash-Lite ones come first: they begin to write
+         * within seconds, as they hardly think before, and have the most free use by far. The larger models follow for
+         * when those are overloaded, first one of each kind. Within a kind, the newest comes first.
          */
-        fun rank(models: List<Model>): List<Model> = models
-            .filter { it.id.startsWith("gemini-") && "flash" in it.id && !unsuitable.containsMatchIn(it.id) }
-            .sortedWith(compareBy<Model>({ "lite" in it.id }, { -version(it.id) }, { preview.containsMatchIn(it.id) }, { it.id.length }, { it.id }))
+        fun rank(models: List<Model>): List<Model> {
+            val suitable = models.filter { it.id.startsWith("gemini-") && !unsuitable.containsMatchIn(it.id) }
+                .sortedWith(compareBy<Model>({ -version(it.id) }, { preview.containsMatchIn(it.id) }, { it.id.length }, { it.id }))
+                .distinctBy { it.id.replace(release, "") }
+            fun kind(matches: (String) -> Boolean) = suitable.filter { matches(it.id) }
+                .let { kind -> kind.filter { version(it.id) > 0 }.ifEmpty { kind } }
+            val lite = kind { "flash-lite" in it }
+            // The smallest of the Gemini 4 generation, which has no Flash.
+            val small = kind { "hydrogen" in it } + kind { "helium" in it }
+            val flash = kind { "flash" in it && "lite" !in it }
+            val first = lite.take(2) + small.take(1) + flash.take(1)
+            return (first + lite + small + flash).distinct().take(8)
+                // Google may name the next ones otherwise.
+                .ifEmpty { suitable.sortedBy { heavy.containsMatchIn(it.id) }.take(4) }
+        }
 
         /** What an error response means for the summary, with Google's explanation, which holds no page data. */
         fun failure(code: Int, body: String): Failure {
@@ -178,7 +214,7 @@ internal class GeminiClient(
                 }
             }
             return when {
-                invalidKey || code == 401 || (code == 403 && status == "PERMISSION_DENIED") -> Failure(Problem.Key, message)
+                invalidKey || code == 401 || (code == 403 && status == "PERMISSION_DENIED") -> Failure(Problem.Key, message, code = code)
                 code == 429 && daily -> Failure(Problem.DailyLimit, message)
                 code == 429 -> Failure(Problem.RateLimited, message, retry)
                 code >= 500 -> Failure(Problem.Unavailable, message, retry)

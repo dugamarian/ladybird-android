@@ -14,7 +14,11 @@ import java.util.Locale
  * letters and digits occur in the text in that order, whatever the whitespace, dashes, quotation marks or markup.
  */
 internal object Evidence {
-    enum class Match { Found, Close, Missing, None }
+    enum class Match {
+        Found, Close, Missing, None,
+        /** Not looked for yet, as the model is still writing. */
+        Pending
+    }
 
     fun skeleton(text: String): String {
         val normal = Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
@@ -58,10 +62,19 @@ internal object Evidence {
         return candidates.mapNotNull { it.toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString() }.toSet().ifEmpty { setOf(token) }
     }
 
+    // Exponents, indices, table cells and lines, which the page has but not as the text writes them.
+    private val markup = Regex("[\\^_]\\([^()]*\\)|[|\\n]")
+
     class Source(val text: String) {
         private val skeleton = skeleton(text)
         private val numbers by lazy { number.findAll(text).flatMap { values(it.value) }.toHashSet() }
         private val paragraphs by lazy { text.lines().filter { it.isNotBlank() }.map { Triple(it, skeleton(it), pairs(it)) } }
+
+        /** Does now what the first question would otherwise wait for. */
+        fun prepare() {
+            numbers
+            paragraphs
+        }
 
         // What a model leaves out of a quote, in the middle or at the ends.
         private fun fragments(quote: String) =
@@ -87,6 +100,44 @@ internal object Evidence {
             val fragment = fragments(quote).maxByOrNull { it.length } ?: return null
             paragraphs.firstOrNull { it.second.contains(fragment) }?.let { return it.first }
             return closest(quote)?.takeIf { it.second >= 0.5 }?.first
+        }
+
+        /**
+         * A stretch of the paragraph that a quote is from, as the page writes it, for find in page to get there: as much
+         * of the quote as is there word for word, but for formulas and the like.
+         */
+        fun excerpt(quote: String): String? {
+            val paragraph = context(quote) ?: return null
+            val words = Regex("\\S+").findAll(paragraph).map { it.range to skeleton(it.value) }.filter { it.second.isNotEmpty() }.toList()
+            val wanted = skeleton(quote)
+            // The longest run of the paragraph's words that the quote has too.
+            var best = IntRange.EMPTY
+            for (start in words.indices) {
+                var run = ""
+                for (end in start until words.size) {
+                    run += words[end].second
+                    if (!wanted.contains(run)) break
+                    if (end - start > best.last - best.first) best = start..end
+                }
+            }
+            if (best.isEmpty()) return null
+            val passage = paragraph.substring(words[best.first].first.first, words[best.last].first.last + 1)
+            return passage.split(markup).map { it.trim(' ', '\u00A0', '.', ',', ';', ':', '(', ')') }.maxByOrNull { it.length }
+                ?.let { if (it.length <= 80) it else it.take(80).substringBeforeLast(' ') }
+                ?.takeIf { it.length >= 8 }
+        }
+
+        /** The paragraph that a quote is from, or what's around the quote's [excerpt] in a long one, cut between words. */
+        fun passage(quote: String, excerpt: String?): String? {
+            val paragraph = context(quote) ?: return null
+            if (paragraph.length <= 500) return paragraph
+            val from = excerpt?.let { paragraph.indexOf(it) }?.coerceAtLeast(0) ?: 0
+            val to = from + (excerpt?.length ?: 0)
+            // Some languages have no spaces between words.
+            val start = if (from <= 200) 0 else paragraph.indexOf(' ', from - 200).let { if (it in 0..<from) it + 1 else from - 200 }
+            val end = if (to + 200 >= paragraph.length) paragraph.length
+                else paragraph.lastIndexOf(' ', to + 200).let { if (it > to) it else to + 200 }
+            return (if (start > 0) "…" else "") + paragraph.substring(start, end) + if (end < paragraph.length) "…" else ""
         }
 
         /**

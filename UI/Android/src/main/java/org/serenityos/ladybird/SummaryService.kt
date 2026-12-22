@@ -13,21 +13,23 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.SharedMemory
-import android.os.SystemClock
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Contents
-import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
+import java.security.MessageDigest
 import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import org.serenityos.ladybird.OnlineSummary.toJson
 
 /**
- * Bound only while the summary dialog is open. Keep HTML parsing, native inference and the requests to the Gemini API
- * out of the UI process. A request with a "key" summarizes with Gemini, one without with the model on the device.
+ * Bound only while a summary is made. Keep HTML parsing, native inference and the requests to the Gemini API out of the
+ * UI process. A request with a "key" summarizes with Gemini, one without with the model on the device.
  */
 class SummaryService : Service() {
     companion object {
@@ -43,9 +45,14 @@ class SummaryService : Service() {
         const val SUMMARIZE_TEXT = 10
         const val RETRY_TEXT = 11
         const val RESULT_ONLINE = 12
+        /** What Gemini has written so far. */
+        const val PARTIAL = 13
 
-        // Do not open two engines, or overwrite a download still winding down after the dialog closed.
+        // Do not open two engines, or overwrite a download still winding down after the panel closed.
         private val worker = Executors.newSingleThreadExecutor()
+
+        // The summary of an abstract now is better than one of the article much later.
+        private const val EUROPE_PMC_SECONDS = 5L
     }
 
     private var current: Request? = null
@@ -61,7 +68,8 @@ class SummaryService : Service() {
             val inlineSource = message.data.getString("source")
             val key = message.data.getString("key")
             val request = Request(client)
-            if (current != null) {
+            // One that is winding down only delays the next, such as when the user picks another language.
+            if (current?.canceled == false) {
                 page?.close()
                 runCatching { request.send(ERROR, getString(R.string.summary_busy)) }
             } else {
@@ -80,24 +88,37 @@ class SummaryService : Service() {
     }
 
     private inner class Request(val client: Messenger) {
-        @Volatile private var canceled = false
-        private var conversation: Conversation? = null
-        private var gemini: GeminiClient? = null
-        private var europePmc: EuropePmc? = null
+        @Volatile var canceled = false
+            private set
+        private var stop: (() -> Unit)? = null
 
         @Synchronized fun cancel() {
             canceled = true
-            conversation?.cancelProcess()
-            gemini?.cancel()
-            europePmc?.cancel()
+            stop?.invoke()
         }
 
         private fun checkActive() = check(!canceled)
 
-        fun send(kind: Int, text: String = "", index: Int = 0, count: Int = 0, numbers: List<String> = emptyList()) {
+        /** Does [work], which [stop] ends from another thread. */
+        private fun <T> cancelable(stop: () -> Unit, work: () -> T): T {
+            synchronized(this) {
+                checkActive()
+                this.stop = stop
+            }
+            try {
+                return work()
+            } finally {
+                synchronized(this) { this.stop = null }
+            }
+        }
+
+        fun send(
+            kind: Int, text: String = "", index: Int = 0, count: Int = 0, detail: String = "", numbers: List<String> = emptyList()
+        ) {
             checkActive()
             client.send(Message.obtain(null, kind, index, count).apply {
                 data.putString("text", text)
+                data.putString("detail", detail)
                 data.putStringArrayList("numbers", ArrayList(numbers))
             })
         }
@@ -111,17 +132,6 @@ class SummaryService : Service() {
             }
         }
 
-        // A wait for the limit per minute of the Gemini API, which the dialog's Stop ends.
-        private fun pause(millis: Long) {
-            val end = SystemClock.elapsedRealtime() + millis
-            while (true) {
-                checkActive()
-                val left = end - SystemClock.elapsedRealtime()
-                if (left <= 0) return
-                Thread.sleep(minOf(left, 250))
-            }
-        }
-
         fun run(command: Int, page: SharedMemory?, inlineSource: String?, romanian: Boolean, key: String?) {
             val model = SummaryModel(this@SummaryService)
             var error: String? = getString(when (command) {
@@ -129,6 +139,8 @@ class SummaryService : Service() {
                 REMOVE -> R.string.summary_remove_failed
                 else -> R.string.summary_failed
             })
+            var detail = ""
+            var wrongKey = false
             var retryText = false
             var result: String? = null
             var online: String? = null
@@ -142,6 +154,7 @@ class SummaryService : Service() {
                     }
                     REMOVE -> check(model.delete())
                     SUMMARIZE, SUMMARIZE_TEXT -> {
+                        if (key != null) thread(isDaemon = true) { GeminiClient(key).connect() }
                         retryText = command == SUMMARIZE
                         error = getString(R.string.summary_transfer_failed)
                         val source = inlineSource ?: readText(checkNotNull(page))
@@ -163,14 +176,19 @@ class SummaryService : Service() {
                     }
                 }
                 error = null
-            } catch (failure: GeminiClient.Failure) {
-                error = when (failure.problem) {
+            } catch (lost: SummaryRace.Lost) {
+                wrongKey = lost.problem == GeminiClient.Problem.Key
+                error = when (lost.problem) {
                     GeminiClient.Problem.Key -> getString(R.string.summary_key_rejected)
                     GeminiClient.Problem.DailyLimit -> getString(R.string.summary_daily_limit)
                     GeminiClient.Problem.Network -> getString(R.string.summary_offline)
+                    GeminiClient.Problem.Unavailable, GeminiClient.Problem.RateLimited -> getString(R.string.summary_overloaded)
                     GeminiClient.Problem.Declined -> getString(R.string.summary_declined)
                     // Google's explanation, which has no page data, such as that the country has no free use.
-                    else -> getString(R.string.summary_online_failed, failure.message.orEmpty())
+                    GeminiClient.Problem.Other -> getString(R.string.summary_online_failed, lost.message.orEmpty())
+                }
+                detail = lost.tried.joinToString("\n") {
+                    getString(R.string.summary_tried, it.model, (it.millis + 500) / 1000, it.message.lineSequence().first().take(120))
                 }
             } catch (_: SummaryModel.NoSpace) {
                 error = getString(R.string.summary_space)
@@ -183,11 +201,11 @@ class SummaryService : Service() {
             } finally {
                 page?.close()
                 Handler(mainLooper).post {
-                    current = null
+                    if (current === this) current = null
                     runCatching {
                         when {
                             retryText -> send(RETRY_TEXT)
-                            error != null -> send(ERROR, error!!)
+                            error != null -> send(ERROR, error!!, index = if (wrongKey) 1 else 0, detail = detail)
                             online != null -> send(RESULT_ONLINE, online!!)
                             result != null -> send(RESULT, result!!, numbers = numbers)
                             else -> send(DONE)
@@ -202,41 +220,39 @@ class SummaryService : Service() {
             var fromEuropePmc = false
             if (article.abstractOnly && (article.doi != null || article.pmid != null)) {
                 send(STATUS, getString(R.string.summary_europe_pmc))
-                val europePmc = EuropePmc()
-                synchronized(this) {
-                    checkActive()
-                    this.europePmc = europePmc
-                }
-                europePmc.fullText(article.doi, article.pmid)?.takeIf { it.length > article.text.length }?.let {
+                fullText(article)?.takeIf { it.length > article.text.length }?.let {
                     article = article.withText(it)
                     fromEuropePmc = true
                 }
             }
-            val client = GeminiClient(key)
-            synchronized(this) {
-                checkActive()
-                gemini = client
-            }
+            // Which models a key can use, and how much of their free use is left, is another matter for another key.
             val preferences = getSharedPreferences("summary_models", MODE_PRIVATE)
-            val now = System.currentTimeMillis()
-            val memory = OnlineSummary.Memory(
-                preferences.getString("preferred", null),
-                preferences.all.mapNotNull { (name, value) ->
-                    if (name.startsWith("until:") && value is Long && value > now) name.removePrefix("until:") to value else null
-                }.toMap(mutableMapOf())
-            )
+            val owner = MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+            val memory = SummaryRace.Memory.fromJson(preferences.getString("memory", null).takeIf { preferences.getString("key", null) == owner })
+            val race = SummaryRace(GeminiClient(key), memory)
             try {
-                return OnlineSummary.summarize(client, article, romanian, memory, fromEuropePmc, sleep = ::pause) { model, wait, points ->
-                    send(STATUS, when {
-                        wait > 0 -> getString(R.string.summary_waiting, wait)
-                        points > 0 -> getString(R.string.summary_writing, model, points)
-                        else -> getString(R.string.summary_asking, model)
-                    })
+                return cancelable(race::cancel) {
+                    OnlineSummary.summarize(
+                        race, article, romanian, fromEuropePmc,
+                        asked = { send(STATUS, getString(R.string.summary_waiting_for, it.joinToString(", "))) },
+                        publish = { send(PARTIAL, it.toJson()) }
+                    )
                 }
             } finally {
-                val editor = preferences.edit().clear().putString("preferred", memory.preferred)
-                memory.unavailableUntil.forEach { (model, until) -> editor.putLong("until:$model", until) }
-                editor.apply()
+                preferences.edit().clear().putString("key", owner).putString("memory", memory.toJson()).apply()
+            }
+        }
+
+        private fun fullText(article: ArticleSource): String? {
+            val europePmc = EuropePmc()
+            val search = FutureTask { europePmc.fullText(article.doi, article.pmid) }
+            thread(isDaemon = true) { search.run() }
+            return try {
+                cancelable({ search.cancel(true) }) { search.get(EUROPE_PMC_SECONDS, TimeUnit.SECONDS) }
+            } catch (_: Exception) {
+                null
+            } finally {
+                europePmc.cancel()
             }
         }
 
@@ -269,15 +285,7 @@ class SummaryService : Service() {
             )
             // A fresh conversation for each part keeps the context bounded and independent of previous pages.
             return engine.createConversation(config).use { chat ->
-                synchronized(this) {
-                    checkActive()
-                    conversation = chat
-                }
-                try {
-                    chat.sendMessage(prompt).toString()
-                } finally {
-                    synchronized(this) { conversation = null }
-                }
+                cancelable(chat::cancelProcess) { chat.sendMessage(prompt).toString() }
             }
         }
     }

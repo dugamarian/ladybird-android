@@ -46,6 +46,18 @@ class ScholarlyArticleTest {
     }
 
     @Test
+    fun takesTheFirstDescriptionThatSaysSomething() {
+        val article = ScholarlyArticle.read(
+            """
+            <title>Site</title><meta name="citation_title" content=" "><meta name="DC.Title" content="Salt"><meta name="dc.title" content="Pepper">
+            <meta property="og:title" content="Salt | Site"><meta name="DC.Identifier" content="doi:10.1000/x"><p>x</p>
+            """
+        )
+        assertEquals("Salt", article.title)
+        assertEquals("10.1000/x", article.doi)
+    }
+
+    @Test
     fun dropsReferencesAndLinksToOtherArticlesButKeepsSections() {
         val html = """
             <header>Journal of Things · Subscribe</header>

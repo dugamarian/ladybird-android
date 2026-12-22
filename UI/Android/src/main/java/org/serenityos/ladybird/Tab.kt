@@ -91,6 +91,8 @@ class Tab(
     val isReaderView get() = readerOf != null && url == ABOUT_SRCDOC
     /** The address to share or keep: a reader page's is that of the page it was made from. */
     val pageUrl get() = if (isReaderView) readerOf!! else url
+    /** The summaries that the user has had made of the page, to show them again at once. */
+    internal var summaries: List<PageSummary> = emptyList()
     /** The installed site that this tab shows as an app, without the browser's address bar. */
     var webApp: WebApp? = null
     /** What the app that opened this tab as a custom tab asked of it, until the user takes the tab into the browser. */
@@ -251,7 +253,8 @@ class Tab(
 
     // Load timing, logged under "LadybirdLoad" (adb logcat -s LadybirdLoad) to compare sites. Only debug builds log it,
     // as it names the pages visited.
-    private var loadStartTime = 0L
+    var loadStartTime = 0L
+        private set
     private var firstFrameLogged = false
 
     fun onFrameForTiming() {

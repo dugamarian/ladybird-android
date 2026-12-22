@@ -137,6 +137,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private var nextGroupId = 1L
 
     private var menuPopup: PopupWindow? = null
+    private var summaryPanel: SummaryPanel? = null
     private val suggestionAdapter = SuggestionAdapter()
     private val tabAdapter = TabCardAdapter()
     private var isEditingUrl = false
@@ -547,6 +548,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             dialog.dismiss()
         downloadQuestions.clear()
         menuPopup?.dismiss()
+        closeSummary()
         cancelToolbarAnimation()
         closeScreens()
         // Pages wait for the answers to these.
@@ -666,6 +668,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         (view?.parent as? ViewGroup)?.removeView(view)
         buildUi()
         showActiveTab()
+        summaryPanel?.attach(binding.browserColumn, statusBarHeight)
         if (fullscreenTab != null)
             applyFullscreenChrome(true)
 
@@ -812,6 +815,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             binding.tabSwitcher.root.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             updateToolbarVisibility()
             applyStatusBarHeight()
+            summaryPanel?.setHidden(keyboardShown)
             applySystemBarAppearance()
             WindowInsetsCompat.CONSUMED
         }
@@ -861,7 +865,9 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         // Custom tabs and installed sites keep their own identity and close controls. While typing in the
         // page, the keyboard takes the bar's place, but the address and find fields stay above it.
         val keepBar = tab == null || page == null || tab.webApp != null || tab.customTab != null ||
-            tab.isErrorPage || tab.addressBarVisible || store.keepAddressBarVisible || menuPopup?.isShowing == true
+            tab.isErrorPage || tab.addressBarVisible || store.keepAddressBarVisible || menuPopup?.isShowing == true ||
+            // At its smallest, the summary covers the bar and nothing of the page.
+            summaryPanel != null
         val visible = fullscreenTab == null && (isEditingUrl || isFinding || (!keyboardShown && keepBar))
         val bar = binding.toolbarContainer
         val atTarget = bar.isVisible == visible && bar.translationY == 0f
@@ -924,6 +930,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         padBelowStatusBar(binding.suggestions)
         binding.frameRate.updateLayoutParams<ViewGroup.MarginLayoutParams> { topMargin = dp(8) + statusBarHeight }
         pullIndicator?.updateLayoutParams<ViewGroup.MarginLayoutParams> { topMargin = statusBarHeight }
+        summaryPanel?.setTopInset(statusBarHeight)
     }
 
     /** Moves [view]'s content down by the status bar's height, from where its layout puts it. */
@@ -1090,8 +1097,10 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             }
         }
 
+        // The summary covers the toolbar, down to the navigation bar, unless the screen is wider.
+        val summaryCoversToolbar = summaryPanel != null && resources.configuration.screenWidthDp <= SummarySheet.MAX_WIDTH_DP
         binding.toolbarContainer.setBackgroundColor(background)
-        binding.navigationBarBackground.setBackgroundColor(background)
+        binding.navigationBarBackground.setBackgroundColor(if (summaryCoversToolbar) getColor(R.color.menu_bg) else background)
         // Every toolbar is colored now, so none needs a line between it and the page.
         binding.toolbarDivider.isVisible = false
         // An installed site's bar (and a custom tab's) has its name or address, but nothing to type in.
@@ -1114,7 +1123,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI
         binding.urlField.imeOptions = if (incognito) imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING else imeOptions
 
-        toolbarIsLight = lightBars
+        toolbarIsLight = if (summaryCoversToolbar) !isNight else lightBars
         applySystemBarAppearance()
     }
 
@@ -1330,6 +1339,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     private fun showFindBar() {
+        closeSummary()
         if (activeTab?.view == null)
             return
         stopEditingUrl()
@@ -1360,14 +1370,47 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     override fun onTabFindResult(tab: Tab, currentIndex: Int, totalMatches: Int) {
-        if (tab !== activeTab || !isFinding)
+        if (tab !== activeTab)
             return
+        if (!isFinding) {
+            summaryPanel?.onFindResult(totalMatches)
+            return
+        }
         binding.findCount.text = when {
             binding.findField.text.isEmpty() -> ""
             totalMatches == 0 -> "0/0"
             totalMatches < 0 -> "${currentIndex + 1}"
             else -> "${currentIndex + 1}/$totalMatches"
         }
+    }
+
+    // --- The summary of a page ---
+
+    private fun showSummary(tab: Tab) {
+        closeSummary()
+        val panel = SummaryPanel(this, tab, object : SummaryPanel.Host {
+            override fun openInNewTab(url: String) = this@LadybirdActivity.openInNewTab(url)
+
+            override fun findInPage(text: String) {
+                tab.view?.impl?.takeIf { it.isInitialized }?.findInPage(text)
+            }
+
+            override fun onSummaryClosed() {
+                summaryPanel = null
+                if (isDestroyed)
+                    return
+                updateToolbarVisibility(animate = true)
+                applyChromeColors()
+            }
+        })
+        summaryPanel = panel
+        panel.attach(binding.browserColumn, statusBarHeight)
+        updateToolbarVisibility()
+        applyChromeColors()
+    }
+
+    private fun closeSummary() {
+        summaryPanel?.close(animated = false)
     }
 
     // --- New tab page ---
@@ -1517,6 +1560,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             if (pendingSamlTab == previous.id)
                 pendingSamlTab = null
             hideFindBar()
+            closeSummary()
             // The keyboard of a field on the page left behind would stay up over the next one, typing into nothing.
             if (previous.view?.isFocusedEditable == true)
                 hideKeyboard(binding.root)
@@ -1556,6 +1600,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         if (activeTab === tab) {
             activeTab = null
             hideFindBar()
+            closeSummary()
             // Prefer the opener, then a neighbour in the same group, then one of the same kind (normal or incognito),
             // then any tab.
             val opener = tabs.find { it.id == tab.openerId }
@@ -1930,6 +1975,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val next = if (wasIncognito) tabs.filter { !it.isIncognito && it.webApp == null && it.customTab == null }.maxByOrNull { it.lastActive } else null
         if (wasIncognito) {
             hideFindBar()
+            closeSummary()
             // What the user was typing into the address bar was incognito too.
             stopEditingUrl()
         }
@@ -2275,6 +2321,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             else if (pullRefreshSawLoading)
                 hidePullIndicator()
         }
+        summaryPanel?.takeIf { it.tab === tab }?.onTabStateChanged()
         if (tab === activeTab) {
             if (tab.view != null && (binding.ntp.root.isVisible || binding.incognitoNtp.root.isVisible)) {
                 showActiveTab()
@@ -2358,8 +2405,10 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     override fun onTabCrashed(tab: Tab) {
         if (tab === fullscreenTab)
             exitFullscreen(byUser = false)
-        if (tab === activeTab)
+        if (tab === activeTab) {
+            closeSummary()
             showActiveTab()
+        }
     }
 
     override fun onTabContextMenu(tab: Tab, kind: Int, url: String?, hasImage: Boolean) {
@@ -3539,6 +3588,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private fun showTabSwitcher(incognito: Boolean = activeTab?.isIncognito == true) {
         stopEditingUrl()
         hideFindBar()
+        closeSummary()
         activeTab?.captureThumbnail()
         updateTabCount()
         binding.tabSwitcher.root.isVisible = true
@@ -3858,7 +3908,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             if (!tab.isReaderView)
                 add(R.drawable.ic_list, R.string.reader_view) { openReaderView(tab) }
             if (bookmarkable || tab.isReaderView)
-                add(R.drawable.ic_description, R.string.summary_action) { SummaryDialog(this, tab).show() }
+                add(R.drawable.ic_description, R.string.summary_action) { showSummary(tab) }
             if (tab.translation.translated)
                 add(R.drawable.ic_public, R.string.show_original) { tab.view?.impl?.showOriginal() }
             else if (tab.translation.offered)
@@ -4619,6 +4669,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         }
         if (fullscreenTab !== tab) {
             hideFindBar()
+            closeSummary()
             if (isEditingUrl)
                 stopEditingUrl()
             fullscreenTab = tab
@@ -5262,6 +5313,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             binding.tabSwitcher.root.isVisible -> hideTabSwitcher()
             isFinding -> hideFindBar()
             isEditingUrl -> stopEditingUrl()
+            summaryPanel != null -> summaryPanel?.close(animated = true)
             tab != null && tab.view != null && tab.canGoBack -> tab.view?.impl?.traverseHistory(-1)
             tab != null && tab.customTab != null -> closeCustomTab(tab)
             // A tab opened by another tab (a link with target=_blank, window.open) closes and returns to its opener.

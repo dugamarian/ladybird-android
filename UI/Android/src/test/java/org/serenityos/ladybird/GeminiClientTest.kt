@@ -6,26 +6,35 @@
 
 package org.serenityos.ladybird
 
+import kotlin.concurrent.thread
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GeminiClientTest {
+    private fun rank(vararg ids: String) = GeminiClient.rank(ids.map { GeminiClient.Model(it, 0) }).map { it.id }
+
     @Test
-    fun prefersFlashModelsThatSummarizeText() {
-        val ids = listOf(
-            "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest",
-            "gemini-3-flash-preview", "gemini-2.5-flash-image", "gemini-2.5-flash-preview-tts", "gemini-embedding-001",
-            "gemma-3-27b-it", "gemini-2.0-flash-001", "gemini-2.0-flash", "gemini-2.5-flash-native-audio-latest"
-        )
+    fun asksTheQuickModelsWithTheMostFreeUseFirst() {
         assertEquals(
             listOf(
-                "gemini-flash-latest", "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-001",
-                "gemini-flash-lite-latest", "gemini-2.5-flash-lite"
+                "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen", "gemini-3.8-flash",
+                "gemini-2.5-flash-lite", "gemini-helium", "gemini-3.7-flash", "gemini-3-flash-preview"
             ),
-            GeminiClient.rank(ids.map { GeminiClient.Model(it, 0) }).map { it.id }
+            rank(
+                "gemini-2.5-pro", "gemini-3-flash-preview", "gemini-2.5-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest",
+                "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-image",
+                "gemini-3.5-flash-lite-preview-06-2026", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-helium", "gemini-embedding-001",
+                "gemini-2.5-flash-preview-tts", "gemma-3-27b-it", "gemini-2.0-flash-001", "gemini-2.0-flash",
+                "gemini-2.5-flash-native-audio-latest"
+            )
         )
+        // Only an alias is left of a kind without another model, and only the names that aren't known otherwise.
+        assertEquals(listOf("gemini-flash-lite-latest", "gemini-2.0-flash"), rank("gemini-flash-lite-latest", "gemini-2.0-flash-001", "gemini-2.0-flash"))
+        assertEquals(listOf("gemini-6-xenon", "gemini-6-xenon-pro"), rank("gemini-6-xenon-pro", "gemini-6-xenon", "gemma-9"))
+        assertEquals(emptyList<String>(), rank("gemma-3-27b-it"))
     }
 
     @Test
@@ -70,10 +79,10 @@ class GeminiClientTest {
         }.use { server ->
             val client = GeminiClient("secret", server.url)
             val models = client.models()
-            assertEquals(listOf("gemini-2.5-flash", "gemini-2.5-flash-lite"), models.map { it.id })
-            assertEquals(200000, models.first().inputTokens)
+            assertEquals(listOf("gemini-2.5-flash-lite", "gemini-2.5-flash"), models.map { it.id })
+            assertEquals(200000, models.last().inputTokens)
             val progress = mutableListOf<String>()
-            val reply = client.generate("gemini-2.5-flash", JSONObject().put("contents", "x")) { progress.add(it) }
+            val reply = client.generate("gemini-2.5-flash", JSONObject().put("contents", "x"), progress = { progress.add(it) })
             assertEquals(listOf("{\"tldr\":", "{\"tldr\":\"x\"}"), progress)
             assertEquals("{\"tldr\":\"x\"}", reply.text)
             assertEquals("STOP", reply.finishReason)
@@ -82,6 +91,14 @@ class GeminiClientTest {
             // Asking again for a model that isn't there wouldn't help.
             assertEquals(GeminiClient.Problem.Other,
                 assertThrows(GeminiClient.Failure::class.java) { client.generate("gemini-0", JSONObject()) }.problem)
+        }
+    }
+
+    @Test
+    fun connectsAheadWithoutTheKey() {
+        FakeServer { 204 to "" }.use { server ->
+            GeminiClient("secret", server.url).connect()
+            assertEquals(listOf("/generate_204" to null), server.requests.map { it.path to it.key })
         }
     }
 
@@ -99,5 +116,28 @@ class GeminiClientTest {
         val failure = assertThrows(GeminiClient.Failure::class.java) { GeminiClient("k", closed).models() }
         assertEquals(GeminiClient.Problem.Network, failure.problem)
         assertThrows(IllegalArgumentException::class.java) { GeminiClient("k", "http://example.com/") }
+    }
+
+    @Test
+    fun givesTheAnswerAsItArrivesUntilItIsCanceled() {
+        fun part(text: String) = "data: " + JSONObject().put("candidates",
+            listOf(JSONObject().put("content", JSONObject().put("parts", listOf(JSONObject().put("text", text)))))) + "\r\n\r\n"
+        FakeServer { 200 to part("One") + FakeServer.pause(300) + part(" two") + FakeServer.pause(5000) + part(" three") }.use { server ->
+            val call = GeminiClient.Call()
+            val heard = mutableListOf<String>()
+            val start = System.nanoTime()
+            val failure = assertThrows(GeminiClient.Failure::class.java) {
+                GeminiClient("k", server.url).generate("m", JSONObject(), call) {
+                    heard.add(it)
+                    if (heard.size == 2) thread { Thread.sleep(100); call.cancel() }
+                }
+            }
+            assertEquals("Canceled", failure.message)
+            assertEquals(listOf("One", "One two"), heard)
+            assertTrue((System.nanoTime() - start) / 1_000_000 in 300..2500)
+            // One that was canceled before it began doesn't ask at all.
+            assertThrows(GeminiClient.Failure::class.java) { GeminiClient("k", server.url).models(call) }
+            assertEquals(1, server.requests.size)
+        }
     }
 }

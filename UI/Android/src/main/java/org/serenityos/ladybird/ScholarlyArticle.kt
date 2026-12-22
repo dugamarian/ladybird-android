@@ -6,6 +6,7 @@
 
 package org.serenityos.ladybird
 
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
@@ -60,25 +61,25 @@ internal object ScholarlyArticle {
 
     fun read(html: String): ArticleSource {
         val document = Jsoup.parse(html)
+        val metas = metas(document)
+        fun meta(vararg names: String) = names.firstNotNullOfOrNull { metas[it] }
         val linked = linkedData(document)
-        val title = meta(document, "citation_title", "dc.title", "og:title") ?: linked?.optString("headline")?.ifBlank { null }
-            ?: document.title()
-        val doi = (listOfNotNull(meta(document, "citation_doi", "dc.identifier", "prism.doi", "bepress_citation_doi")) +
-            strings(linked)).firstNotNullOfOrNull { doiPattern.find(it)?.value?.trimEnd('.', ',', ';', ')') }
-        val pmid = meta(document, "citation_pmid")?.takeIf { it.all(Char::isDigit) }
-        val journal = meta(document, "citation_journal_title", "prism.publicationname", "citation_conference_title")
+        val title = meta("citation_title", "dc.title", "og:title") ?: linked?.optString("headline")?.ifBlank { null } ?: document.title()
+        val doi = (listOfNotNull(meta("citation_doi", "dc.identifier", "prism.doi", "bepress_citation_doi")) + strings(linked))
+            .firstNotNullOfOrNull { doiPattern.find(it)?.value?.trimEnd('.', ',', ';', ')') }
+        val pmid = meta("citation_pmid")?.takeIf { it.all(Char::isDigit) }
+        val journal = meta("citation_journal_title", "prism.publicationname", "citation_conference_title")
             ?: linked?.optJSONObject("isPartOf")?.optString("name")?.ifBlank { null }
-        val date = meta(document, "citation_publication_date", "citation_date", "citation_online_date", "dc.date",
-            "prism.publicationdate", "article:published_time") ?: linked?.optString("datePublished")?.ifBlank { null }
-        val abstract = meta(document, "citation_abstract", "dc.description")
-            ?: linked?.optString("abstract")?.ifBlank { null }
-        val scholarly = meta(document, "citation_title") != null || doi != null || linked != null
+        val date = meta("citation_publication_date", "citation_date", "citation_online_date", "dc.date", "prism.publicationdate",
+            "article:published_time") ?: linked?.optString("datePublished")?.ifBlank { null }
+        val abstract = meta("citation_abstract", "dc.description") ?: linked?.optString("abstract")?.ifBlank { null }
+        val scholarly = meta("citation_title") != null || doi != null || linked != null
 
         var text = text(document)
         // A page may hide its abstract behind a button, which the text then lacks, or show it as an image.
         if (abstract != null && abstract.length > 200 && !Evidence.skeleton(text).contains(Evidence.skeleton(abstract.take(160))))
             text = "## Abstract\n${Jsoup.parse(abstract).text()}\n$text".trim()
-        val preprint = (doi != null && preprintDoi.containsMatchIn(doi)) || meta(document, "citation_arxiv_id") != null ||
+        val preprint = (doi != null && preprintDoi.containsMatchIn(doi)) || meta("citation_arxiv_id") != null ||
             journal?.let { Regex("(?i)\\b(?:bioRxiv|medRxiv|arXiv|preprints?|research square|ssrn)\\b").containsMatchIn(it) } == true
         return ArticleSource(
             text = text,
@@ -93,14 +94,18 @@ internal object ScholarlyArticle {
         )
     }
 
-    private fun meta(document: Document, vararg names: String): String? {
-        for (name in names) {
-            val value = document.select("meta[name=\"$name\"], meta[property=\"$name\"]")
-                .map { it.attr("content").trim() }
-                .firstOrNull { it.isNotEmpty() }
-            if (value != null) return value
+    /** What the page says of itself, by name in lower case. The first element of a name that says something counts. */
+    private fun metas(document: Document): Map<String, String> {
+        val metas = HashMap<String, String>()
+        for (meta in document.select("meta")) {
+            val content = meta.attr("content").trim()
+            if (content.isEmpty()) continue
+            for (attribute in listOf("name", "property")) {
+                val name = meta.attr(attribute).trim().lowercase(Locale.ROOT)
+                if (name.isNotEmpty()) metas.putIfAbsent(name, content)
+            }
         }
-        return null
+        return metas
     }
 
     // Every string of linked data, such as its identifier, sameAs and url, to look for a DOI in. Android's toString()

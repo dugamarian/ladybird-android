@@ -15,10 +15,11 @@ class ArticleSummaryTest {
     @Test
     fun acceptsArticleAnchorsButRejectsNavigationToOtherPages() {
         val url = "https://www.nature.com/articles/example"
-        assertTrue(ArticleSummary.samePage("$url#top", "$url#content", url))
-        assertFalse(ArticleSummary.samePage(url, "$url-other", url))
-        assertFalse(ArticleSummary.samePage(url, url, "$url?other"))
-        assertFalse(ArticleSummary.samePage(url, url, "https://example.org/articles/example"))
+        assertTrue(ArticleSummary.samePage("$url#top", "$url#content"))
+        assertTrue(ArticleSummary.samePage(url, "$url#content"))
+        assertFalse(ArticleSummary.samePage("$url-other", url))
+        assertFalse(ArticleSummary.samePage(url, "$url?other"))
+        assertFalse(ArticleSummary.samePage(url, "https://example.org/articles/example"))
     }
 
     @Test

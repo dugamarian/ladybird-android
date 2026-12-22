@@ -9,10 +9,7 @@ package org.serenityos.ladybird
 /** No scripts, external resources or second request to the publisher. Keep captions and table rows. */
 internal object ArticleSummary {
     // A publisher may move the viewport to an anchor without changing the article.
-    fun samePage(expected: String, current: String, received: String): Boolean {
-        val page = expected.substringBefore('#')
-        return current.substringBefore('#') == page && received.substringBefore('#') == page
-    }
+    fun samePage(url: String, other: String) = url.substringBefore('#') == other.substringBefore('#')
 
     fun extract(html: String): String = ScholarlyArticle.read(html).text
 

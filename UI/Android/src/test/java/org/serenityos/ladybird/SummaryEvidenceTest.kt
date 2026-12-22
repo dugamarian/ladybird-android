@@ -8,6 +8,7 @@ package org.serenityos.ladybird
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SummaryEvidenceTest {
@@ -43,6 +44,35 @@ class SummaryEvidenceTest {
         assertEquals("These findings are limited by the open-label design.", source.context("limited by the open-label"))
         assertEquals("These findings are limited by the open-label design.", source.context("These findings are restricted by the open-label design"))
         assertNull(source.context("Mortality was halved"))
+    }
+
+    @Test
+    fun givesTheWordsOfThePageToLookFor() {
+        assertEquals("limited by the open-label design", source.excerpt("Limited by the open label design"))
+        // As much as is there word for word, without what the page writes in another way.
+        assertEquals("by the open-label design", source.excerpt("These findings are restricted by the open-label design"))
+        assertEquals("µmol per liter in 1,234 participants", source.excerpt("rose by 10² µmol per liter in 1234 participants"))
+        assertEquals("the “difﬁculty” was minor", source.excerpt("the \"difficulty\" was minor"))
+        assertEquals("lower with the salt substitute than with regular salt", source.excerpt("lower with the salt substitute than with regular salt … 0.86"))
+        val long = source.excerpt("The risk of stroke was lower with the salt substitute than with regular salt (29.14 vs. 33.65 events")
+        assertEquals("The risk of stroke was lower with the salt substitute than with regular salt", long)
+        assertNull(source.excerpt("Mortality was halved in the intervention group"))
+        assertNull(source.excerpt("minor"))
+    }
+
+    @Test
+    fun showsAQuoteAmongTheWordsAroundIt() {
+        val quote = "limited by the open-label design"
+        assertEquals("These findings are limited by the open-label design.", source.passage(quote, source.excerpt(quote)))
+        val words = (1..300).joinToString(" ") { "before$it" }
+        val long = Evidence.Source("$words the blinded assessors agreed $words")
+        val passage = long.passage("the blinded assessors agreed", "the blinded assessors agreed")!!
+        assertTrue(passage, Regex("…before\\d+ (before\\d+ )+the blinded assessors agreed (before\\d+ )+before\\d+…").matches(passage))
+        assertTrue(passage.length in 350..450)
+        assertTrue(long.passage("before1 before2 before3", "before1 before2 before3")!!.startsWith("before1 before2 "))
+        assertTrue(Evidence.Source("$words the end of it").passage("the end of it", "the end of it")!!.endsWith(" before300 the end of it"))
+        assertEquals("x".repeat(200) + "…", Evidence.Source("x".repeat(600)).passage("x".repeat(600), null))
+        assertNull(source.passage("Mortality was halved", null))
     }
 
     @Test

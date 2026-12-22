@@ -57,8 +57,9 @@ internal class EuropePmc(private val base: String = "https://www.ebi.ac.uk/europ
         val connection = URL(base + path).openConnection() as HttpURLConnection
         this.connection = connection
         try {
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 30_000
+            // The summary waits for less, all in all.
+            connection.connectTimeout = 5_000
+            connection.readTimeout = 5_000
             connection.useCaches = false
             connection.instanceFollowRedirects = false
             if (connection.responseCode != 200) return null
