@@ -69,9 +69,11 @@ enum Compositing::WheelEventRouting : u8 {
 }
 
 // Blocking wheel event listeners hold a wheel step back from the compositor until the page has dispatched it. A step
-// that the page dispatched and did not cancel has nothing left to wait for.
+// that the page dispatched and did not cancel has nothing left to wait for. A step of a finger does not wait for the
+// listeners, but still goes to the main thread over content that only the main thread can route it in.
 enum Compositing::WheelStepDispatch : u8 {
     NotYetDispatched,
+    PassesOverListeners,
     DispatchedAndNotCanceled,
 }
 

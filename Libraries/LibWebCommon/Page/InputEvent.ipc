@@ -118,6 +118,7 @@ struct Web::MouseEvent {
     Optional<Gfx::FloatPoint> locked_pointer_movement;
     Optional<Web::ScrollFlick> scroll_flick;
     bool ends_middle_button_scroll;
+    bool is_touch_scroll;
 }
 
 [ExistingCpp]

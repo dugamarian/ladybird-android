@@ -1001,7 +1001,7 @@ static Vector<Web::AsyncScrollNodeStableID> wheel_scroll_chain_from(Layout::Node
     return scroll_chain;
 }
 
-EventResult EventHandler::handle_mousewheel(CSSPixelPoint visual_viewport_position, CSSPixelPoint screen_position, u32 button, u32 buttons, u32 modifiers, double wheel_delta_x, double wheel_delta_y, double wheel_tick_120ths_x, double wheel_tick_120ths_y, Web::WheelDeltaPrecision wheel_delta_precision, Web::ScrollGesturePhase scroll_gesture_phase, bool async_scroll_performed_default_action, Optional<AsyncScrollOperation>* async_scroll_operation, Optional<RemoteInputEventTarget>* remote_target, Optional<Web::WheelGestureMark> wheel_gesture_mark)
+EventResult EventHandler::handle_mousewheel(CSSPixelPoint visual_viewport_position, CSSPixelPoint screen_position, u32 button, u32 buttons, u32 modifiers, double wheel_delta_x, double wheel_delta_y, double wheel_tick_120ths_x, double wheel_tick_120ths_y, Web::WheelDeltaPrecision wheel_delta_precision, Web::ScrollGesturePhase scroll_gesture_phase, bool async_scroll_performed_default_action, Optional<AsyncScrollOperation>* async_scroll_operation, Optional<RemoteInputEventTarget>* remote_target, Optional<Web::WheelGestureMark> wheel_gesture_mark, bool is_touch_scroll)
 {
     // Don't consider the mouse within the viewport if an enter event hasn't occurred. This prevents elements being
     // hovered while the window is inactive on macOS.
@@ -1067,6 +1067,7 @@ EventResult EventHandler::handle_mousewheel(CSSPixelPoint visual_viewport_positi
             .wheel_tick_120ths_y = wheel_tick_120ths_y,
             .wheel_delta_precision = wheel_delta_precision,
             .scroll_gesture_phase = scroll_gesture_phase,
+            .is_touch_scroll = is_touch_scroll,
         };
         // NB: The wheel event of a locked pointer goes to the pointer-lock target first, which may cancel its scroll.
         auto routing = display_list_is_outdated || pointer_lock_target() ? Compositing::WheelEventRouting::AfterDispatch : Compositing::WheelEventRouting::BeforeDispatch;
@@ -1168,8 +1169,8 @@ EventResult EventHandler::handle_mousewheel(CSSPixelPoint visual_viewport_positi
     //     under the pointer, hosts a navigable.
     bool offer_to_nested_navigable = !pointer_lock_target && (!continues_latched_gesture || m_wheel_event_target_latch->gesture_handed_to_nested_navigable);
     if (wheel_event_target_node && offer_to_nested_navigable) {
-        if (auto result = dispatch_event_to_nested_navigable(*wheel_event_target_layout_node, wheel_event_target_node, visual_viewport_position, remote_target, [screen_position, button, buttons, modifiers, wheel_delta_x, wheel_delta_y, wheel_tick_120ths_x, wheel_tick_120ths_y, wheel_delta_precision, scroll_gesture_phase, async_scroll_performed_default_action, async_scroll_operation, remote_target, wheel_gesture_mark](EventHandler& event_handler, CSSPixelPoint position) -> EventResult {
-                return event_handler.handle_mousewheel(position, screen_position, button, buttons, modifiers, wheel_delta_x, wheel_delta_y, wheel_tick_120ths_x, wheel_tick_120ths_y, wheel_delta_precision, scroll_gesture_phase, async_scroll_performed_default_action, async_scroll_operation, remote_target, wheel_gesture_mark);
+        if (auto result = dispatch_event_to_nested_navigable(*wheel_event_target_layout_node, wheel_event_target_node, visual_viewport_position, remote_target, [screen_position, button, buttons, modifiers, wheel_delta_x, wheel_delta_y, wheel_tick_120ths_x, wheel_tick_120ths_y, wheel_delta_precision, scroll_gesture_phase, async_scroll_performed_default_action, async_scroll_operation, remote_target, wheel_gesture_mark, is_touch_scroll](EventHandler& event_handler, CSSPixelPoint position) -> EventResult {
+                return event_handler.handle_mousewheel(position, screen_position, button, buttons, modifiers, wheel_delta_x, wheel_delta_y, wheel_tick_120ths_x, wheel_tick_120ths_y, wheel_delta_precision, scroll_gesture_phase, async_scroll_performed_default_action, async_scroll_operation, remote_target, wheel_gesture_mark, is_touch_scroll);
             });
             result.has_value()) {
             record_input_routing(InputRoutingDecision::HandedToNestedNavigable, {}, wheel_event_target_node);
@@ -1199,7 +1200,11 @@ EventResult EventHandler::handle_mousewheel(CSSPixelPoint visual_viewport_positi
     // rotation, so no wheel event goes to the page for it. A page could otherwise take one for the start of a scroll,
     // and handle the pinch that follows it as if it were part of that scroll.
     bool moves_along_an_axis = wheel_delta_x != 0 || wheel_delta_y != 0;
-    if (wheel_event_target_node && moves_along_an_axis) {
+    // INTEROP: No browser sends a page wheel events for what a finger scrolls. A page that scrolls by itself for wheel
+    //          events, smoothing a mouse's, would scroll a second time by them. There are no touch events for the drag of
+    //          a finger yet, though, so a page where nothing scrolls, such as a map, still gets these wheel events.
+    bool scrolled_with_the_finger = is_touch_scroll && async_scroll_performed_default_action;
+    if (wheel_event_target_node && moves_along_an_axis && !scrolled_with_the_finger) {
         dispatch_result = dispatch_wheel_event(read, *wheel_event_target_layout_node, visual_viewport_position, screen_position, button, buttons, modifiers, wheel_delta_x, wheel_delta_y, wheel_tick_120ths_x, wheel_tick_120ths_y, !async_scroll_performed_default_action);
         if (dispatch_result == EventResult::Accepted)
             record_input_routing(InputRoutingDecision::DispatchedWheelEvent, {}, wheel_event_target_node);

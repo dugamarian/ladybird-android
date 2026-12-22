@@ -58,7 +58,7 @@ impl CompositorCore {
         let mut scrolled_context_id;
         let route_from_listener = listener_context
             .is_some_and(|listener_context| !std::ptr::eq(listener_context, context))
-            && listener_gate.page_let_the_gesture_through
+            && WheelStepAdmission::of_step(event, &listener_gate) == WheelStepAdmission::LetThroughByThePage
             && !context.borrow().has_wheel_latch_for_gesture(gesture_id)
             && !crate::input_event::wheel_step_zooms_the_browser(event.modifiers, event.wheel_delta_precision);
         if route_from_listener {
@@ -208,17 +208,13 @@ impl CompositorCore {
             }
             let nested_context = nested_context.unwrap();
             // A blocking listener added during the gesture holds its later steps back until the page lets one through.
-            if let Some(reason) = listener_gate.reason_to_hold_latched_steps_back {
+            if let Some(reason) = listener_gate.reason_to_hold_latched_step_back(event) {
                 return AppliedWheelStep {
                     result: ContextUpdateResult::declined(reason),
                     ..Default::default()
                 };
             }
-            let admission = if listener_gate.page_let_the_gesture_through {
-                WheelStepAdmission::LetThroughByThePage
-            } else {
-                WheelStepAdmission::ByThisPage
-            };
+            let admission = WheelStepAdmission::of_step(event, listener_gate);
             let nested_result = nested_context
                 .borrow_mut()
                 .take_latched_wheel_step_from_containing_context(&step, admission, now);
@@ -240,6 +236,11 @@ impl CompositorCore {
             nested_step.hit.unwrap(),
             step.delta_in_css_pixels,
             step.wheel_delta_precision,
+            if event.is_touch_scroll {
+                WheelStepAdmission::ByTouch
+            } else {
+                WheelStepAdmission::ByThisPage
+            },
         );
         context
             .borrow_mut()
@@ -290,13 +291,14 @@ impl CompositorCore {
     }
 
     // Where the first step of a gesture over the content of a context nested in the context `context_id` goes, among
-    // that context and the contexts nested in it.
+    // that context and the contexts nested in it, by touch or by the page of the context.
     pub(super) fn first_wheel_step_in_nested_contexts(
         &self,
         context_id: CompositorContextId,
         mut hit: NestedContextHit,
         delta_in_css_pixels: FloatPoint,
         wheel_delta_precision: WheelDeltaPrecision,
+        admission: WheelStepAdmission,
     ) -> FirstWheelStepInNestedContexts<'_> {
         use FirstWheelStepRouteKind as Kind;
         // The contexts the step went into, outermost first, each nested in the one before.
@@ -335,7 +337,7 @@ impl CompositorCore {
                     delta_in_css_pixels,
                     wheel_delta_precision,
                     NestedContextRegions::HandToNestedContext,
-                    WheelStepAdmission::ByThisPage,
+                    admission,
                     &[],
                 );
             let kind = route.kind;

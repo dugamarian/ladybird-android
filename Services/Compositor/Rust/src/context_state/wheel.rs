@@ -338,6 +338,7 @@ impl ContextState {
             let flick_velocity = self.stretch_velocity_of_flick(event);
             self.elastic_overscroll_controller.end_gesture(flick_velocity, now);
         }
+        let admission = WheelStepAdmission::of_step(event, listener_gate);
         let latch = self.resolve_wheel_scroll_latch(step.scroll_gesture_phase, step.gesture_id);
         if let Some(context_id) = latch.nested_context_id {
             return ContextUpdateResult {
@@ -347,14 +348,9 @@ impl ContextState {
         }
         if latch.scroll_node_index.is_some() {
             // A blocking listener added during the gesture holds its later steps back until the page lets one through.
-            if let Some(reason) = listener_gate.reason_to_hold_latched_steps_back {
+            if let Some(reason) = listener_gate.reason_to_hold_latched_step_back(event) {
                 return ContextUpdateResult::declined(reason);
             }
-            let admission = if listener_gate.page_let_the_gesture_through {
-                WheelStepAdmission::LetThroughByThePage
-            } else {
-                WheelStepAdmission::ByThisPage
-            };
             return self.scroll_for_wheel_step_in_this_context(
                 &step,
                 latch.scroll_node_index,
@@ -364,12 +360,12 @@ impl ContextState {
                 now,
             );
         }
-        if listener_gate.page_let_the_gesture_through {
+        if admission == WheelStepAdmission::LetThroughByThePage {
             return self.scroll_for_wheel_step_in_this_context(
                 &step,
                 None,
                 NestedContextRegions::Ignore,
-                WheelStepAdmission::LetThroughByThePage,
+                admission,
                 &[],
                 now,
             );
@@ -389,14 +385,7 @@ impl ContextState {
                 };
             }
         }
-        self.scroll_for_wheel_step_in_this_context(
-            &step,
-            None,
-            nested_context_regions,
-            WheelStepAdmission::ByThisPage,
-            &[],
-            now,
-        )
+        self.scroll_for_wheel_step_in_this_context(&step, None, nested_context_regions, admission, &[], now)
     }
 
     pub fn scroll_for_wheel_event_passed_on_by_nested_context(
@@ -572,12 +561,8 @@ impl ContextState {
         }
         // Whether a gesture waits for the page is decided by its first step; the steps of a latched gesture are not held
         // back by regions the cursor moves over later.
-        let wheel_step_dispatch = if admission == WheelStepAdmission::ByThisPage {
-            WheelStepDispatch::NotYetDispatched
-        } else {
-            WheelStepDispatch::DispatchedAndNotCanceled
-        };
-        if is_first_step_of_gesture && wheel_step_dispatch == WheelStepDispatch::NotYetDispatched {
+        let wheel_step_dispatch = admission.wheel_step_dispatch();
+        if is_first_step_of_gesture && wheel_step_dispatch != WheelStepDispatch::DispatchedAndNotCanceled {
             self.prepare_wheel_hit_test_targets();
             let initial_scroll_target = self.async_scroll_tree.hit_test_scroll_node_for_wheel(
                 self.scene.visual_context_tree_for_compositing(),
@@ -780,16 +765,11 @@ impl ContextState {
             return route_to_nothing(Kind::Declined, decision);
         }
         let delta = delta_in_css_pixels.scaled(self.async_scroll_tree.device_pixels_per_css_pixel() as f32);
-        let wheel_step_dispatch = if listeners_of_this_page_see_the_step {
-            WheelStepDispatch::NotYetDispatched
-        } else {
-            WheelStepDispatch::DispatchedAndNotCanceled
-        };
         let scroll_target = self.route_first_wheel_step(
             position,
             delta,
             wheel_delta_precision,
-            wheel_step_dispatch,
+            admission.wheel_step_dispatch(),
             nested_context_regions,
             scroll_chain,
         );

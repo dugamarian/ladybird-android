@@ -33,11 +33,12 @@ pub struct ScrollFlingController {
 
 struct ActiveFling {
     fling: ScrollFling,
-    // The fling steps use the position, modifiers and gesture of the gesture end event.
+    // The fling steps use the position, modifiers and gesture of the gesture end event, and are touch scrolls if it is one.
     position: DevicePixelPoint,
     screen_position: DevicePixelPoint,
     modifiers: KeyModifier,
     wheel_gesture_mark: Option<WheelGestureMark>,
+    is_touch_scroll: bool,
     ends_on_next_step: bool,
 }
 
@@ -109,6 +110,7 @@ impl ScrollFlingController {
             screen_position: gesture_end_event.screen_position,
             modifiers: gesture_end_event.modifiers,
             wheel_gesture_mark: gesture_end_event.wheel_gesture_mark.clone(),
+            is_touch_scroll: gesture_end_event.is_touch_scroll,
             ends_on_next_step: false,
         });
         true
@@ -194,6 +196,7 @@ impl ScrollFlingController {
             locked_pointer_movement: None,
             scroll_flick: None,
             ends_middle_button_scroll: false,
+            is_touch_scroll: active.is_touch_scroll,
         }
     }
 }
@@ -234,6 +237,7 @@ mod tests {
                 lift_frame_time: None,
             }),
             ends_middle_button_scroll: false,
+            is_touch_scroll: true,
         }
     }
 
@@ -293,6 +297,7 @@ mod tests {
                         let expected = trajectory.step(refresh(index)).unwrap();
                         let event = controller.take_step(refresh(index)).unwrap();
                         assert_eq!(event.scroll_gesture_phase, ScrollGesturePhase::Momentum);
+                        assert!(event.is_touch_scroll);
                         assert_eq!(event.wheel_delta_y, expected.y as f64);
                         assert!(
                             event.wheel_delta_y > 0.0 && event.wheel_delta_y <= finger_step,

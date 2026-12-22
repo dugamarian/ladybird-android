@@ -1162,26 +1162,9 @@ mod tests {
                 MonotonicTime::default(),
             );
             context.async_scrolling_viewport_rect = IntRect::new(0, 0, 100, 100);
-            context.async_scroll_tree.set_state(AsyncScrollingState {
-                document_id: Some(UniqueNodeId(1)),
-                scroll_nodes: vec![AsyncScrollNode {
-                    scroll_node_index: node_index,
-                    stable_node_id: scroller_of_kind(kind),
-                    parent_scroll_node_index: None,
-                    scrollport_rect: IntRect::new(0, 0, 100, 100),
-                    page_step: FloatPoint { x: 87.5, y: 87.5 },
-                    min_scroll_offset: FloatPoint::default(),
-                    max_scroll_offset: FloatPoint { x: 0.0, y: 1000.0 },
-                    is_viewport: kind == AsyncScrollNodeKind::Viewport,
-                    can_be_wheel_scrolled_horizontally: false,
-                    can_be_wheel_scrolled_vertically: true,
-                    chains_scroll_to_ancestors_horizontally: false,
-                    chains_scroll_to_ancestors_vertically: false,
-                    shows_overscroll_effect_horizontally: false,
-                    shows_overscroll_effect_vertically: false,
-                }],
-                ..Default::default()
-            });
+            context
+                .async_scroll_tree
+                .set_state(scrolling_state_with_scroller(kind, node_index));
             Self {
                 context,
                 node_index,
@@ -1218,6 +1201,29 @@ mod tests {
                 .async_scroll_tree
                 .scroll_offset_for_node(self.node_index, &self.context.scroll_state_snapshot)
                 .unwrap()
+        }
+    }
+
+    fn scrolling_state_with_scroller(kind: AsyncScrollNodeKind, node_index: SpatialNodeIndex) -> AsyncScrollingState {
+        AsyncScrollingState {
+            document_id: Some(UniqueNodeId(1)),
+            scroll_nodes: vec![AsyncScrollNode {
+                scroll_node_index: node_index,
+                stable_node_id: scroller_of_kind(kind),
+                parent_scroll_node_index: None,
+                scrollport_rect: IntRect::new(0, 0, 100, 100),
+                page_step: FloatPoint { x: 87.5, y: 87.5 },
+                min_scroll_offset: FloatPoint::default(),
+                max_scroll_offset: FloatPoint { x: 0.0, y: 1000.0 },
+                is_viewport: kind == AsyncScrollNodeKind::Viewport,
+                can_be_wheel_scrolled_horizontally: false,
+                can_be_wheel_scrolled_vertically: true,
+                chains_scroll_to_ancestors_horizontally: false,
+                chains_scroll_to_ancestors_vertically: false,
+                shows_overscroll_effect_horizontally: false,
+                shows_overscroll_effect_vertically: false,
+            }],
+            ..Default::default()
         }
     }
 
@@ -1724,6 +1730,7 @@ mod tests {
                 locked_pointer_movement: None,
                 scroll_flick: None,
                 ends_middle_button_scroll: false,
+                is_touch_scroll: false,
             },
             FloatPoint { x: 95.0, y: 10.0 },
             now,
@@ -1789,6 +1796,7 @@ mod tests {
                 locked_pointer_movement: None,
                 scroll_flick: None,
                 ends_middle_button_scroll: false,
+                is_touch_scroll: false,
             };
             let now = MonotonicTime::from_nanoseconds(1_000_000_000);
             let hovered = test.context.handle_mouse_event_from_containing_context(
@@ -1867,6 +1875,7 @@ mod tests {
                 locked_pointer_movement: None,
                 scroll_flick: None,
                 ends_middle_button_scroll: false,
+                is_touch_scroll: false,
             };
             let now = MonotonicTime::from_nanoseconds(1_000_000_000);
             let hovered = test.context.handle_mouse_event_from_containing_context(
@@ -1908,6 +1917,7 @@ mod tests {
             locked_pointer_movement: None,
             scroll_flick: None,
             ends_middle_button_scroll: false,
+            is_touch_scroll: true,
         }
     }
 
@@ -1980,5 +1990,145 @@ mod tests {
             gesture_id,
         );
         assert_eq!(test.context.take_unreported_wheel_gesture_route(None), Some(false));
+    }
+
+    fn install_scrolling_state(test: &mut WheelTest, state: AsyncScrollingState) {
+        test.context.wheel_gesture_routing.did_install_scrolling_state(&state);
+        test.context.async_scroll_tree.set_state(state);
+        test.context.has_async_scrolling_state = true;
+        test.context.rebuild_wheel_hit_test_targets();
+    }
+
+    // The state of a page that may cancel every wheel event, to scroll by itself once its main thread has time.
+    fn state_with_blocking_wheel_event_listeners(test: &WheelTest) -> AsyncScrollingState {
+        AsyncScrollingState {
+            has_blocking_wheel_event_listeners: true,
+            has_blocking_wheel_event_region_covering_viewport: true,
+            ..scrolling_state_with_scroller(AsyncScrollNodeKind::Viewport, test.node_index)
+        }
+    }
+
+    fn scroll_by(test: &mut WheelTest, event: &MouseEvent, now: MonotonicTime) -> ContextUpdateResult {
+        let noted = test.context.note_wheel_event_from_ui(event, now);
+        let gate = test
+            .context
+            .wheel_event_listener_gate(Some(noted.wheel_gesture_mark.gesture_id));
+        test.context
+            .handle_wheel_event(event, noted.is_first_wheel_event_with_delta, &gate, now)
+    }
+
+    fn finger_step(delta_y: f64) -> MouseEvent {
+        MouseEvent {
+            wheel_delta_y: delta_y,
+            ..touch_scroll_step(ScrollGesturePhase::Ongoing)
+        }
+    }
+
+    #[test]
+    fn a_finger_scrolls_without_waiting_for_blocking_wheel_event_listeners() {
+        let now = MonotonicTime::from_nanoseconds(1_000_000_000);
+        for is_touch_scroll in [true, false] {
+            let mut test = WheelTest::new(AsyncScrollNodeKind::Viewport);
+            let state = state_with_blocking_wheel_event_listeners(&test);
+            install_scrolling_state(&mut test, state);
+            let event = MouseEvent {
+                is_touch_scroll,
+                ..finger_step(40.0)
+            };
+            let result = scroll_by(&mut test, &event, now);
+            assert_eq!(result.accepted, is_touch_scroll);
+            assert_eq!(
+                result.routing_decision,
+                Some(if is_touch_scroll {
+                    InputRoutingDecision::Latched
+                } else {
+                    InputRoutingDecision::BlockingWheelEventListeners
+                })
+            );
+            assert_eq!(test.offset().y, if is_touch_scroll { 40.0 } else { 0.0 });
+        }
+    }
+
+    // A page that is still loading adds its listeners at any time, also while it flies on from a flick.
+    #[test]
+    fn a_touch_scroll_goes_on_when_the_page_adds_a_wheel_event_listener() {
+        let now = MonotonicTime::from_nanoseconds(1_000_000_000);
+        for is_touch_scroll in [true, false] {
+            let mut test = WheelTest::new(AsyncScrollNodeKind::Viewport);
+            let state = scrolling_state_with_scroller(AsyncScrollNodeKind::Viewport, test.node_index);
+            install_scrolling_state(&mut test, state);
+            let step = |phase| MouseEvent {
+                is_touch_scroll,
+                scroll_gesture_phase: phase,
+                ..finger_step(40.0)
+            };
+            assert!(scroll_by(&mut test, &step(ScrollGesturePhase::Ongoing), now).accepted);
+            assert_eq!(test.offset().y, 40.0);
+
+            test.context.invalidate_wheel_event_listener_state(1);
+            let result = scroll_by(&mut test, &step(ScrollGesturePhase::Momentum), now);
+            assert_eq!(result.accepted, is_touch_scroll);
+            assert_eq!(test.offset().y, if is_touch_scroll { 80.0 } else { 40.0 });
+        }
+    }
+
+    // A page where nothing scrolls, such as a map, hears of every step of the finger, also once it let one through.
+    #[test]
+    fn a_touch_scroll_with_nothing_to_scroll_goes_to_the_page() {
+        let now = MonotonicTime::from_nanoseconds(1_000_000_000);
+        let mut test = WheelTest::new(AsyncScrollNodeKind::Viewport);
+        let mut state = state_with_blocking_wheel_event_listeners(&test);
+        state.scroll_nodes[0].can_be_wheel_scrolled_vertically = false;
+        install_scrolling_state(&mut test, state);
+        for _ in 0..2 {
+            let result = scroll_by(&mut test, &finger_step(40.0), now);
+            assert!(!result.accepted);
+            assert_eq!(result.routing_decision, Some(InputRoutingDecision::NoScrollTarget));
+            let gesture_id = test.context.wheel_gesture_id().unwrap();
+            test.context.note_page_let_wheel_gesture_through(gesture_id);
+        }
+        assert_eq!(test.offset(), FloatPoint::default());
+    }
+
+    // A page may cancel the steps that have nothing to scroll, such as those of a finger that pulls at its top. It gets no
+    // say in the later steps of the gesture that have.
+    #[test]
+    fn a_touch_scroll_goes_on_after_the_page_canceled_a_step_with_nothing_to_scroll() {
+        let now = MonotonicTime::from_nanoseconds(1_000_000_000);
+        let mut test = WheelTest::new(AsyncScrollNodeKind::Viewport);
+        let state = state_with_blocking_wheel_event_listeners(&test);
+        install_scrolling_state(&mut test, state);
+        assert!(!scroll_by(&mut test, &finger_step(-40.0), now).accepted);
+        let gesture_id = test.context.wheel_gesture_id().unwrap();
+        test.context.forget_page_let_wheel_gesture_through(gesture_id);
+        test.context.forget_wheel_latch_of_gesture(gesture_id);
+
+        assert!(scroll_by(&mut test, &finger_step(40.0), now).accepted);
+        assert_eq!(test.context.wheel_gesture_id(), Some(gesture_id));
+        assert_eq!(test.offset().y, 40.0);
+    }
+
+    // Only the main thread can route a step over a nested document that the compositor doesn't reach.
+    #[test]
+    fn a_touch_scroll_over_a_main_thread_region_goes_to_the_main_thread() {
+        let now = MonotonicTime::from_nanoseconds(1_000_000_000);
+        let mut test = WheelTest::new(AsyncScrollNodeKind::Viewport);
+        let mut state = state_with_blocking_wheel_event_listeners(&test);
+        state.main_thread_wheel_event_regions.push(MainThreadWheelEventRegion {
+            context: ContextRef {
+                spatial: VISUAL_VIEWPORT_NODE_INDEX,
+                clip: ClipNodeIndex::NONE,
+                effect: EffectNodeIndex::NONE,
+            },
+            rect: IntRect::new(0, 0, 100, 100).to_float(),
+        });
+        install_scrolling_state(&mut test, state);
+        let result = scroll_by(&mut test, &finger_step(40.0), now);
+        assert!(!result.accepted);
+        assert_eq!(
+            result.routing_decision,
+            Some(InputRoutingDecision::BlockedByMainThreadRegion)
+        );
+        assert_eq!(test.offset(), FloatPoint::default());
     }
 }

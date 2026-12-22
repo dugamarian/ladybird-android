@@ -194,6 +194,17 @@ pub struct WheelEventListenerGate {
     pub reason_to_hold_latched_steps_back: Option<InputRoutingDecision>,
 }
 
+impl WheelEventListenerGate {
+    /// The page follows a finger, and flies on from its flick, without waiting for its listeners. A page that adds one
+    /// while it flies on would otherwise stop until its main thread has time for the listener.
+    pub fn reason_to_hold_latched_step_back(&self, event: &MouseEvent) -> Option<InputRoutingDecision> {
+        if event.is_touch_scroll {
+            return None;
+        }
+        self.reason_to_hold_latched_steps_back
+    }
+}
+
 /// What may hold a step back for the page before this context scrolls by it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WheelStepAdmission {
@@ -204,6 +215,30 @@ pub enum WheelStepAdmission {
     /// The page let the gesture through. Nothing holds the step back, and a step that finds nothing to scroll is done
     /// with all the same, so that the page is not asked about the gesture again.
     LetThroughByThePage,
+    /// A finger on a touchscreen makes the step, which the listeners of no page hold back. A step that finds nothing to
+    /// scroll goes to the page, each time, as a page where nothing scrolls may do something else by it.
+    ByTouch,
+}
+
+impl WheelStepAdmission {
+    /// How this context takes a step of the gesture that the gate is for.
+    pub fn of_step(event: &MouseEvent, listener_gate: &WheelEventListenerGate) -> Self {
+        if event.is_touch_scroll {
+            Self::ByTouch
+        } else if listener_gate.page_let_the_gesture_through {
+            Self::LetThroughByThePage
+        } else {
+            Self::ByThisPage
+        }
+    }
+
+    pub(super) fn wheel_step_dispatch(self) -> WheelStepDispatch {
+        match self {
+            Self::ByThisPage => WheelStepDispatch::NotYetDispatched,
+            Self::ByTouch => WheelStepDispatch::PassesOverListeners,
+            Self::PassedOnByNestedContext | Self::LetThroughByThePage => WheelStepDispatch::DispatchedAndNotCanceled,
+        }
+    }
 }
 
 /// Where the first step of a gesture that the containing context hands in goes in this context. A nested context

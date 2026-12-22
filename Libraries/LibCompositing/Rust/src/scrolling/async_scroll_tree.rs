@@ -872,14 +872,15 @@ impl AsyncScrollTree {
         }
         let context_is_valid = |context| visual_context_tree.context_is_valid(context);
         // Neither the listeners nor the main thread have anything left to say about a step the page let through.
-        let page_has_yet_to_see_the_step = wheel_step_dispatch == WheelStepDispatch::NotYetDispatched;
-        if page_has_yet_to_see_the_step && self.state.has_blocking_wheel_event_region_covering_viewport {
+        let listeners_hold_the_step_back = wheel_step_dispatch == WheelStepDispatch::NotYetDispatched;
+        let main_thread_has_yet_to_see_the_step = wheel_step_dispatch != WheelStepDispatch::DispatchedAndNotCanceled;
+        if listeners_hold_the_step_back && self.state.has_blocking_wheel_event_region_covering_viewport {
             return WheelHitTestResult {
                 outcome: WheelHitTestOutcome::BlockedByWheelEventRegion,
                 ..Default::default()
             };
         }
-        if page_has_yet_to_see_the_step
+        if main_thread_has_yet_to_see_the_step
             && self.main_thread_wheel_event_region_contains(visual_context_tree, scroll_state_snapshot, position)
         {
             return WheelHitTestResult {
@@ -897,7 +898,7 @@ impl AsyncScrollTree {
                 ..Default::default()
             };
         }
-        if page_has_yet_to_see_the_step
+        if listeners_hold_the_step_back
             && self.blocks_wheel_event_at_position(visual_context_tree, scroll_state_snapshot, position)
         {
             return WheelHitTestResult {

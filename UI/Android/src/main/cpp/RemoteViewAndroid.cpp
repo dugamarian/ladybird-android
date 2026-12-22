@@ -531,6 +531,7 @@ void RemoteViewAndroid::scroll_gesture_step(float x, float y, float screen_x, fl
         .wheel_tick_120ths_y = Web::wheel_tick_120ths_from_pixel_delta(delta_y, Web::WheelDeltaPrecision::Precise),
         .wheel_delta_precision = Web::WheelDeltaPrecision::Precise,
         .scroll_gesture_phase = Web::ScrollGesturePhase::Ongoing,
+        .is_touch_scroll = true,
     };
     if (!m_scroll_gesture_is_open) {
         m_scroll_gesture_is_open = true;
@@ -548,6 +549,7 @@ void RemoteViewAndroid::end_scroll_gesture(float x, float y, float screen_x, flo
         .wheel_delta_precision = Web::WheelDeltaPrecision::Precise,
         .scroll_gesture_phase = Web::ScrollGesturePhase::Ended,
         .scroll_flick = flick,
+        .is_touch_scroll = true,
     };
     m_scroll_gesture_is_open = false;
     HubConnection::the().async_view_enqueue_mouse_event(m_view_id, m_next_input_id++, event);

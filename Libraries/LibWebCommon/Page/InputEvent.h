@@ -223,6 +223,9 @@ struct WEBCOMMON_API MouseEvent {
     // With the end of a scroll gesture only. Where it's missing, the Compositor measures the gesture by its steps.
     Optional<ScrollFlick> scroll_flick {};
     bool ends_middle_button_scroll { false };
+    // A finger on a touchscreen makes the wheel step, and the fling that goes on from its flick. As in other browsers,
+    // the page's wheel event listeners have no say in what scrolls by it, and don't hear of it unless nothing does.
+    bool is_touch_scroll { false };
 };
 
 struct WEBCOMMON_API PinchEvent {

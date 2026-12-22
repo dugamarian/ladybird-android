@@ -7,6 +7,7 @@
 //! Test queries and input tracing for compositor contexts.
 
 use super::*;
+use crate::context_state::WheelStepAdmission;
 use libcompositing_rust::scrolling::{FirstWheelStepRouteForTesting, NestedContextRegions, WheelDeltaPrecision};
 
 impl CompositorCore {
@@ -37,7 +38,13 @@ impl CompositorCore {
             ));
         };
         let taking_context = self
-            .first_wheel_step_in_nested_contexts(context_id, hit, delta_in_css_pixels, WheelDeltaPrecision::Precise)
+            .first_wheel_step_in_nested_contexts(
+                context_id,
+                hit,
+                delta_in_css_pixels,
+                WheelDeltaPrecision::Precise,
+                WheelStepAdmission::ByThisPage,
+            )
             .taking_context;
         let Some(taking_context) = taking_context else {
             return Some(context.borrow_mut().route_first_wheel_step_for_testing(
