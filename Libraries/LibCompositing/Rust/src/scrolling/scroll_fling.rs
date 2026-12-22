@@ -409,7 +409,15 @@ impl ScrollFlingBooster {
             UIKIT_CARRIED_SPEED_FACTOR * math::pow(fling_speed, UIKIT_CARRIED_SPEED_EXPONENT),
             MAXIMUM_FLING_SPEED,
         );
-        with_speed_capped(velocity + interrupted_fling.velocity.scaled((carried_speed / fling_speed) as f32))
+        // A diagonal fling must not reintroduce sideways movement after Android locked the new drag to one axis.
+        let mut carried = interrupted_fling.velocity.scaled((carried_speed / fling_speed) as f32);
+        if velocity.x == 0.0 {
+            carried.x = 0.0;
+        }
+        if velocity.y == 0.0 {
+            carried.y = 0.0;
+        }
+        with_speed_capped(velocity + carried)
     }
 
     pub fn reset(&mut self) {
@@ -480,6 +488,27 @@ mod tests {
         ScrollFling::start_as_uikit_does(velocity, MonotonicTime::from_nanoseconds(0))
     }
 
+    #[test]
+    fn touchscreen_distance_is_independent_of_refresh_rate_and_missed_frames() {
+        for speed in [12.0_f32, 500.0, 8000.0] {
+            let reference: f64 = steps_of(uikit_fling(speed).unwrap()).iter().sum();
+            for hz in [60, 90, 120] {
+                let mut fling = uikit_fling(speed).unwrap();
+                let mut distance = 0.0;
+                for frame in 1..=600 {
+                    if frame % 7 == 0 {
+                        continue;
+                    }
+                    let now = MonotonicTime::from_nanoseconds(frame * 1_000_000_000 / hz);
+                    let Some(step) = fling.step(now) else { break };
+                    assert!(step.y >= 0.0);
+                    distance += step.y as f64;
+                }
+                assert!((distance - reference).abs() <= reference * 0.02);
+            }
+        }
+    }
+
     // A fling of UIKit's scroll views goes as far as its speed times the time constant of its decay, which is about half a
     // second, and glides on until it would only crawl.
     #[test]
@@ -531,6 +560,11 @@ mod tests {
             boosted_velocity.y
         );
         assert_eq!(boosted_velocity.x, 0.0);
+
+        booster.fling_was_interrupted(FloatPoint { x: 2000.0, y: 3000.0 }, now);
+        let boosted = booster.boosted_velocity_as_uikit_does(flick_velocity, soon_after);
+        assert!(boosted.y > flick_velocity.y);
+        assert_eq!(boosted.x, 0.0);
 
         // Once fast, a few flicks reach the fastest speed of a fling.
         booster.fling_was_interrupted(FloatPoint { x: 0.0, y: 15000.0 }, now);

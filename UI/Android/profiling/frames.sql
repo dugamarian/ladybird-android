@@ -46,7 +46,10 @@ WITH classifications AS (
          round(percentile(interval_ns, 50) / 1e6, 3) AS median_ms,
          round(percentile(interval_ns, 95) / 1e6, 3) AS p95_ms,
          round(percentile(interval_ns, 99) / 1e6, 3) AS p99_ms,
-         sum(interval_ns > 12500000) AS over_12_5_ms
+         -- More than 1.5 refresh periods. Use only the column for the active display rate.
+         sum(interval_ns * 60 > 1500000000) AS late_60hz,
+         sum(interval_ns * 90 > 1500000000) AS late_90hz,
+         sum(interval_ns * 120 > 1500000000) AS late_120hz
   FROM lb_presentations GROUP BY upid, layer_name
 )
 SELECT * FROM classifications LEFT JOIN pacing USING (upid, layer_name);

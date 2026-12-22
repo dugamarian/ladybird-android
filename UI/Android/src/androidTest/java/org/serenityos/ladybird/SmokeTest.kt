@@ -5,7 +5,10 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import androidx.core.view.WindowCompat
 import androidx.test.core.app.ActivityScenario
@@ -198,6 +201,76 @@ class SmokeTest {
                     toggleSiteFilter()
                 }
                 assertTrue("The banner was clicked or another control was hidden", !server.unexpectedConsent)
+            }
+        }
+    }
+
+    @Test
+    fun slowVerticalDragOverHorizontalCarouselScrollsThePage() {
+        PageServer().use { server ->
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(server.url + "carousel"))
+                .setClass(instrumentation.targetContext, LadybirdActivity::class.java)
+            ActivityScenario.launch<LadybirdActivity>(intent).use { scenario ->
+                dismissDefaultBrowserPrompt()
+                val area = visiblePageArea(scenario)
+                assertTrue("Carousel never painted", waitUntil(LOAD_TIMEOUT_SECONDS) { pageColorCovers(area) })
+                val drag = GeneralSwipeAction(Swipe.SLOW, GeneralLocation.CENTER, { view ->
+                    val start = GeneralLocation.CENTER.calculateCoordinates(view)
+                    floatArrayOf(start[0] + view.width * 0.02f, start[1] - view.height * 0.3f)
+                }, Press.FINGER)
+                onView(withId(R.id.web_container)).perform(drag)
+                assertTrue("The horizontal carousel captured the vertical drag", waitUntil(PAINT_TIMEOUT_SECONDS) {
+                    var moved = false
+                    scenario.onActivity {
+                        val page = it.findViewById<ViewGroup>(R.id.web_container).getChildAt(0) as WebView
+                        moved = !page.isScrolledToTop
+                    }
+                    moved
+                })
+            }
+        }
+    }
+
+    @Test
+    fun liftingAtAnOlderTouchPositionDoesNotUndoAShortDrag() {
+        PageServer().use { server ->
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(server.url + "toolbar"))
+                .setClass(instrumentation.targetContext, LadybirdActivity::class.java)
+            ActivityScenario.launch<LadybirdActivity>(intent).use { scenario ->
+                dismissDefaultBrowserPrompt()
+                val area = visiblePageArea(scenario)
+                assertTrue("The page never painted", waitUntil(LOAD_TIMEOUT_SECONDS) { pageColorCovers(area) })
+
+                val down = SystemClock.uptimeMillis()
+                fun touch(action: Int, slopsUp: Float) {
+                    scenario.onActivity {
+                        val page = it.findViewById<ViewGroup>(R.id.web_container).getChildAt(0) as WebView
+                        val y = page.height / 2f - slopsUp * ViewConfiguration.get(page.context).scaledTouchSlop
+                        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, page.width / 2f, y, 0)
+                        try {
+                            page.dispatchTouchEvent(event)
+                        } finally {
+                            event.recycle()
+                        }
+                    }
+                }
+                fun scrolled(): Boolean {
+                    var moved = false
+                    scenario.onActivity {
+                        val page = it.findViewById<ViewGroup>(R.id.web_container).getChildAt(0) as WebView
+                        moved = !page.isScrolledToTop
+                    }
+                    return moved
+                }
+
+                touch(MotionEvent.ACTION_DOWN, 0f)
+                touch(MotionEvent.ACTION_MOVE, 1.5f)
+                assertTrue("The short drag did not move the page", waitUntil(PAINT_TIMEOUT_SECONDS, ::scrolled))
+                // The page moved half a touch slop. Replaying a position one slop up would take it back to the top.
+                Thread.sleep(100)
+                touch(MotionEvent.ACTION_UP, 1f)
+                Thread.sleep(500)
+                assertTrue("The page jumped back on lift", scrolled())
             }
         }
     }
@@ -582,6 +655,17 @@ class SmokeTest {
             </script>
         """.trimIndent().toByteArray()
 
+        private val carousel = """
+            <!doctype html>
+            <meta name="viewport" content="width=device-width">
+            <style>
+                body { margin: 0; height: 300vh; background: rgb($PAGE_RED, $PAGE_GREEN, $PAGE_BLUE); }
+                section { overflow-x: auto; overflow-y: hidden; }
+                div { width: 300vw; height: 100vh; }
+            </style>
+            <section><div></div></section>
+        """.trimIndent().toByteArray()
+
         private val pulse = """
             <!doctype html>
             <meta name="viewport" content="width=device-width">
@@ -722,6 +806,7 @@ class SmokeTest {
                     }
                     Triple("204 No Content", "text/plain", ByteArray(0))
                 }
+                path == "/carousel" -> Triple("200 OK", "text/html; charset=utf-8", carousel)
                 path == "/pulse" -> Triple("200 OK", "text/html; charset=utf-8", pulse)
                 path == "/toolbar" -> Triple("200 OK", "text/html; charset=utf-8", toolbar)
                 path == "/headers" -> Triple("200 OK", "text/html; charset=utf-8", headers)
