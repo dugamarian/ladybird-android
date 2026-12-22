@@ -14,7 +14,7 @@ test_rust_crate(MANIFEST_PATH Rust/Cargo.toml CRATE_NAME screencaptureserver_ser
         "LADYBIRD_LIBYUV_LIBRARY=$<TARGET_LINKER_FILE:yuv>")
 add_dependencies(screencaptureserver_service-test LibCore LibIPC)
 
-if (LINUX)
+if (LINUX OR ANDROID)
     target_sources(ScreenCaptureServer PRIVATE SandboxLinux.cpp)
 elseif (APPLE)
     target_sources(ScreenCaptureServer PRIVATE SandboxMacOS.cpp)

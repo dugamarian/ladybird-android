@@ -15,6 +15,7 @@
 
 namespace ScreenCaptureServer {
 
+#if !defined(AK_OS_ANDROID)
 // PipeWire looks each of its modules up by path again whenever it sets up a context, though the modules that it loaded
 // before this stay loaded, and they need not lie within the build.
 static ErrorOr<void> add_pipewire_module_directories(Vector<Sandbox::PathRule>& paths)
@@ -35,12 +36,19 @@ static ErrorOr<void> add_pipewire_module_directories(Vector<Sandbox::PathRule>& 
         TRY(Sandbox::add_path_if_exists(paths, directory, Sandbox::PathRule::Access::ReadOnly));
     return {};
 }
+#endif
 
 ErrorOr<void> apply_sandbox(StringView)
 {
     TRY(Sandbox::install_no_new_privileges());
     TRY(Sandbox::configure_runtime());
 
+#if defined(AK_OS_ANDROID)
+    // Android has no source to capture the screen from here, so the helper only serves the connection the Hub hands it.
+    TRY(Sandbox::restrict_filesystem_to_android_system());
+    TRY(Sandbox::android_system_service_seccomp_policy().install());
+    return {};
+#else
     auto executable_path = TRY(Core::System::current_executable_path());
     auto build_root = LexicalPath::dirname(LexicalPath::dirname(executable_path));
 
@@ -75,6 +83,7 @@ ErrorOr<void> apply_sandbox(StringView)
     TRY(policy.install());
 
     return {};
+#endif
 }
 
 }
