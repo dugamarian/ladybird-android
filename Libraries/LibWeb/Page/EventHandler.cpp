@@ -3804,6 +3804,9 @@ EventResult EventHandler::dispatch_pointer_input(Web::MouseEvent const& input, C
                 pointer.handle_slider_mouse_event(mouse_name, mouse_coordinates.viewport_position, input.button);
             return allowed;
         };
+        // NB: Where a tap's compatibility mousedown and mouseup went, for its click, see below.
+        GC::Ptr<DOM::Node> tap_mousedown_target;
+        GC::Ptr<DOM::Node> tap_mouseup_target;
         // https://w3c.github.io/touch-events/#mouse-events
         // INTEROP: Defer a touch's compatibility mouse events until touchend, as Blink and Gecko do, so that canceling
         //          touchstart, touchmove or touchend can suppress the whole fallback sequence.
@@ -3827,6 +3830,7 @@ EventResult EventHandler::dispatch_pointer_input(Web::MouseEvent const& input, C
                 auto allowed = fire_mouse(UIEvents::EventNames::mousedown, UIEvents::MouseButton::Primary, 1);
                 if (m_navigable->active_document() != document)
                     return EventResult::Handled;
+                tap_mousedown_target = mouse_target;
                 if (allowed) {
                     pointer.start_slider_drag_for_press(*mouse_target, mouse_coordinates.viewport_position, UIEvents::MouseButton::Primary, pointer.modifiers);
                     if (m_navigable->active_document() != document)
@@ -3842,6 +3846,9 @@ EventResult EventHandler::dispatch_pointer_input(Web::MouseEvent const& input, C
                 if (m_navigable->active_document() != document)
                     return EventResult::Handled;
                 fire_mouse(UIEvents::EventNames::mouseup, 0, 1);
+                if (m_navigable->active_document() != document)
+                    return EventResult::Handled;
+                tap_mouseup_target = mouse_target;
             }
         } else if (!is_touch && !pointer.prevent_mouse_event) {
             auto mouse_name = input.type == Web::MouseEvent::Type::MouseDown ? UIEvents::EventNames::mousedown
@@ -3861,6 +3868,11 @@ EventResult EventHandler::dispatch_pointer_input(Web::MouseEvent const& input, C
             return EventResult::Handled;
         if (name == UIEvents::EventNames::pointerup && input.button == UIEvents::MouseButton::Primary && !pointer.suppress_click) {
             GC::Ptr<DOM::Node> click_target = DOM::RustFFI::rust_html_target_for_click_event(pointer.down_target.ptr().ptr(), target.ptr(), capture_target.ptr());
+            // INTEROP: Blink clicks for a tap where the tap's mousedown and mouseup went, so a tap still clicks when
+            //          a listener of its mouseover replaced the element that the touch began on, as a star rating that
+            //          draws the hovered star anew does. Only when the usual target is gone does the click go there.
+            if ((!click_target || !click_target->is_connected()) && tap_mousedown_target && tap_mousedown_target->is_connected() && tap_mouseup_target && tap_mouseup_target->is_connected())
+                click_target = DOM::RustFFI::rust_html_target_for_click_event(tap_mousedown_target.ptr(), tap_mouseup_target.ptr(), nullptr);
             if (click_target) {
                 document->update_layout(DOM::UpdateLayoutReason::EventHandlerHandleMouseUp);
                 auto click_coordinates = coordinates;

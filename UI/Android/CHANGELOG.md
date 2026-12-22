@@ -19,6 +19,8 @@ explains how releases are made.
   light colors, rather than with them inverted.
 - Sites behind Cloudflare's check, such as printables.com, open rather than checking for bots over and over. The app
   tells sites it's Ladybird, as Ladybird does on computers, rather than only Chrome, which Cloudflare saw it isn't.
+- A tap on a star rating, such as those of Microsoft Forms, chooses it, rather than only lighting the stars until the
+  next tap, which made the ratings of a form seem to cancel each other.
 
 ## 0.4.1.6 (2026-12-21)
 
