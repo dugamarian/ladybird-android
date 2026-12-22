@@ -7,6 +7,10 @@ explains how releases are made.
 
 ## Unreleased
 
+### Fixed
+- The app starts on phones whose Linux kernel is older than 5.9, rather than saying it couldn't start its browser
+  processes.
+
 ## 0.4.1.6 (2026-12-21)
 
 ### Added

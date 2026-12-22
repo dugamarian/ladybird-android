@@ -276,8 +276,10 @@ static Optional<int> close_undeclared_descriptors_one_by_one(ReadonlySpan<int> d
                 }
                 fd = fd * 10 + (*character - '0');
             }
+            // NB: The descriptors are the parent's, so on Android, fdsan says that some belong to its objects and
+            //     aborts a close() of them. The system call itself closes them, as close_range() does.
             if (is_number && fd > STDERR_FILENO && fd != directory_fd && !is_declared(declared_descriptors, fd))
-                close(fd);
+                syscall(SYS_close, fd);
         }
     }
     close(directory_fd);
