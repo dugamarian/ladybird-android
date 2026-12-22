@@ -102,7 +102,7 @@ private:
 
     // What the Android port added, in ConnectionFromClientAndroid.cpp.
     void update_autofill_form(Web::PageId page_id);
-    virtual void get_page_content(Web::PageId page_id, u64 request_id) override;
+    virtual void get_page_content(Web::PageId page_id, u64 request_id, bool rendered_text) override;
     virtual void autofill(Web::PageId page_id, Web::HTML::CrossProcessId document_id, Vector<Web::HTML::AutofillValue> values) override;
     virtual void will_hand_off_navigation_to_external_software(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Utf16String navigation_id) override;
 

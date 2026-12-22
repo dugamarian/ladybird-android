@@ -11,12 +11,17 @@ import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
 import org.jsoup.select.NodeVisitor
-import java.io.InputStream
 
 /** No scripts, external resources or second request to the publisher. Keep captions and table rows. */
 internal object ArticleSummary {
-    fun extract(html: InputStream): String {
-        val body = Jsoup.parse(html, "UTF-8", "").body()
+    // A publisher may move the viewport to an anchor without changing the article.
+    fun samePage(expected: String, current: String, received: String): Boolean {
+        val page = expected.substringBefore('#')
+        return current.substringBefore('#') == page && received.substringBefore('#') == page
+    }
+
+    fun extract(html: String): String {
+        val body = Jsoup.parse(html).body()
         body.select(
             "script, style, template, noscript, nav, aside, footer, form, input, textarea, select, button, iframe, svg, " +
                 "[hidden], [aria-hidden=true], [contenteditable], [role=navigation], [role=doc-bibliography], " +

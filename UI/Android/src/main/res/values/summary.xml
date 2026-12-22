@@ -13,7 +13,11 @@
     <string name="summary_checking">Verifying the model…</string>
     <string name="summary_download_failed">Could not download or verify Gemma 4 E2B. Check your connection and free space, then try again.</string>
     <string name="summary_busy">Another summary or download is still running. Try again shortly.</string>
-    <string name="summary_empty">No article text available. Open the full HTML article. Very large documents and PDF files are not supported.</string>
+    <string name="summary_reading_text">Reading text from the displayed page…</string>
+    <string name="summary_empty">No readable text was returned by the page. Try opening the article in Reader view.</string>
+    <string name="summary_unavailable">The page is unavailable. Wait for it to finish loading and try again.</string>
+    <string name="summary_changed">The page changed. Start the summary again on the current page.</string>
+    <string name="summary_transfer_failed">Could not transfer the article to the local summary service. Try again.</string>
     <string name="summary_failed">Could not run the local model. Free some memory and try again.</string>
     <string name="summary_preparing">Preparing…</string>
     <string name="summary_loading">Loading Gemma 4 E2B…</string>

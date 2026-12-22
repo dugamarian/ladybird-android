@@ -412,7 +412,7 @@ endpoint HubServer
     media_resume_paused() =|
     platform_authenticator_set_state(bool can_verify_user, Optional<ByteString> credentials_json) =|
     platform_authenticator_user_verified(u64 verification_id, bool is_verified) =|
-    view_request_page_content(u64 view_id, u64 request_id) =|
+    view_request_page_content(u64 view_id, u64 request_id, bool rendered_text) =|
     view_autofill(u64 view_id, Web::HTML::CrossProcessId document_id, Vector<Web::HTML::AutofillValue> values) =|
     // A picture of the whole page in a file, which the UI deletes once it's done with it, as to print the page.
     view_take_full_screenshot(u64 view_id, u64 request_id) =|

@@ -13,9 +13,9 @@
 
 namespace WebView {
 
-void ViewImplementation::request_page_content(u64 request_id)
+void ViewImplementation::request_page_content(u64 request_id, bool rendered_text)
 {
-    page().async_get_page_content(request_id);
+    page().async_get_page_content(request_id, rendered_text);
 }
 
 void ViewImplementation::did_route_scroll_gesture_in_compositor(Badge<WebContentPage>, u64 event_id, bool goes_to_the_page)

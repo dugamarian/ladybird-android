@@ -142,7 +142,7 @@ public:
     void did_exit_fullscreen_window();
     void did_take_full_screenshot(u64 request_id, Optional<ByteString> const& path);
     void did_receive_selected_text(u64 request_id, Optional<ByteString> const& text);
-    void request_page_content(u64 request_id);
+    void request_page_content(u64 request_id, bool rendered_text);
     // Asks the page for the image of the last image context menu, which comes back as a PNG through the Hub's
     // app_insert_clipboard_item.
     void request_context_menu_image();

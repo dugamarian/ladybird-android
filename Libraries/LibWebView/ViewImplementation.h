@@ -970,8 +970,8 @@ public:
     WebContentPage& page() const;
 
     // What the Android port added, in ViewImplementationAndroid.cpp.
-    // Asks for the page's address, manifest, title and HTML as it is now, which on_received_page_content answers.
-    void request_page_content(u64 request_id);
+    // Asks for the page's address, manifest, title and HTML or rendered text, which on_received_page_content answers.
+    void request_page_content(u64 request_id, bool rendered_text);
     // Fills fields of a document, which nothing happens to if it is no longer there.
     void autofill(Web::HTML::CrossProcessId document_id, Vector<Web::HTML::AutofillValue>);
     // The frame that comes next in the backing store is shown once the fence signals, at the refresh of the display that

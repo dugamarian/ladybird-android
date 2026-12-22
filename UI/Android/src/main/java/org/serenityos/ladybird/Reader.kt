@@ -23,7 +23,7 @@ object Reader {
         val script = readability ?: context.resources.openRawResource(R.raw.readability).use { it.readBytes().toString(Charsets.UTF_8) }.also { readability = it }
         val nonce = ByteArray(18).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         // JSONObject.quote escapes "</", so neither string can end the script early.
-        val source = JSONObject.quote(content.html)
+        val source = JSONObject.quote(content.body)
         val url = JSONObject.quote(content.url)
         val title = JSONObject.quote(content.title)
         val readerTitle = context.getString(R.string.reader_view)

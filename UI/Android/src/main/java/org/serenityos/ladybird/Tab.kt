@@ -217,18 +217,18 @@ class Tab(
         host.onTabStateChanged(this)
     }
 
-    /** The page as it is now, from its document. */
-    class PageContent(val url: String, val manifestUrl: String?, val title: String, val html: String)
+    /** The page as it is now. For a rendered text request the last field holds plain text instead of HTML. */
+    class PageContent(val url: String, val manifestUrl: String?, val title: String, val body: String)
 
     private val pageContentRequests = mutableMapOf<Long, (PageContent?) -> Unit>()
     private var nextPageContentRequest = 1L
 
     /** Asks the page for its content, which [callback] gets, or null if the page has none or goes away. */
-    fun requestPageContent(callback: (PageContent?) -> Unit) {
+    fun requestPageContent(renderedText: Boolean = false, callback: (PageContent?) -> Unit) {
         val impl = view?.impl?.takeIf { it.isInitialized } ?: return callback(null)
         val requestId = nextPageContentRequest++
         pageContentRequests[requestId] = callback
-        impl.requestPageContent(requestId)
+        impl.requestPageContent(requestId, renderedText)
     }
 
     override fun onPageContent(requestId: Long, url: String?, manifestUrl: String?, title: String?, html: String?) {

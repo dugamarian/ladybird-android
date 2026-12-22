@@ -9,6 +9,7 @@
 
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/HTML/Autofill.h>
+#include <LibWeb/HTML/HTMLElement.h>
 #include <LibWeb/HTML/HTMLLinkElement.h>
 #include <LibWeb/HTML/LocalNavigable.h>
 #include <LibWeb/HTML/XMLSerializer.h>
@@ -35,13 +36,26 @@ static bool has_manifest_keyword(Web::HTML::HTMLLinkElement const& link)
     return false;
 }
 
-void ConnectionFromClient::get_page_content(Web::PageId page_id, u64 request_id)
+void ConnectionFromClient::get_page_content(Web::PageId page_id, u64 request_id, bool rendered_text)
 {
     GC::Ptr<Web::DOM::Document> document;
     if (auto page = this->page(page_id); page.has_value())
         document = page->page().local_traversable()->active_document();
     if (!document) {
         async_did_get_page_content(page_id, request_id, Optional<URL::URL> {}, Optional<URL::URL> {}, String {}, String {});
+        return;
+    }
+
+    // A summary can still use the rendered text if serialization is too large or article extraction fails.
+    // Send it in the same response field, without parsing it as markup or truncating the article.
+    if (rendered_text) {
+        String text;
+        if (auto* body = document->body()) {
+            auto rendered = body->inner_text();
+            if (rendered.length_in_code_units() <= 16 * MiB)
+                text = rendered.to_utf8();
+        }
+        async_did_get_page_content(page_id, request_id, document->url(), Optional<URL::URL> {}, document->title().to_utf8(), move(text));
         return;
     }
 

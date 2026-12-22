@@ -94,7 +94,7 @@ class WebViewImplementation(private val view: WebView) {
     fun exitFullscreen() = nativeExitFullscreen(nativeInstance)
     fun takeFullScreenshot(requestId: Long) = nativeTakeFullScreenshot(nativeInstance, requestId)
     fun requestSelectedText(requestId: Long) = nativeRequestSelectedText(nativeInstance, requestId)
-    fun requestPageContent(requestId: Long) = nativeRequestPageContent(nativeInstance, requestId)
+    fun requestPageContent(requestId: Long, renderedText: Boolean) = nativeRequestPageContent(nativeInstance, requestId, renderedText)
     /** Asks the page for the image of the last image context menu, which comes to the activity's onCopiedImage. */
     fun requestContextMenuImage() = nativeRequestContextMenuImage(nativeInstance)
     /** Has the engine download a link or an image of the page, with the cookies of its site, as the page's own downloads. */
@@ -423,7 +423,7 @@ class WebViewImplementation(private val view: WebView) {
     private external fun nativeExitFullscreen(instance: Long)
     private external fun nativeTakeFullScreenshot(instance: Long, requestId: Long)
     private external fun nativeRequestSelectedText(instance: Long, requestId: Long)
-    private external fun nativeRequestPageContent(instance: Long, requestId: Long)
+    private external fun nativeRequestPageContent(instance: Long, requestId: Long, renderedText: Boolean)
     private external fun nativeRequestContextMenuImage(instance: Long)
     private external fun nativeDownloadUrl(instance: Long, url: String)
     private external fun nativeTranslateTo(instance: Long, language: String)

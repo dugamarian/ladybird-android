@@ -98,6 +98,30 @@ class SmokeTest {
     }
 
     @Test
+    fun readsRenderedArticleWhenTheHtmlExceedsTheTransferLimit() {
+        PageServer().use { server ->
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(server.url + "article"))
+                .setClass(instrumentation.targetContext, LadybirdActivity::class.java)
+            ActivityScenario.launch<LadybirdActivity>(intent).use { scenario ->
+                assertTrue(server.scriptRan.await(LOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                dismissDefaultBrowserPrompt()
+                val received = CountDownLatch(2)
+                var html: String? = null
+                var text: String? = null
+                scenario.onActivity { activity ->
+                    val view = activity.findViewById<ViewGroup>(R.id.web_container).getChildAt(0) as WebView
+                    val tab = view.client as Tab
+                    tab.requestPageContent { html = it?.body; received.countDown() }
+                    tab.requestPageContent(renderedText = true) { text = it?.body; received.countDown() }
+                }
+                assertTrue(received.await(LOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                assertEquals("", html)
+                assertEquals("Visible result: p < 0.01", text?.trim())
+            }
+        }
+    }
+
+    @Test
     fun loadsRunsAndPaintsAPage() {
         PageServer().use { server ->
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(server.url))
@@ -469,6 +493,15 @@ class SmokeTest {
             </script></head><body></body></html>
         """.trimIndent().toByteArray()
 
+        private val article = """
+            <!doctype html>
+            <article>Visible result: p &lt; 0.01</article><p hidden>Hidden text</p>
+            <script>
+                document.body.append(document.createComment("x".repeat(17 * 1024 * 1024)));
+                addEventListener("load", () => fetch("/ran?sum=0"));
+            </script>
+        """.trimIndent().toByteArray()
+
         private val cookies = """
             <!doctype html>
             <meta name="viewport" content="width=device-width">
@@ -603,6 +636,7 @@ class SmokeTest {
             val path = requestLine.split(' ').getOrNull(1) ?: return
             val (status, type, body) = when {
                 path == "/" -> Triple("200 OK", "text/html; charset=utf-8", page)
+                path == "/article" -> Triple("200 OK", "text/html; charset=utf-8", article)
                 path == "/cookies" -> Triple("200 OK", "text/html; charset=utf-8", cookies)
                 path == "/hidden" || path == "/visible" || path == "/unexpected-consent" -> {
                     when (path) {

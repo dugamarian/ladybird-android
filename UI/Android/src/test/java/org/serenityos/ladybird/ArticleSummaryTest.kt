@@ -13,6 +13,32 @@ import org.junit.Test
 
 class ArticleSummaryTest {
     @Test
+    fun acceptsArticleAnchorsButRejectsNavigationToOtherPages() {
+        val url = "https://www.nature.com/articles/example"
+        assertTrue(ArticleSummary.samePage("$url#top", "$url#content", url))
+        assertFalse(ArticleSummary.samePage(url, "$url-other", url))
+        assertFalse(ArticleSummary.samePage(url, url, "$url?other"))
+        assertFalse(ArticleSummary.samePage(url, url, "https://example.org/articles/example"))
+    }
+
+    @Test
+    fun readsLongArticleSurroundedByScriptsAndRelatedLinks() {
+        val paragraphs = "<p>A finding on the current page with 95% CI 1–3.</p>".repeat(1500)
+        val html = """
+            <html><head><script>window.config = "ignore";</script></head><body>
+            <main id="content"><article><div class="c-article-body" itemprop="articleBody">
+            <p>Opening paragraph.</p><aside>Related links</aside>
+            $paragraphs<p>Final limitation: small sample size.</p>
+            </div></article></main></body></html>
+        """
+        val result = ArticleSummary.extract(html)
+        assertTrue(result.startsWith("Opening paragraph."))
+        assertTrue(result.endsWith("small sample size."))
+        assertFalse(result.contains("Related links"))
+        assertTrue(ArticleSummary.split(result).size > 5)
+    }
+
+    @Test
     fun keepsEvidenceButDropsNavigationAndFormData() {
         val html = """
             <nav>skip</nav><main><article>
@@ -23,7 +49,7 @@ class ArticleSummaryTest {
             <form>skip</form><textarea>skip</textarea><script>skip</script><div hidden>skip</div>
             <ol role="doc-bibliography"><li>skip</li></ol></article></main>
         """
-        val text = ArticleSummary.extract(html.byteInputStream())
+        val text = ArticleSummary.extract(html)
         assertFalse(text.contains("skip"))
         assertTrue(text.contains("Study\nResults\nn = 321, p < 0.01; 10^(2) mg"))
         assertTrue(text.contains("12.5"))

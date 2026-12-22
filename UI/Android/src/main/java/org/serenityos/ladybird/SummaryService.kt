@@ -12,7 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
-import android.os.ParcelFileDescriptor
+import android.os.SharedMemory
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
@@ -35,6 +35,8 @@ class SummaryService : Service() {
         const val RESULT = 7
         const val ERROR = 8
         const val DONE = 9
+        const val SUMMARIZE_TEXT = 10
+        const val RETRY_TEXT = 11
 
         // Do not open two engines, or overwrite a download still winding down after the dialog closed.
         private val worker = Executors.newSingleThreadExecutor()
@@ -49,14 +51,15 @@ class SummaryService : Service() {
         } else {
             val command = message.what
             val romanian = message.arg1 == 1
-            val page = message.obj as? ParcelFileDescriptor
+            val page = message.obj as? SharedMemory
+            val inlineSource = message.data.getString("source")
             val request = Request(client)
             if (current != null) {
                 page?.close()
                 runCatching { request.send(ERROR, getString(R.string.summary_busy)) }
             } else {
                 current = request
-                worker.execute { request.run(command, page, romanian) }
+                worker.execute { request.run(command, page, inlineSource, romanian) }
             }
         }
         true
@@ -85,7 +88,16 @@ class SummaryService : Service() {
             client.send(Message.obtain(null, kind, index, count).apply { data.putString("text", text) })
         }
 
-        fun run(command: Int, page: ParcelFileDescriptor?, romanian: Boolean) {
+        private fun readText(page: SharedMemory): String {
+            val buffer = page.mapReadOnly()
+            return try {
+                buffer.asCharBuffer().toString()
+            } finally {
+                SharedMemory.unmap(buffer)
+            }
+        }
+
+        fun run(command: Int, page: SharedMemory?, inlineSource: String?, romanian: Boolean) {
             val model = SummaryModel(this@SummaryService)
             var error = when (command) {
                 INSTALL -> R.string.summary_download_failed
@@ -101,9 +113,11 @@ class SummaryService : Service() {
                             else getString(R.string.summary_downloading, percent))
                     }
                     REMOVE -> check(model.delete())
-                    SUMMARIZE -> {
+                    SUMMARIZE, SUMMARIZE_TEXT -> {
+                        error = R.string.summary_transfer_failed
+                        val source = inlineSource ?: readText(checkNotNull(page))
                         error = R.string.summary_empty
-                        val text = ParcelFileDescriptor.AutoCloseInputStream(checkNotNull(page)).use { ArticleSummary.extract(it) }
+                        val text = if (command == SUMMARIZE_TEXT) source else ArticleSummary.extract(source)
                         check(text.isNotBlank())
                         error = R.string.summary_failed
                         val parts = ArticleSummary.split(text)
@@ -137,7 +151,9 @@ class SummaryService : Service() {
                 Handler(mainLooper).post {
                     current = null
                     runCatching {
-                        if (error != 0) send(ERROR, getString(error))
+                        if (command == SUMMARIZE && (error == R.string.summary_empty || error == R.string.summary_transfer_failed))
+                            send(RETRY_TEXT)
+                        else if (error != 0) send(ERROR, getString(error))
                         else if (result != null) send(RESULT, result)
                         else send(DONE)
                     }

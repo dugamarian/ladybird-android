@@ -4698,7 +4698,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     /** Opens the page's article in a tab of its own, which Back closes. */
     private fun openReaderView(tab: Tab) {
         tab.requestPageContent { content ->
-            if (content == null || content.html.isEmpty() || !BrowserStore.isRecordable(content.url)) {
+            if (content == null || content.body.isEmpty() || !BrowserStore.isRecordable(content.url)) {
                 snackbar(getString(R.string.reader_unavailable), Snackbar.LENGTH_LONG).show()
                 return@requestPageContent
             }

@@ -1278,10 +1278,10 @@ void RemoteViewAndroid::did_receive_selected_text(u64 request_id, Optional<ByteS
         env.get()->DeleteLocalRef(jtext);
 }
 
-void RemoteViewAndroid::request_page_content(u64 request_id)
+void RemoteViewAndroid::request_page_content(u64 request_id, bool rendered_text)
 {
     if (auto* hub = HubConnection::the_if_connected())
-        hub->async_view_request_page_content(view_id(), request_id);
+        hub->async_view_request_page_content(view_id(), request_id, rendered_text);
 }
 
 void RemoteViewAndroid::did_receive_page_content(u64 request_id, Optional<URL::URL> const& url, Optional<URL::URL> const& manifest_url, String const& title, String const& html)

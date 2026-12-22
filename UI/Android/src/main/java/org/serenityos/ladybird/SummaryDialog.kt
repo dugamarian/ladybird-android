@@ -18,7 +18,8 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
-import android.os.ParcelFileDescriptor
+import android.os.SharedMemory
+import android.system.OsConstants
 import android.view.WindowManager
 import android.widget.TextView
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -77,6 +78,7 @@ internal class SummaryDialog(private val activity: LadybirdActivity, private val
                         passages.add(text)
                         progress.setMessage(activity.getString(R.string.summary_part, message.arg1, message.arg2))
                     }
+                    SummaryService.RETRY_TEXT -> requestPage(renderedText = true)
                     SummaryService.ERROR -> fail(text)
                     SummaryService.RESULT -> {
                         progress.dismiss()
@@ -133,27 +135,63 @@ internal class SummaryDialog(private val activity: LadybirdActivity, private val
                 runCatching { remote.send(request(command)) }.onFailure { fail() }
                 return
             }
-            tab.requestPageContent { content ->
+            requestPage(renderedText = false)
+        }
+
+        private fun requestPage(renderedText: Boolean) {
+            if (renderedText) progress.setMessage(activity.getString(R.string.summary_reading_text))
+            tab.requestPageContent(renderedText) { content ->
                 if (!progress.isShowing) return@requestPageContent
-                if (content == null || content.url != url || content.html.isBlank()) {
-                    fail(activity.getString(R.string.summary_empty))
-                    return@requestPageContent
+                when {
+                    content == null -> fail(activity.getString(R.string.summary_unavailable))
+                    !ArticleSummary.samePage(url, tab.url, content.url) -> fail(activity.getString(R.string.summary_changed))
+                    content.body.isBlank() && !renderedText -> requestPage(renderedText = true)
+                    content.body.isBlank() -> fail(activity.getString(R.string.summary_empty))
+                    else -> sendPage(content.body, renderedText)
                 }
-                // A large document won't fit in a Binder transaction. Stream it without a file on disk.
+            }
+        }
+
+        private fun sendPage(source: String, renderedText: Boolean) {
+            val message = request(if (renderedText) SummaryService.SUMMARIZE_TEXT else SummaryService.SUMMARIZE)
+            fun send(memory: SharedMemory? = null) {
+                if (!progress.isShowing) return
                 runCatching {
-                    val (reader, writer) = ParcelFileDescriptor.createReliablePipe()
-                    try {
-                        reader.use { remote.send(request(command).apply { obj = it }) }
-                    } catch (e: Exception) {
-                        writer.close()
-                        throw e
-                    }
-                    thread(name = "Summary input") {
-                        runCatching {
-                            ParcelFileDescriptor.AutoCloseOutputStream(writer).bufferedWriter().use { it.write(content.html) }
-                        }
-                    }
-                }.onFailure { fail() }
+                    if (memory == null) message.data.putString("source", source)
+                    else message.obj = memory
+                    checkNotNull(service).send(message)
+                }.onFailure {
+                    if (renderedText) fail(activity.getString(R.string.summary_transfer_failed))
+                    else requestPage(renderedText = true)
+                }
+            }
+
+            // Keep small articles inline. Large documents cannot fit in a Binder transaction.
+            if (source.length <= 24000) return send()
+            thread(name = "Summary input") {
+                val memory = runCatching { shareText(source) }.getOrNull()
+                activity.runOnUiThread {
+                    if (memory != null) memory.use { send(it) }
+                    else if (progress.isShowing && !renderedText) requestPage(renderedText = true)
+                    else fail(activity.getString(R.string.summary_transfer_failed))
+                }
+            }
+        }
+
+        private fun shareText(source: String): SharedMemory {
+            val memory = SharedMemory.create("Article", source.length * Char.SIZE_BYTES)
+            try {
+                val buffer = memory.mapReadWrite()
+                try {
+                    buffer.asCharBuffer().put(source)
+                } finally {
+                    SharedMemory.unmap(buffer)
+                }
+                check(memory.setProtect(OsConstants.PROT_READ))
+                return memory
+            } catch (e: Exception) {
+                memory.close()
+                throw e
             }
         }
 

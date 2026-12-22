@@ -436,9 +436,9 @@ LADYBIRD_JNI(void, nativeDownloadUrl, JNIEnv* env, jobject, jlong instance, jstr
     view_from(instance).download_url(string_from_jstring(env, url));
 }
 
-LADYBIRD_JNI(void, nativeRequestPageContent, JNIEnv*, jobject, jlong instance, jlong request_id)
+LADYBIRD_JNI(void, nativeRequestPageContent, JNIEnv*, jobject, jlong instance, jlong request_id, jboolean rendered_text)
 {
-    view_from(instance).request_page_content(request_id);
+    view_from(instance).request_page_content(request_id, rendered_text);
 }
 
 LADYBIRD_JNI(void, nativeRequestContextMenuImage, JNIEnv*, jobject, jlong instance)
