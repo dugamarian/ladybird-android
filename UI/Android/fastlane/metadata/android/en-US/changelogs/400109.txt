@@ -1,0 +1,4 @@
+- First version of extensions: install Firefox extensions from an .xpi file. uBlock Origin and Dark Reader were tried; others may not work.
+- Links from other apps no longer open behind a list, the settings or the menu.
+- Tapping elsewhere on a page clears the selected text.
+- Plainer crash and incognito pages, and a new color for the new tab page.
