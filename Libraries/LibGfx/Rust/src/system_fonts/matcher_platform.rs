@@ -5,7 +5,7 @@
  */
 
 //! Matches installed fonts with CoreText and DirectWrite, which C++ calls in SystemFontMatcherCoreText.cpp and
-//! SystemFontMatcherDirectWrite.cpp.
+//! SystemFontMatcherDirectWrite.cpp, and with Android's list of fonts, in SystemFontMatcherAndroid.cpp.
 
 #[cfg(target_os = "macos")]
 use super::matcher::PlatformFontName;
@@ -70,8 +70,8 @@ extern "C" fn receive_platform_font(result: *mut c_void, postscript_name: Span<u
     unsafe { *result.cast::<Option<SystemFontMatch>>() = Some(SystemFontMatch::PlatformFont(PlatformFontName(name))) };
 }
 
-/// DirectWrite gives no font by name.
-#[cfg(windows)]
+/// DirectWrite and Android give no font by name.
+#[cfg(any(windows, target_os = "android"))]
 extern "C" fn receive_platform_font(_result: *mut c_void, _postscript_name: Span<u8>) {}
 
 pub(super) fn match_family_style(family: &Utf16FlyString, style: FfiFaceStyle) -> Option<SystemFontMatch> {

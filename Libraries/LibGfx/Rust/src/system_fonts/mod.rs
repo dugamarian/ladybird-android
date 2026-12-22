@@ -19,7 +19,7 @@ pub(crate) mod ipc_types;
 mod matcher;
 #[cfg(all(feature = "fontconfig", not(test)))]
 mod matcher_fontconfig;
-#[cfg(all(any(target_os = "macos", windows), not(test)))]
+#[cfg(all(any(target_os = "macos", target_os = "android", windows), not(test)))]
 mod matcher_platform;
 mod path_font_provider;
 mod service;
