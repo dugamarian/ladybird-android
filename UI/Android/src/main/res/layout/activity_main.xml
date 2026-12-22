@@ -251,7 +251,7 @@
                 android:id="@+id/sad_tab"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:background="@drawable/bg_hero_glow"
+                android:background="@color/page_bg"
                 android:gravity="center"
                 android:orientation="vertical"
                 android:padding="32dp"
@@ -260,9 +260,8 @@
                 <ImageView
                     android:layout_width="64dp"
                     android:layout_height="64dp"
-                    android:alpha="0.85"
                     android:importantForAccessibility="no"
-                    android:src="@drawable/ladybird_mark" />
+                    android:src="@mipmap/ic_launcher" />
 
                 <TextView
                     android:layout_width="wrap_content"

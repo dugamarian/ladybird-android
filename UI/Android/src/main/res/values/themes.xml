@@ -47,7 +47,7 @@
         <item name="android:windowBackground">@color/page_bg</item>
     </style>
 
-    <!-- Primary button: the ladybird.org download button (accent gradient pill). -->
+    <!-- Primary button: a flat accent pill. -->
     <style name="Widget.Ladybird.Button" parent="Widget.Material3.Button">
         <item name="android:background">@drawable/bg_cta</item>
         <item name="backgroundTint">@null</item>

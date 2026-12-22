@@ -1,11 +1,8 @@
-<!-- The ladybird.org download button: a vertical accent gradient in a pill. -->
+<!-- The primary button: a flat pill in the accent color, as the app's icon is flat. -->
 <ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#33FFFFFF">
     <item>
         <shape android:shape="rectangle">
-            <gradient
-                android:angle="270"
-                android:endColor="@color/cta_bottom"
-                android:startColor="@color/cta_top" />
+            <solid android:color="@color/accent" />
             <corners android:radius="999dp" />
         </shape>
     </item>

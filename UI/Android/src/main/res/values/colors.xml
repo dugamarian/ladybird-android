@@ -76,9 +76,6 @@
     <color name="incognito_border">#FF403C4C</color>
     <color name="incognito_text">#FFFFFFFF</color>
     <color name="incognito_text_secondary">#FFD2CDDC</color>
-    <!-- The site's download button: color-mix(accent, white 14%) to color-mix(accent, indigo 22%) -->
-    <color name="cta_top">#FF7F55E0</color>
-    <color name="cta_bottom">#FF5C31C4</color>
 
     <!-- Tab groups: Chrome's group colors (the dark theme's are in values-night) -->
     <color name="group_grey">#FF5F6368</color>

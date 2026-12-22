@@ -20,8 +20,6 @@
     <color name="menu_icon_row">#FF1A1A1D</color>
     <color name="ntp_search">@color/subtle_bg</color>
     <color name="ntp_search_border">@color/border</color>
-    <color name="cta_top">#FFBEA5FF</color>
-    <color name="cta_bottom">#FF9679E0</color>
     <color name="group_grey">#FFDADCE0</color>
     <color name="group_blue">#FF8AB4F8</color>
     <color name="group_red">#FFF28B82</color>

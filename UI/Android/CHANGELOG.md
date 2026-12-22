@@ -7,6 +7,10 @@ explains how releases are made.
 
 ## Unreleased
 
+### Changed
+- The page shown when a tab crashes has the app's icon on a plain background, rather than Ladybird's old mark on a
+  violet glow, and buttons such as its Reload are a flat accent color rather than a gradient.
+
 ## 0.4.1.8 (2026-12-22)
 
 ### Fixed
