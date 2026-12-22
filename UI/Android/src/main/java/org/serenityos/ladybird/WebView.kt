@@ -272,6 +272,8 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
             // such as with autofocus, waits for a tap, rather than cover the page as it loads.
             if (SystemClock.uptimeMillis() - lastUserInputAt < USER_FOCUS_WINDOW_MS)
                 imm.showSoftInput(this, 0)
+            // The keyboard may have been there for the summary's panel, and is for the page now.
+            requestApplyInsets()
         } else if (hasFocus()) {
             imm.hideSoftInputFromWindow(windowToken, 0)
         }

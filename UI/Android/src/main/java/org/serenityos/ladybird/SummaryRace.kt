@@ -15,10 +15,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Asks several models of the Gemini API for the same summary and goes with the first that begins to write it. A model
- * with free use may be overloaded for minutes, or stay silent for as long, while another writes within seconds. So the
- * next model is asked as soon as one fails, or a moment after one that hasn't begun, and the others are let go of once
- * one writes.
+ * Asks several models of the Gemini API for the same summary, or the same answer to a question, and goes with the first
+ * that begins to write it. A model with free use may be overloaded for minutes, or stay silent for as long, while another
+ * writes within seconds. So the next model is asked as soon as one fails, or a moment after one that hasn't begun, and
+ * the others are let go of once one writes.
  */
 internal class SummaryRace(
     private val client: GeminiClient,
@@ -127,7 +127,7 @@ internal class SummaryRace(
     /** Ends the race from another thread. */
     fun cancel() = events.addFirst(Event.Canceled)
 
-    /** The summary, by the model that wrote it to its end. [ask] makes the request for a model. */
+    /** The summary or the answer, by the model that wrote it to its end. [ask] makes the request for a model. */
     fun run(ask: (GeminiClient.Model, Settings) -> JSONObject, listener: Listener): Answer {
         this.ask = ask
         this.listener = listener

@@ -1,0 +1,9 @@
+<inset xmlns:android="http://schemas.android.com/apk/res/android" android:inset="6dp">
+    <ripple android:color="?attr/colorControlHighlight">
+        <item>
+            <shape android:shape="oval">
+                <solid android:color="@color/accent" />
+            </shape>
+        </item>
+    </ripple>
+</inset>

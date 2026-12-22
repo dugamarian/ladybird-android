@@ -18,10 +18,11 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import androidx.core.animation.addListener
 import androidx.core.view.doOnPreDraw
+import androidx.core.view.updatePadding
 import kotlin.math.abs
 
 /**
- * A panel at the bottom of its parent, whose first child is its header and whose last one scrolls. The user drags it by
+ * A panel at the bottom of its parent, whose first child is its header and whose second one scrolls. The user drags it by
  * the header, or by its content once that's at its top, between three sizes, and closes it by dragging it out of view.
  * Unlike in a dialog, what's behind it stays in use.
  */
@@ -48,20 +49,39 @@ internal class SummarySheet(context: Context, attributes: AttributeSet?) : Linea
             requestLayout()
         }
 
+    /** What the keyboard covers of the sheet, which rises by as much, up to its largest size, with its content above that. */
+    var bottomInset = 0
+        set(value) {
+            if (field == value) return
+            field = value
+            insetAnimator?.cancel()
+            insetAnimator = ValueAnimator.ofInt(paddingBottom, value).apply {
+                duration = MILLIS
+                interpolator = DecelerateInterpolator(1.8f)
+                addUpdateListener { updatePadding(bottom = it.animatedValue as Int) }
+                start()
+            }
+        }
+
+    /** The user has begun to drag the sheet. */
+    var onDragged: () -> Unit = {}
+
     /** The user has dragged the sheet out of view. */
     var onDraggedAway: () -> Unit = {}
 
     private val header get() = getChildAt(0)
-    private val content get() = getChildAt(childCount - 1)
+    private val content get() = getChildAt(1)
     private val configuration = ViewConfiguration.get(context)
     private var available = 0
     // The height on the way from one size to another. Below the header's, the sheet moves out of view instead.
     private var passing: Float? = null
     private var animator: ValueAnimator? = null
+    private var insetAnimator: ValueAnimator? = null
 
     private var velocity: VelocityTracker? = null
     private var dragging = false
     private var pressedHeader = false
+    private var pressedContent = false
     private var pressedX = 0f
     private var pressedY = 0f
     private var lastY = 0f
@@ -74,7 +94,7 @@ internal class SummarySheet(context: Context, attributes: AttributeSet?) : Linea
         return when (size) {
             Size.Header -> least
             // Half of a phone on its side has room for a line or two.
-            Size.Half -> maxOf(available / 2, dp(300)).coerceAtMost(most)
+            Size.Half -> (maxOf(available / 2, dp(300)) + paddingBottom).coerceAtMost(most)
             Size.Full -> most
         }
     }
@@ -105,7 +125,7 @@ internal class SummarySheet(context: Context, attributes: AttributeSet?) : Linea
     private fun animateTo(target: Int, then: () -> Unit) {
         animator?.cancel()
         animator = ValueAnimator.ofFloat(passing ?: height.toFloat(), target.toFloat()).apply {
-            duration = 220
+            duration = MILLIS
             interpolator = DecelerateInterpolator(1.8f)
             addUpdateListener { moveTo(it.animatedValue as Float) }
             var canceled = false
@@ -151,7 +171,7 @@ internal class SummarySheet(context: Context, attributes: AttributeSet?) : Linea
                 track(event)
                 val dy = event.rawY - pressedY
                 if (abs(dy) > configuration.scaledTouchSlop && abs(dy) > abs(event.rawX - pressedX) &&
-                    (pressedHeader || (dy > 0 && !content.canScrollVertically(-1))))
+                    (pressedHeader || (pressedContent && dy > 0 && !content.canScrollVertically(-1))))
                     startDrag(event)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> endDrag(settles = false)
@@ -184,6 +204,7 @@ internal class SummarySheet(context: Context, attributes: AttributeSet?) : Linea
         pressedX = event.rawX
         pressedY = event.rawY
         pressedHeader = event.y < header.bottom
+        pressedContent = !pressedHeader && event.y < content.bottom
         velocity?.recycle()
         velocity = VelocityTracker.obtain()
         track(event)
@@ -199,6 +220,7 @@ internal class SummarySheet(context: Context, attributes: AttributeSet?) : Linea
 
     private fun startDrag(event: MotionEvent) {
         dragging = true
+        onDragged()
         animator?.cancel()
         passing = passing ?: height.toFloat()
         lastY = event.rawY
@@ -218,6 +240,7 @@ internal class SummarySheet(context: Context, attributes: AttributeSet?) : Linea
 
     override fun onDetachedFromWindow() {
         animator?.cancel()
+        insetAnimator?.cancel()
         super.onDetachedFromWindow()
     }
 
@@ -227,5 +250,8 @@ internal class SummarySheet(context: Context, attributes: AttributeSet?) : Linea
 
         // In dp per second.
         private const val FLING_DP = 600
+
+        // From one size to another, or up with the keyboard.
+        private const val MILLIS = 220L
     }
 }

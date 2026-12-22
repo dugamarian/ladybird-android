@@ -146,6 +146,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private var statusBarHeight = 0
     /** Whether the keyboard is up. The address bar stays above it only while it, or find in page, is typed into. */
     private var keyboardShown = false
+    private var keyboardIsForSummary = false
     private var toolbarTargetVisible = true
     private var toolbarPage: WebView? = null
     /** Whether the navigation bar is under the address bar, rather than at a side of the screen. */
@@ -663,6 +664,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
         // Views lose their focus as they go away, which isn't the user's doing.
         old.urlField.onFocusChangeListener = null
+        summaryPanel?.detach()
         old.frameRate.removeCallbacks(frameRateTicker)
         cancelToolbarAnimation()
         (view?.parent as? ViewGroup)?.removeView(view)
@@ -798,8 +800,12 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             // The page has the screen from its top, and shows under the status bar, as in Safari. The address bar is at
             // the bottom, and reaches under the navigation bar so its color (theme color, incognito) fills it too. The
             // keyboard pushes the bar up while it's typed into, and covers it otherwise. A page in full screen has all
-            // of the screen, the cutout too.
-            keyboardShown = ime.bottom > bars.bottom
+            // of the screen, the cutout too. A keyboard for a question in the summary's panel only moves the panel, also
+            // on its way out, unless another field has it by then.
+            val hasKeyboard = ime.bottom > bars.bottom
+            keyboardIsForSummary = summaryPanel?.isTyping == true ||
+                (keyboardIsForSummary && hasKeyboard && currentFocus?.onCheckIsTextEditor() != true)
+            keyboardShown = hasKeyboard && !keyboardIsForSummary
             statusBarHeight = if (fullscreen) 0 else bars.top
             // In landscape, three-button navigation can be at a side of the screen, over the window's background.
             navigationBarUnderToolbar = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom > 0
@@ -816,6 +822,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             updateToolbarVisibility()
             applyStatusBarHeight()
             summaryPanel?.setHidden(keyboardShown)
+            summaryPanel?.setBottomInset(if (hasKeyboard && !keyboardShown) ime.bottom - bars.bottom else 0)
             applySystemBarAppearance()
             WindowInsetsCompat.CONSUMED
         }
@@ -1393,6 +1400,12 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
             override fun findInPage(text: String) {
                 tab.view?.impl?.takeIf { it.isInitialized }?.findInPage(text)
+            }
+
+            override fun onTypingChanged(field: View, isTyping: Boolean) {
+                if (isTyping) showKeyboard(field) else hideKeyboard(field)
+                // Android has nothing to tell if the keyboard was there already, or stays for another field.
+                ViewCompat.requestApplyInsets(binding.root)
             }
 
             override fun onSummaryClosed() {

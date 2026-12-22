@@ -12,12 +12,14 @@ explains how releases are made.
   shrink to its header while you read. It's made for scientific articles: question, methods and sample, results with
   their figures, limitations and conclusion. It uses Google's Gemini API, free with a key from Google AI Studio, and
   shows the summary while Gemini writes it. If a model is slow or overloaded, or its free requests are used up, the
-  browser asks the next one, and goes with the first to answer. Tap a point to read the article's own words for it, and
-  **Show in the page** to go there. The browser marks the points whose quote or figures it doesn't find in the article.
-  It also says when an article is a preprint, and when the page showed only the abstract, for which it looks for the
-  full text in Europe PMC by DOI. Gemma 4 E2B can summarize on the device instead (a 2.6 GB download), even offline,
-  but takes minutes for a long article. The panel's menu switches between the two, and changes or removes the key and
-  the model. Summaries can still be wrong and can't read figures or PDF files.
+  browser asks the next one, and goes with the first to answer. Tap a point to read the article's own words for it,
+  and **Show in the page** to go there. The browser marks the points whose quote or figures it doesn't find in the
+  article. Below the summary, you can ask Gemini more about the article, one question after another. The answers have
+  quotes to tap too, and a mark where they're general knowledge rather than from the article. The panel also says when
+  an article is a preprint, and when the page showed only the abstract, for which it looks for the full text in Europe
+  PMC by DOI. Gemma 4 E2B can summarize on the device instead (a 2.6 GB download), even offline, but takes minutes for
+  a long article, and doesn't answer questions. The panel's menu switches between the two, and changes or removes the
+  key and the model. Summaries and answers can still be wrong and can't read figures or PDF files.
 - The new tab page shows your favorites. Add the current page from the menu or enter an address with the + tile.
   Long-press a favorite to edit or remove it.
 - **Settings → General → Keep address bar visible** keeps the page at the same height as you scroll.

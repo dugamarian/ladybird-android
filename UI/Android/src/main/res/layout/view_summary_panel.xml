@@ -115,4 +115,48 @@
             android:paddingTop="8dp"
             android:paddingBottom="16dp" />
     </ScrollView>
+
+    <!-- For questions about the page, whose answers come below the summary. -->
+    <LinearLayout
+        android:id="@+id/ask"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_marginTop="4dp"
+        android:layout_marginEnd="12dp"
+        android:layout_marginBottom="8dp"
+        android:background="@drawable/bg_summary_field"
+        android:gravity="bottom"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <EditText
+            android:id="@+id/question"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="@null"
+            android:hint="@string/summary_ask_hint"
+            android:imeOptions="actionSend"
+            android:importantForAutofill="no"
+            android:inputType="textCapSentences|textMultiLine"
+            android:maxLength="2000"
+            android:maxLines="4"
+            android:minHeight="48dp"
+            android:paddingStart="16dp"
+            android:paddingTop="13dp"
+            android:paddingEnd="4dp"
+            android:paddingBottom="13dp"
+            android:textAppearance="@style/TextAppearance.Ladybird.Body"
+            android:textColorHint="@color/text_secondary" />
+
+        <ImageButton
+            android:id="@+id/send"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="@drawable/bg_summary_send"
+            android:contentDescription="@string/summary_ask"
+            android:src="@drawable/ic_arrow_upward"
+            app:tint="@color/on_accent" />
+    </LinearLayout>
 </org.serenityos.ladybird.SummarySheet>

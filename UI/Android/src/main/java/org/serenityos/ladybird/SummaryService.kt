@@ -28,13 +28,18 @@ import kotlin.concurrent.thread
 import org.serenityos.ladybird.OnlineSummary.toJson
 
 /**
- * Bound only while a summary is made. Keep HTML parsing, native inference and the requests to the Gemini API out of the
- * UI process. A request with a "key" summarizes with Gemini, one without with the model on the device.
+ * Bound only while the summary panel is open, or the model is downloaded or removed. Keep HTML parsing, native inference
+ * and the requests to the Gemini API out of the UI process.
  */
 class SummaryService : Service() {
     companion object {
         const val INSTALL = 1
         const val REMOVE = 2
+        /**
+         * Summarizes an article, or answers the "question" about it. The page is in "source" or in shared memory, as HTML,
+         * or as text if arg2 is 1. With a "key", this asks Gemini, and without one the model on the device. For Gemini,
+         * the service keeps the article under its "id", so further requests with that needn't come with the page.
+         */
         const val SUMMARIZE = 3
         const val CANCEL = 4
         const val STATUS = 5
@@ -42,8 +47,10 @@ class SummaryService : Service() {
         const val RESULT = 7
         const val ERROR = 8
         const val DONE = 9
-        const val SUMMARIZE_TEXT = 10
-        const val RETRY_TEXT = 11
+        /** The service doesn't have the article, so the request has to come again with the page. */
+        const val NEEDS_PAGE = 10
+        /** The page's HTML has no text to read, so the request has to come again with the text that the page shows. */
+        const val NEEDS_TEXT = 11
         const val RESULT_ONLINE = 12
         /** What Gemini has written so far. */
         const val PARTIAL = 13
@@ -56,25 +63,20 @@ class SummaryService : Service() {
     }
 
     private var current: Request? = null
+    // The last one that Gemini was asked about, with its ID. Only the worker uses it.
+    private var kept: Pair<String, OnlineSummary.Article>? = null
 
     private val endpoint = Messenger(Handler(Looper.getMainLooper()) { message ->
-        val client = message.replyTo
         if (message.what == CANCEL) {
-            if (current?.client == client) current?.cancel()
+            if (current?.client == message.replyTo) current?.cancel()
         } else {
-            val command = message.what
-            val romanian = message.arg1 == 1
-            val page = message.obj as? SharedMemory
-            val inlineSource = message.data.getString("source")
-            val key = message.data.getString("key")
-            val request = Request(client)
+            val request = Request(message)
             // One that is winding down only delays the next, such as when the user picks another language.
             if (current?.canceled == false) {
-                page?.close()
-                runCatching { request.send(ERROR, getString(R.string.summary_busy)) }
+                request.refuse()
             } else {
                 current = request
-                worker.execute { request.run(command, page, inlineSource, romanian, key) }
+                worker.execute(request::run)
             }
         }
         true
@@ -87,7 +89,20 @@ class SummaryService : Service() {
         super.onDestroy()
     }
 
-    private inner class Request(val client: Messenger) {
+    /** There's no article to read, for a [reason] to tell the user, unless what's [missing] comes, if that can help. */
+    private class Unread(val reason: Int, val missing: Int?) : Exception()
+
+    private inner class Request(message: Message) {
+        val client: Messenger = message.replyTo
+        private val command = message.what
+        private val romanian = message.arg1 == 1
+        private val isText = message.arg2 == 1
+        private val page = message.obj as? SharedMemory
+        private val source: String? = message.data.getString("source")
+        private val key: String? = message.data.getString("key")
+        private val id: String? = message.data.getString("id")
+        private val question: String? = message.data.getString("question")
+
         @Volatile var canceled = false
             private set
         private var stop: (() -> Unit)? = null
@@ -132,16 +147,22 @@ class SummaryService : Service() {
             }
         }
 
-        fun run(command: Int, page: SharedMemory?, inlineSource: String?, romanian: Boolean, key: String?) {
+        fun refuse() {
+            page?.close()
+            runCatching { send(ERROR, getString(R.string.summary_busy)) }
+        }
+
+        fun run() {
             val model = SummaryModel(this@SummaryService)
-            var error: String? = getString(when (command) {
-                INSTALL -> R.string.summary_download_failed
-                REMOVE -> R.string.summary_remove_failed
+            var error: String? = getString(when {
+                command == INSTALL -> R.string.summary_download_failed
+                command == REMOVE -> R.string.summary_remove_failed
+                key != null -> R.string.summary_online_unknown
                 else -> R.string.summary_failed
             })
             var detail = ""
             var wrongKey = false
-            var retryText = false
+            var missing: Int? = null
             var result: String? = null
             var online: String? = null
             var numbers = emptyList<String>()
@@ -153,29 +174,20 @@ class SummaryService : Service() {
                             else getString(R.string.summary_downloading, percent))
                     }
                     REMOVE -> check(model.delete())
-                    SUMMARIZE, SUMMARIZE_TEXT -> {
-                        if (key != null) thread(isDaemon = true) { GeminiClient(key).connect() }
-                        retryText = command == SUMMARIZE
-                        error = getString(R.string.summary_transfer_failed)
-                        val source = inlineSource ?: readText(checkNotNull(page))
-                        error = getString(R.string.summary_empty)
-                        val article = if (command == SUMMARIZE_TEXT) ArticleSource(ScholarlyArticle.tidy(source))
-                            else ScholarlyArticle.read(source)
-                        check(article.text.isNotBlank())
-                        retryText = false
-                        if (key != null) {
-                            error = getString(R.string.summary_online_unknown)
-                            online = summarizeOnline(article, romanian, key).toJson()
-                        } else {
-                            error = getString(R.string.summary_failed)
-                            val text = summarizeOnDevice(model, article.text, romanian)
-                            // The device's model cites passages as [1] or [2, 3], which aren't figures of the article.
-                            numbers = Evidence.Source(article.text).unsupportedNumbers(text.replace(Regex("\\[[\\d,\\s–-]+]"), ""))
-                            result = text
-                        }
+                    SUMMARIZE -> if (key != null) {
+                        online = askGemini(article(key), key).toJson()
+                    } else {
+                        val article = read()
+                        val text = summarizeOnDevice(model, article.text)
+                        // The device's model cites passages as [1] or [2, 3], which aren't figures of the article.
+                        numbers = Evidence.Source(article.text).unsupportedNumbers(text.replace(Regex("\\[[\\d,\\s–-]+]"), ""))
+                        result = text
                     }
                 }
                 error = null
+            } catch (unread: Unread) {
+                missing = unread.missing
+                error = getString(unread.reason)
             } catch (lost: SummaryRace.Lost) {
                 wrongKey = lost.problem == GeminiClient.Problem.Key
                 error = when (lost.problem) {
@@ -204,7 +216,7 @@ class SummaryService : Service() {
                     if (current === this) current = null
                     runCatching {
                         when {
-                            retryText -> send(RETRY_TEXT)
+                            missing != null -> send(missing!!)
                             error != null -> send(ERROR, error!!, index = if (wrongKey) 1 else 0, detail = detail)
                             online != null -> send(RESULT_ONLINE, online!!)
                             result != null -> send(RESULT, result!!, numbers = numbers)
@@ -215,8 +227,25 @@ class SummaryService : Service() {
             }
         }
 
-        private fun summarizeOnline(source: ArticleSource, romanian: Boolean, key: String): OnlineSummary.Result {
-            var article = source
+        /** The article of the page that came with the request. */
+        private fun read(): ArticleSource {
+            var reason = R.string.summary_transfer_failed
+            try {
+                val content = source ?: readText(checkNotNull(page))
+                reason = R.string.summary_empty
+                val article = if (isText) ArticleSource(ScholarlyArticle.tidy(content)) else ScholarlyArticle.read(content)
+                check(article.text.isNotBlank())
+                return article
+            } catch (_: Exception) {
+                throw Unread(reason, if (source == null && page == null) NEEDS_PAGE else if (isText) null else NEEDS_TEXT)
+            }
+        }
+
+        /** The article that the request is about, which the service keeps for the next one. */
+        private fun article(key: String): OnlineSummary.Article {
+            kept?.takeIf { it.first == id }?.let { return it.second }
+            if (source != null || page != null) thread(isDaemon = true) { GeminiClient(key).connect() }
+            var article = read()
             var fromEuropePmc = false
             if (article.abstractOnly && (article.doi != null || article.pmid != null)) {
                 send(STATUS, getString(R.string.summary_europe_pmc))
@@ -225,6 +254,10 @@ class SummaryService : Service() {
                     fromEuropePmc = true
                 }
             }
+            return OnlineSummary.Article(article, fromEuropePmc).also { kept = id.orEmpty() to it }
+        }
+
+        private fun askGemini(article: OnlineSummary.Article, key: String): OnlineSummary.Result {
             // Which models a key can use, and how much of their free use is left, is another matter for another key.
             val preferences = getSharedPreferences("summary_models", MODE_PRIVATE)
             val owner = MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
@@ -232,8 +265,8 @@ class SummaryService : Service() {
             val race = SummaryRace(GeminiClient(key), memory)
             try {
                 return cancelable(race::cancel) {
-                    OnlineSummary.summarize(
-                        race, article, romanian, fromEuropePmc,
+                    OnlineSummary.write(
+                        race, article, romanian, question?.let(OnlineSummary::questionFromJson),
                         asked = { send(STATUS, getString(R.string.summary_waiting_for, it.joinToString(", "))) },
                         publish = { send(PARTIAL, it.toJson()) }
                     )
@@ -256,7 +289,7 @@ class SummaryService : Service() {
             }
         }
 
-        private fun summarizeOnDevice(model: SummaryModel, text: String, romanian: Boolean): String {
+        private fun summarizeOnDevice(model: SummaryModel, text: String): String {
             val parts = ArticleSummary.split(text)
             send(STATUS, getString(R.string.summary_loading))
             val engine = Engine(EngineConfig(

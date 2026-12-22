@@ -91,8 +91,8 @@ class Tab(
     val isReaderView get() = readerOf != null && url == ABOUT_SRCDOC
     /** The address to share or keep: a reader page's is that of the page it was made from. */
     val pageUrl get() = if (isReaderView) readerOf!! else url
-    /** The summaries that the user has had made of the page, to show them again at once. */
-    internal var summaries: List<PageSummary> = emptyList()
+    /** The summaries of the page that the user last had one made of, and their questions about it. */
+    internal var notes: PageNotes? = null
     /** The installed site that this tab shows as an app, without the browser's address bar. */
     var webApp: WebApp? = null
     /** What the app that opened this tab as a custom tab asked of it, until the user takes the tab into the browser. */

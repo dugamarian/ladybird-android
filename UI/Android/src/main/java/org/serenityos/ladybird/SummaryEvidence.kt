@@ -142,15 +142,19 @@ internal object Evidence {
 
         /**
          * The numbers of a claim that the text doesn't have, which the reader needs to check: a model may round,
-         * compute or invent them. Counts up to 12 are left out, as a text may spell them out, but not percentages.
+         * compute or invent them. Counts up to 12 are left out, as a text may spell them out, but not percentages. So
+         * are the numbers that the reader has [asked] about.
          */
-        fun unsupportedNumbers(claim: String): List<String> = number.findAll(claim)
-            .filterNot { match ->
-                val count = match.value.length <= 2 && match.value.all(Char::isDigit) && match.value.toInt() <= 12
-                count && !claim.substring(match.range.last + 1).trimStart().startsWith("%")
-            }
-            .map { it.value }
-            .filterNot { token -> values(token).any { it in numbers } }
-            .distinct().toList()
+        fun unsupportedNumbers(claim: String, asked: String = ""): List<String> {
+            val known = number.findAll(asked).flatMap { values(it.value) }.toSet()
+            return number.findAll(claim)
+                .filterNot { match ->
+                    val count = match.value.length <= 2 && match.value.all(Char::isDigit) && match.value.toInt() <= 12
+                    count && !claim.substring(match.range.last + 1).trimStart().startsWith("%")
+                }
+                .map { it.value }
+                .filterNot { token -> values(token).any { it in numbers || it in known } }
+                .distinct().toList()
+        }
     }
 }

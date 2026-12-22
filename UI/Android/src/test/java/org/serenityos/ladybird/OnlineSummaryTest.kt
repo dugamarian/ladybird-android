@@ -13,10 +13,11 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.serenityos.ladybird.OnlineSummary.asWritten
 import org.serenityos.ladybird.OnlineSummary.toJson
 
 class OnlineSummaryTest {
-    private val article = ArticleSource(
+    private val source = ArticleSource(
         text = "## Results\nThe risk of stroke was lower with the salt substitute (rate ratio, 0.86; 95% CI, 0.77 to 0.96).\n" +
             "## Discussion\nThe trial was open-label, and adherence was not measured in every village.",
         title = "Salt substitution and stroke",
@@ -24,6 +25,7 @@ class OnlineSummaryTest {
         journal = "N Engl J Med",
         preprint = true,
     )
+    private val article = OnlineSummary.Article(source)
 
     private val summary = """
         Substitutul de sare a redus AVC (RR 0,86), cu dovezi solide.
@@ -40,6 +42,14 @@ class OnlineSummaryTest {
     private fun read(text: String, finished: Boolean = true) = OnlineSummary.Draft(article).read(text, finished)
 
     private fun List<OnlineSummary.Section>.shown() = map { section -> section.heading to section.points.map { it.text } }
+
+    /** The turns of the conversation that a request has, each with who says it and its texts. */
+    private fun turns(request: JSONObject) = request.getJSONArray("contents").let { turns ->
+        (0 until turns.length()).map { turns.getJSONObject(it) }.map { turn ->
+            val parts = turn.getJSONArray("parts")
+            turn.getString("role") to (0 until parts.length()).map { parts.getJSONObject(it).getString("text") }
+        }
+    }
 
     @Test
     fun sendsTheArticleAsDataBeforeTheQuestion() {
@@ -61,6 +71,116 @@ class OnlineSummaryTest {
         assertTrue(text.getJSONObject(1).getString("text").contains("in English"))
         assertTrue(text.getJSONObject(1).getString("text").contains("at most 5 consecutive words"))
         assertEquals("low", shortened.getJSONObject("generationConfig").getJSONObject("thinkingConfig").getString("thinkingLevel"))
+    }
+
+    @Test
+    fun asksInAConversationAboutTheArticle() {
+        val summarized = OnlineSummary.request(source, romanian = true, maxChars = 1000)
+        val question = OnlineSummary.Question("Cine a plătit?", "Un rezumat.", listOf("De ce?" to "Pentru că. [[a]]", "Cum?" to "Așa."))
+        val request = OnlineSummary.request(source, romanian = true, maxChars = 1000, question = question)
+        // It begins as the request for the summary did.
+        assertEquals(summarized.getJSONObject("systemInstruction").toString(), request.getJSONObject("systemInstruction").toString())
+        val turns = turns(request)
+        assertEquals(turns(summarized).single(), turns[0])
+        assertEquals(
+            listOf("model" to listOf("Un rezumat."), "user" to listOf("De ce?"), "model" to listOf("Pentru că. [[a]]"),
+                "user" to listOf("Cum?"), "model" to listOf("Așa.")),
+            turns.subList(1, 6)
+        )
+        val (role, texts) = turns[6]
+        assertEquals("user" to "Cine a plătit?", role to texts[0])
+        assertTrue(texts[1].contains("in the language of the question, or in Romanian if"))
+        assertTrue(texts[1].contains("at most 12 consecutive words"))
+        assertFalse(texts[1].contains("the full text may have the answer"))
+        assertEquals(2 to 7, texts.size to turns.size)
+
+        // Without a summary, it's all in one turn.
+        val first = turns(OnlineSummary.request(source, romanian = false, maxChars = 60, question = OnlineSummary.Question("Why?"))).single()
+        assertEquals("user" to 3, first.first to first.second.size)
+        assertTrue(first.second[0].startsWith("<document>\n"))
+        assertEquals("Why?", first.second[1])
+        assertTrue(first.second[2].contains("only the beginning of the article, also say then that the full text may have the answer."))
+        val abstract = OnlineSummary.request(ArticleSource("a", abstractOnly = true), false, 1000, question = OnlineSummary.Question("Why?"))
+        assertTrue(turns(abstract).single().second[2].contains("only the abstract of the article"))
+
+        val copy = OnlineSummary.questionFromJson(question.toJson())
+        assertEquals(question.text to question.summary, copy.text to copy.summary)
+        assertEquals(question.earlier, copy.earlier)
+        assertNull(OnlineSummary.questionFromJson(OnlineSummary.Question("Why?").toJson()).summary)
+    }
+
+    @Test
+    fun readsAnswers() {
+        val question = OnlineSummary.Question("De ce 600 de sate și nu 300?", earlier = listOf("Dar 95%?" to "Da."))
+        fun read(text: String, finished: Boolean = true) = OnlineSummary.Draft(article, question).read(text, finished)
+        val answer = """
+            **Răspuns:** Articolul nu spune de ce nu 300. Riscul a fost mai mic. [[The risk of stroke was lower]]
+            - Raportul ratelor: 0,86 [[rate ratio, 0.86]], cu IÎ 95% de la 0,77 [[95% CI, 0.77 to 0.96]].
+            - În general, un raport sub 1 înseamnă un risc cu 14% mai mic aici.
+            Studiul a fost deschis
+            [[The trial was open-label]]
+        """.trimIndent()
+        val (tldr, sections) = read(answer)
+        assertEquals("", tldr)
+        val points = sections.single().points
+        assertEquals("", sections.single().heading)
+        assertEquals(
+            listOf(
+                "Articolul nu spune de ce nu 300. Riscul a fost mai mic.",
+                "Raportul ratelor: 0,86, cu IÎ 95% de la 0,77.",
+                "În general, un raport sub 1 înseamnă un risc cu 14% mai mic aici.",
+                "Studiul a fost deschis",
+            ),
+            points.map { it.text }
+        )
+        assertEquals(listOf(false, true, true, false), points.map { it.listed })
+        assertEquals(listOf(Evidence.Match.Found, Evidence.Match.Found, Evidence.Match.None, Evidence.Match.Found), points.map { it.match })
+        assertEquals("rate ratio, 0.86 … 95% CI, 0.77 to 0.96", points[1].quote)
+        // The figures of the reader's questions aren't the model's.
+        assertEquals(listOf(emptyList(), emptyList(), listOf("14"), emptyList<String>()), points.map { it.numbers })
+
+        // What there is at any moment stays.
+        val draft = OnlineSummary.Draft(article, question)
+        for (length in 1..answer.length) {
+            val (none, some) = draft.read(answer.take(length), finished = false)
+            assertEquals("", none)
+            some.flatMap { it.points }.zip(points).forEach { (point, final) ->
+                // Until its colon, a label can be a sentence.
+                if (length > 14) assertTrue("${point.text} in ${final.text}", final.text.startsWith(point.text))
+            }
+        }
+
+        // A model goes on from what it wrote, but not from what it made up.
+        val result = OnlineSummary.Result("m", "", emptyList(), read("Da. [[The trial was open-label]]\n- Nu. [[Nobody was blinded to it]]").second,
+            1, false, false, null, false, true)
+        assertEquals("Da. [[The trial was open-label]]\n- Nu.", result.asWritten())
+        val copy = OnlineSummary.fromJson(result.toJson())
+        assertEquals(result.points, copy.points)
+    }
+
+    @Test
+    fun givesEachSentenceItsQuote() {
+        val text = "Riscul a fost mai mic. [[The risk of stroke was lower]] Studiul a fost deschis [[the trial was open-label]]. " +
+            "Cf. autorilor et al. [[adherence was not measured]] în toate satele. [[in every village]] [[the salt substitute]]"
+        val points = OnlineSummary.Draft(article, OnlineSummary.Question("?")).read(text, finished = true).second.single().points
+        assertEquals(
+            listOf(
+                "Riscul a fost mai mic." to "The risk of stroke was lower",
+                "Studiul a fost deschis." to "the trial was open-label",
+                "Cf. autorilor et al. în toate satele." to "adherence was not measured … in every village … the salt substitute",
+            ),
+            points.map { it.text to it.quote }
+        )
+        assertTrue(points.all { it.match == Evidence.Match.Found })
+        // While it's written, those before the last have theirs.
+        val part = OnlineSummary.Draft(article, OnlineSummary.Question("?")).read(text.substringBefore(" deschis"), finished = false).second.single().points
+        assertEquals(listOf("Riscul a fost mai mic.", "Studiul a fost"), part.map { it.text })
+        assertEquals(listOf(Evidence.Match.Found, Evidence.Match.Pending), part.map { it.match })
+        // A quote can have brackets of its own.
+        val nested = OnlineSummary.Draft(OnlineSummary.Article(ArticleSource("The mean was 4 mm (95% CI [3 to 5]) in all.")))
+            .read("- Media a fost 4 mm. [[95% CI [3 to 5]]]", finished = true).second.single().points.single()
+        assertEquals("Media a fost 4 mm." to "95% CI [3 to 5]", nested.text to nested.quote)
+        assertEquals(Evidence.Match.Found, nested.match)
     }
 
     @Test
@@ -136,7 +256,7 @@ class OnlineSummaryTest {
             sections.shown()
         )
         val points = sections.flatMap { it.points }
-        assertEquals(listOf("The trial was open-label\" … adherence was not measured", "", "The trial was open-label, and adherence", "The trial was open-label."), points.map { it.quote })
+        assertEquals(listOf("The trial was open-label … adherence was not measured", "", "The trial was open-label, and adherence", "The trial was open-label."), points.map { it.quote })
         assertEquals(listOf(Evidence.Match.Found, Evidence.Match.None, Evidence.Match.Found, Evidence.Match.Found), points.map { it.match })
 
         // Points without a heading, or without a sentence above them.
@@ -163,7 +283,7 @@ class OnlineSummaryTest {
         }.use { server ->
             val published = mutableListOf<OnlineSummary.Result>()
             val asked = mutableListOf<List<String>>()
-            val result = OnlineSummary.summarize(race(server), article, romanian = true, asked = { asked.add(it) }, publish = { published.add(it) })
+            val result = OnlineSummary.write(race(server), article, romanian = true, asked = { asked.add(it) }, publish = { published.add(it) })
             assertEquals(listOf(listOf("gemini-9-flash-lite")), asked)
             assertEquals(summary.take(20).trim(), published.first().tldr)
             assertTrue(published.size in 2..3)
@@ -174,9 +294,9 @@ class OnlineSummaryTest {
             assertTrue(result.preprint)
             assertEquals(article.words, result.words)
             // The model takes 40 tokens, and so 120 of the characters.
-            assertEquals(100 * 120 / article.text.length, result.shortenedTo)
+            assertEquals(100 * 120 / source.text.length, result.shortenedTo)
             val sent = JSONObject(server.requests.single().body).getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
-            assertTrue(sent.getJSONObject(0).getString("text").endsWith("\n\n${article.text.take(120)}\n</document>"))
+            assertTrue(sent.getJSONObject(0).getString("text").endsWith("\n\n${source.text.take(120)}\n</document>"))
 
             val copy = OnlineSummary.fromJson(result.toJson())
             assertEquals(result.toJson(), copy.toJson())
@@ -195,7 +315,7 @@ class OnlineSummaryTest {
             200 to part("Unu.\n") + part("## H\n- A.\n") + part("- B.\n") + FakeServer.pause(500) + part("- C.", "STOP")
         }.use { server ->
             val published = mutableListOf<Int>()
-            OnlineSummary.summarize(race(server), article, romanian = true, publish = { published.add(it.points.size) })
+            OnlineSummary.write(race(server), article, romanian = true, publish = { published.add(it.points.size) })
             // Not only when the model writes more.
             assertTrue("$published", 2 in published)
         }
@@ -204,8 +324,24 @@ class OnlineSummaryTest {
     @Test
     fun rejectsAnAnswerWithoutASummary() {
         FakeServer { 200 to part("```\n```", "STOP") }.use { server ->
-            val lost = assertThrows(SummaryRace.Lost::class.java) { OnlineSummary.summarize(race(server), article, romanian = true) }
-            assertEquals("Empty summary", lost.message)
+            val lost = assertThrows(SummaryRace.Lost::class.java) { OnlineSummary.write(race(server), article, romanian = true) }
+            assertEquals("Empty answer", lost.message)
+        }
+    }
+
+    @Test
+    fun answersAQuestion() {
+        FakeServer { 200 to part("Da, deschis. [[The trial was open-label]]\n") + FakeServer.pause(150) + part("- Atât.", "STOP") }.use { server ->
+            val published = mutableListOf<OnlineSummary.Result>()
+            val question = OnlineSummary.Question("A fost deschis?", summary)
+            val result = OnlineSummary.write(race(server), article, romanian = true, question, publish = { published.add(it) })
+            assertEquals("", result.tldr)
+            assertEquals(listOf("Da, deschis.", "Atât."), result.points.map { it.text })
+            assertEquals("Da, deschis.", published.first().points.single().text)
+            val turns = turns(JSONObject(server.requests.single().body))
+            assertEquals(listOf("user", "model", "user"), turns.map { it.first })
+            assertEquals(summary, turns[1].second.single())
+            assertEquals("A fost deschis?", turns[2].second.first())
         }
     }
 }

@@ -18,24 +18,36 @@ import android.os.Messenger
 import android.os.SharedMemory
 import android.system.OsConstants
 import kotlin.concurrent.thread
+import org.serenityos.ladybird.OnlineSummary.toJson
 
 /**
- * One request to the summary service, from connecting to it until it answers. For a summary, [tab] gives the content of
- * its page while the service's process starts. A [key] of the Gemini API asks Gemini rather than the model on the device.
+ * One request to the summary service, from connecting to it until it answers. For a summary, or a question about a page,
+ * the [subject]'s tab gives the content of the page while the service's process starts.
  */
 internal class SummaryRequest(
     private val context: Context,
     private val command: Int,
-    private val tab: Tab? = null,
-    private val romanian: Boolean = false,
-    private val key: String? = null,
+    private val subject: Subject? = null,
     private val onUpdate: (Update) -> Unit,
 ) : ServiceConnection {
+    class Subject(
+        val tab: Tab,
+        val romanian: Boolean,
+        /** A key of the Gemini API, which asks Gemini rather than the model on the device. */
+        val key: String?,
+        /** What the service keeps the article under for the next request, if that's for Gemini. */
+        val id: String,
+        /** Whether an earlier request has had the service read the page. */
+        val isRead: Boolean,
+        /** What to ask rather than for a summary. */
+        val question: OnlineSummary.Question?,
+    )
+
     sealed interface Update {
         class Status(val text: String) : Update
         /** The model on the device reads this passage, which its summary can cite by its number. */
         class Passage(val text: String, val number: Int, val count: Int) : Update
-        /** What Gemini has written so far, or the whole summary once it's finished. */
+        /** What Gemini has written so far, or the whole summary or answer once it's finished. */
         class Online(val result: OnlineSummary.Result) : Update
         /** The summary by the model on the device, with the figures in it that the article doesn't have. */
         class Device(val text: String, val numbers: List<String>) : Update
@@ -67,7 +79,8 @@ internal class SummaryRequest(
                 SummaryService.STATUS -> onUpdate(Update.Status(text))
                 SummaryService.PASSAGE -> onUpdate(Update.Passage(text, message.arg1, message.arg2))
                 SummaryService.PARTIAL -> runCatching { OnlineSummary.fromJson(text) }.onSuccess { onUpdate(Update.Online(it)) }
-                SummaryService.RETRY_TEXT -> requestPage(renderedText = true)
+                SummaryService.NEEDS_PAGE -> requestPage(renderedText = false)
+                SummaryService.NEEDS_TEXT -> requestPage(renderedText = true)
                 SummaryService.ERROR ->
                     end(Update.Failed(text, message.data.getString("detail").orEmpty(), wrongKey = message.arg1 == 1))
                 SummaryService.RESULT -> end(Update.Device(text, message.data.getStringArrayList("numbers").orEmpty()))
@@ -82,7 +95,7 @@ internal class SummaryRequest(
     fun start() {
         active = true
         if (!context.bindService(Intent(context, SummaryService::class.java), this, Context.BIND_AUTO_CREATE)) fail()
-        else if (command == SummaryService.SUMMARIZE) requestPage(renderedText = false)
+        else if (subject != null && !subject.isRead) requestPage(renderedText = false)
         else send(message(command))
     }
 
@@ -107,17 +120,21 @@ internal class SummaryRequest(
         onUpdate(update)
     }
 
-    private fun fail(reason: Int = if (key != null) R.string.summary_online_unknown else R.string.summary_failed) =
+    private fun fail(reason: Int = if (subject?.key != null) R.string.summary_online_unknown else R.string.summary_failed) =
         end(Update.Failed(context.getString(reason)))
 
     private fun message(kind: Int) = Message.obtain(null, kind).apply {
         replyTo = receiver
-        arg1 = if (romanian) 1 else 0
+        if (subject == null || kind == SummaryService.CANCEL) return@apply
+        arg1 = if (subject.romanian) 1 else 0
+        data.putString("key", subject.key)
+        data.putString("id", subject.id)
+        data.putString("question", subject.question?.toJson())
     }
 
     private fun requestPage(renderedText: Boolean) {
-        val tab = tab ?: return fail()
-        if (renderedText) onUpdate(Update.Status(context.getString(R.string.summary_reading_text)))
+        val tab = subject?.tab ?: return fail()
+        onUpdate(Update.Status(context.getString(if (renderedText) R.string.summary_reading_text else R.string.summary_reading)))
         handler.postDelayed(pageIsStuck, PAGE_MILLIS)
         tab.requestPageContent(renderedText) { content ->
             if (!active) return@requestPageContent
@@ -135,8 +152,8 @@ internal class SummaryRequest(
 
     private fun sendPage(source: String, renderedText: Boolean) {
         sendsRenderedText = renderedText
-        val message = message(if (renderedText) SummaryService.SUMMARIZE_TEXT else SummaryService.SUMMARIZE)
-        if (key != null) message.data.putString("key", key)
+        val message = message(command)
+        message.arg2 = if (renderedText) 1 else 0
         if (source.length <= INLINE_CHARS) {
             message.data.putString("source", source)
             return send(message)
