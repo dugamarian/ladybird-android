@@ -7,6 +7,8 @@ explains how releases are made.
 
 ## Unreleased
 
+## 0.4.1.8 (2026-12-22)
+
 ### Fixed
 - Selected text shows in a translucent blue in either theme. Before, pages in the app's own theme were selected in a
   near black in the dark theme, so that a selection on such pages as GitHub's could not be seen, and in a dark red in
