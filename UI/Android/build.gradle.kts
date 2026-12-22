@@ -1,8 +1,8 @@
 import java.util.Properties
 
 plugins {
-    id("com.android.application") version "8.11.0"
-    id("org.jetbrains.kotlin.android") version "2.1.20"
+    id("com.android.application") version "8.13.2"
+    id("org.jetbrains.kotlin.android") version "2.2.21"
 }
 
 // With -PladybirdNativeBuildDir=<CMake build directory>, Gradle packages a native build made beforehand (with
@@ -156,6 +156,8 @@ androidComponents {
 }
 
 dependencies {
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.16.0")
+    implementation("org.jsoup:jsoup:1.21.2")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("com.google.android.material:material:1.12.0")

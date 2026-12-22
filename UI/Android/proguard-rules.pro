@@ -2,6 +2,8 @@
 
 # The native code finds these by their names.
 -keep class org.serenityos.ladybird.** { *; }
+# LiteRT-LM reads sampler and thinking configuration and creates exceptions through JNI.
+-keep class com.google.ai.edge.litertlm.** { *; }
 
 # Shorter names would only make stack traces unreadable, as the app's source is public.
 -dontobfuscate

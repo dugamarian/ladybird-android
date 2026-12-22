@@ -3857,6 +3857,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             add(R.drawable.ic_find_in_page, R.string.find_in_page) { showFindBar() }
             if (!tab.isReaderView)
                 add(R.drawable.ic_list, R.string.reader_view) { openReaderView(tab) }
+            if (bookmarkable || tab.isReaderView)
+                add(R.drawable.ic_description, R.string.summary_action) { SummaryDialog(this, tab).show() }
             if (tab.translation.translated)
                 add(R.drawable.ic_public, R.string.show_original) { tab.view?.impl?.showOriginal() }
             else if (tab.translation.offered)

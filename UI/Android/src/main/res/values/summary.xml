@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="summary_action">Summarize on device</string>
+    <string name="summary_setup">Download Gemma 4 E2B (2.6 GB) from Hugging Face on an unmetered connection. You can resume an interrupted download here. Only the model is downloaded. Article text stays on this device.</string>
+    <string name="summary_language">Summary language · Gemma 4 E2B</string>
+    <string name="summary_start">Summarize</string>
+    <string name="summary_remove">Remove model</string>
+    <string name="summary_remove_question">Delete Gemma 4 E2B and any partial download from this device?</string>
+    <string name="summary_remove_failed">Could not remove the model.</string>
+    <string name="summary_space">Free at least 3 GB of storage before downloading the model.</string>
+    <string name="summary_metered">Connect to an unmetered network such as Wi-Fi and try again.</string>
+    <string name="summary_downloading">Downloading Gemma 4 E2B · %1$d%%</string>
+    <string name="summary_checking">Verifying the model…</string>
+    <string name="summary_download_failed">Could not download or verify Gemma 4 E2B. Check your connection and free space, then try again.</string>
+    <string name="summary_busy">Another summary or download is still running. Try again shortly.</string>
+    <string name="summary_empty">No article text available. Open the full HTML article. Very large documents and PDF files are not supported.</string>
+    <string name="summary_failed">Could not run the local model. Free some memory and try again.</string>
+    <string name="summary_preparing">Preparing…</string>
+    <string name="summary_loading">Loading Gemma 4 E2B…</string>
+    <string name="summary_part">Summarizing passage %1$d of %2$d…</string>
+    <string name="summary_combining">Combining the findings…</string>
+    <string name="summary_warning">Generated locally from extracted text. Check figures, citations and conclusions against the original article.</string>
+    <string name="summary_sources">Passages</string>
+    <string name="summary_source">Passage [%1$d]</string>
+</resources>

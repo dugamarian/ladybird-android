@@ -8,6 +8,10 @@ explains how releases are made.
 ## Unreleased
 
 ### Added
+- **Summarize on device** creates a Romanian or English summary of an HTML article, even offline. Download Gemma 4
+  E2B (2.6 GB) once over an unmetered connection. You can remove it from the same menu. For long articles the
+  browser combines notes from numbered passages. Open **Passages** to check the evidence against the text.
+  The model can make mistakes and cannot read figures or PDF files.
 - The new tab page shows your favorites. Add the current page from the menu or enter an address with the + tile.
   Long-press a favorite to edit or remove it.
 - **Settings → General → Keep address bar visible** keeps the page at the same height as you scroll.
