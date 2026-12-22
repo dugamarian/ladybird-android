@@ -129,7 +129,7 @@ static Core::AnonymousBuffer load_system_theme()
         warnln("Unable to load the system theme: {}", theme_ini.error());
         return {};
     }
-    auto theme = Gfx::load_system_theme(theme_ini.value()->filesystem_path().to_byte_string());
+    auto theme = Gfx::load_system_theme(theme_ini.value()->filesystem_path());
     if (theme.is_error()) {
         warnln("Unable to load the system theme: {}", theme.error());
         return {};

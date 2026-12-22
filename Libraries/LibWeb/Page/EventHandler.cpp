@@ -3457,7 +3457,7 @@ EventResult EventHandler::dispatch_pointer_input(Web::MouseEvent const& input, C
         // focuses or clicks anything in it.
         if (!child && content_navigable && is_touch) {
             if (auto* container_layout = container->layout_node(read)) {
-                auto result = dispatch_event_to_nested_navigable(*this, *container_layout, container, visual_viewport_position, remote_target, [](EventHandler&, CSSPixelPoint) {
+                auto result = dispatch_event_to_nested_navigable(*container_layout, container, visual_viewport_position, remote_target, [](EventHandler&, CSSPixelPoint) {
                     return EventResult::Dropped;
                 });
                 if (result.has_value()) {

@@ -264,7 +264,7 @@ private:
 
         auto chroma_width = (m_width + 1) / 2;
         auto chroma_height = (m_height + 1) / 2;
-        auto size = Camera::i420_size(m_width, m_height);
+        auto size = i420_size(m_width, m_height);
         if (m_upright.size() != size && (m_upright.try_resize(size).is_error() || m_converted.try_resize(size).is_error()))
             return;
 
