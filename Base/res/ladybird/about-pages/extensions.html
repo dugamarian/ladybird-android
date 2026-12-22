@@ -74,6 +74,22 @@
                 margin: 0;
                 padding-left: 20px;
             }
+
+            /* On a phone, the controls beside the text would leave it a narrow column. */
+            @media (max-width: 540px) {
+                .extension {
+                    flex-direction: column;
+                    align-items: stretch;
+                }
+
+                .extension-controls {
+                    flex-wrap: wrap;
+                }
+
+                .extension-enabled-label:has(.extension-enabled) {
+                    margin-right: auto;
+                }
+            }
         </style>
     </head>
     <body>
