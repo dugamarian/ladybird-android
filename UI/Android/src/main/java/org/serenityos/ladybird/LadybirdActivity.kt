@@ -114,6 +114,7 @@ import java.time.ZoneId
 import java.time.temporal.IsoFields
 import java.util.zip.ZipFile
 import org.json.JSONArray
+import org.serenityos.ladybird.BrowserStore.SuggestionSource
 import org.serenityos.ladybird.databinding.ActivityMainBinding
 
 class LadybirdActivity : AppCompatActivity(), TabHost {
@@ -1247,8 +1248,14 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 items.add(SuggestionItem(trimmed, "", R.drawable.ic_public, trimmed))
             else
                 items.add(SuggestionItem(trimmed, getString(R.string.search_with, store.searchEngine), R.drawable.ic_search, trimmed))
-            for (s in store.suggestions(trimmed, 6))
-                items.add(SuggestionItem(s.title.ifBlank { s.url }, BrowserStore.stripScheme(s.url), if (s.isBookmark) R.drawable.ic_star else R.drawable.ic_history, s.url))
+            for (s in store.suggestions(trimmed, 6, isIncognito = activeTab?.isIncognito != false)) {
+                val icon = when (s.source) {
+                    SuggestionSource.Favorite -> R.drawable.ic_home
+                    SuggestionSource.Bookmark -> R.drawable.ic_star
+                    SuggestionSource.History -> R.drawable.ic_history
+                }
+                items.add(SuggestionItem(s.title.ifBlank { s.url }, BrowserStore.stripScheme(s.url), icon, s.url))
+            }
             if (looksLikeUrl)
                 items.add(SuggestionItem(trimmed, getString(R.string.search_with, store.searchEngine), R.drawable.ic_search, "search:$trimmed"))
         } else if (!binding.ntp.root.isVisible && activeTab?.isIncognito == false) {
@@ -4257,6 +4264,9 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
             header(getString(R.string.settings_general))
             link(R.drawable.ic_search, getString(R.string.search_engine), store.searchEngine) { chooseSearchEngine() }
+            toggle(R.drawable.ic_home, getString(R.string.suggest_favorites), checked = store.suggestFavorites) {
+                store.suggestFavorites = it
+            }
             link(R.drawable.ic_contrast, getString(R.string.theme), themeName(store.theme)) { chooseTheme() }
             toggle(R.drawable.ic_keyboard_arrow_up, getString(R.string.keep_address_bar_visible), getString(R.string.keep_address_bar_summary), store.keepAddressBarVisible) {
                 store.keepAddressBarVisible = it

@@ -164,6 +164,7 @@
     <string name="link_copied">Link gekopieerd</string>
     <string name="settings_general">Algemeen</string>
     <string name="search_engine">Zoekmachine</string>
+    <string name="suggest_favorites">Favorieten voorstellen tijdens het typen</string>
     <string name="theme">Thema</string>
     <string name="autoplay">Automatisch afspelen</string>
     <string name="external_links_incognito">Links uit andere apps incognito openen</string>

@@ -163,6 +163,7 @@
     <string name="link_copied">Ссылка скопирована</string>
     <string name="settings_general">Общие</string>
     <string name="search_engine">Поисковая система</string>
+    <string name="suggest_favorites">Предлагать избранное при вводе</string>
     <string name="theme">Тема</string>
     <string name="autoplay">Автовоспроизведение</string>
     <string name="external_links_incognito">Открывать ссылки из других приложений в режиме инкогнито</string>

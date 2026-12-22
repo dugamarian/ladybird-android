@@ -163,6 +163,7 @@
     <string name="link_copied">تم نسخ الرابط</string>
     <string name="settings_general">عام</string>
     <string name="search_engine">محرك البحث</string>
+    <string name="suggest_favorites">اقتراح المفضلة أثناء الكتابة</string>
     <string name="theme">المظهر</string>
     <string name="autoplay">التشغيل التلقائي</string>
     <string name="external_links_incognito">فتح الروابط من التطبيقات الأخرى في وضع التصفح المتخفي</string>

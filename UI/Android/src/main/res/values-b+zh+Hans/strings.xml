@@ -163,6 +163,7 @@
     <string name="link_copied">已复制链接</string>
     <string name="settings_general">常规</string>
     <string name="search_engine">搜索引擎</string>
+    <string name="suggest_favorites">输入时推荐收藏的网站</string>
     <string name="theme">主题</string>
     <string name="autoplay">自动播放</string>
     <string name="external_links_incognito">在无痕模式下打开来自其他应用的链接</string>
