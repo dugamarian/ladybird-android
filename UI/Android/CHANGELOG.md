@@ -8,10 +8,18 @@ explains how releases are made.
 ## Unreleased
 
 ### Added
-- Extensions, in a first version: "Extensions" in the menu installs a Firefox extension from its `.xpi` file, lists the
-  ones installed and opens their popups in a sheet over the page. "Manage extensions" there turns them off, removes them
-  and lets them run in incognito tabs, which they otherwise stay out of. uBlock Origin and Dark Reader were tried.
-  Sidebars, and the history, bookmarks and recently closed tabs that an extension may ask for, aren't supported yet.
+- Extensions, in a first version, for those made for Firefox. "Extensions" in the menu installs one from its `.xpi` file,
+  lists the ones installed and opens their popups in a sheet over the page. Before one is installed, the app shows what it
+  may do and whether Mozilla signed it. "Manage extensions" turns them off, removes them and lets them run in incognito
+  tabs, which they otherwise stay out of.
+  - Tried: uBlock Origin 1.78.0, which blocks requests and opens its popup and dashboard, and Dark Reader 4.9.138, which
+    darkens pages and can be switched off in its popup. Other extensions may not work.
+  - The `.xpi` file has to be downloaded first: Mozilla's add-ons site has no button that installs it in this app.
+  - An extension's popup needs a page: it doesn't open over the new tab page.
+  - Sidebars don't open, and an extension that asks for the history, the bookmarks or the recently closed tabs gets none.
+  - An extension can switch to another tab, but can't move or pin tabs, nor open or change windows.
+  - "Manage extensions" is the desktop browser's page, which is cramped on a phone.
+  - Each extension with a background page keeps a process of its own running, which takes memory.
 
 ### Changed
 - The page shown when a tab crashes has the app's icon on a plain background, rather than Ladybird's old mark on a
@@ -20,6 +28,10 @@ explains how releases are made.
   the dark one.
 - The incognito page's band is flat, in the color of its toolbar, rather than a gradient, and the page shows the app's
   icon rather than Ladybird's old mark.
+
+### Fixed
+- A link opened from another app shows its page also when a list, the settings, the menu or the tab switcher was open in
+  this one. Before, the page loaded behind it.
 
 ## 0.4.1.8 (2026-12-22)
 

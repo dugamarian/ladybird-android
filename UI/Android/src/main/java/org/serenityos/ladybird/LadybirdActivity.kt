@@ -352,14 +352,14 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     /** Shows the installed site's tab, as it was left, or opens one for it. */
     private fun openWebApp(app: WebApp, url: String) {
         tabs.find { it.webApp?.id == app.id }?.let {
-            hideTabSwitcherIfShown()
+            closeEverythingOverTabs()
             activateTab(it)
             return
         }
         val tab = createTab(null, activate = false)
         tab.webApp = app
         tab.load(this, url)
-        hideTabSwitcherIfShown()
+        closeEverythingOverTabs()
         activateTab(tab)
     }
 
@@ -368,7 +368,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val tab = createTab(null, activate = false, incognito = incognito)
         tab.customTab = customTab
         tab.load(this, url)
-        hideTabSwitcherIfShown()
+        closeEverythingOverTabs()
         activateTab(tab)
     }
 
@@ -392,9 +392,19 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             hideTabSwitcher()
     }
 
+    /**
+     * Closes the menu, the settings and other screens, and the tab switcher, for a tab that opens from elsewhere: a link
+     * in another app may come while any of them is open, and its page would load behind them.
+     */
+    private fun closeEverythingOverTabs() {
+        menuPopup?.dismiss()
+        closeScreens()
+        hideTabSwitcherIfShown()
+    }
+
     /** Opens a new tab for the user to type in, as the app's shortcuts do. */
     private fun openEmptyTab(incognito: Boolean) {
-        hideTabSwitcherIfShown()
+        closeEverythingOverTabs()
         createTab(null, activate = true, incognito = incognito)
         binding.urlField.requestFocus()
     }
@@ -402,6 +412,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private fun openInNewTab(url: String, incognito: Boolean = false) {
         val tab = createTab(null, activate = true, incognito = incognito)
         tab.load(this, url)
+        closeEverythingOverTabs()
         showActiveTab()
     }
 
@@ -1146,6 +1157,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             exitFullscreen(byUser = true)
         if (previous != null && previous !== tab) {
             hideFindBar()
+            // An extension's popup is for the tab it was opened over.
+            extensionPopup?.dismiss()
             // The keyboard of a field on the page left behind would stay up over the next one, typing into nothing.
             if (previous.view?.isFocusedEditable == true)
                 hideKeyboard(binding.root)
@@ -4422,7 +4435,6 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             text.setSpan(object : ClickableSpan() {
                 override fun onClick(widget: View) {
                     dialog?.dismiss()
-                    closeScreens()
                     openInNewTab("https://$site")
                 }
             }, start, start + site.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -4438,7 +4450,6 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         dialog = menuDialog()
             .setView(android.widget.ScrollView(this).apply { addView(content) })
             .setNeutralButton(getString(R.string.licenses)) { _, _ ->
-                closeScreens()
                 openInNewTab("about:licenses")
             }
             .setPositiveButton(android.R.string.ok, null)
