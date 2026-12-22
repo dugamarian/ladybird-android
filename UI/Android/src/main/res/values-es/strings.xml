@@ -297,6 +297,16 @@
     <string name="recently_closed_tabs">Pestañas cerradas recientemente</string>
     <string name="recently_closed_tabs_empty">No has cerrado pestañas recientemente</string>
     <string name="bookmarks_empty">No hay marcadores. Toca ☆ en el menú para añadir una página a marcadores.</string>
+    <string name="extensions">Extensiones</string>
+    <string name="extensions_empty">Aún no hay extensiones. En addons.mozilla.org, abre una extensión, consulta todas las versiones y descarga su archivo; después toca Instalar aquí.</string>
+    <string name="manage_extensions">Gestionar extensiones</string>
+    <string name="manage_extensions_summary">Desactiva extensiones, quítalas o cambia sus opciones</string>
+    <string name="extension_open_popup">Toca para abrir</string>
+    <string name="extension_needs_page">Abre primero una página: la extensión funciona con la página de la pestaña.</string>
+    <string name="extension_off_in_incognito">Desactivada en las pestañas de incógnito</string>
+    <string name="extension_allow_in_incognito">Para usar esta extensión aquí, abre \"Gestionar extensiones\" y activa \"Run in private windows\".</string>
+    <string name="extension_add">Añadir</string>
+    <string name="extension_install_failed">No se ha podido leer el archivo.</string>
     <string name="file_will_be_removed">El archivo se eliminará de tu dispositivo.</string>
     <string name="delete">Eliminar</string>
     <string name="downloading_file_hub">Descargando %1$s</string>

@@ -302,6 +302,16 @@
     <string name="recently_closed_tabs">Recent gesloten tabbladen</string>
     <string name="recently_closed_tabs_empty">Geen recent gesloten tabbladen</string>
     <string name="bookmarks_empty">Nog geen bladwijzers. Tik op ☆ in het menu om een pagina als bladwijzer op te slaan.</string>
+    <string name="extensions">Extensies</string>
+    <string name="extensions_empty">Nog geen extensies. Open een extensie op addons.mozilla.org, bekijk alle versies en download het bestand. Tik daarna hier op Installeren.</string>
+    <string name="manage_extensions">Extensies beheren</string>
+    <string name="manage_extensions_summary">Extensies uitzetten, verwijderen of hun opties wijzigen</string>
+    <string name="extension_open_popup">Tik om te openen</string>
+    <string name="extension_needs_page">Open eerst een pagina: de extensie werkt met de pagina van het tabblad.</string>
+    <string name="extension_off_in_incognito">Uit in incognitotabbladen</string>
+    <string name="extension_allow_in_incognito">Open \"Extensies beheren\" en zet \"Run in private windows\" aan om deze extensie hier te gebruiken.</string>
+    <string name="extension_add">Toevoegen</string>
+    <string name="extension_install_failed">Het bestand kon niet worden gelezen.</string>
     <string name="file_will_be_removed">Het bestand wordt van je apparaat verwijderd.</string>
     <string name="delete">Verwijderen</string>
     <string name="downloading_file_hub">%1$s wordt gedownload</string>

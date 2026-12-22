@@ -297,6 +297,16 @@
     <string name="recently_closed_tabs">Πρόσφατα κλεισμένες καρτέλες</string>
     <string name="recently_closed_tabs_empty">Δεν έκλεισαν καρτέλες πρόσφατα</string>
     <string name="bookmarks_empty">Δεν υπάρχουν σελιδοδείκτες ακόμη. Πατήστε ☆ στο μενού για να προσθέσετε μια σελίδα.</string>
+    <string name="extensions">Επεκτάσεις</string>
+    <string name="extensions_empty">Δεν υπάρχουν ακόμη επεκτάσεις. Στο addons.mozilla.org ανοίξτε μια επέκταση, δείτε όλες τις εκδόσεις και κατεβάστε το αρχείο της. Έπειτα πατήστε εδώ «Εγκατάσταση».</string>
+    <string name="manage_extensions">Διαχείριση επεκτάσεων</string>
+    <string name="manage_extensions_summary">Απενεργοποιήστε ή αφαιρέστε επεκτάσεις ή αλλάξτε τις επιλογές τους</string>
+    <string name="extension_open_popup">Πατήστε για άνοιγμα</string>
+    <string name="extension_needs_page">Ανοίξτε πρώτα μια σελίδα: η επέκταση λειτουργεί με τη σελίδα της καρτέλας.</string>
+    <string name="extension_off_in_incognito">Ανενεργή στις καρτέλες ανώνυμης περιήγησης</string>
+    <string name="extension_allow_in_incognito">Για να χρησιμοποιήσετε την επέκταση εδώ, ανοίξτε τη «Διαχείριση επεκτάσεων» και ενεργοποιήστε το \"Run in private windows\".</string>
+    <string name="extension_add">Προσθήκη</string>
+    <string name="extension_install_failed">Δεν ήταν δυνατή η ανάγνωση του αρχείου.</string>
     <string name="file_will_be_removed">Το αρχείο θα αφαιρεθεί από τη συσκευή σας.</string>
     <string name="delete">Διαγραφή</string>
     <string name="downloading_file_hub">Λήψη: %1$s</string>

@@ -297,6 +297,16 @@
     <string name="recently_closed_tabs">Kürzlich geschlossene Tabs</string>
     <string name="recently_closed_tabs_empty">Keine kürzlich geschlossenen Tabs</string>
     <string name="bookmarks_empty">Noch keine Lesezeichen. Tippe im Menü auf ☆, um eine Seite als Lesezeichen zu speichern.</string>
+    <string name="extensions">Erweiterungen</string>
+    <string name="extensions_empty">Noch keine Erweiterungen. Öffne auf addons.mozilla.org eine Erweiterung, zeige alle Versionen an, lade die Datei herunter und tippe dann hier auf „Installieren“.</string>
+    <string name="manage_extensions">Erweiterungen verwalten</string>
+    <string name="manage_extensions_summary">Erweiterungen deaktivieren, entfernen oder ihre Optionen ändern</string>
+    <string name="extension_open_popup">Zum Öffnen tippen</string>
+    <string name="extension_needs_page">Öffne zuerst eine Seite: Die Erweiterung arbeitet mit der Seite des Tabs.</string>
+    <string name="extension_off_in_incognito">In Inkognito-Tabs deaktiviert</string>
+    <string name="extension_allow_in_incognito">Um diese Erweiterung hier zu verwenden, öffne „Erweiterungen verwalten“ und aktiviere \"Run in private windows\".</string>
+    <string name="extension_add">Hinzufügen</string>
+    <string name="extension_install_failed">Die Datei konnte nicht gelesen werden.</string>
     <string name="file_will_be_removed">Die Datei wird von deinem Gerät entfernt.</string>
     <string name="delete">Löschen</string>
     <string name="downloading_file_hub">%1$s wird heruntergeladen</string>

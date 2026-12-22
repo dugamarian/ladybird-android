@@ -18,7 +18,7 @@ explains how releases are made.
   - An extension's popup needs a page: it doesn't open over the new tab page.
   - Sidebars don't open, and an extension that asks for the history, the bookmarks or the recently closed tabs gets none.
   - An extension can switch to another tab, but can't move or pin tabs, nor open or change windows.
-  - "Manage extensions" is the desktop browser's page, which is cramped on a phone.
+  - "Manage extensions" is the engine's page, which is only in English, as is the list of what an extension may do.
   - Each extension with a background page keeps a process of its own running, which takes memory.
 
 ### Changed

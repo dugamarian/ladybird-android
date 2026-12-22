@@ -308,7 +308,6 @@
     <string name="recently_closed_tabs_empty">No tabs closed lately</string>
     <string name="bookmarks_empty">No bookmarks yet. Tap ☆ in the menu to bookmark a page.</string>
     <string name="extensions">Extensions</string>
-    <string name="install_extension">Install</string>
     <string name="extensions_empty">No extensions yet. On addons.mozilla.org, open an extension, choose \"See all versions\" and download its file, then tap Install here.</string>
     <string name="manage_extensions">Manage extensions</string>
     <string name="manage_extensions_summary">Turn extensions off, remove them or change their options</string>
@@ -317,7 +316,6 @@
     <string name="extension_off_in_incognito">Off in incognito tabs</string>
     <string name="extension_allow_in_incognito">To use this extension here, open \"Manage extensions\" and turn on \"Run in private windows\".</string>
     <string name="extension_add">Add</string>
-    <string name="extension_allow">Allow</string>
     <string name="extension_install_failed">The file couldn\'t be read.</string>
     <string name="file_will_be_removed">The file will be removed from your device.</string>
     <string name="delete">Delete</string>

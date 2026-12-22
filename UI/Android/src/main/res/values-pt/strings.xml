@@ -297,6 +297,16 @@
     <string name="recently_closed_tabs">Guias fechadas recentemente</string>
     <string name="recently_closed_tabs_empty">Nenhuma guia fechada recentemente</string>
     <string name="bookmarks_empty">Nenhum favorito. Toque em ☆ no menu para adicionar uma página aos favoritos.</string>
+    <string name="extensions">Extensões</string>
+    <string name="extensions_empty">Nenhuma extensão ainda. Em addons.mozilla.org, abra uma extensão, veja todas as versões e baixe o arquivo. Depois, toque em Instalar aqui.</string>
+    <string name="manage_extensions">Gerenciar extensões</string>
+    <string name="manage_extensions_summary">Desative ou remova extensões, ou altere as opções delas</string>
+    <string name="extension_open_popup">Toque para abrir</string>
+    <string name="extension_needs_page">Abra uma página primeiro: a extensão funciona com a página da guia.</string>
+    <string name="extension_off_in_incognito">Desativada nas guias anônimas</string>
+    <string name="extension_allow_in_incognito">Para usar esta extensão aqui, abra \"Gerenciar extensões\" e ative \"Run in private windows\".</string>
+    <string name="extension_add">Adicionar</string>
+    <string name="extension_install_failed">Não foi possível ler o arquivo.</string>
     <string name="file_will_be_removed">O arquivo será removido do seu dispositivo.</string>
     <string name="delete">Excluir</string>
     <string name="downloading_file_hub">Baixando %1$s</string>

@@ -297,6 +297,16 @@
     <string name="recently_closed_tabs">最近关闭的标签页</string>
     <string name="recently_closed_tabs_empty">最近没有关闭的标签页</string>
     <string name="bookmarks_empty">没有书签。点按菜单中的 ☆ 即可为网页添加书签。</string>
+    <string name="extensions">扩展程序</string>
+    <string name="extensions_empty">还没有扩展程序。请在 addons.mozilla.org 上打开一个扩展，查看所有版本并下载其文件，然后点按此处的“安装”。</string>
+    <string name="manage_extensions">管理扩展程序</string>
+    <string name="manage_extensions_summary">停用或移除扩展程序，或更改其选项</string>
+    <string name="extension_open_popup">点按即可打开</string>
+    <string name="extension_needs_page">请先打开一个网页：扩展程序需要配合标签页中的网页使用。</string>
+    <string name="extension_off_in_incognito">在无痕标签页中已停用</string>
+    <string name="extension_allow_in_incognito">要在此处使用该扩展程序，请打开“管理扩展程序”并开启 \"Run in private windows\"。</string>
+    <string name="extension_add">添加</string>
+    <string name="extension_install_failed">无法读取该文件。</string>
     <string name="file_will_be_removed">该文件将从您的设备中移除。</string>
     <string name="delete">删除</string>
     <string name="downloading_file_hub">正在下载 %1$s</string>

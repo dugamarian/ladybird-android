@@ -297,6 +297,16 @@
     <string name="recently_closed_tabs">Недавно закрытые вкладки</string>
     <string name="recently_closed_tabs_empty">Нет недавно закрытых вкладок</string>
     <string name="bookmarks_empty">Закладок нет. Нажмите ☆ в меню, чтобы добавить страницу в закладки.</string>
+    <string name="extensions">Расширения</string>
+    <string name="extensions_empty">Расширений пока нет. Откройте расширение на addons.mozilla.org, перейдите к списку всех версий и скачайте файл, а затем нажмите здесь «Установить».</string>
+    <string name="manage_extensions">Управление расширениями</string>
+    <string name="manage_extensions_summary">Отключение и удаление расширений, изменение их настроек</string>
+    <string name="extension_open_popup">Нажмите, чтобы открыть</string>
+    <string name="extension_needs_page">Сначала откройте страницу: расширение работает со страницей вкладки.</string>
+    <string name="extension_off_in_incognito">Отключено во вкладках инкогнито</string>
+    <string name="extension_allow_in_incognito">Чтобы использовать это расширение здесь, откройте «Управление расширениями» и включите \"Run in private windows\".</string>
+    <string name="extension_add">Добавить</string>
+    <string name="extension_install_failed">Не удалось прочитать файл.</string>
     <string name="file_will_be_removed">Файл будет удалён с устройства.</string>
     <string name="delete">Удалить</string>
     <string name="downloading_file_hub">Загрузка %1$s</string>

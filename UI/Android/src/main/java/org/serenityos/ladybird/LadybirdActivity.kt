@@ -4565,7 +4565,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private val extensionPrompts = mutableMapOf<Long, androidx.appcompat.app.AlertDialog>()
 
     private fun showExtensions() {
-        showListScreen(getString(R.string.extensions), getString(R.string.install_extension), getString(R.string.extensions_empty), {
+        showListScreen(getString(R.string.extensions), getString(R.string.install), getString(R.string.extensions_empty), {
             if (extensionButtons.isEmpty())
                 return@showListScreen emptyList()
             val manage = ListEntry(getString(R.string.manage_extensions), ABOUT_EXTENSIONS, getString(R.string.manage_extensions_summary), icon = R.drawable.ic_settings, onOpen = {
@@ -4681,7 +4681,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val dialog = menuDialog()
             .setTitle(title)
             .setMessage(message)
-            .setPositiveButton(if (isInstall) R.string.extension_add else R.string.extension_allow) { _, _ -> answer(true) }
+            .setPositiveButton(if (isInstall) R.string.extension_add else R.string.allow) { _, _ -> answer(true) }
             .setNegativeButton(android.R.string.cancel) { _, _ -> answer(false) }
             .setOnDismissListener { answer(false) }
             .show()
