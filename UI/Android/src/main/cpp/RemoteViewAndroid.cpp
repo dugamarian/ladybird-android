@@ -12,6 +12,7 @@
 #include <AK/Math.h>
 #include <LibCore/Resource.h>
 #include <LibGfx/Bitmap.h>
+#include <LibGfx/Palette.h>
 #include <LibGfx/SharedImageBuffer.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibURL/Parser.h>
@@ -134,6 +135,18 @@ static Core::AnonymousBuffer load_system_theme()
         warnln("Unable to load the system theme: {}", theme.error());
         return {};
     }
+
+    // NB: The theme files leave the selection colors to the desktop's UI, which takes the system's highlight; as they
+    //     are, content in the palette's own color scheme is selected in a near black on dark pages and in a dark red on
+    //     light ones. Selections here take the translucent blue of the Highlight system color in either scheme, which
+    //     reads under both dark and light text, and a neutral gray while the page does not have focus.
+    auto palette = Gfx::Palette(Gfx::PaletteImpl::create_with_anonymous_buffer(theme.value()));
+    auto palette_color_scheme = s_websites_prefer_dark ? Web::CSS::PreferredColorScheme::Dark : Web::CSS::PreferredColorScheme::Light;
+    auto selection = Gfx::Color(61, 174, 233, 128);
+    palette.set_color(Gfx::ColorRole::Selection, selection);
+    palette.set_color(Gfx::ColorRole::LightSelection, selection);
+    palette.set_color(Gfx::ColorRole::DarkSelection, selection);
+    palette.set_color(Gfx::ColorRole::InactiveSelection, Web::CSS::SystemColor::inactive_highlight(palette_color_scheme));
     return theme.release_value();
 }
 
