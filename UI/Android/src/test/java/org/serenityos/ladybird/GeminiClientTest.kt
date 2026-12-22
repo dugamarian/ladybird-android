@@ -74,7 +74,8 @@ class GeminiClientTest {
             assertEquals("STOP", reply.finishReason)
             assertEquals(listOf("secret"), server.requests.map { it.key }.distinct())
             assertEquals("""{"contents":"x"}""", server.requests.last().body)
-            assertEquals(GeminiClient.Problem.Unavailable,
+            // Asking again for a model that isn't there wouldn't help.
+            assertEquals(GeminiClient.Problem.Other,
                 assertThrows(GeminiClient.Failure::class.java) { client.generate("gemini-0", JSONObject()) }.problem)
         }
     }

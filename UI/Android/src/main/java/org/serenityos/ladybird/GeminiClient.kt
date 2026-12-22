@@ -160,7 +160,7 @@ internal class GeminiClient(
                 invalidKey || code == 401 || (code == 403 && status == "PERMISSION_DENIED") -> Failure(Problem.Key, message)
                 code == 429 && daily -> Failure(Problem.DailyLimit, message)
                 code == 429 -> Failure(Problem.RateLimited, message, retry)
-                code == 404 || code >= 500 -> Failure(Problem.Unavailable, message, retry)
+                code >= 500 -> Failure(Problem.Unavailable, message, retry)
                 else -> Failure(Problem.Other, message)
             }
         }

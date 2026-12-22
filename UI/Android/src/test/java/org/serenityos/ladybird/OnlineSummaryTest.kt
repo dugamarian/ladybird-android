@@ -136,7 +136,8 @@ class OnlineSummaryTest {
                 sleep = { waits.add(it) }, status = { _, wait -> statuses.add(wait) })
             assertEquals("gemini-flash-latest", result.model)
             assertEquals(listOf(2000L), waits)
-            assertEquals(listOf(0, 2, 0), statuses)
+            // The other models are asked before the wait.
+            assertEquals(listOf(0, 0, 0, 2, 0), statuses)
         }
 
         FakeServer { request ->
@@ -148,6 +149,44 @@ class OnlineSummaryTest {
             }
             assertEquals(GeminiClient.Problem.Key, failure.problem)
             assertEquals(2, server.requests.size)
+        }
+    }
+
+    private val overloaded = """{"error":{"code":503,"status":"UNAVAILABLE","message":"The model is overloaded."}}"""
+
+    @Test
+    fun asksAnotherModelAtOnceWhenOneIsOverloaded() {
+        FakeServer { request ->
+            when {
+                request.path.startsWith("/models?") -> 200 to models
+                request.path.contains("lite") -> 200 to reply(answer("Un punct." to "The trial was open-label", tldr = "Pe scurt."))
+                else -> 503 to overloaded
+            }
+        }.use { server ->
+            val memory = OnlineSummary.Memory()
+            val result = OnlineSummary.summarize(GeminiClient("k", server.url), article, true, memory,
+                sleep = { error("No wait expected") }, status = { _, _ -> })
+            assertEquals("gemini-2.5-flash-lite", result.model)
+            assertNull(memory.preferred)
+        }
+    }
+
+    @Test
+    fun givesUpAfterAFewWaitsWhenEveryModelIsOverloaded() {
+        FakeServer { 503 to overloaded }.use { server ->
+            val waits = mutableListOf<Long>()
+            val failure = assertThrows(GeminiClient.Failure::class.java) {
+                OnlineSummary.summarize(GeminiClient("k", server.url), article, true, OnlineSummary.Memory(),
+                    sleep = { waits.add(it) }, status = { _, _ -> })
+            }
+            assertEquals("The model is overloaded.", failure.message)
+            assertEquals(listOf(5000L, 15000L, 30000L), waits)
+        }
+        FakeServer { request -> if (request.path.startsWith("/models?")) 200 to models else 503 to overloaded }.use { server ->
+            assertThrows(GeminiClient.Failure::class.java) {
+                OnlineSummary.summarize(GeminiClient("k", server.url), article, true, OnlineSummary.Memory(), sleep = {}, status = { _, _ -> })
+            }
+            assertEquals(1 + 4 * 3, server.requests.size)
         }
     }
 

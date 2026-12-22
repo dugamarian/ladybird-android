@@ -112,60 +112,89 @@ internal object OnlineSummary {
         status: (model: String, waitSeconds: Int) -> Unit,
     ): Result {
         val evidence = Evidence.Source(source.text)
-        val available = client.models()
-        if (available.isEmpty()) throw GeminiClient.Failure(GeminiClient.Problem.Unavailable, "No suitable model")
-        val models = (available.filter { it.id == memory.preferred } + available.filter { it.id != memory.preferred })
-            .filter { (memory.unavailableUntil[it.id] ?: 0) <= now() }
+
+        fun attempt(model: GeminiClient.Model): Result {
+            status(model.id, 0)
+            val max = maxChars(model)
+            var reply = client.generate(model.id, request(source, romanian, max, 20))
+            // Gemini stops an answer that repeats much of a text it knows, as quotes might.
+            if (reply.finishReason == "RECITATION") {
+                status(model.id, 0)
+                reply = client.generate(model.id, request(source, romanian, max, 8))
+            }
+            if (reply.finishReason !in setOf("STOP", ""))
+                throw GeminiClient.Failure(GeminiClient.Problem.Declined, reply.finishReason)
+            val answer = parse(reply.text, evidence)
+            // A Flash-Lite model stands in while the others are busy, but isn't the one to start with next time.
+            if ("lite" !in model.id) memory.preferred = model.id
+            return Result(
+                model = model.id,
+                tldr = answer.first,
+                tldrNumbers = evidence.unsupportedNumbers(answer.first),
+                sections = answer.second,
+                words = source.words,
+                abstractOnly = source.abstractOnly,
+                preprint = source.preprint,
+                shortenedTo = if (source.text.length > max) (100L * max / source.text.length).toInt() else null,
+                fromEuropePmc = fromEuropePmc,
+            )
+        }
+
+        var models: List<GeminiClient.Model>? = null
         var last = GeminiClient.Failure(GeminiClient.Problem.DailyLimit, "No model has free use left today")
-        for (model in models.take(4)) {
-            var retries = 0
-            var quoteWords = 20
-            while (true) {
+        // A busy model is often busy for minutes while another answers at once, so every model gets its turn before
+        // the summary waits for any of them.
+        for (round in 0..PAUSES.size) {
+            val busy = mutableListOf<GeminiClient.Model>()
+            var wait = Long.MAX_VALUE
+            fun later(failure: GeminiClient.Failure) {
+                last = failure
+                wait = minOf(wait, failure.retryAfterMillis.takeIf { it > 0 } ?: PAUSES.getOrElse(round) { 0 })
+            }
+            try {
+                if (models == null) models = candidates(client.models(), memory, now())
+            } catch (failure: GeminiClient.Failure) {
+                if (!failure.passes) throw failure
+                later(failure)
+            }
+            for (model in models.orEmpty()) {
                 try {
-                    status(model.id, 0)
-                    val max = maxChars(model)
-                    val reply = client.generate(model.id, request(source, romanian, max, quoteWords))
-                    // Gemini stops an answer that repeats much of a text it knows, as quotes might.
-                    if (reply.finishReason == "RECITATION" && quoteWords > 8) {
-                        quoteWords = 8
-                        continue
-                    }
-                    if (reply.finishReason !in setOf("STOP", ""))
-                        throw GeminiClient.Failure(GeminiClient.Problem.Declined, reply.finishReason)
-                    val answer = parse(reply.text, evidence)
-                    memory.preferred = model.id
-                    return Result(
-                        model = model.id,
-                        tldr = answer.first,
-                        tldrNumbers = evidence.unsupportedNumbers(answer.first),
-                        sections = answer.second,
-                        words = source.words,
-                        abstractOnly = source.abstractOnly,
-                        preprint = source.preprint,
-                        shortenedTo = if (source.text.length > max) (100L * max / source.text.length).toInt() else null,
-                        fromEuropePmc = fromEuropePmc,
-                    )
+                    return attempt(model)
                 } catch (failure: GeminiClient.Failure) {
-                    last = failure
-                    when (failure.problem) {
-                        GeminiClient.Problem.Key, GeminiClient.Problem.Network -> throw failure
-                        GeminiClient.Problem.RateLimited, GeminiClient.Problem.Unavailable -> {
-                            val wait = failure.retryAfterMillis.takeIf { it > 0 }
-                                ?: if (failure.problem == GeminiClient.Problem.RateLimited) 15_000 else 3_000
-                            if (retries++ >= 2 || wait > 60_000) break
-                            status(model.id, ((wait + 999) / 1000).toInt())
-                            sleep(wait)
+                    when {
+                        failure.problem == GeminiClient.Problem.Key || failure.problem == GeminiClient.Problem.Network -> throw failure
+                        failure.passes -> {
+                            busy.add(model)
+                            later(failure)
                         }
-                        GeminiClient.Problem.DailyLimit -> {
-                            memory.unavailableUntil[model.id] = nextPacificMidnight(now())
-                            break
+                        else -> {
+                            if (failure.problem == GeminiClient.Problem.DailyLimit)
+                                memory.unavailableUntil[model.id] = nextPacificMidnight(now())
+                            // That a model is only busy says more of what to do than why another can't be used.
+                            if (busy.isEmpty()) last = failure
                         }
-                        GeminiClient.Problem.Declined, GeminiClient.Problem.Other -> break
                     }
                 }
             }
+            if (models != null) models = busy
+            if (models?.isEmpty() == true || round == PAUSES.size || wait > 60_000) break
+            status("", ((wait + 999) / 1000).toInt())
+            sleep(wait)
         }
         throw last
+    }
+
+    // The waits after each round of the models, when the API doesn't say how long to wait.
+    private val PAUSES = listOf(5_000L, 15_000L, 30_000L)
+
+    private val GeminiClient.Failure.passes
+        get() = problem == GeminiClient.Problem.RateLimited || problem == GeminiClient.Problem.Unavailable
+
+    /** The models to try, in order: the best few, and the Flash-Lite ones for when those are busy or used up. */
+    private fun candidates(all: List<GeminiClient.Model>, memory: Memory, now: Long): List<GeminiClient.Model> {
+        if (all.isEmpty()) throw GeminiClient.Failure(GeminiClient.Problem.Other, "No suitable model")
+        val (lite, flash) = all.filter { (memory.unavailableUntil[it.id] ?: 0) <= now }.partition { "lite" in it.id }
+        return flash.sortedBy { it.id != memory.preferred }.take(4) + lite.take(2)
     }
 
     /** The tldr and the sections of an answer, with what the article has of each point. */
