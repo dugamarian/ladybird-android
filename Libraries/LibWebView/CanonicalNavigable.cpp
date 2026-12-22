@@ -28,6 +28,7 @@
 #include <LibWebView/CanonicalEnvironmentSettingsObject.h>
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/CanonicalWindow.h>
+#include <LibWebView/DisplayCaptureManager.h>
 #include <LibWebView/ExtensionActions.h>
 #include <LibWebView/ExtensionBackgroundPage.h>
 #include <LibWebView/ExtensionContentScripts.h>
@@ -49,9 +50,39 @@ NavigationFrame CanonicalNavigable::navigation_frame() const
     return { extension_frame_id(), m_parent ? static_cast<i64>(m_parent->extension_frame_id()) : -1 };
 }
 
-CanonicalNavigable::CanonicalNavigable(Web::HTML::CrossProcessId id, RefPtr<CanonicalDocument> container_document)
+CanonicalNavigableContainer CanonicalNavigableContainer::create(NonnullRefPtr<CanonicalDocument> node_document, Web::HTML::ReplicatedContainerState reported_state)
+{
+    return {
+        .node_document = move(node_document),
+        .element = move(reported_state.element),
+        .reported_node_document_policy_container = move(reported_state.document.policy_container),
+        .node_document_cache_mode_while_loading = reported_state.document.cache_mode_while_loading,
+    };
+}
+
+Web::HTML::SerializedPolicyContainer CanonicalNavigableContainer::node_document_policy_container() const
+{
+    auto policy_container = reported_node_document_policy_container;
+    policy_container.embedder_policy = node_document->embedder_policy();
+    return policy_container;
+}
+
+Web::HTML::ReplicatedContainerState CanonicalNavigableContainer::replicated_state() const
+{
+    return {
+        .element = element,
+        .document = {
+            .active_sandboxing_flag_set = node_document->active_sandboxing_flag_set(),
+            .policy_container = node_document_policy_container(),
+            .permissions_policy = node_document->permissions_policy(),
+            .cache_mode_while_loading = node_document_cache_mode_while_loading,
+        },
+    };
+}
+
+CanonicalNavigable::CanonicalNavigable(Web::HTML::CrossProcessId id, Optional<CanonicalNavigableContainer> container)
     : m_id(id)
-    , m_container_document(move(container_document))
+    , m_container(move(container))
 {
     static u64 s_next_extension_frame_id = 1;
     m_extension_frame_id = s_next_extension_frame_id++;
@@ -59,9 +90,9 @@ CanonicalNavigable::CanonicalNavigable(Web::HTML::CrossProcessId id, RefPtr<Cano
 
 RefPtr<WebContentPage> CanonicalNavigable::reporting_page() const
 {
-    if (!m_container_document)
+    if (!m_container.has_value())
         return {};
-    return m_container_document->host();
+    return m_container->node_document->host();
 }
 
 CanonicalDocument& CanonicalNavigable::active_document() const
@@ -281,7 +312,9 @@ void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescripto
         // 1. If url equals navigable's active document's URL, and either userInvolvement is "browser UI" or
         //    initiatorOriginSnapshot is same origin with navigable's active document's origin, then set historyHandling
         //    to "replace".
+        // INTEROP: Other engines push a form submission that sends a body, so that each submission has an entry.
         if (url == active_document_url()
+            && !navigation.document_resource.has<Web::HTML::POSTResource>()
             && (user_involvement == Web::HTML::UserNavigationInvolvement::BrowserUI || navigation.initiator_origin_snapshot.is_same_origin(active_document().origin()))) {
             history_handling = Web::Bindings::NavigationHistoryBehavior::Replace;
         }
@@ -455,6 +488,8 @@ void CanonicalNavigable::continue_navigation_waiting_for_worker()
         if (waiting.holding_page->is_open())
             waiting.holding_page->async_navigation_ended(id(), navigation->navigation_id);
         worker->async_adopt_held_navigation(id(), navigation->navigation_id);
+        // NB: Another document became active in the meantime, so the unload check runs here for that one.
+        waiting.start_request.checked_if_unloading_is_canceled = false;
     }
 
     navigation->state = CanonicalNavigation::CheckingIfUnloadingIsCanceled { move(waiting.start_request), move(waiting.source) };
@@ -744,6 +779,7 @@ CanonicalNavigable::~CanonicalNavigable()
         if (auto const& document = m_active_session_history_entry->document_state->document) {
             extension_document_did_go_away(*document);
             ExtensionWebNavigation::document_did_go_away(document->id());
+            DisplayCaptureManager::the().document_did_go_away(document->id());
         }
         m_active_session_history_entry->document_state->document = nullptr;
     }
@@ -988,41 +1024,30 @@ bool CanonicalNavigable::allowed_by_sandboxing_to_navigate(CanonicalNavigable co
     if (source.is_ancestor_of(target))
         return true;
 
-    // 3. If target is an ancestor of source:
-    // AD-HOC: Only for a top-level target, which drops step 1, so that other ancestors reach step 5.
-    //         See https://github.com/whatwg/html/pull/13150
+    // 3. If target is a top-level traversable and is an ancestor of source:
     if (target.is_top_level_traversable() && target.is_ancestor_of(source)) {
-        // 2. If sourceSnapshotParams's has transient activation is true, and sourceSnapshotParams's sandboxing flags's
+        // 1. If sourceSnapshotParams's has transient activation is true, and sourceSnapshotParams's sandboxing flags's
         //    sandboxed top-level navigation with user activation browsing context flag is set, then return false.
         if (source_snapshot_params.has_transient_activation
             && has_flag(source_snapshot_params.sandboxing_flags, Web::HTML::SandboxingFlagSet::SandboxedTopLevelNavigationWithUserActivation)) {
             return false;
         }
 
-        // 3. If sourceSnapshotParams's has transient activation is false, and sourceSnapshotParams's sandboxing flags's
+        // 2. If sourceSnapshotParams's has transient activation is false, and sourceSnapshotParams's sandboxing flags's
         //    sandboxed top-level navigation without user activation browsing context flag is set, then return false.
         if (!source_snapshot_params.has_transient_activation
             && has_flag(source_snapshot_params.sandboxing_flags, Web::HTML::SandboxingFlagSet::SandboxedTopLevelNavigationWithoutUserActivation)) {
             return false;
         }
 
-        // 4. Return true.
-        return true;
-    }
-
-    // 4. If target is a top-level traversable:
-    if (target.is_top_level_traversable()) {
-        // 1. If source is the one permitted sandboxed navigator of target, then return true.
-        if (target.active_browsing_context().the_one_permitted_sandboxed_navigator() == &source.active_browsing_context())
-            return true;
-
-        // 2. If sourceSnapshotParams's sandboxing flags's sandboxed navigation browsing context flag is set, then return false.
-        if (has_flag(source_snapshot_params.sandboxing_flags, Web::HTML::SandboxingFlagSet::SandboxedNavigation))
-            return false;
-
         // 3. Return true.
         return true;
     }
+
+    // 4. If target is a top-level traversable and source is the one permitted sandboxed navigator of target, then return
+    //    true.
+    if (target.is_top_level_traversable() && target.active_browsing_context().the_one_permitted_sandboxed_navigator() == &source.active_browsing_context())
+        return true;
 
     // 5. If sourceSnapshotParams's sandboxing flags's sandboxed navigation browsing context flag is set, then return false.
     if (has_flag(source_snapshot_params.sandboxing_flags, Web::HTML::SandboxingFlagSet::SandboxedNavigation))
@@ -1034,21 +1059,16 @@ bool CanonicalNavigable::allowed_by_sandboxing_to_navigate(CanonicalNavigable co
 
 Web::PermissionsPolicy::PermissionsPolicy CanonicalNavigable::create_a_permissions_policy_from_a_response(URL::Origin const& origin, HTTP::HeaderList const& response_header_list) const
 {
-    if (!m_container_document)
+    if (!m_container.has_value())
         return Web::PermissionsPolicy::create_a_permissions_policy_for_a_navigable_from_response({}, origin, response_header_list);
 
-    Web::PermissionsPolicy::PolicyDirective container_policy;
-    if (m_hosted_state.has_value())
-        container_policy = m_hosted_state->container.container_policy;
-    Web::PermissionsPolicy::NavigableContainerPolicyInputs container { m_container_document->permissions_policy(), m_container_document->origin(), container_policy };
+    Web::PermissionsPolicy::NavigableContainerPolicyInputs container { m_container->node_document->permissions_policy(), m_container->node_document->origin(), m_container->element.container_policy };
     return Web::PermissionsPolicy::create_a_permissions_policy_for_a_navigable_from_response(container, origin, response_header_list);
 }
 
 Web::HTML::TargetSnapshotParams CanonicalNavigable::snapshot_target_snapshot_params() const
 {
-    Optional<Web::HTML::ReplicatedContainerState const&> container;
-    if (m_hosted_state.has_value() && m_hosted_state->container.local_name.has_value())
-        container = m_hosted_state->container;
+    auto container = this->container();
 
     // To snapshot target snapshot params given a navigable targetNavigable, return a new target snapshot params with:
     return {
@@ -1059,7 +1079,7 @@ Web::HTML::TargetSnapshotParams CanonicalNavigable::snapshot_target_snapshot_par
 
         // iframe element referrer policy
         //     the result of determining the iframe element referrer policy given targetNavigable's container
-        .iframe_element_referrer_policy = container.has_value() ? container->iframe_referrer_policy : Web::ReferrerPolicy::ReferrerPolicy::EmptyString,
+        .iframe_element_referrer_policy = container.has_value() ? container->element.iframe_referrer_policy : Web::ReferrerPolicy::ReferrerPolicy::EmptyString,
     };
 }
 
@@ -1530,6 +1550,7 @@ void CanonicalNavigable::abandon_populated_document(NonnullRefPtr<CanonicalDocum
     if (!document_state->populated_document)
         return;
     auto document = document_state->populated_document.release_nonnull();
+    document->set_page_cover_hold(nullptr);
     // NB: The scripts of a document that was about to be committed may have opened ports already.
     if (!m_active_session_history_entry || m_active_session_history_entry->document_state->document != document.ptr())
         extension_document_did_go_away(*document);
@@ -1545,8 +1566,8 @@ void CanonicalNavigable::place_populated_document(CanonicalDocument& document, W
 {
     document.set_host(page);
     // A provisional host snapshots its container before population. Refresh it before giving that host a viewport.
-    if (parent() && m_hosted_state.has_value())
-        page.async_update_local_root_container_state(id(), m_hosted_state->container);
+    if (m_container.has_value())
+        page.async_update_local_root_container_state(id(), m_container->replicated_state());
     if (auto* bidi = WebDriverBiDi::the())
         bidi->push_session_state_for_client(page.client());
     send_viewport_to_host();
@@ -1658,16 +1679,10 @@ void CanonicalNavigable::did_lose_active_document()
     m_hosted_state->natural_size_of_active_document = {};
 }
 
-void CanonicalNavigable::update_container_state(Web::HTML::ReplicatedContainerState state)
+void CanonicalNavigable::update_container_state(Web::HTML::ReplicatedContainerState reported_state)
 {
-    if (!m_hosted_state.has_value())
-        return;
-    if (m_container_document) {
-        state.document_active_sandboxing_flag_set = m_container_document->active_sandboxing_flag_set();
-        state.document_policy_container.embedder_policy = m_container_document->embedder_policy();
-        state.document_permissions_policy = m_container_document->permissions_policy();
-    }
-    m_hosted_state->container = state;
+    m_container = CanonicalNavigableContainer::create(m_container->node_document, move(reported_state));
+    auto state = m_container->replicated_state();
     RefPtr<WebContentPage> active_host = has_remote_host() ? &remote_host() : nullptr;
     if (active_host)
         active_host->async_update_local_root_container_state(id(), state);
@@ -1681,9 +1696,6 @@ void CanonicalNavigable::update_container_state(Web::HTML::ReplicatedContainerSt
 
 void CanonicalNavigable::update_hosted_state(Web::HTML::HostedNavigableState state)
 {
-    // A child's container is reported by the page holding it, not by the page hosting the child's document.
-    if (m_container_document && m_hosted_state.has_value())
-        state.container = m_hosted_state->container;
     set_hosted_state(move(state));
     send_replicated_state();
     if (is_top_level_traversable()) {
@@ -1739,7 +1751,7 @@ Optional<Web::HTML::ReplicatedNavigableState> CanonicalNavigable::replicated_sta
         .one_permitted_sandboxed_navigator_navigable_id = one_permitted_sandboxed_navigator_navigable_id,
         .active_document_is_completely_loaded = active_document().is_completely_loaded(),
         .is_closing = hosted_state.is_closing,
-        .container = hosted_state.container,
+        .container = m_container.has_value() ? m_container->replicated_state() : Web::HTML::ReplicatedContainerState {},
         .delays_the_load_event_of_its_container = hosted_state.delays_the_load_event_of_its_container,
         .compositor_context_id = hosted_state.compositor_context_id,
         .natural_size_of_active_document = hosted_state.natural_size_of_active_document,
@@ -2063,6 +2075,7 @@ void CanonicalNavigable::did_commit_navigation(CanonicalSessionHistoryEntry& ent
         extension_document_did_go_away(*previous_document);
         ExtensionWebNavigation::document_did_go_away(previous_document->id());
         ExtensionWebRequests::documents_may_have_gone_away();
+        DisplayCaptureManager::the().document_did_go_away(previous_document->id());
         auto& traversable = top_level_traversable();
         auto previous_host = previous_document->host();
         traversable.remove_child_navigables_of(*this, *previous_document);

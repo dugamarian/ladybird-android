@@ -9,13 +9,13 @@
 #include <Compositor/PaintingSurface.h>
 #include <Compositor/SkiaBackendContext.h>
 #include <Compositor/SkiaPainter.h>
-#include <Compositor/VideoFrameHolds.h>
 #include <LibCompositing/DisplayList/RegisteredImageFrames.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/DecodedImageFrame.h>
 #include <LibTest/TestCase.h>
 #include <core/SkBitmap.h>
 #include <core/SkCanvas.h>
+#include <core/SkColorSpace.h>
 #include <core/SkImage.h>
 #include <gpu/ganesh/GrDirectContext.h>
 
@@ -31,7 +31,7 @@ public:
         return Compositor::image_of_canvas_image_frame(image_frame.frame(), skia_backend_context_of_canvas);
     }
     sk_sp<SkImage> image_of_canvas(Compositing::CanvasId) const override { return nullptr; }
-    sk_sp<SkImage> image_of_held_video_frame(Media::VideoSinkHandle, u64, Gfx::IntSize& picture_size) const override
+    sk_sp<SkImage> image_of_video_frame(Media::VideoSinkHandle, LadybirdMediaRustVideoFrame const*, Gfx::IntSize& picture_size) const override
     {
         picture_size = video_frame_picture_size;
         return video_frame_image;
@@ -97,6 +97,35 @@ TEST_CASE(drawing_strips_of_one_image_reuses_its_gpu_texture)
     EXPECT(cache_bytes_after_drawing_strip(1) < after_first_strip + frame.size_in_bytes());
 }
 
+TEST_CASE(canvas_tone_maps_an_hdr_image_too_wide_for_a_gpu_texture)
+{
+    auto context = Gfx::SkiaBackendContext::create_independent_gpu_backend();
+    if (!context) {
+        warnln("No GPU backend available, skipping");
+        return;
+    }
+
+    auto texture_limit = context->sk_context()->maxTextureSize();
+    if (texture_limit >= UINT16_MAX) {
+        warnln("All bitmap sizes fit in a GPU texture, skipping");
+        return;
+    }
+    auto width = texture_limit + 1;
+    auto source = MUST(Gfx::Bitmap::create_shareable(Gfx::BitmapFormat::BGRA8888, Gfx::AlphaType::Premultiplied, { width, 1 }));
+    source->set_pixel(0, 0, Gfx::Color(177, 177, 177));
+    auto color_space = MUST(Gfx::ColorSpace::from_cicp({ Media::ColorPrimaries::BT2020, Media::TransferCharacteristics::SMPTE2084, Media::MatrixCoefficients::Identity, Media::VideoFullRangeFlag::Full }, 600));
+    auto frame = MUST(Gfx::DecodedImageFrame::create(*source, color_space));
+
+    auto image = Compositor::image_of_canvas_image_frame(frame, context);
+    auto reference = Compositor::image_of_canvas_image_frame(frame, nullptr);
+    EXPECT(image->colorSpace() && image->colorSpace()->isSRGB());
+    SkPixmap actual;
+    SkPixmap expected;
+    VERIFY(image->peekPixels(&actual));
+    VERIFY(reference->peekPixels(&expected));
+    EXPECT_EQ(actual.getColor(0, 0), expected.getColor(0, 0));
+}
+
 TEST_CASE(a_long_canvas_recording_releases_gpu_resources_as_it_draws)
 {
     auto context = Gfx::SkiaBackendContext::create_independent_gpu_backend();
@@ -112,7 +141,7 @@ TEST_CASE(a_long_canvas_recording_releases_gpu_resources_as_it_draws)
     resources.video_frame_picture_size = { 256, 256 };
     CanvasPainting painting(resources, { 64, 1 });
     Compositing::RustFFI::FfiImageSource source {};
-    source.kind = Compositing::RustFFI::ImageSourceKind::HeldVideoFrame;
+    source.kind = Compositing::RustFFI::ImageSourceKind::VideoFrame;
 
     // Give each draw a different texture that only the pending GPU work still needs.
     for (int x = 0; x < 64; ++x) {
@@ -145,7 +174,7 @@ TEST_CASE(a_video_frame_is_drawn_from_its_picture_alone)
     CanvasPainting painting(resources, { 8, 1 });
 
     Compositing::RustFFI::FfiImageSource video_frame {};
-    video_frame.kind = Compositing::RustFFI::ImageSourceKind::HeldVideoFrame;
+    video_frame.kind = Compositing::RustFFI::ImageSourceKind::VideoFrame;
     auto drawn_row = [&](Gfx::FloatRect src_rect, Gfx::FloatRect dst_rect) {
         painting.surface->canvas().clear(SK_ColorTRANSPARENT);
         draw_image(painting.painter, video_frame, src_rect, dst_rect, Gfx::ScalingMode::NearestNeighbor);
@@ -176,8 +205,7 @@ TEST_CASE(a_webgl_canvas_drawn_into_a_2d_canvas_is_read_before_its_next_frame)
     }
 
     Compositor::CanvasSurfaceRegistry canvas_surface_registry;
-    Compositor::VideoFrameHolds video_frame_holds;
-    Compositor::CanvasHost host(context, canvas_surface_registry, video_frame_holds);
+    Compositor::CanvasHost host(context, canvas_surface_registry);
     Compositing::CanvasId const webgl_canvas { 1 };
     Compositing::CanvasId const canvas_2d { 2 };
     VERIFY(host.create_webgl_context(webgl_canvas, Compositing::WebGL::WebGLVersion::WebGL2, {}, { 1, 1 }));

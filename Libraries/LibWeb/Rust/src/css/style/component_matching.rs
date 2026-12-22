@@ -1298,6 +1298,7 @@ impl<S: SelectorSubject> SelectorEvaluator<S> {
             // A search text filter picks the kind of search text match a `::search-text` styles, which the entry
             // carries, and constrains no element.
             Pc::Not | Pc::Current => Ok(true),
+            Pc::LibwebHtmlDocument => Ok(!context.html_namespace.is_none()),
             Pc::Root => Ok(self.subject.is_root(node)),
             Pc::Empty => {
                 self.subject.note_structural_read(node, StructuralRead::Emptiness);
@@ -1319,15 +1320,17 @@ impl<S: SelectorSubject> SelectorEvaluator<S> {
     ///
     /// https://drafts.csswg.org/selectors/#child-index
     fn matches_position(&mut self, position: Position<'_>, node: S::Node, context: MatchContext<'_>) -> Answer<S> {
+        let beyond_edge = position.step != 0 || position.offset != 1 || position.of.is_some();
         self.subject.note_structural_read(
             node,
             StructuralRead::Position {
                 from_end: position.from_end,
                 of_type: position.of_type,
-                beyond_edge: position.step != 0 || position.offset != 1 || position.of.is_some(),
+                beyond_edge,
             },
         );
-        if position.of.is_none() {
+        // For :first-child and :last-child the walk below checks just one link. Building an index visits every sibling.
+        if position.of.is_none() && (beyond_edge || position.of_type) {
             let remembered = super::selector::NthPosition {
                 step: position.step,
                 offset: position.offset,
@@ -1448,6 +1451,7 @@ fn is_bare_pseudo_class(kind: PseudoClassType, is_search_text_filter: bool) -> b
         || matches!(
             kind,
             Pc::Current
+                | Pc::LibwebHtmlDocument
                 | Pc::Root
                 | Pc::Empty
                 | Pc::FirstChild

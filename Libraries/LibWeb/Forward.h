@@ -256,7 +256,6 @@ class VisualViewport;
 enum class FontFeatureValueType : u8;
 enum class Keyword : u16;
 enum class LayoutTreeRebuildRoot : u8;
-enum class MediaFeatureID : u8;
 enum class PropertyID : u16;
 enum class ValueType : u8;
 
@@ -330,7 +329,7 @@ using StyleValueVector = Vector<ValueComparingNonnullRefPtr<StyleValue const>>;
 namespace Web::CSS::Parser::ValueParserFFI {
 
 struct DeclarationBlock;
-struct FfiMediaFeatureValue;
+struct MediaFeatureEnvironment;
 
 }
 
@@ -475,12 +474,6 @@ class FileList;
 
 }
 
-namespace Web::Gamepad {
-
-class NavigatorGamepadPartial;
-
-}
-
 namespace Web::Geolocation {
 
 class Geolocation;
@@ -508,9 +501,6 @@ class AudioTrack;
 class AudioTrackList;
 class AutoplaySettings;
 class BrowsingContext;
-class Canvas2DContextBase;
-class CanvasHost;
-class CanvasRenderingContext2D;
 class CheckUnloadingCanceledState;
 class ClassicScript;
 class CustomElementDefinition;
@@ -601,7 +591,6 @@ class HTMLUListElement;
 class HTMLUnknownElement;
 class HTMLVideoElement;
 class ImageBitmap;
-class ImageBitmapRenderingContext;
 class LocalNavigable;
 class LocalTraversableNavigable;
 class Location;
@@ -613,7 +602,6 @@ class NavigableContainer;
 class Navigation;
 struct NavigationAPIMethodTracker;
 class NavigationObserver;
-class Navigator;
 class OffscreenCanvas;
 class RemoteNavigable;
 class RemoteWindow;
@@ -893,10 +881,6 @@ class PeriodicWave;
 }
 
 namespace Web::WebGL {
-
-class WebGL2RenderingContext;
-class WebGLRenderingContext;
-class WebGLRenderingContextBase;
 
 }
 

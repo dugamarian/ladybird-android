@@ -8,8 +8,8 @@
 #include <Compositor/ConnectionFromClient.h>
 #include <Compositor/ConnectionFromPresentation.h>
 #include <Compositor/ConnectionFromWebContent.h>
-#include <LibCompositing/FontServiceClient.h>
 #include <LibCore/Process.h>
+#include <LibGfx/Font/FontDatabase.h>
 #include <LibIPC/Transport.h>
 
 namespace Compositor {
@@ -35,7 +35,7 @@ void ConnectionFromClient::die()
 
 void ConnectionFromClient::set_font_service(IPC::TransportHandle handle, IPC::File catalog, u64 catalog_size, u64 generation)
 {
-    MUST(Compositing::install_font_service(move(handle), move(catalog), catalog_size, generation));
+    MUST(Gfx::FontDatabase::install_font_service(move(handle), move(catalog), catalog_size, generation));
 }
 
 Messages::CompositorControlServer::ConnectWebContentResponse ConnectionFromClient::connect_web_content()
@@ -61,7 +61,7 @@ void ConnectionFromClient::connect_render_clock(i32 web_content_connection_id, I
 void ConnectionFromClient::connect_video_presentation(i32 web_content_connection_id, IPC::TransportHandle handle)
 {
     if (auto connection = m_web_content_connections.get(web_content_connection_id); connection.has_value())
-        (*connection)->install_video_presentation_channel(move(handle));
+        m_compositor_state->connect_video_presentation((*connection)->web_content_client_id(), move(handle));
 }
 
 Messages::CompositorControlServer::CreatePresentationConnectionResponse ConnectionFromClient::create_presentation_connection(bool synthesizes_scroll_momentum, bool scrolls_elastically)

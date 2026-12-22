@@ -184,8 +184,15 @@ def parse_dry_run_output(output):
 
 
 def dry_run_web_tests(args, test_root, results_dir, deadline):
+    tests = list_web_tests(args, test_root, results_dir, deadline)
+    extensions = results_dir.with_name(results_dir.name + "-extensions")
+    return tests | list_web_tests(args, test_root, extensions, deadline, "--run-extension-tests")
+
+
+def list_web_tests(args, test_root, results_dir, deadline, *options):
     command = [
         str(args.test_web_binary),
+        *options,
         "--dry-run",
         "--test-path",
         str(test_root),
@@ -409,6 +416,8 @@ class WebTest:
             "--results-dir",
             str(results_dir),
         ]
+        if self.name.startswith("Text/input/WebExtensions/"):
+            command.append("--run-extension-tests")
 
         remaining = None if deadline is None else deadline - time.monotonic()
         if remaining is not None and remaining <= 0:
@@ -591,6 +600,11 @@ def ctest_executables(build_dir, deadline):
         for assignment in properties.get("ENVIRONMENT", []):
             name, _, value = assignment.partition("=")
             environment[name] = value
+        for modification in properties.get("ENVIRONMENT_MODIFICATION", []):
+            name, _, action = modification.partition("=")
+            operation, _, value = action.partition(":")
+            if operation == "string_append":
+                environment[name] = environment.get(name, "") + value
         working_directory = properties.get("WORKING_DIRECTORY", str(build_dir))
         yield test.get("name"), None if command is None else command[0], working_directory, environment
 

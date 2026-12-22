@@ -1238,7 +1238,7 @@ impl RetainedState {
             .map(|live| live.initial.clone())
             .expect("a style the host made inherits from one a pass styled");
         let record = Record::of_initial(&initial, payloads, counter_style_environment_identity);
-        self.install_new_record(Arc::new(record), 0)
+        self.install_new_record(Arc::new(record), derived_record_key_salt(payloads))
     }
 
     /// Install the record of a style derived from that of the record `source` is or composes
@@ -1269,7 +1269,7 @@ impl RetainedState {
                 rare.counter_style_environment_identity = identity;
             }
         }));
-        self.install_new_record(record, 0)
+        self.install_new_record(record, derived_record_key_salt(payloads))
     }
 
     /// Install the record of a sample composed over `source`, holding `payloads`, found by `overlay_hash`, the hash of
@@ -1289,6 +1289,26 @@ impl RetainedState {
             computed::record_dependency_flags(&record.facts(), &record.payloads)
         })
     }
+}
+
+/// The salt of the key a derived record holding `payloads` is found under: a hash of the color, font size, display and
+/// list marker image its groups hold. The key reads only longhands, which a derived record takes from its source, so
+/// records derived from one source, or from the initial style, that inherit different values would otherwise all be
+/// found past one key.
+fn derived_record_key_salt(payloads: &crate::css::computed_values::StyleGroups) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let view = crate::css::computed_value_views::ComputedValuesView::of(payloads);
+    let mut hasher = crate::fast_hash::fast_hasher();
+    view.current_color().hash(&mut hasher);
+    view.font_size().raw_value().hash(&mut hasher);
+    pack_display(view.display()).hash(&mut hasher);
+    // NB: The image is hashed by its address, as hashing its value would read all of a `data:` URL for every record.
+    //     Equal images at different addresses only cost their records a slot each.
+    if view.list_style_image_is_set() {
+        let image = view.inherited_list().list_style_image.data();
+        image.map(std::ptr::from_ref).hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 impl Record {
@@ -1661,10 +1681,10 @@ impl RetainedRecords {
     /// emptying their cells for the next pass, and note in `changed` the elements whose records,
     /// or pseudo-element records, are not the ones they held. The records replaced go to
     /// `replaced`, to drop wherever is convenient.
-    pub(super) fn absorb(
+    pub(super) fn absorb<'a>(
         &mut self,
         cells: &mut RecordCells,
-        styled: &[StyleNodeID],
+        styled: impl IntoIterator<Item = &'a StyleNodeID, IntoIter: Clone>,
         mut changed: Option<&mut Vec<StyleNodeID>>,
         replaced: &mut Replaced,
     ) {
@@ -1673,9 +1693,11 @@ impl RetainedRecords {
         // elements do, one per record and set of pseudo-elements, which elements sharing a style
         // share.
         let mut with_pseudo_element_styles: HashMap<(usize, PseudoElementStyles), Arc<Record>> = HashMap::default();
-        for (index, node) in styled.iter().enumerate() {
-            if let Some(ahead) = styled.get(index + RECORDS_AHEAD) {
-                cells.prefetch_record(*ahead);
+        let styled = styled.into_iter();
+        let mut ahead = styled.clone().skip(RECORDS_AHEAD);
+        for node in styled {
+            if let Some(next) = ahead.next() {
+                cells.prefetch_record(*next);
             }
             let slot = node.element_slot();
             let Some(page) = cells.pages[slot / CELL_PAGE_SIZE].get_mut() else {
@@ -2254,13 +2276,19 @@ impl<'a> Records<'a> {
 
     /// The records of the pseudo-elements of `node` that generate a box, by target.
     pub(super) fn pseudo_element_records(&self, node: StyleNodeID) -> &'a [(PseudoElementTarget, Arc<Record>)] {
-        match self.cells.pseudo_element_records(node.element_slot()) {
-            Some(records) => records.as_slice(),
-            None if self.computed(node) => &[],
-            None => self
-                .previous
-                .map_or(&[], |previous| previous.pseudo_element_records(node)),
+        let slot = node.element_slot();
+        if let Some(page) = self.cells.page(slot) {
+            let cell = slot % CELL_PAGE_SIZE;
+            if let Some(records) = page.pseudo_element_records[cell].get() {
+                return records.as_slice();
+            }
+            // An element styled in this pass supersedes its previous pseudo-elements too.
+            if page.held[cell].get().is_some() {
+                return &[];
+            }
         }
+        self.previous
+            .map_or(&[], |previous| previous.pseudo_element_records(node))
     }
 
     pub(super) fn insert_pseudo_element_records(&self, node: StyleNodeID, records: PseudoElementRecords) {
@@ -2575,13 +2603,12 @@ impl<'a> Records<'a> {
     pub(super) fn insert_shared(
         &self,
         node: StyleNodeID,
-        record: Arc<Record>,
         identity: StyleNodeID,
-    ) -> Option<&'a MatchList> {
+    ) -> (&'a Record, Option<&'a MatchList>) {
         let shared = self.held(identity).expect("a shared style has a record");
         self.insert_with_reads(
             node,
-            record,
+            shared.record.clone(),
             identity,
             shared.matches.clone(),
             shared.boxless_pseudo_reads.clone(),
@@ -2597,7 +2624,7 @@ impl<'a> Records<'a> {
         {
             self.insert_pseudo_element_records(node, pseudos.into());
         }
-        shared.matches.as_ref()
+        (&shared.record, shared.matches.as_ref())
     }
 
     fn insert_with_reads(

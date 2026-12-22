@@ -18,6 +18,7 @@ use libgfx_rust::{
 };
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::Arc;
 
 /// Pixels of a surface of the compositor, such as a tile of a layer, drawn without resampling where the two rects have
 /// one size and the painter's matrix only translates by whole pixels: those of `source_rect`, over `target_rect`.
@@ -199,8 +200,7 @@ pub enum ImageSourceKind {
     #[default]
     ImageFrame,
     Canvas,
-    VideoSink,
-    HeldVideoFrame,
+    VideoFrame,
     Surface,
 }
 
@@ -211,7 +211,8 @@ pub struct FfiImageSource {
     pub image_frame: ImageFrameSource,
     pub canvas_id: CanvasId,
     pub video_sink_handle: VideoSinkHandle,
-    pub generation: u64,
+    /// What an `OpaqueVideoFrame` points to, lent for the call.
+    pub video_frame: Option<NonNull<c_void>>,
     pub surface: Option<NonNull<c_void>>,
 }
 
@@ -530,18 +531,10 @@ fn ffi_image_source(source: &ImageSource) -> FfiImageSource {
             canvas_id,
             ..Default::default()
         },
-        ImageSource::VideoSink(video_sink_handle) => FfiImageSource {
-            kind: ImageSourceKind::VideoSink,
-            video_sink_handle,
-            ..Default::default()
-        },
-        ImageSource::HeldVideoFrame {
-            sink_handle,
-            generation,
-        } => FfiImageSource {
-            kind: ImageSourceKind::HeldVideoFrame,
+        ImageSource::VideoFrame { sink_handle, ref frame } => FfiImageSource {
+            kind: ImageSourceKind::VideoFrame,
             video_sink_handle: sink_handle,
-            generation,
+            video_frame: NonNull::new(Arc::as_ptr(frame).cast_mut().cast()),
             ..Default::default()
         },
         ImageSource::Surface(surface) => FfiImageSource {

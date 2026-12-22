@@ -627,6 +627,11 @@ pub struct CachedStrings {
     pub bigint: Gc<PrimitiveString>,
     pub function: Gc<PrimitiveString>,
     pub object_Object: Gc<PrimitiveString>,
+    pub object_Undefined: Gc<PrimitiveString>,
+    pub object_Null: Gc<PrimitiveString>,
+    pub object_String: Gc<PrimitiveString>,
+    pub object_Number: Gc<PrimitiveString>,
+    pub object_Boolean: Gc<PrimitiveString>,
 }
 
 macro_rules! define_well_known_symbols {
@@ -852,6 +857,8 @@ impl Vm {
                 execution_generation: Cell::new(0),
                 primitive_storage_cage_base: Cell::new(primitive_storage_cage_base),
                 heap_region_base: Cell::new(heap_region_base),
+                // SAFETY: LibGC sets up the card table before any heap and never moves it.
+                card_table: Cell::new(unsafe { libgc_api::capi::gc_card_table }),
                 native_function_table_data: Cell::new(native_function_table.as_ptr()),
                 debugger: Cell::new(core::ptr::null_mut()),
                 execution_context_stack_entries: Cell::new(Vec::<ExecutionContextStackEntry>::as_mut_ptr(
@@ -988,6 +995,8 @@ impl Vm {
         let heap = unsafe { Heap::new(gather_roots, context, options.become_thread_default_heap) };
         // SAFETY: As above.
         unsafe { heap.register_sweep_callback(sweep, context) };
+        // SAFETY: As above.
+        unsafe { heap.register_before_timer_collection_callback(install_finished_compiles, context) };
         vm.head.stack_base.set(heap.stack_bounds().0);
         vm.head
             .native_stack_limit
@@ -1036,6 +1045,11 @@ impl Vm {
             bigint: create_interned("bigint"),
             function: create_interned("function"),
             object_Object: create_interned("[object Object]"),
+            object_Undefined: create_interned("[object Undefined]"),
+            object_Null: create_interned("[object Null]"),
+            object_String: create_interned("[object String]"),
+            object_Number: create_interned("[object Number]"),
+            object_Boolean: create_interned("[object Boolean]"),
         });
 
         let _ = self.well_known_symbols.set(WellKnownSymbols::create(self));
@@ -2052,6 +2066,7 @@ impl Vm {
         self.keyed_property_lookup_cache.remove_dead_entries(sweep);
         self.prototype_transition_cache.remove_dead_entries(sweep);
         self.construct_shape_cache.remove_dead_entries(sweep);
+        self.json_stringify_cache.remove_dead_entries();
         self.keyed_property_store_cache.remove_dead_entries(sweep);
         self.jit.dependents.remove_dead_entries(self, sweep);
     }
@@ -2556,7 +2571,7 @@ impl Vm {
     }
 
     /// push_execution_context_checking_stack_space() of a suspended context that resumes, such as that of a generator.
-    #[inline]
+    #[inline(always)]
     pub fn push_resumed_execution_context_checking_stack_space(
         &self,
         context: NonNull<ExecutionContext>,
@@ -2840,6 +2855,15 @@ unsafe extern "C" fn gather_roots(context: *mut c_void, visitor: *mut GCVisitor)
     vm.gather_roots(&mut visitor);
 }
 
+/// Installs the compiles that finished since JavaScript last ran, before a collection that a timer starts. A compile
+/// job keeps every cell its snapshot refers to alive, which can be the whole document of a frame that went away, and
+/// nothing else would finish the job of a page that went quiet. Installed code lets go of realms that died.
+unsafe extern "C" fn install_finished_compiles(context: *mut c_void) {
+    // SAFETY: The callback was registered with the VM as its context.
+    let vm = unsafe { &*context.cast::<Vm>() };
+    crate::jit::tier_up::install_finished_compiles(vm);
+}
+
 unsafe extern "C" fn sweep(context: *mut c_void) {
     // SAFETY: The sweep callback was registered with the VM as its context.
     let vm = unsafe { &*context.cast::<Vm>() };
@@ -2851,6 +2875,7 @@ unsafe extern "C" fn sweep(context: *mut c_void) {
     if vm.heap.get().is_some_and(Heap::is_returning_memory_to_system) {
         crate::source_text::park_all_source_texts();
         vm.regex_cache.clear();
+        vm.json_parse_cache.release_idle_memory();
         ak::release_idle_thread_memory();
     } else {
         crate::source_text::park_idle_source_texts();

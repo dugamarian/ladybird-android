@@ -34,6 +34,8 @@ pub(crate) mod broadcast_channel;
 #[cfg(not(test))]
 pub(crate) mod callback_map;
 #[cfg(not(test))]
+pub(crate) mod canvas_bitmap;
+#[cfg(not(test))]
 pub(crate) mod canvas_compositing;
 #[cfg(not(test))]
 pub(crate) mod canvas_draw_image;
@@ -375,6 +377,7 @@ pub(crate) mod script_interrupter;
 pub(crate) mod script_registry;
 #[cfg(not(test))]
 pub(crate) mod scripts;
+pub(crate) mod serialization_tag;
 #[cfg(not(test))]
 pub(crate) mod session_history_entry;
 #[cfg(not(test))]

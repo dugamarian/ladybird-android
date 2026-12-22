@@ -35,17 +35,6 @@ namespace WebView {
 
 class ResponsivenessWatch;
 
-// NB: The HTML Standard spells this algorithm argument "checkForCancelation".
-enum class CheckForCancelation : u8 {
-    Yes,
-    No,
-};
-
-enum class WebContentProcessLost : bool {
-    No,
-    Yes,
-};
-
 enum class BypassCache : bool {
     No,
     Yes,
@@ -109,7 +98,7 @@ public:
     bool answer_beforeunload_prompt(Web::HTML::CrossProcessId, bool accepted);
     void run_webdriver_commands_waiting_for_a_document();
     void did_receive_changing_navigable_history_job_ready(WebContentPage& source_page, Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::ChangingNavigableHistoryStepJobDisposition, bool update_only);
-    void did_receive_changing_navigable_history_job_reached_population(WebContentPage& source_page, Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::NavigationSourceSnapshot active_document_source_snapshot_params);
+    void did_receive_changing_navigable_history_job_reached_population(WebContentPage& source_page, Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id, Optional<Web::HTML::NavigationSourceSnapshot> active_document_source_snapshot_params);
     // The history populations of the navigable whose navigation params the UI process fetches see each change of its
     // ongoing navigation.
     void ongoing_navigation_changed(CanonicalNavigable const&);
@@ -118,7 +107,7 @@ public:
     void did_receive_changing_navigable_continuation_applied(WebContentPage& source_page, Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id, Optional<Web::HTML::HostedNavigableState> activated_navigable_state, Optional<Web::HTML::SessionHistoryEntryPersistedState> previous_entry_persisted_state);
     void did_receive_nonchanging_navigable_history_state_updated(WebContentPage& source_page, Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id);
 
-    void insert(NonnullRefPtr<WebContentPage> reporting_page, CanonicalNavigable& parent, CanonicalDocument& container_document, Web::HTML::CrossProcessId frame_id, Web::HTML::HostedNavigableState, NonnullRefPtr<CanonicalSessionHistoryEntry> active_session_history_entry, NonnullRefPtr<CanonicalDocument>, Web::HTML::CrossProcessId operation_id);
+    void insert(NonnullRefPtr<WebContentPage> reporting_page, CanonicalNavigable& parent, Web::HTML::CrossProcessId frame_id, CanonicalNavigableContainer, Web::HTML::HostedNavigableState, NonnullRefPtr<CanonicalSessionHistoryEntry> active_session_history_entry, NonnullRefPtr<CanonicalDocument>, Web::HTML::CrossProcessId operation_id);
     void adopt_nested_history_for_created_child(CanonicalNavigable const& parent, CanonicalDocument const& container_document, Web::HTML::CrossProcessId child_navigable_id);
     Optional<CanonicalNavigable&> find(Web::HTML::CrossProcessId navigable_id);
     void save_session_history_entry_persisted_state(Badge<WebContentPage>, CanonicalNavigable& navigable, Web::HTML::SessionHistoryEntryPersistedState const& persisted_state) { update_session_history_entry_persisted_state(navigable, persisted_state); }
@@ -201,11 +190,11 @@ public:
     static void remove_from_user_agent_top_level_traversable_set(CanonicalTraversable&);
     bool update_session_history_entry_navigation_api_state(CanonicalNavigable&, Web::HTML::SessionHistoryEntryIdentity const&, Web::HTML::StorageSerializationRecord navigation_api_state);
     bool update_session_history_entry_scroll_restoration_mode(CanonicalNavigable&, Web::HTML::SessionHistoryEntryIdentity const&, Web::HTML::ScrollRestorationMode scroll_restoration_mode);
-    bool update_session_history_entry_document_state_navigable_target_name(CanonicalNavigable&, Web::HTML::SessionHistoryEntryIdentity const&, Utf16String navigable_target_name);
+    void set_navigable_target_name(CanonicalNavigable&, Web::HTML::CrossProcessId document_id, Utf16String);
     Optional<ReloadRequest> prepare_to_reload(CanonicalNavigable const&, Web::HTML::SessionHistoryEntryIdentity const&, Optional<Web::HTML::StorageSerializationRecord> const& navigation_api_state);
     bool remove_nested_history(CanonicalNavigable const& parent_navigable, Web::HTML::CrossProcessId parent_document_state_id, Web::HTML::CrossProcessId child_navigable_id);
-    void traverse_the_history_by_delta(int delta, CheckForCancelation, Function<void()> on_ready = nullptr);
-    void traverse_the_history_to_step(i32 step, CheckForCancelation, Function<void()> on_ready = nullptr);
+    void traverse_the_history_by_delta(int delta, Function<void()> on_ready = nullptr);
+    void traverse_the_history_to_step(i32 step, Function<void()> on_ready = nullptr);
     void reconstruct_the_history_to_step(i32 step);
     ErrorOr<URL::URL> restore_session_history_from_ui_snapshot(SessionHistorySnapshot);
     void recover_from_web_content_process_crash();
@@ -249,6 +238,8 @@ private:
     RefPtr<WebContentPage> changing_job_endpoint(CanonicalNavigable const&, CanonicalDocumentState const& target_document_state) const;
     NonnullRefPtr<WebContentPage> changing_job_endpoint(ChangingNavigable const&) const;
     void enqueue_history_operation(NonnullOwnPtr<HistoryOperation>);
+    void watch_history_steps_ahead_of_close(HistoryOperation& close);
+    bool finish_a_running_history_operation();
     HistoryOperation* register_history_operation(NonnullOwnPtr<HistoryOperation>);
     void run_history_operation_at_queue_position(HistoryOperation*, NonnullRefPtr<Core::Promise<Empty>>);
     void run_history_operation(HistoryOperation&);
@@ -259,6 +250,7 @@ private:
     void enqueue_browser_history_traversal(i32 target_step, bool check_for_cancelation);
     void run_browser_history_traversal_at_queue_position(i32 target_step, bool check_for_cancelation, u64 sequence_number, Function<void()> on_ready, NonnullRefPtr<Core::Promise<Empty>>);
     void did_attempt_to_populate_the_history_entry_document(WebContentPage& source_page, Web::FinalizeCrossDocumentNavigationHistoryOperationParameters const&);
+    void navigate_to_a_javascript_url(CanonicalNavigable&, CanonicalNavigation&, Web::FinalizeCrossDocumentNavigationHistoryOperationParameters const&);
     void finalize_a_cross_document_navigation(HistoryOperation&);
     void apply_history_step(HistoryOperation&, i32 step, bool check_for_cancelation, Optional<Web::HTML::CrossProcessId> initiator_to_check, Web::HTML::UserNavigationInvolvement, Optional<Web::Bindings::NavigationType>, Optional<Web::HTML::NavigationSourceSnapshot> source_snapshot_params = {});
     void apply_the_push_or_replace_history_step(HistoryOperation&, i32 step, Web::HTML::HistoryHandlingBehavior, Web::HTML::UserNavigationInvolvement);
@@ -271,7 +263,7 @@ private:
     Optional<Utf16String> reload_navigation_id(Web::HTML::CrossProcessId operation_id) const;
     HistoryOperation* ongoing_browser_history_traversal();
 
-    void run_browser_ui_traversal_at_queue_position(Function<Optional<i32>()> select_target_step, CheckForCancelation, Function<void()> on_ready, NonnullRefPtr<Core::Promise<Empty>>);
+    void run_browser_ui_traversal_at_queue_position(Function<Optional<i32>()> select_target_step, Function<void()> on_ready, NonnullRefPtr<Core::Promise<Empty>>);
     void supersede_browser_history_traversal(HistoryOperation&, i32 target_step, Function<void()> on_ready);
     void abandon_browser_traversal_load();
 

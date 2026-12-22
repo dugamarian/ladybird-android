@@ -56,7 +56,7 @@ public:
     // The top-level site whose requests this RequestServer makes, or nothing for the one that serves the UI process and
     // requests under no site.
     Optional<Utf16String> const& site() const { return m_site; }
-    BrowsingSession& session() const { return *m_session; }
+    BrowsingSession* session() const { return m_session.ptr(); }
     ByteString const& cache_path() const { return m_cache_path; }
 
     Requests::RequestControlClient& control_client() { return *m_control_client; }
@@ -78,9 +78,9 @@ public:
 private:
     friend class RequestServerManager;
 
-    RequestServerInstance(NonnullRefPtr<BrowsingSession>, Optional<Utf16String> site, ByteString cache_path);
+    RequestServerInstance(BrowsingSession&, Optional<Utf16String> site, ByteString cache_path);
 
-    NonnullRefPtr<BrowsingSession> m_session;
+    WeakPtr<BrowsingSession> m_session;
     Optional<Utf16String> m_site;
     ByteString m_cache_path;
 
@@ -88,6 +88,7 @@ private:
     RefPtr<Requests::RequestClient> m_ui_client;
     HashTable<int> m_client_ids;
     HashTable<int> m_client_ids_retiring_without_delay;
+    HashMap<int, Utf16String> m_fallback_client_sites;
     struct NavigationClient {
         // The client's top-level site, or nothing for one bound to no site.
         Optional<Utf16String> top_level_site;
@@ -126,7 +127,7 @@ public:
     RefPtr<RequestServerInstance> instance_for_client(int client_id);
     void for_each_instance(Function<IterationDecision(RequestServerInstance&)> const&);
 
-    ErrorOr<RequestServerClientConnection> connect_new_client(RequestServerInstance&, BrowsingSession&, RequestServer::SiteBinding);
+    ErrorOr<RequestServerClientConnection> connect_new_client(RequestServerInstance&, BrowsingSession&, RequestServer::SiteBinding, Optional<Utf16String> const& top_level_site = {});
 
     // Connects a client for the requests of a navigation the UI process fetches, bound to the given sites, or to none on
     // the session's RequestServer with no site.
@@ -163,6 +164,8 @@ public:
     // The process of the client is about to exit for good, such as for a discarded tab. If no other client of its
     // RequestServer is left then, nothing is likely to need that server soon, so it is retired right away.
     void retire_without_delay_once_disconnected(int client_id);
+
+    void retire_session(BrowsingSession&);
 
 private:
     bool upgrades_to_https(RequestServerInstance const&, StringView host) const;

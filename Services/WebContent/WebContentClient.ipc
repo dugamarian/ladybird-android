@@ -13,6 +13,7 @@
 #include <LibRequests/CacheState.h>
 #include <LibRequests/NetworkError.h>
 #include <LibRequests/RequestTimingInfo.h>
+#include <LibScreenCapture/ScreenCaptureTypes.h>
 #include <LibURL/Origin.h>
 #include <LibURL/URL.h>
 #include <LibWeb/StorageAPI/StorageKey.h>
@@ -93,7 +94,7 @@
 endpoint WebContentClient routed by Web::PageId page_id
 {
 
-    [NotRouted] did_add_blob_url_entry(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, Utf16String url, Web::FileAPI::SerializedBlobURLEntry entry) => (URL::BlobURLEntry::Token token)
+    [NotRouted] did_add_blob_url_entry(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, Web::FileAPI::SerializedBlobURLEntry entry) => (Optional<Utf16String> url, URL::BlobURLEntry::Token token)
     [NotRouted] did_remove_blob_url_entries(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, Vector<Utf16String> urls) => ()
     [NotRouted] did_request_file_system_operation(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, Web::FileSystem::Request request) => (Web::FileSystem::Response response)
     did_request_blob_url_entry(Utf16String url, Optional<URL::BlobURLEntry::Token> token) => (Optional<Web::FileAPI::SerializedBlobURLEntry> entry)
@@ -114,7 +115,7 @@ endpoint WebContentClient routed by Web::PageId page_id
     did_fail_navigation_population(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Utf16String navigation_id, Web::HTML::ResponseBodyAdopted response_body_adopted) =|
     did_stop_navigation(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Utf16String navigation_id) =|
     did_take_text_directive_user_activation(Web::PageId page_id, u64 request_id, bool text_directive_user_activation) =|
-    did_create_child_frame(Web::PageId page_id, Web::HTML::CrossProcessId parent_frame_id, Web::HTML::CrossProcessId container_document_id, Web::HTML::CrossProcessId frame_id, Web::HTML::HostedNavigableState hosted_state, Web::HTML::PendingSessionHistoryEntryDescriptor initial_history_entry, URL::Origin origin, Web::HTML::EnvironmentId environment_id, Web::HTML::CrossProcessId document_id, Web::HTML::CrossProcessId operation_id) =|
+    did_create_child_frame(Web::PageId page_id, Web::HTML::CrossProcessId parent_frame_id, Web::HTML::CrossProcessId container_document_id, Web::HTML::CrossProcessId frame_id, Web::HTML::ReplicatedContainerState container, Web::HTML::HostedNavigableState hosted_state, Web::HTML::PendingSessionHistoryEntryDescriptor initial_history_entry, URL::Origin origin, Web::HTML::EnvironmentId environment_id, Web::HTML::CrossProcessId document_id, Web::HTML::CrossProcessId operation_id) =|
     did_change_hosted_navigable_state(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::HostedNavigableState state) =|
     did_set_opener_browsing_context(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Optional<Web::HTML::CrossProcessId> opener_navigable_id) =|
     did_completely_finish_loading(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::CrossProcessId document_id) =|
@@ -128,10 +129,10 @@ endpoint WebContentClient routed by Web::PageId page_id
     did_destroy_child_frame(Web::PageId page_id, Web::HTML::CrossProcessId frame_id, Optional<Web::HTML::CrossProcessId> parent_document_state_id) =|
     did_finish_loading(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::CrossProcessId document_id) =|
     did_request_hyperlink_download(Web::PageId page_id, Web::HTML::SerializedEnvironmentSettingsObject fetch_client, URL::URL url, Optional<ByteString> proposed_filename, Web::ReferrerPolicy::ReferrerPolicy referrer_policy) =|
-    did_request_certificate_warning(Web::PageId page_id, URL::URL url, Web::HTML::CrossProcessId document_state_id) =|
+    did_request_certificate_warning(Web::PageId page_id, Web::HTML::CrossProcessId document_state_id) =|
     did_request_cursor_change(Web::PageId page_id, Gfx::Cursor cursor) =|
     did_change_title(Web::PageId page_id, Utf16String title) =|
-    did_change_preferred_size(Web::PageId page_id, Gfx::IntSize size) =|
+    did_change_preferred_size(Web::PageId page_id, Gfx::IntSize size, Web::DevicePixelSize viewport_size) =|
     did_first_paint(Web::PageId page_id, Web::HTML::CrossProcessId document_id, bool is_contentful) =|
     did_update_editing_history_state(Web::PageId page_id, bool can_undo, bool can_redo) =|
     did_set_text_fragment_indication_visibility(Web::PageId page_id, bool visible) =|
@@ -210,6 +211,8 @@ endpoint WebContentClient routed by Web::PageId page_id
     request_media_server_connection() =|
     request_audio_server_connection() => (Optional<IPC::TransportHandle> handle)
     request_camera_server_connection() => (Optional<IPC::TransportHandle> handle)
+    // The renderer's connection to its ScreenCaptureServer, which a server hands out once. None without a server.
+    request_screen_capture_server_connection() => (Optional<IPC::TransportHandle> handle)
     request_webrtc_client_connection() => (Optional<IPC::TransportHandle> handle)
     request_image_decoder_connection() => (Optional<IPC::TransportHandle> handle)
     did_release_image_decoder() =|
@@ -291,6 +294,11 @@ endpoint WebContentClient routed by Web::PageId page_id
     did_start_geolocation_position_watch(Web::PageId page_id, u64 request_id, Web::HTML::CrossProcessId document_id) =|
     did_stop_geolocation_position_watch(Web::PageId page_id, u64 request_id) =|
     did_request_permission(Web::PageId page_id, u64 request_id, Web::HTML::CrossProcessId document_id, Utf16String name, bool names_device) =|
+    // Answered with display_capture_granted() or display_capture_denied(). The page says whether it wants the cursor in
+    // the frames, as the user's selection can settle that.
+    did_request_display_capture(Web::PageId page_id, u64 request_id, Web::HTML::CrossProcessId document_id, ScreenCapture::SelectionOptions options, bool show_cursor) =|
+    // The page did not start capturing the session that display_capture_granted() named, and is done with it.
+    did_fail_to_start_display_capture(Web::PageId page_id, u64 session_id) =|
     [NotRouted] did_request_permission_snapshot(Web::PageId page_id, URL::Origin top_level_origin) => (Web::Permissions::PermissionSnapshot snapshot)
     did_request_show_notification(Web::PageId page_id, u64 notification_id, Web::HTML::CrossProcessId document_id, Web::NotificationsAPI::NotificationData data, Optional<Gfx::ShareableBitmap> icon) =|
     did_request_close_notification(Web::PageId page_id, u64 notification_id) =|
@@ -340,7 +348,7 @@ endpoint WebContentClient routed by Web::PageId page_id
 
     did_update_session_history_entry_navigation_api_state(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::SessionHistoryEntryIdentity entry_identity, Web::HTML::StorageSerializationRecord navigation_api_state) =|
     did_update_session_history_entry_scroll_restoration_mode(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::SessionHistoryEntryIdentity entry_identity, Web::HTML::ScrollRestorationMode scroll_restoration_mode) =|
-    did_update_session_history_entry_document_state_navigable_target_name(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::SessionHistoryEntryIdentity entry_identity, Utf16String navigable_target_name) =|
+    did_set_navigable_target_name(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::CrossProcessId document_id, Utf16String navigable_target_name) =|
     did_request_set_system_focus(Web::PageId page_id, bool has_system_focus) => ()
     did_change_focused_navigable(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id) =|
     did_request_key_event_for_testing(Web::PageId page_id, Web::KeyEvent event) =|
@@ -352,7 +360,7 @@ endpoint WebContentClient routed by Web::PageId page_id
     request_history_operation(Web::PageId page_id, Web::HTML::CrossProcessId operation_id, Web::HistoryOperationParameters parameters) =|
     revoke_history_operation(Web::PageId page_id, Web::HTML::CrossProcessId operation_id) =|
     beforeunload_check_result(Web::PageId page_id, Web::HTML::CrossProcessId check_id, Web::HTML::CheckIfUnloadingIsCanceledResult result, Web::HTML::UnloadPromptShown unload_prompt_shown) =|
-    changing_navigable_history_job_reached_population(Web::PageId page_id, Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::NavigationSourceSnapshot active_document_source_snapshot_params) =|
+    changing_navigable_history_job_reached_population(Web::PageId page_id, Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id, Optional<Web::HTML::NavigationSourceSnapshot> active_document_source_snapshot_params) =|
     changing_navigable_history_job_ready(Web::PageId page_id, Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::ChangingNavigableHistoryStepJobDisposition disposition, bool update_only) =|
     descendant_unload_task_complete(Web::PageId page_id, Web::HTML::CrossProcessId unload_id, Web::HTML::CrossProcessId navigable_id) =|
     request_child_navigable_unload(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id) =|

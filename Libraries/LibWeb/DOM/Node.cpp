@@ -86,7 +86,6 @@
 #include <LibWeb/HTML/HTMLFieldSetElement.h>
 #include <LibWeb/HTML/HTMLFormElement.h>
 #include <LibWeb/HTML/HTMLHtmlElement.h>
-#include <LibWeb/HTML/HTMLIFrameElement.h>
 #include <LibWeb/HTML/HTMLImageElement.h>
 #include <LibWeb/HTML/HTMLInputElement.h>
 #include <LibWeb/HTML/HTMLLegendElement.h>
@@ -612,6 +611,14 @@ static void pin_bound_box_style_records_for_detachment(Node& node)
     });
 }
 
+static bool is_list_item_for_renumbering(Element const& element)
+{
+    if (element.is_html_li_element())
+        return true;
+    auto const* box = element.style_group<CSS::ComputedValues::BoxValues>();
+    return box && CSS::display_from_ffi_display(box->display).is_list_item();
+}
+
 // NB: The items a list holds are those below it in the flat tree, which layout builds lists from: those in the shadow
 //     tree of a host, and those assigned to a slot that has assigned nodes, in place of its own children.
 static bool flat_tree_descendants_hold_list_item(Element const& parent)
@@ -620,8 +627,7 @@ static bool flat_tree_descendants_hold_list_item(Element const& parent)
         auto const* element = as_if<Element>(node);
         if (!element)
             return false;
-        auto style = element->computed_style();
-        return element->is_html_li_element() || (style && style->display().is_list_item()) || flat_tree_descendants_hold_list_item(*element);
+        return is_list_item_for_renumbering(*element) || flat_tree_descendants_hold_list_item(*element);
     };
     if (auto const* slot = as_if<HTML::HTMLSlotElement>(parent); slot && !HTML::assigned_nodes_internal(*slot).is_empty())
         return any_of(HTML::assigned_nodes_internal(*slot), [&](auto const& node) { return holds_list_item(*node); });
@@ -638,11 +644,9 @@ bool Node::schedule_list_item_renumber_for_removal()
     auto* element = as_if<Element>(*this);
     if (!element)
         return false;
-    auto style = element->computed_style();
     // A removed list item can renumber the list-item counter for its list owner's whole list. Removing the final item
     // from a forward counter does not change any surviving counter value.
-    if ((is_html_li_element() || (style && style->display().is_list_item()))
-        && !final_direct_list_item_does_not_renumber_existing_content(*element)) {
+    if (is_list_item_for_renumbering(*element) && !final_direct_list_item_does_not_renumber_existing_content(*element)) {
         element->schedule_list_item_renumber_for_list_owner();
         return true;
     }
@@ -846,8 +850,8 @@ WebIDL::ExceptionOr<GC::Ref<Node>> Node::clone_node(GC::Ptr<Document> document, 
     // 1. Assert: node is not a document or node is document.
     VERIFY(!is_document() || this == document.ptr());
 
-    // NB: libweb_rust runs the rest, see Rust/src/dom/clone.rs. The list holds the nodes whose children it clones,
-    //     and their copies.
+    // NB: libweb_rust runs the rest, see Rust/src/dom/clone.rs. Deeper walks use the list to root
+    //     suspended parents and their copies.
     RustFFI::HookException exception {};
     RootedNodeList copies;
     GC::Ptr<Node> copy;
@@ -2036,6 +2040,7 @@ Layout::Node const* Node::layout_node(Layout::BegunRead const& read) const
         VERIFY(staleness != KnownLayoutStaleness::FrameInFlight);
         VERIFY(staleness != KnownLayoutStaleness::LayoutOutOfDate);
         VERIFY(staleness != KnownLayoutStaleness::LayoutTreeNeedsBuild);
+        VERIFY(staleness != KnownLayoutStaleness::TopLayerChangePending);
     }
     return layout_node;
 }
@@ -2057,6 +2062,14 @@ Layout::Node const* Node::unsafe_layout_node(Layout::BegunRead const& read) cons
 
 void Node::set_needs_repaint(InvalidateDisplayList should_invalidate_display_list)
 {
+    // OPTIMIZATION: Keeping the display list produces no box marks. Request the frame
+    //               without sending empty marks to the layout host.
+    if (should_invalidate_display_list == InvalidateDisplayList::No) {
+        auto& document = this->document();
+        if (NodeIdentity::of(*this) && document.layout_node_arena_if_created())
+            document.set_needs_repaint(Badge<Node> {}, should_invalidate_display_list);
+        return;
+    }
     mark_box(Painting::repaint_marks(should_invalidate_display_list));
 }
 
@@ -2330,19 +2343,12 @@ public:
         as<Element>(*element).schedule_list_item_renumber_for_list_owner();
     }
 
-    // NB: The parser's insertions leave the list numbering alone, see RustFFI::InsertionKind::Parser.
-    static void schedule_list_item_renumbering(ReadonlySpan<GC::Ref<Node>> nodes)
+    static void schedule_list_item_renumbering(Node* inserted_list_item)
     {
-        // AD-HOC: An inserted list item can renumber the list-item counter for its list owner's whole list.
-        //         Appending to a forward counter does not change any existing counter value.
-        for (auto& inserted_node : nodes) {
-            if (inserted_node->is_html_li_element()) {
-                auto& list_item = static_cast<Element&>(*inserted_node);
-                if (!final_direct_list_item_does_not_renumber_existing_content(list_item))
-                    list_item.schedule_list_item_renumber_for_list_owner();
-                break;
-            }
-        }
+        // Appending to a forward counter does not change any existing counter value.
+        auto& list_item = as<Element>(*inserted_list_item);
+        if (!final_direct_list_item_does_not_renumber_existing_content(list_item))
+            list_item.schedule_list_item_renumber_for_list_owner();
     }
 
     // https://dom.spec.whatwg.org/#concept-node-remove
@@ -3066,11 +3072,11 @@ public:
             facts.offset_y = CSSPixels { mouse_event->offset_y }.raw_value();
         }
         facts.is_editable_or_editing_host = as<Element>(*element).is_editable_or_editing_host();
-        facts.user_involvement = static_cast<u8>(HTML::user_navigation_involvement(*event));
+        facts.user_involvement = static_cast<RustFFI::UserNavigationInvolvement>(HTML::user_navigation_involvement(*event));
         return facts;
     }
 
-    static void follow_the_hyperlink(Node* element, size_t hyperlink_suffix, u8 user_involvement, u8 in_new_top_level_traversable)
+    static void follow_the_hyperlink(Node* element, size_t hyperlink_suffix, RustFFI::UserNavigationInvolvement user_involvement, u8 in_new_top_level_traversable)
     {
         Optional<Utf16String> suffix;
         if (hyperlink_suffix)
@@ -3078,7 +3084,7 @@ public:
         as<Element>(*element).follow_the_hyperlink(move(suffix), static_cast<HTML::UserNavigationInvolvement>(user_involvement), static_cast<Element::InNewTopLevelTraversable>(in_new_top_level_traversable));
     }
 
-    static void download_the_hyperlink(Node* element, size_t hyperlink_suffix, u8 user_involvement)
+    static void download_the_hyperlink(Node* element, size_t hyperlink_suffix, RustFFI::UserNavigationInvolvement user_involvement)
     {
         Optional<Utf16String> suffix;
         if (hyperlink_suffix)
@@ -3467,9 +3473,6 @@ public:
         case RustFFI::FocusAction::SetFocusChangedDuringOngoingNavigation:
             HTML::relevant_window(*node).navigation()->set_focus_changed_during_ongoing_navigation(value != 0);
             return;
-        case RustFFI::FocusAction::RequestFocusVisibilityForFocusedElement:
-            as<Document>(*node).request_focus_visibility_for_focused_element(value != 0);
-            return;
         case RustFFI::FocusAction::RecordFocusTrigger: {
             auto focus_trigger = static_cast<HTML::FocusTrigger>(value & 0xf);
             auto focus_visibility = static_cast<RustFFI::RequestedFocusVisibility>(value >> 4);
@@ -3520,14 +3523,6 @@ public:
                 document.page().picture_in_picture_controller().enqueue_exit(document, nullptr);
             }
             return false;
-        }
-        case RustFFI::FullscreenStep::UnsetIframeFullscreenFlag:
-            if (auto* iframe_element = as_if<HTML::HTMLIFrameElement>(*node))
-                iframe_element->set_iframe_fullscreen_flag(false);
-            return false;
-        case RustFFI::FullscreenStep::IframeFullscreenFlagIsSet: {
-            auto* iframe_element = as_if<HTML::HTMLIFrameElement>(*node);
-            return iframe_element && iframe_element->iframe_fullscreen_flag();
         }
         case RustFFI::FullscreenStep::RequestRenderingUpdate: {
             auto& document = as<Document>(*node);
@@ -4065,6 +4060,7 @@ static constexpr RustFFI::DomHooks s_rust_dom_hooks {
         .image_step = HTML::HTMLImageElement::rust_image_step,
         .image_request_step = HTML::HTMLImageElement::rust_image_request_step,
         .queue_image_continuation = HTML::web_rust_html_image_queue_continuation,
+        .invoke_image_lazy_load_resumption_steps = HTML::web_rust_html_image_invoke_lazy_load_resumption_steps,
         .decoded_image_vector_natural_size = HTML::web_rust_decoded_image_data_vector_natural_size,
         .create_image_client_set = web_rust_css_image_resources_create_client_set,
         .drop_image_client_set = web_rust_css_image_resources_drop_client_set,

@@ -99,10 +99,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocation_replay"
+version = "0.1.0"
+dependencies = [
+ "ak",
+ "ladybird_build_support",
+ "liballocator",
+ "libc",
+ "rustc-demangle",
+]
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
+
+[[package]]
+name = "allocator_derive"
+version = "0.1.0"
+dependencies = [
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "allocator_ffi"
+version = "0.1.0"
+dependencies = [
+ "liballocator",
+]
 
 [[package]]
 name = "alsa"
@@ -435,6 +461,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cameraserver_service"
+version = "0.1.0"
+dependencies = [
+ "ak",
+ "cbindgen",
+ "ladybird_allocator",
+ "ladybird_build_support",
+ "libcore_rust",
+ "libipc_rust",
+ "libmedia_rust",
+ "rustc-demangle",
+]
+
+[[package]]
 name = "cbc"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -621,6 +661,7 @@ dependencies = [
  "cbindgen",
  "ladybird_allocator",
  "ladybird_build_support",
+ "ladybird_objc",
  "libcompositing_rust",
  "libcore_rust",
  "libgfx_rust",
@@ -1444,6 +1485,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub_service"
+version = "0.1.0"
+dependencies = [
+ "ak",
+ "ladybird_allocator",
+ "ladybird_build_support",
+ "libc",
+ "libcore_rust",
+ "libgfx_rust",
+ "libipc_rust",
+ "rustc-demangle",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1850,6 +1906,9 @@ dependencies = [
 [[package]]
 name = "ladybird_allocator"
 version = "0.1.0"
+dependencies = [
+ "liballocator",
+]
 
 [[package]]
 name = "ladybird_build_support"
@@ -1857,6 +1916,10 @@ version = "0.1.0"
 dependencies = [
  "cbindgen",
 ]
+
+[[package]]
+name = "ladybird_objc"
+version = "0.1.0"
 
 [[package]]
 name = "ladybird_webrtc"
@@ -1889,6 +1952,16 @@ name = "leb128fmt"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
+
+[[package]]
+name = "liballocator"
+version = "0.1.0"
+dependencies = [
+ "allocator-api2",
+ "allocator_derive",
+ "arrayvec",
+ "libc",
+]
 
 [[package]]
 name = "libaudio_rust"
@@ -2012,6 +2085,7 @@ dependencies = [
  "crossbeam-deque",
  "ladybird_allocator",
  "ladybird_build_support",
+ "liballocator",
  "libc",
  "rustc-demangle",
  "windows-sys 0.61.2",
@@ -2026,7 +2100,9 @@ dependencies = [
  "hashbrown 0.17.1",
  "ladybird_allocator",
  "ladybird_build_support",
+ "liballocator",
  "libcompress_rust",
+ "libcore_rust",
  "libipc_rust",
  "png",
  "rustc-demangle",
@@ -2140,6 +2216,7 @@ dependencies = [
  "indexmap",
  "ladybird_allocator",
  "ladybird_build_support",
+ "liballocator",
  "libc",
  "libcompress_rust",
  "libcore_rust",
@@ -2256,6 +2333,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "libscreencapture_rust"
+version = "0.1.0"
+dependencies = [
+ "ak",
+ "cbindgen",
+ "ladybird_build_support",
+ "libcore_rust",
+ "libipc_rust",
+ "libmedia_rust",
+]
+
+[[package]]
 name = "libtest_rust"
 version = "0.1.0"
 dependencies = [
@@ -2347,6 +2436,7 @@ dependencies = [
  "encoding_rs",
  "indexmap",
  "ladybird_allocator",
+ "liballocator",
  "libaudio_rust",
  "libcompositing_rust",
  "libcompress_rust",
@@ -2360,6 +2450,7 @@ dependencies = [
  "libjs_rust",
  "libmedia_rust",
  "libmediaclient_rust",
+ "libscreencapture_rust",
  "libtextcodec_rust",
  "libunicode_rust",
  "liburl_rust",
@@ -2377,6 +2468,7 @@ name = "libweb_html_tokenizer"
 version = "0.1.0"
 dependencies = [
  "ak",
+ "liballocator",
 ]
 
 [[package]]
@@ -2432,6 +2524,7 @@ dependencies = [
  "ak",
  "ladybird_allocator",
  "ladybird_build_support",
+ "libfetch_rust",
  "libhttp_rust",
  "libipc_rust",
  "liburl_rust",
@@ -2462,6 +2555,7 @@ dependencies = [
  "libwebcommon_rust",
  "rustc-demangle",
  "serde_json",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -3453,6 +3547,21 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "screencaptureserver_service"
+version = "0.1.0"
+dependencies = [
+ "ak",
+ "ladybird_allocator",
+ "ladybird_build_support",
+ "ladybird_objc",
+ "libcore_rust",
+ "libipc_rust",
+ "libmedia_rust",
+ "rustc-demangle",
+ "windows 0.62.2",
+]
 
 [[package]]
 name = "sdp"

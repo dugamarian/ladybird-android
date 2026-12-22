@@ -18,8 +18,9 @@
 //! elements, the DOMTokenLists of the reflected IDL attributes of elements (see html/reflected_token_lists.rs) and the
 //! objects that nodes keep once they made them, such as those of [SameObject] attributes (see
 //! svg/reflected_objects.rs), the state of SVG script elements and the scripts that documents are going to execute (see
-//! html/script.rs), and the lists of speculative fetch URLs of documents (see html/speculative_html_parser.rs). Most
-//! nodes have none of these, so a node spends no more than the one pointer of its rare data on them.
+//! html/script.rs), the lists of speculative fetch URLs of documents (see html/speculative_html_parser.rs), and the
+//! state of navigable containers (see html/navigable_container.rs). Most nodes have none of these, so a node spends no
+//! more than the one pointer of its rare data on them.
 //!
 //! Only Rust reads and writes the extras, and frees them as C++ destroys the rare data, which happens as the node is
 //! destroyed, never in a finalizer.
@@ -41,6 +42,7 @@ use super::trace::WrappableMember;
 use crate::css::scroll_state::DocumentScrollStateField;
 use crate::css::style::element_parts::PartNamesField;
 use crate::html::attr_associated::ExplicitlySetAttrElements;
+use crate::html::canvas::CanvasContextField;
 use crate::html::constraint_validation::ConstraintValidationState;
 use crate::html::custom_element_reactions::CustomElementReactionQueueField;
 use crate::html::custom_element_registry::CustomElementFields;
@@ -53,6 +55,7 @@ use crate::html::form_owner::FormAssociation;
 use crate::html::form_owner::FormListsField;
 use crate::html::hyperlink::HyperlinkUrlField;
 use crate::html::input_extras::InputExtrasField;
+use crate::html::navigable_container::NavigableContainerField;
 use crate::html::popover::PopoverField;
 use crate::html::popover::PopoverListsField;
 use crate::html::radio_button_group::RadioButtonGroupsField;
@@ -122,6 +125,8 @@ pub(crate) struct RarerExtras {
     pub(crate) form_values: FormValuesField,
     /// https://html.spec.whatwg.org/multipage/custom-elements.html#attached-internals
     pub(crate) attached_internals: WrappableMember,
+    /// The canvas context mode and the context of a canvas element.
+    pub(crate) canvas_context: CanvasContextField,
     /// The radio button groups of a form, document or shadow root.
     pub(crate) radio_button_groups: RadioButtonGroupsField,
     /// The DOMTokenLists of the reflected IDL attributes of an element, the objects of the reflecting IDL attributes
@@ -155,6 +160,8 @@ pub(crate) struct RarerExtras {
     pub(crate) document_scroll_state: DocumentScrollStateField,
     /// The translator of a document.
     pub(crate) document_translator: DocumentTranslatorField,
+    /// The content navigable of a navigable container, and what it keeps about it.
+    pub(crate) navigable_container: NavigableContainerField,
 }
 
 impl RareExtras {
@@ -189,6 +196,7 @@ unsafe impl Trace for RareExtrasField {
                 rarer.pending_fullscreen_events.trace(visitor);
                 rarer.form_values.trace(visitor);
                 rarer.attached_internals.trace(visitor);
+                rarer.canvas_context.context.trace(visitor);
                 rarer.radio_button_groups.trace(visitor);
                 rarer.reflected_objects.trace(visitor);
                 rarer.date_time_fields.trace(visitor);
@@ -199,6 +207,7 @@ unsafe impl Trace for RareExtrasField {
                 rarer.document_focus.trace(visitor);
                 rarer.document_scroll_state.trace(visitor);
                 rarer.document_translator.trace(visitor);
+                rarer.navigable_container.trace(visitor);
             }
         }
     }

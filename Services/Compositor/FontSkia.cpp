@@ -10,6 +10,7 @@
 #include <AK/ScopeGuard.h>
 #include <AK/TypeCasts.h>
 #include <Compositor/FontSkia.h>
+#include <LibCompositing/DisplayList/DisplayListResources.h>
 #include <LibGfx/Font/Font.h>
 #include <LibGfx/RasterizerData.h>
 
@@ -43,16 +44,16 @@ static FontRasterizer s_font_rasterizer { FontRasterizer::Platform };
 static bool s_use_test_font_rendering { false };
 
 #if defined(USE_FONTCONFIG)
-static SkFontHinting to_skia_hinting(Gfx::FontHintingStyle style)
+static SkFontHinting to_skia_hinting(Gfx::FFI::FontHintingStyle style)
 {
     switch (style) {
-    case Gfx::FontHintingStyle::None:
+    case Gfx::FFI::FontHintingStyle::None:
         return SkFontHinting::kNone;
-    case Gfx::FontHintingStyle::Slight:
+    case Gfx::FFI::FontHintingStyle::Slight:
         return SkFontHinting::kSlight;
-    case Gfx::FontHintingStyle::Normal:
+    case Gfx::FFI::FontHintingStyle::Normal:
         return SkFontHinting::kNormal;
-    case Gfx::FontHintingStyle::Full:
+    case Gfx::FFI::FontHintingStyle::Full:
         return SkFontHinting::kFull;
     }
     VERIFY_NOT_REACHED();
@@ -62,7 +63,7 @@ static SkFontHinting to_skia_hinting(Gfx::FontHintingStyle style)
 // autohinting flag, and bit 4 records whether the font allows LCD text.
 static constexpr u64 rendering_options_memo_holds_answer = 1;
 
-static u64 encode_rendering_options(float scale, Gfx::FontRenderingOptions options)
+static u64 encode_rendering_options(float scale, Gfx::FFI::FontRenderingOptions options)
 {
     return (static_cast<u64>(bit_cast<u32>(scale)) << 32)
         | rendering_options_memo_holds_answer
@@ -95,10 +96,10 @@ static sk_sp<SkTypeface> make_installed_bitmap_font_skia_typeface(Gfx::Typeface 
     auto postscript_name = typeface.postscript_name();
     if (!postscript_name.has_value())
         return nullptr;
-    auto installed_typeface = Gfx::TypefaceCoreText::try_load_postscript_name(*postscript_name);
+    auto installed_typeface = Gfx::try_load_core_text_typeface(*postscript_name);
     if (installed_typeface.is_error())
         return nullptr;
-    return SkMakeTypefaceFromCTFont(installed_typeface.value()->core_text_font());
+    return SkMakeTypefaceFromCTFont(Gfx::core_text_font_of(installed_typeface.value()));
 }
 #endif
 
@@ -150,8 +151,8 @@ static SkFontMgr& freetype_font_manager()
 sk_sp<SkTypeface> make_skia_typeface(Gfx::Typeface const& typeface)
 {
 #ifdef AK_OS_MACOS
-    if (auto const* core_text_typeface = as_if<Gfx::TypefaceCoreText>(typeface))
-        return SkMakeTypefaceFromCTFont(core_text_typeface->core_text_font());
+    if (auto core_text_font = Gfx::core_text_font_of(typeface))
+        return SkMakeTypefaceFromCTFont(core_text_font);
 #endif
     auto data = skia_font_data(typeface);
     if (!data)
@@ -180,7 +181,7 @@ sk_sp<SkTypeface> typeface_with_variations(Gfx::Font const& font)
     auto const& typeface = skia_typeface(font.typeface());
     if (!typeface)
         return nullptr;
-    auto axes = font.variation_settings().to_sorted_list();
+    auto const& axes = font.variation_settings().axes;
     auto const& palette = font.palette();
     if (axes.is_empty() && palette.is_default())
         return typeface;
@@ -237,19 +238,19 @@ Gfx::FontRasterizerData& font_data(Gfx::Font const& font)
 }
 
 #if defined(USE_FONTCONFIG)
-Gfx::FontRenderingOptions rendering_options(Gfx::Font const& font, float scale, Gfx::FontRasterizerData& data)
+Gfx::FFI::FontRenderingOptions rendering_options(Gfx::Font const& font, float scale, Gfx::FontRasterizerData& data)
 {
     auto& memo = data.rendering_options_memo;
     auto value = memo.load(AK::MemoryOrder::memory_order_relaxed);
     if ((value & rendering_options_memo_holds_answer) != 0 && bit_cast<float>(static_cast<u32>(value >> 32)) == scale) {
-        return Gfx::FontRenderingOptions {
-            .hinting_style = static_cast<Gfx::FontHintingStyle>((value >> 1) & 3),
+        return Gfx::FFI::FontRenderingOptions {
+            .hinting_style = static_cast<Gfx::FFI::FontHintingStyle>((value >> 1) & 3),
             .force_autohinting = ((value >> 3) & 1) != 0,
             .allows_lcd_text = ((value >> 4) & 1) != 0,
         };
     }
 
-    auto options = Gfx::GlobalFontConfig::the().rendering_options_for_font(font.family(), font.pixel_size() * scale, font.weight(), font.slope());
+    auto options = Gfx::GlobalFontConfig::rendering_options_for_font(font, scale);
     memo.store(encode_rendering_options(scale, options), AK::MemoryOrder::memory_order_relaxed);
     return options;
 }
@@ -272,16 +273,16 @@ void use_test_font_rendering()
 #if defined(AK_OS_LINUX) && defined(USE_FONTCONFIG)
 static SkPixelGeometry configured_pixel_geometry()
 {
-    switch (Gfx::GlobalFontConfig::the().subpixel_order()) {
-    case Gfx::FontSubpixelOrder::None:
+    switch (Gfx::GlobalFontConfig::subpixel_order()) {
+    case Gfx::FFI::FontSubpixelOrder::None:
         return kUnknown_SkPixelGeometry;
-    case Gfx::FontSubpixelOrder::RGB:
+    case Gfx::FFI::FontSubpixelOrder::Rgb:
         return kRGB_H_SkPixelGeometry;
-    case Gfx::FontSubpixelOrder::BGR:
+    case Gfx::FFI::FontSubpixelOrder::Bgr:
         return kBGR_H_SkPixelGeometry;
-    case Gfx::FontSubpixelOrder::VerticalRGB:
+    case Gfx::FFI::FontSubpixelOrder::VerticalRgb:
         return kRGB_V_SkPixelGeometry;
-    case Gfx::FontSubpixelOrder::VerticalBGR:
+    case Gfx::FFI::FontSubpixelOrder::VerticalBgr:
         return kBGR_V_SkPixelGeometry;
     }
     VERIFY_NOT_REACHED();
@@ -335,6 +336,28 @@ Optional<SkFont> skia_font(Gfx::Font const& font, float scale, [[maybe_unused]] 
 #endif
 
     return sk_font;
+}
+
+void apply_font_smoothing([[maybe_unused]] SkFont& sk_font, [[maybe_unused]] Compositing::FontSmoothing font_smoothing)
+{
+#ifdef AK_OS_MACOS
+    // INTEROP: Blink disables CoreGraphics outline dilation for antialiased text.
+    // https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/platform/fonts/mac/font_platform_data_mac.mm
+    switch (font_smoothing) {
+    case Compositing::FontSmoothing::Antialiased:
+        sk_font.setEdging(SkFont::Edging::kAntiAlias);
+        sk_font.setHinting(SkFontHinting::kNone);
+        break;
+    case Compositing::FontSmoothing::None:
+        sk_font.setEdging(SkFont::Edging::kAlias);
+        break;
+    case Compositing::FontSmoothing::SubpixelAntialiased:
+        sk_font.setEdging(SkFont::Edging::kSubpixelAntiAlias);
+        break;
+    default:
+        break;
+    }
+#endif
 }
 
 }

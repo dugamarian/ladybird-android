@@ -74,15 +74,20 @@ pub(crate) mod style_job;
 pub(crate) use crate::fast_hash;
 mod engine_handle;
 mod flush;
+mod font_cascade;
+mod font_cascade_memo;
+pub(crate) use font_cascade_memo::ResolvedFor;
+pub(crate) mod font_computer;
+mod font_face_snapshot;
 mod font_resolution;
-pub(crate) use font_resolution::resolve_font_taking_reference;
+pub(crate) use font_resolution::FontRequest;
 pub(crate) mod hover_lane;
 pub mod identities;
 pub mod index;
 mod inputs;
 mod installed_records;
-pub(crate) use inputs::LayoutInputsPrefetch;
 pub(crate) use inputs::next_declaration_block_version;
+pub(crate) use inputs::{LayoutInputsPrefetch, LayoutPseudoElements};
 pub(crate) mod arrival_walk;
 pub(crate) mod arrivals;
 pub(crate) mod departure_walk;
@@ -114,8 +119,8 @@ pub(crate) mod pipeline;
 mod transition_baselines;
 pub(crate) use atoms::{AtomLease, AtomLeases, ProcessAtoms, process_atoms};
 pub(crate) use computed::{
-    ENGINE_INHERITED_GROUP_COUNT, HoverFrameLease, ReleasedAnimationOverlayRecords, StyleRecordLease, StyleRecordView,
-    ViewLonghands, names_an_uninstalled_record,
+    ENGINE_INHERITED_GROUP_COUNT, HoverFrameLease, StyleRecordLease, StyleRecordView, ViewLonghands,
+    names_an_uninstalled_record,
 };
 pub(crate) use process_style::ProcessStyle;
 pub(crate) use publication::RecordDemand;

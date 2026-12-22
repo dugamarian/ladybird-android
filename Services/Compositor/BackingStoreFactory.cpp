@@ -42,6 +42,7 @@ static NonnullRefPtr<Gfx::PaintingSurface> create_shareable_bitmap_backing_store
 #ifdef AK_OS_MACOS
     if (skia_backend_context)
         return MUST(Gfx::PaintingSurface::create_from_shared_image_buffer(buffer, *skia_backend_context));
+    return Gfx::PaintingSurface::wrap_iosurface_bitmap(buffer, Gfx::PaintingSurface::TextAntialiasing::LCD);
 #else
 #    if defined(USE_DIRECTX) || defined(USE_VULKAN)
     if (skia_backend_context)
@@ -49,9 +50,9 @@ static NonnullRefPtr<Gfx::PaintingSurface> create_shareable_bitmap_backing_store
 #    else
     (void)skia_backend_context;
 #    endif
-#endif
 
     return Gfx::PaintingSurface::wrap_bitmap(*buffer.bitmap(), Gfx::PaintingSurface::TextAntialiasing::LCD);
+#endif
 }
 
 #if defined(USE_VULKAN_DMABUF_IMAGES) || defined(USE_ANDROID_HARDWARE_BUFFER_IMAGES)

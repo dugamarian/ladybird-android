@@ -56,7 +56,6 @@ set(SOURCES
     CSS/FontComputer.cpp
     CSS/FontFace.cpp
     CSS/FontLoading.cpp
-    CSS/FontResolution.cpp
     CSS/FontFaceSet.cpp
     CSS/HighlightRegistry.cpp
     CSS/Invalidation/AttributeInvalidator.cpp
@@ -206,7 +205,6 @@ set(SOURCES
     HTML/BroadcastChannel.cpp
     HTML/BrowsingContext.cpp
     HTML/Canvas/Canvas2DContextBase.cpp
-    HTML/Canvas/CanvasHost.cpp
     HTML/Canvas/PredefinedColorSpace.cpp
     HTML/Canvas/SerializeBitmap.cpp
     HTML/CheckUnloadingCanceledState.cpp
@@ -243,7 +241,6 @@ set(SOURCES
     HTML/HTMLDocument.cpp
     HTML/HTMLElement.cpp
     HTML/HTMLEmbedElement.cpp
-    HTML/HTMLFrameElement.cpp
     HTML/HTMLHtmlElement.cpp
     HTML/HTMLIFrameElement.cpp
     HTML/HTMLImageElement.cpp
@@ -260,7 +257,6 @@ set(SOURCES
     HTML/HTMLTrackElement.cpp
     HTML/HTMLVideoElement.cpp
     HTML/ImageBitmap.cpp
-    HTML/ImageBitmapRenderingContext.cpp
     HTML/LocalNavigable.cpp
     HTML/LocalTraversableNavigable.cpp
     HTML/Location.cpp
@@ -362,17 +358,25 @@ set(SOURCES
     MathML/MathMLElement.cpp
     MediaClient/AudioDecoder.cpp
     MediaClient/Client.cpp
+    MediaClient/RemoteAudioEncoder.cpp
+    MediaClient/RemoteLiveAudioSource.cpp
+    MediaClient/RemoteLivePictureSource.cpp
     MediaClient/RemoteLiveSource.cpp
     MediaClient/RemoteMediaStream.cpp
     MediaClient/RemotePlaybackManager.cpp
+    MediaClient/RemoteVideoEncoder.cpp
     MediaClient/StreamFormatTracker.cpp
+    MediaCapture/AudioTrackSource.cpp
+    MediaCapture/BlackVideoSource.cpp
     MediaCapture/CameraVideoSource.cpp
     MediaCapture/CanvasCaptureMediaStreamTrack.cpp
+    MediaCapture/DisplayCaptureVideoSource.cpp
     MediaCapture/EncodedVideoSource.cpp
     MediaCapture/MediaDeviceInfo.cpp
     MediaCapture/MediaDevices.cpp
     MediaCapture/MediaStream.cpp
     MediaCapture/MediaStreamTrack.cpp
+    MediaCapture/ScreenCaptureStream.cpp
     MediaCapture/TrackMedia.cpp
     MediaCapture/VideoPictureSource.cpp
     MediaCapture/VideoTrackEncoder.cpp
@@ -425,7 +429,6 @@ set(SOURCES
     SVG/SVGGeometryElement.cpp
     SVG/SVGGraphicsElement.cpp
     SVG/SVGLength.cpp
-    SVG/SVGLengthValue.cpp
     SVG/SVGResourceDocument.cpp
     SVG/SVGTextContentElement.cpp
     SVG/SVGTextPositioningElement.cpp
@@ -513,7 +516,6 @@ set(GENERATED_SOURCES
     CSS/Enums.cpp
     CSS/GeneratedCSSNumericFactoryMethods.idl
     CSS/Keyword.cpp
-    CSS/MediaFeatureID.h
     CSS/PropertyID.cpp
     CSS/PseudoClass.h
     CSS/PseudoElement.cpp
@@ -603,6 +605,7 @@ generate_rust_ffi_headers(
         HTMLTokenizerRustFFI.h
         Fetch/RustFFI.h
         MediaClient/RustFFI.h
+        MediaCapture/ScreenCaptureRustFFI.h
         HTML/Parser/RustFFI.h
         RustFFI.h
         WebAudio/RustFFI.h
@@ -633,13 +636,16 @@ generate_rust_ffi_headers(
         HTML/HTMLDialogElement.h
         HTML/HTMLDirectoryElement.h
         HTML/HTMLDivElement.h
+        HTML/HTMLEmbedElement.h
         HTML/HTMLFieldSetElement.h
         HTML/HTMLFontElement.h
         HTML/HTMLFormElement.h
+        HTML/HTMLFrameElement.h
         HTML/HTMLFrameSetElement.h
         HTML/HTMLHRElement.h
         HTML/HTMLHeadElement.h
         HTML/HTMLHeadingElement.h
+        HTML/HTMLIFrameElement.h
         HTML/HTMLLIElement.h
         HTML/HTMLLabelElement.h
         HTML/HTMLLegendElement.h
@@ -650,6 +656,7 @@ generate_rust_ffi_headers(
         HTML/HTMLMeterElement.h
         HTML/HTMLModElement.h
         HTML/HTMLOListElement.h
+        HTML/HTMLObjectElement.h
         HTML/HTMLOptGroupElement.h
         HTML/HTMLOptionElement.h
         HTML/HTMLOutputElement.h

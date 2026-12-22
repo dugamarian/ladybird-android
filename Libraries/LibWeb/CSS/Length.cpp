@@ -31,6 +31,9 @@ enum class ContainerRelativeAxis {
     Height,
 };
 
+static double ratio_between_font_relative_unit_and_px(LengthUnit, Length::FontMetrics const& font_metrics, Length::FontMetrics const& root_font_metrics);
+static double ratio_between_viewport_relative_unit_and_px(LengthUnit, CSSPixelRect const& viewport_rect, bool inline_axis_is_horizontal);
+
 static bool inline_axis_is_horizontal(WritingMode writing_mode)
 {
     return writing_mode == WritingMode::HorizontalTb;
@@ -111,7 +114,7 @@ static GC::Ptr<DOM::Element const> get_or_compute_query_container_for_axis(Lengt
     return cached_query_container.value();
 }
 
-Length::FontMetrics::FontMetrics(double font_size, Gfx::FontPixelMetrics const& pixel_metrics, CSSPixels line_height)
+Length::FontMetrics::FontMetrics(double font_size, Gfx::FFI::FfiFontPixelMetrics const& pixel_metrics, CSSPixels line_height)
     : font_size(font_size)
     , x_height(pixel_metrics.x_height)
     , cap_height(pixel_metrics.cap_height)
@@ -244,7 +247,7 @@ Length::ResolutionContext Length::ResolutionContext::for_element(DOM::AbstractEl
 Length::ResolutionContext Length::ResolutionContext::for_document(DOM::Document const& document)
 {
     auto const& initial_font = document.font_computer().initial_font();
-    Gfx::FontPixelMetrics const& initial_font_metrics = initial_font.pixel_metrics();
+    Gfx::FFI::FfiFontPixelMetrics const& initial_font_metrics = initial_font.pixel_metrics();
     // https://drafts.csswg.org/css-values-4/#font-relative-lengths
     // When used outside the context of an element (such as in media queries), the font-relative lengths units refer
     // to the metrics corresponding to the initial values of the font and line-height properties.
@@ -320,7 +323,7 @@ Length Length::from_style_value(NonnullRefPtr<StyleValue const> const& style_val
     VERIFY_NOT_REACHED();
 }
 
-double ratio_between_font_relative_unit_and_px(LengthUnit font_relative_unit, Length::FontMetrics const& font_metrics, Length::FontMetrics const& root_font_metrics)
+static double ratio_between_font_relative_unit_and_px(LengthUnit font_relative_unit, Length::FontMetrics const& font_metrics, Length::FontMetrics const& root_font_metrics)
 {
     switch (font_relative_unit) {
     case LengthUnit::Em:
@@ -356,7 +359,7 @@ double ratio_between_font_relative_unit_and_px(LengthUnit font_relative_unit, Le
     VERIFY_NOT_REACHED();
 }
 
-double ratio_between_viewport_relative_unit_and_px(LengthUnit viewport_relative_unit, CSSPixelRect const& viewport_rect, bool inline_axis_is_horizontal)
+static double ratio_between_viewport_relative_unit_and_px(LengthUnit viewport_relative_unit, CSSPixelRect const& viewport_rect, bool inline_axis_is_horizontal)
 {
     switch (viewport_relative_unit) {
     case LengthUnit::Vw:

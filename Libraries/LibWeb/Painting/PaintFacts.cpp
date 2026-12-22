@@ -9,7 +9,6 @@
 #include <LibWeb/HTML/HTMLImageElement.h>
 #include <LibWeb/HTML/HTMLInputElement.h>
 #include <LibWeb/HTML/HTMLVideoElement.h>
-#include <LibWeb/HTML/ImageBitmapRenderingContext.h>
 #include <LibWeb/HTML/LocalNavigable.h>
 #include <LibWeb/HTML/NavigableContainer.h>
 #include <LibWeb/HTML/RemoteNavigable.h>
@@ -49,11 +48,13 @@ void push_form_control_paint_facts(HTML::HTMLInputElement& input)
 static void queue_canvas_paint_facts(HTML::HTMLCanvasElement const& canvas)
 {
     // NB: The output bitmap of an ImageBitmapRenderingContext is painted as the image of the canvas.
-    if (auto const* bitmap_renderer = canvas.canvas_bitmap_renderer_context()) {
+    using ContextMode = HTML::HTMLCanvasElement::ContextMode;
+    auto context_mode = canvas.context_mode();
+    if (context_mode == ContextMode::BitmapRenderer) {
         Layout::RustFFI::FfiReplacedImagePaintFacts image_facts {};
         image_facts.natural.width = CSSPixels(canvas.width());
         image_facts.natural.height = CSSPixels(canvas.height());
-        if (auto const* frame = bitmap_renderer->frame()) {
+        if (auto const* frame = canvas.bitmap_renderer_frame()) {
             image_facts.content.kind = Layout::RustFFI::FfiImageContentKind::Raster;
             image_facts.content.frame = frame;
         }
@@ -64,7 +65,7 @@ static void queue_canvas_paint_facts(HTML::HTMLCanvasElement const& canvas)
     }
 
     Layout::RustFFI::FfiCanvasPaintFacts facts {};
-    facts.has_context = !canvas.context().has<Empty>();
+    facts.has_context = context_mode != ContextMode::None && context_mode != ContextMode::Placeholder;
     if (auto content_size = canvas.canvas_surface_content_size(); content_size.has_value()) {
         facts.has_content = true;
         facts.content_width = content_size->width();
@@ -108,7 +109,7 @@ static Optional<u64> composited_context_id_for_navigable_container(HTML::Navigab
 bool reconcile_navigable_container_paint_facts(Layout::BegunRead const& read, DOM::Document const& document)
 {
     bool has_composited_context = false;
-    for (auto const* navigable_container : HTML::NavigableContainer::all_instances()) {
+    for (auto navigable_container : HTML::NavigableContainer::all_instances()) {
         if (&navigable_container->document() != &document)
             continue;
         auto const* layout_node = navigable_container->layout_node(read);

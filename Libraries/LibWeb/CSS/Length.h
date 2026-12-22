@@ -25,7 +25,7 @@ namespace Web::CSS {
 class WEB_API Length {
 public:
     struct WEB_API FontMetrics {
-        FontMetrics(double font_size, Gfx::FontPixelMetrics const&, CSSPixels line_height);
+        FontMetrics(double font_size, Gfx::FFI::FfiFontPixelMetrics const&, CSSPixels line_height);
 
         // The computed font size, unrounded, so that em and rem lengths scale it exactly.
         double font_size;
@@ -181,8 +181,5 @@ private:
     LengthUnit m_unit;
     double m_value { 0 };
 };
-
-double ratio_between_font_relative_unit_and_px(LengthUnit font_relative_unit, Length::FontMetrics const& font_metrics, Length::FontMetrics const& root_font_metrics);
-double ratio_between_viewport_relative_unit_and_px(LengthUnit viewport_relative_unit, CSSPixelRect const& viewport_rect, bool inline_axis_is_horizontal);
 
 }

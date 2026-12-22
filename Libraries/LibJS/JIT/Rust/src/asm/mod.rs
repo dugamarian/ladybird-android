@@ -14,6 +14,7 @@ pub mod aarch64;
 pub mod buffer;
 mod macro_assembler;
 pub mod relocation;
+pub mod stack_probes;
 pub mod x86_64;
 
 pub use buffer::AsmError;
@@ -65,7 +66,7 @@ pub enum Architecture {
 pub struct Gpr(pub u8);
 
 /// A floating point / vector register, by its hardware encoding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct Fpr(pub u8);
 
 macro_rules! register_set {

@@ -74,23 +74,12 @@ static SkM44 to_skia_matrix4x4(Gfx::FloatMatrix4x4 const& matrix)
         matrix[3, 3]);
 }
 
-sk_sp<SkImage> PainterResources::image_of_current_video_frame(Media::VideoSinkHandle, Gfx::IntSize&) const
-{
-    return nullptr;
-}
-
-sk_sp<SkImage> PainterResources::image_of_held_video_frame(Media::VideoSinkHandle, u64, Gfx::IntSize&) const
-{
-    return nullptr;
-}
-
-DisplayListPainterResources::DisplayListPainterResources(RefPtr<Gfx::SkiaBackendContext> skia_backend_context, DrawnFonts const& fonts, DisplayListRasterCache& raster_cache, DrawnImageFrames const* image_frames, OwnedCanvasSurfaces const* canvas_surfaces, Function<Optional<RetainedVideoFrame>(Media::VideoSinkHandle)> current_video_frame)
+DisplayListPainterResources::DisplayListPainterResources(RefPtr<Gfx::SkiaBackendContext> skia_backend_context, DrawnFonts const& fonts, DisplayListRasterCache& raster_cache, DrawnImageFrames const* image_frames, OwnedCanvasSurfaces const* canvas_surfaces)
     : m_skia_backend_context(move(skia_backend_context))
     , m_fonts(fonts)
     , m_raster_cache(raster_cache)
     , m_image_frames(image_frames)
     , m_canvas_surfaces(canvas_surfaces)
-    , m_current_video_frame(move(current_video_frame))
 {
 }
 
@@ -123,12 +112,9 @@ sk_sp<SkImage> DisplayListPainterResources::image_of_canvas(CanvasId id) const
     return Gfx::sk_image_adopting_bitmap(bitmap.release_value(), {});
 }
 
-sk_sp<SkImage> DisplayListPainterResources::image_of_current_video_frame(Media::VideoSinkHandle handle, Gfx::IntSize& visible_size) const
+sk_sp<SkImage> DisplayListPainterResources::image_of_video_frame(Media::VideoSinkHandle handle, LadybirdMediaRustVideoFrame const* frame, Gfx::IntSize& visible_size) const
 {
-    auto frame = m_current_video_frame ? m_current_video_frame(handle) : Optional<RetainedVideoFrame> {};
-    if (!frame.has_value())
-        return nullptr;
-    return m_raster_cache.image_for_video_sink(handle, frame.value(), m_skia_backend_context, visible_size);
+    return m_raster_cache.image_for_video_sink(handle, RetainedVideoFrame::retain(frame), m_skia_backend_context, visible_size);
 }
 
 SkiaPainter::SkiaPainter(Gfx::PaintingSurface& surface, RustFFI::CanvasAtStart const& canvas_at_start, PainterResources const& resources, PainterOptions options)
@@ -356,11 +342,8 @@ void SkiaPainter::with_image(RustFFI::FfiImageSource const& source, ImageUse ima
     case RustFFI::ImageSourceKind::Canvas:
         image = m_resources.image_of_canvas(source.canvas_id);
         break;
-    case RustFFI::ImageSourceKind::VideoSink:
-        image = m_resources.image_of_current_video_frame(source.video_sink_handle, found_image.visible_size_of_video);
-        break;
-    case RustFFI::ImageSourceKind::HeldVideoFrame:
-        image = m_resources.image_of_held_video_frame(source.video_sink_handle, source.generation, found_image.visible_size_of_video);
+    case RustFFI::ImageSourceKind::VideoFrame:
+        image = m_resources.image_of_video_frame(source.video_sink_handle, static_cast<LadybirdMediaRustVideoFrame const*>(source.video_frame), found_image.visible_size_of_video);
         break;
     case RustFFI::ImageSourceKind::Surface:
         image = static_cast<Gfx::PaintingSurface*>(source.surface)->sk_image_snapshot<sk_sp<SkImage>>();
@@ -373,7 +356,7 @@ void SkiaPainter::with_image(RustFFI::FfiImageSource const& source, ImageUse ima
 void SkiaPainter::draw_image(FoundImage const& found_image, RustFFI::ImageDraw const& draw)
 {
     auto const& [source, image, registered_frame, visible_size_of_video] = found_image;
-    auto is_video = source.kind == RustFFI::ImageSourceKind::VideoSink || source.kind == RustFFI::ImageSourceKind::HeldVideoFrame;
+    auto is_video = source.kind == RustFFI::ImageSourceKind::VideoFrame;
     Gfx::IntSize whole_picture_size { image->width(), image->height() };
     if (is_video)
         whole_picture_size = { min(visible_size_of_video.width(), image->width()), min(visible_size_of_video.height(), image->height()) };
@@ -725,19 +708,22 @@ struct UncachedGlyphRun {
 
 }
 
-static Optional<UncachedGlyphRun> uncached_glyph_run(Gfx::Font const& font, RustFFI::GlyphRunDraw const& draw)
+static Optional<UncachedGlyphRun> uncached_glyph_run(Gfx::Font const& font, RustFFI::GlyphRunDraw const& draw, bool is_canvas_text)
 {
     if (font.is_invisible())
         return {};
-    auto sk_font = skia_font(font, draw.scale);
+    auto sk_font = skia_font(font, draw.scale, !is_canvas_text && draw.lcd_antialiased);
     if (!sk_font.has_value())
         return {};
+    if (!is_canvas_text)
+        apply_font_smoothing(*sk_font, static_cast<FontSmoothing>(draw.font_smoothing));
     // NB: Preserve canvas text's fractional baseline and unhinted outline geometry.
     sk_font->setHinting(SkFontHinting::kNone);
     sk_font->setForceAutoHinting(false);
     sk_font->setBaselineSnap(false);
     // NB: The scale goes on the font rather than the canvas, as it must not scale the paint of the text.
     sk_font->setScaleX(sk_font->getScaleX() * draw.horizontal_scale);
+    sk_font->setSkewX(sk_font->getSkewX() * draw.horizontal_scale);
 
     UncachedGlyphRun run { .font = sk_font.release_value(), .glyph_ids = {}, .positions = {} };
     run.glyph_ids.ensure_capacity(draw.glyphs.size());
@@ -782,8 +768,10 @@ void SkiaPainter::draw_glyph_run(RustFFI::GlyphRunDraw const& draw, RustFFI::Ffi
     }
     auto& canvas = canvas_for_drawing();
     auto baseline_start = to_skia_point(draw.baseline_start);
-    if (m_options.draws_text_unhinted_and_uncached) {
-        auto run = uncached_glyph_run(*font, draw);
+    // NB: Cached text blobs are not horizontally scaled, which only canvas text and the rare compressed run of
+    //     text-combine-upright are.
+    if (m_options.draws_text_unhinted_and_uncached || draw.horizontal_scale != 1.0f) {
+        auto run = uncached_glyph_run(*font, draw, m_options.draws_text_unhinted_and_uncached);
         if (!run.has_value())
             return;
         blur_glyphs(canvas, *paint, glyph_paint, [&] { return run->bounds().makeOffset(baseline_start); });
@@ -793,17 +781,50 @@ void SkiaPainter::draw_glyph_run(RustFFI::GlyphRunDraw const& draw, RustFFI::Ffi
         canvas.drawGlyphs({ run->glyph_ids.data(), run->glyph_ids.size() }, { run->positions.data(), run->positions.size() }, baseline_start, run->font, *paint);
         return;
     }
-    auto blob = raster_cache().text_blob(*font, draw.font_id, draw.scale, draw.glyphs, draw.font_smoothing, draw.lcd_antialiased);
-    if (!blob)
+    // SkCanvas::drawTextBlob() skips the entire blob if it has more than 2^21 glyphs.
+    constexpr size_t max_glyphs_per_blob = 1 << 21;
+    bool needs_combined_bounds = draw.glyphs.size() > max_glyphs_per_blob && (glyph_paint.blur_sigma > 0 || paint->getImageFilter());
+    Vector<sk_sp<SkTextBlob>> blobs;
+    auto bounds = SkRect::MakeEmpty();
+    auto remaining = draw.glyphs;
+    while (!remaining.is_empty()) {
+        auto glyphs = remaining.trim(max_glyphs_per_blob);
+        remaining = remaining.slice(glyphs.size());
+        auto blob = raster_cache().text_blob(*font, draw.font_id, draw.scale, glyphs, draw.font_smoothing, draw.lcd_antialiased);
+        if (!blob)
+            continue;
+        if (needs_combined_bounds) {
+            bounds.join(blob->bounds());
+            blobs.append(move(blob));
+            continue;
+        }
+        blur_glyphs(canvas, *paint, glyph_paint, [&] { return blob->bounds().makeOffset(baseline_start); });
+        canvas.drawTextBlob(blob.get(), baseline_start.x(), baseline_start.y(), *paint);
+    }
+    if (blobs.is_empty())
         return;
-    blur_glyphs(canvas, *paint, glyph_paint, [&] { return blob->bounds().makeOffset(baseline_start); });
-    canvas.drawTextBlob(blob.get(), baseline_start.x(), baseline_start.y(), *paint);
+
+    bounds.offset(baseline_start);
+    blur_glyphs(canvas, *paint, glyph_paint, [&] { return bounds; });
+
+    // Blurring each blob separately would composite overlapping shadows at the breaks between blobs.
+    SkAutoCanvasRestore restore(&canvas, false);
+    if (paint->getImageFilter()) {
+        SkPaint layer;
+        layer.setImageFilter(paint->refImageFilter());
+        layer.setBlender(paint->refBlender());
+        canvas.saveLayer(&bounds, &layer);
+        paint->setImageFilter(nullptr);
+        paint->setBlender(nullptr);
+    }
+    for (auto const& blob : blobs)
+        canvas.drawTextBlob(blob.get(), baseline_start.x(), baseline_start.y(), *paint);
 }
 
 void SkiaPainter::bounds_of_glyph_run(RustFFI::GlyphRunDraw const& draw, Gfx::FloatRect& bounds)
 {
     auto const* font = m_resources.font(draw.font_id);
-    auto run = font ? uncached_glyph_run(*font, draw) : Optional<UncachedGlyphRun> {};
+    auto run = font ? uncached_glyph_run(*font, draw, m_options.draws_text_unhinted_and_uncached) : Optional<UncachedGlyphRun> {};
     if (!run.has_value())
         return;
     auto skia_bounds = run->bounds().makeOffset(to_skia_point(draw.baseline_start));

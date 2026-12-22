@@ -14,7 +14,10 @@ if (WIN32 AND RUSTC_WRAPPER MATCHES "sccache")
 endif()
 
 # Compiler flags shared by Rust libraries, binaries, and tests.
-set(RUSTC_TARGET_FLAGS -Dwarnings -Csymbol-mangling-version=v0 ${RUSTC_TARGET_CPU_FLAGS} ${RUSTC_TARGET_FRAME_POINTER_FLAGS} ${RUSTC_TARGET_PGO_FLAGS})
+set(RUSTC_TARGET_FLAGS -Dwarnings -Csymbol-mangling-version=v0 ${RUSTC_TARGET_CPU_FLAGS} ${RUSTC_TARGET_FRAME_POINTER_FLAGS})
+if (BUILD_SHARED_LIBS)
+    list(APPEND RUSTC_TARGET_FLAGS --cfg ladybird_shared_libs)
+endif()
 if (LADYBIRD_ENABLE_LTO AND LAGOM_USE_LINKER STREQUAL "lld" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT WIN32)
     # The static libraries of vcpkg are bitcode in such a build, which rustc needs LLD to link.
     list(APPEND RUSTC_TARGET_FLAGS -Clink-arg=-fuse-ld=lld)
@@ -22,14 +25,20 @@ if (LADYBIRD_ENABLE_LTO AND LAGOM_USE_LINKER STREQUAL "lld" AND CMAKE_CXX_COMPIL
         list(APPEND RUSTC_TARGET_FLAGS -Clinker-features=-lld)
     endif()
 endif()
+
+# The binaries of build_rust_binary() link none of the instrumented C++ code, and rustc keeps all of the code of an
+# instrumented binary, which then names the C++ symbols that WITHOUT_UNREACHED_CXX_SYMBOLS leaves out.
+list(JOIN RUSTC_TARGET_FLAGS " " RUSTC_BINARY_TARGET_FLAGS)
+list(APPEND RUSTC_TARGET_FLAGS ${RUSTC_TARGET_PGO_FLAGS})
 list(JOIN RUSTC_TARGET_FLAGS " " RUSTC_TARGET_FLAGS)
 
-# import_rust_crate(MANIFEST_PATH path/to/Cargo.toml CRATE_NAME name [PANIC_UNWIND] [NO_DEFAULT_FEATURES]
+# import_rust_crate(MANIFEST_PATH path/to/Cargo.toml CRATE_NAME name [PANIC_UNWIND] [NO_AK] [NO_DEFAULT_FEATURES]
 #                   [SEPARATE_TARGET_DIR] [FEATURES feature...] [KEEP_SYMBOLS symbol...]
 #                   [ENVIRONMENT VARIABLE=value...] [GENERATED_SOURCES file...])
 #
 # Builds a Rust static library crate using cargo and creates an IMPORTED target.
 # MANIFEST_PATH is relative to CMAKE_CURRENT_SOURCE_DIR.
+# NO_AK imports a crate used by AK itself, without the usual AK dependency and startup hooks.
 # NO_DEFAULT_FEATURES builds the crate with only the FEATURES given, without its default ones.
 # SEPARATE_TARGET_DIR builds the crate in a separate target directory, outside the cargo job pool.
 # ENVIRONMENT sets variables in the environment of cargo, for the build script of the crate to read.
@@ -42,7 +51,7 @@ list(JOIN RUSTC_TARGET_FLAGS " " RUSTC_TARGET_FLAGS)
 # https://github.com/corrosion-rs/corrosion/issues/206
 # https://github.com/corrosion-rs/corrosion/issues/624
 function(import_rust_crate)
-    cmake_parse_arguments(PARSE_ARGV 0 ARG "PANIC_UNWIND;NO_DEFAULT_FEATURES;SEPARATE_TARGET_DIR" "MANIFEST_PATH;CRATE_NAME;FFI_OUTPUT_DIR;FFI_HEADER" "FEATURES;FFI_HEADERS;KEEP_SYMBOLS;ENVIRONMENT;GENERATED_SOURCES")
+    cmake_parse_arguments(PARSE_ARGV 0 ARG "PANIC_UNWIND;NO_AK;NO_DEFAULT_FEATURES;SEPARATE_TARGET_DIR" "MANIFEST_PATH;CRATE_NAME;FFI_OUTPUT_DIR;FFI_HEADER" "FEATURES;FFI_HEADERS;KEEP_SYMBOLS;ENVIRONMENT;GENERATED_SOURCES")
 
     if (NOT ARG_FFI_OUTPUT_DIR)
         set(ARG_FFI_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
@@ -60,6 +69,7 @@ function(import_rust_crate)
         MANIFEST_PATH "${ARG_MANIFEST_PATH}"
         CRATE_NAME ${ARG_CRATE_NAME}
         LIBRARY_TARGET_DIR "${library_target_dir}"
+        NO_AK "${ARG_NO_AK}"
     )
 
     # Rust's release profile normally aborts on panic. Crates that parse untrusted input may opt
@@ -122,9 +132,6 @@ function(import_rust_crate)
         endif()
     endforeach()
 
-    add_rust_crate_initializer(${ARG_CRATE_NAME})
-    target_link_libraries(${ARG_CRATE_NAME} INTERFACE $<TARGET_OBJECTS:${ARG_CRATE_NAME}_init>)
-
     if ((LINUX OR BSD) AND BUILD_SHARED_LIBS)
         # Otherwise ELF interposition binds the Rust symbols of every binary to the copy that was loaded first.
         target_link_options(${ARG_CRATE_NAME} INTERFACE "LINKER:--version-script=${CMAKE_CURRENT_FUNCTION_LIST_DIR}/rust_crate_symbols.map")
@@ -139,6 +146,14 @@ function(import_rust_crate)
         endif()
     endif()
 
+    if (ARG_NO_AK)
+        add_dependencies(${ARG_CRATE_NAME} ${ARG_CRATE_NAME}-build)
+        _rust_crate_link_system_libraries(${ARG_CRATE_NAME})
+        return()
+    endif()
+
+    add_rust_crate_initializer(${ARG_CRATE_NAME})
+    target_link_libraries(${ARG_CRATE_NAME} INTERFACE $<TARGET_OBJECTS:${ARG_CRATE_NAME}_init>)
     _rust_crate_link_runtime_libraries(${ARG_CRATE_NAME})
 
     # The archive on its own, without the initializer and the kept symbols of the library that imports the crate, for a
@@ -198,7 +213,10 @@ endfunction()
 function(_rust_crate_link_runtime_libraries target)
     # Rust allocations go through AK so allocator overrides also apply across the FFI boundary.
     target_link_libraries(${target} INTERFACE AK)
+    _rust_crate_link_system_libraries(${target})
+endfunction()
 
+function(_rust_crate_link_system_libraries target)
     # Rust staticlibs bundle the standard library, which on Windows depends on system libraries.
     if (WIN32)
         target_link_libraries(${target} INTERFACE kernel32 ntdll Ws2_32 userenv)
@@ -272,8 +290,8 @@ endfunction()
 #                   [IMPORT_LIBRARIES target...] [WITHOUT_UNREACHED_CXX_SYMBOLS] [FOR_BUILD_HOST])
 #
 # Builds a Rust binary crate target using cargo and exposes the copied binary path through OUTPUT_PATH_VAR.
-# IMPORT_LIBRARIES names the C++ libraries that the crates of the binary link by name on Windows, which the build
-# makes first and whose import libraries the linker then finds.
+# IMPORT_LIBRARIES names the C++ libraries that the crates of the binary link by name on Windows when they are DLLs,
+# which the build makes first and whose import libraries the linker then finds.
 # WITHOUT_UNREACHED_CXX_SYMBOLS is for a binary that links crates whose C++ symbols it defines only where its code
 # reaches them. The Unix linkers drop the code that names the others before they look for them, and MSVC has to be
 # told to go on without them.
@@ -290,6 +308,7 @@ function(build_rust_binary)
         MANIFEST_PATH "${ARG_MANIFEST_PATH}"
         CRATE_NAME ${ARG_CRATE_NAME}
         TARGET_DIR "${CMAKE_BINARY_DIR}/cargo/binaries/${ARG_BINARY_NAME}"
+        BINARY
     )
 
     if (ARG_FOR_BUILD_HOST AND CMAKE_CROSSCOMPILING)
@@ -310,7 +329,7 @@ function(build_rust_binary)
     # NB: These go to rustc as arguments of their own, so that a directory with a space in its name stays one.
     set(import_libraries "")
     set(import_library_flags "")
-    if (WIN32)
+    if (WIN32 AND BUILD_SHARED_LIBS)
         set(import_libraries ${ARG_IMPORT_LIBRARIES})
         foreach(library IN LISTS import_libraries)
             list(APPEND import_library_flags "-Lnative=$<TARGET_LINKER_FILE_DIR:${library}>")
@@ -407,7 +426,7 @@ endfunction()
 
 # Shared cargo setup for Rust build and test targets.
 function(_rust_crate_common_setup)
-    cmake_parse_arguments(PARSE_ARGV 0 ARG "" "MANIFEST_PATH;CRATE_NAME;TARGET_DIR;LIBRARY_TARGET_DIR" "")
+    cmake_parse_arguments(PARSE_ARGV 0 ARG "BINARY" "MANIFEST_PATH;CRATE_NAME;TARGET_DIR;LIBRARY_TARGET_DIR;NO_AK" "")
 
     set(manifest_path "${CMAKE_CURRENT_SOURCE_DIR}/${ARG_MANIFEST_PATH}")
 
@@ -456,8 +475,13 @@ function(_rust_crate_common_setup)
         "CARGO_BUILD_RUSTC=${RUST_RUSTC}"
     )
 
+    if (ARG_BINARY)
+        set(rustc_target_flags "${RUSTC_BINARY_TARGET_FLAGS}")
+    else()
+        set(rustc_target_flags "${RUSTC_TARGET_FLAGS}")
+    endif()
+
     # rustc itself links the crates of the other target directories.
-    set(rustc_target_flags "${RUSTC_TARGET_FLAGS}")
     if (RUSTC_TARGET_LTO_FLAGS AND NOT ARG_TARGET_DIR)
         string(APPEND rustc_target_flags " ${RUSTC_TARGET_LTO_FLAGS}")
     endif()
@@ -466,6 +490,7 @@ function(_rust_crate_common_setup)
     # Cargo would use these in place of the flags above, which carry the profile, and of the rustc that matches it.
     if (RUSTC_TARGET_PGO_FLAGS)
         list(APPEND cargo_env --unset=RUSTFLAGS --unset=CARGO_ENCODED_RUSTFLAGS --unset=RUSTC)
+        list(APPEND cargo_env ${RUSTC_TARGET_PGO_ENVIRONMENT})
     endif()
 
     # The optimized builds otherwise leave out every debug assertion, which then runs only in unit tests. A sanitizer
@@ -485,9 +510,11 @@ function(_rust_crate_common_setup)
         )
     endif()
 
-    # The crates of the shared target directory link into libraries that link AK, so the ak crate leaves the math
-    # functions to AK rather than compiling a copy of its own.
-    if (NOT ARG_TARGET_DIR)
+    if (ARG_NO_AK)
+        # A crate linked into AK must not call back into the process heap.
+        list(APPEND cargo_env --unset=LADYBIRD_LINKS_AK)
+    elseif (NOT ARG_TARGET_DIR)
+        # Crates linked against AK use its math functions and process heap.
         list(APPEND cargo_env "LADYBIRD_LINKS_AK=1")
     endif()
     if (Python3_EXECUTABLE)

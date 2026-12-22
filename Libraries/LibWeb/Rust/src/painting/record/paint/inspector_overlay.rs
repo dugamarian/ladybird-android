@@ -490,8 +490,8 @@ fn shape_overlay_label<O: Observer>(
         libgfx_rust::text_layout::ShapingLanguage::default(),
     );
     let blob_bounds = libgfx_rust::text_layout::glyph_run_bounding_box(device_font, shaped.glyphs(), 1.0);
-    let device_ascent = device_font.facts().ascent;
-    let device_descent = device_font.facts().descent;
+    let device_ascent = device_font.facts().metrics.ascent;
+    let device_descent = device_font.facts().metrics.descent;
     let font_id = recorder.register_font(device_font);
     OverlayLabel {
         font_id,
@@ -531,6 +531,7 @@ fn draw_label<O: Observer>(recorder: &mut PaintRecorder<'_, O>, label: &OverlayL
         GlyphRunForRecording {
             font_smoothing: crate::css::css_enums::font_smoothing::AUTO,
             font_id: FontResourceId(label.font_id),
+            horizontal_scale: 1.0,
             glyphs: label.glyphs.placed().map(DisplayListGlyph::from),
         },
         color,

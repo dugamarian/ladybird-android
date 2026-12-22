@@ -14,9 +14,8 @@ use crate::css::computed_value_types::{
     AlignmentValues, AnchorValues, AnimationValues, BackgroundValues, BorderLayoutFacts, BorderValues, BoxValues,
     ComputedAspectRatio, ComputedGap, ComputedLengthPercentageOrAuto, ComputedSize, ComputedSizeKind,
     ComputedStyleValueHandle, ContentValues, EffectsValues, FontValues, GridValues, InheritedListTableValues,
-    InheritedSVGValues, InheritedTextLayoutFacts, InheritedTextValues, InheritedUIValues, MaskValues,
-    MiscInteractionValues, MiscLayoutValues, SVGResetValues, SizingValues, SurroundValues, TextResetValues,
-    TransformValues,
+    InheritedSVGValues, InheritedTextValues, InheritedUIValues, MaskValues, MiscInteractionValues, MiscLayoutValues,
+    SVGResetValues, SizingValues, SurroundValues, TextResetValues, TransformValues,
 };
 use crate::css::computed_values::StyleBitField;
 use crate::css::css_enums::{direction, writing_mode};
@@ -674,8 +673,6 @@ scalar_accessors! {
         widows: u64 => widows,
         text_box_edge_over: u8 => text_box_edge.over,
         text_box_edge_under: u8 => text_box_edge.under,
-    }
-    inherited_text_facts: {
         text_justify: u8 => text_justify,
         line_break: u8 => line_break,
         letter_spacing: CssPixels => letter_spacing,
@@ -766,6 +763,20 @@ reference_accessors! {
 }
 
 impl<'a> ComputedValuesView<'a> {
+    pub(crate) fn text_emphasis_style(self) -> &'a StyleValueData {
+        self.inherited_text()
+            .text_emphasis_style
+            .data()
+            .expect("computed text-emphasis-style has a style value")
+    }
+
+    pub(crate) fn text_emphasis_position(self) -> &'a StyleValueData {
+        self.inherited_text()
+            .text_emphasis_position
+            .data()
+            .expect("computed text-emphasis-position has a style value")
+    }
+
     pub(crate) fn block_ellipsis(self) -> &'a StyleValueData {
         self.inherited_text()
             .block_ellipsis
@@ -1114,6 +1125,23 @@ impl<'a> ComputedValuesView<'a> {
     }
 
     #[inline]
+    pub(crate) fn text_combine_upright(self) -> u8 {
+        self.bit(StyleBitField::TextCombineUpright)
+    }
+
+    /// Whether text in this style is set as horizontal-in-vertical compositions.
+    // https://drafts.csswg.org/css-writing-modes-4/#text-combine-upright
+    // "This property only has an effect in vertical writing modes."
+    // NB: As in other engines, the sideways writing modes set no compositions, as they set text sideways.
+    pub(crate) fn combines_text_upright(self) -> bool {
+        self.text_combine_upright() == crate::css::css_enums::text_combine_upright::ALL
+            && matches!(
+                self.writing_mode(),
+                crate::css::css_enums::writing_mode::VERTICAL_RL | crate::css::css_enums::writing_mode::VERTICAL_LR
+            )
+    }
+
+    #[inline]
     fn bit(self, field: StyleBitField) -> u8 {
         self.0.0.style_bits().get(field)
     }
@@ -1311,11 +1339,6 @@ impl<'a> ComputedValuesView<'a> {
     #[inline]
     pub(crate) fn animation(self) -> &'a AnimationValues {
         self.native_group(group_index::ANIMATION)
-    }
-
-    #[inline]
-    fn inherited_text_facts(self) -> &'a InheritedTextLayoutFacts {
-        self.native_group(group_index::INHERITED_TEXT)
     }
 
     pub(crate) fn is_floating(self) -> bool {
@@ -1517,8 +1540,13 @@ impl<'a> ComputedValuesView<'a> {
         self.inherited_text().text_wrap_style
     }
 
+    /// The text-autospace flags, see [`crate::css::computed_value_types::text_autospace`].
+    pub(crate) fn text_autospace(self) -> u8 {
+        self.inherited_text().text_autospace
+    }
+
     pub(crate) fn text_indent(self) -> LengthPercentageRef<'a> {
-        self.inherited_text_facts()
+        self.inherited_text()
             .text_indent
             .length_percentage
             .length_percentage()
@@ -1577,14 +1605,6 @@ impl<'a> ComputedValuesView<'a> {
         self.font()
             .frozen_font_list
             .list()
-            .expect("layout read a font group that never received a frozen font list")
-    }
-
-    /// A counted reference to the frozen cascade, for a render row that outlives this payload.
-    pub(crate) fn frozen_font_list_ref(self) -> std::sync::Arc<libgfx_rust::font::FrozenFontList> {
-        self.font()
-            .frozen_font_list
-            .to_arc()
             .expect("layout read a font group that never received a frozen font list")
     }
 
