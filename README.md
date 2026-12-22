@@ -1,4 +1,4 @@
-# Vedalia (Ladybird for Android)
+# Vedalia (Ladybird)
 
 An unofficial Android port of [Ladybird](https://ladybird.org), the truly independent web browser that uses a novel
 engine based on web standards.

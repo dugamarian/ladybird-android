@@ -7,6 +7,10 @@ explains how releases are made.
 
 ## Unreleased
 
+### Changed
+- The app is called "Vedalia (Ladybird)" under its icon and in Android's settings, rather than "Vedalia · Ladybird for
+  Android", which was too long to show whole.
+
 ### Fixed
 - The app starts on phones whose Linux kernel is older than 5.9, rather than saying it couldn't start its browser
   processes.

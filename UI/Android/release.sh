@@ -93,7 +93,7 @@ sed -i "s/^version=.*/version=$VERSION/" "$SCRIPT_DIR/version.properties"
 printf '%s\n' "$STORE_NOTES" > "$STORE_CHANGELOG"
 git add "$CHANGELOG" "$SCRIPT_DIR/version.properties" "$STORE_CHANGELOG" "$SCRIPT_DIR/src/main/res/raw/ct_logs.cnf"
 git commit -q -m "Android: Release $VERSION"
-git tag -a "$TAG" -m "Vedalia (Ladybird for Android) $VERSION"
+git tag -a "$TAG" -m "Vedalia (Ladybird) $VERSION"
 echo "Tagged $TAG."
 
 "$SCRIPT_DIR/build-native.sh" "$ABI"
@@ -144,7 +144,7 @@ if [ "$PUBLISH" = yes ]; then
         "$NOTES" "$(basename "$APK")" "$SHA256" > Build/release/notes-$VERSION.md
     KIND=--latest
     [ "$PRERELEASE" = yes ] && KIND=--prerelease
-    gh release create "$TAG" --repo "$GITHUB_REPO" --target android --verify-tag "$KIND" --title "Vedalia (Ladybird for Android) $VERSION" \
+    gh release create "$TAG" --repo "$GITHUB_REPO" --target android --verify-tag "$KIND" --title "Vedalia (Ladybird) $VERSION" \
         --notes-file "Build/release/notes-$VERSION.md" "$APK"
     if [ "$PRERELEASE" = no ] && [ -f "${LADYBIRD_FDROID_DIR:-$HOME/.config/ladybird-android/fdroid}/config.yml" ]; then
         "$SCRIPT_DIR/fdroid-repo.sh" --publish
