@@ -150,7 +150,8 @@ internal class SummaryDialog(private val activity: LadybirdActivity, private val
         dialog.setOnShowListener {
             dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
                 val key = field.text.toString().trim()
-                if (!Regex("[A-Za-z0-9_-]{20,}").matches(key)) {
+                // Google has more than one form of key, so only what no key or HTTP header can hold is refused.
+                if (!Regex("[!-~]{20,}").matches(key)) {
                     field.error = activity.getString(R.string.summary_key_invalid)
                     return@setOnClickListener
                 }
