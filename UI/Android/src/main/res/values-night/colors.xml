@@ -8,9 +8,7 @@
     <color name="text_secondary">#FFA1A1AA</color>
     <color name="text_strong">#FFD4D4D8</color>
     <color name="accent">#FFB496FF</color>
-    <color name="accent_hover">#FFCAB5FF</color>
     <color name="on_accent">#FF0A0A0A</color>
-    <color name="hero_glow">#388A64E5</color>
     <color name="accent_tint">#24B496FF</color>
     <!-- The chrome takes the brand band's darker indigo, around black pages as on ladybird.org -->
     <color name="toolbar_bg">@color/brand_indigo_900</color>

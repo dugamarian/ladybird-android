@@ -1,4 +1,0 @@
-<!-- Incognito's band: flat charcoal, the color of incognito's toolbar. -->
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="@color/incognito_toolbar" />
-</shape>

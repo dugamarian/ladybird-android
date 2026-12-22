@@ -3194,7 +3194,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 else -> holder.favicon.setImageResource(R.drawable.ic_public)
             }
             if (tab.isNewTabPage && tab.isIncognito) {
-                holder.thumbnail.setImageResource(R.drawable.bg_brand_band)
+                holder.thumbnail.setImageDrawable(ColorDrawable(getColor(R.color.incognito_toolbar)))
                 holder.thumbnail.scaleType = ImageView.ScaleType.FIT_XY
             } else {
                 holder.thumbnail.scaleType = ImageView.ScaleType.MATRIX
