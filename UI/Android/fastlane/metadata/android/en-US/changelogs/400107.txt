@@ -6,4 +6,6 @@
 
 - Sites behind Cloudflare's check, such as printables.com, open again.
 
+- A tap on a star rating, as in Microsoft Forms, chooses it.
+
 - The Ladybird engine as of 22 December 2026.
