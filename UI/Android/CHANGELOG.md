@@ -10,6 +10,8 @@ explains how releases are made.
 ### Fixed
 - The app starts on phones whose Linux kernel is older than 5.9, rather than saying it couldn't start its browser
   processes.
+- With the Light theme while the phone is in dark mode and Android's expanded dark theme is on, the app starts in its
+  light colors, rather than with them inverted.
 
 ## 0.4.1.6 (2026-12-21)
 

@@ -5,6 +5,9 @@
         bundled; the system sans in light and medium weights stands in for its 300 and 520 weights.
     -->
     <style name="Theme.Ladybird" parent="Theme.Material3.DayNight.NoActionBar">
+        <!-- Android's expanded dark theme inverts the colors of an app whose theme says it's light. The app has a dark
+             theme of its own, and shows the light one only when the user chose it, also while the phone is dark. -->
+        <item name="android:isLightTheme">false</item>
         <item name="colorPrimary">@color/accent</item>
         <item name="colorOnPrimary">@color/on_accent</item>
         <item name="colorPrimaryContainer">@color/accent_tint</item>
