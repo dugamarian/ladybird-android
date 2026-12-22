@@ -7,6 +7,12 @@ explains how releases are made.
 
 ## Unreleased
 
+### Added
+- Extensions, in a first version: "Extensions" in the menu installs a Firefox extension from its `.xpi` file, lists the
+  ones installed and opens their popups in a sheet over the page. "Manage extensions" there turns them off, removes them
+  and lets them run in incognito tabs, which they otherwise stay out of. uBlock Origin and Dark Reader were tried.
+  Sidebars, and the history, bookmarks and recently closed tabs that an extension may ask for, aren't supported yet.
+
 ### Changed
 - The page shown when a tab crashes has the app's icon on a plain background, rather than Ladybird's old mark on a
   violet glow, and buttons such as its Reload are a flat accent color rather than a gradient.

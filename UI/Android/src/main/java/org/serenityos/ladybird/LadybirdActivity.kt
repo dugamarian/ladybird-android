@@ -184,6 +184,14 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         webApps = WebApps(this)
         setUpEngineEnvironment()
         val hubDownloads = File(cacheDir, "downloads").apply { mkdirs() }
+        // The pages and the image decoders run in isolated processes. The Hub starts the background pages of extensions
+        // before initNativeCode() returns, and only the app can start a process for each, so they're made ready first.
+        if (store.sandbox && isolatedProcesses == null) {
+            isolatedProcesses = IsolatedHelperService.Pool(applicationContext) { fd -> nativeAddIsolatedLauncher(fd) }
+            isolatedProcesses?.fill(installedExtensionCount())
+        } else {
+            isolatedProcesses?.fill()
+        }
         if (!initNativeCode(
                 applicationInfo.nativeLibraryDir, resourceDir, filesDir.absolutePath, cacheDir.absolutePath,
                 hubDownloads.absolutePath, File(filesDir, "cacert.pem").absolutePath, "Ladybird", timerService, isNight)) {
@@ -193,11 +201,6 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         }
         nativeStarted = true
         current = this
-        // The pages and the image decoders run in isolated processes, of which the Hub waits for the first while the
-        // first tab opens.
-        if (store.sandbox && isolatedProcesses == null)
-            isolatedProcesses = IsolatedHelperService.Pool(applicationContext) { fd -> nativeAddIsolatedLauncher(fd) }
-        isolatedProcesses?.fill()
         // Android updates its certificates, and lets the user turn them off, without updating the app. The next start
         // uses what this one finds.
         SystemCertificates.refreshInBackground(File(filesDir, "cacert.pem"))
@@ -1156,6 +1159,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             tab.load(this, tab.pageUrl)
         tab.view?.impl?.takeIf { it.isInitialized }?.setVisible(true)
         showActiveTab()
+        reportWindowsToHub()
     }
 
     /**
@@ -1197,6 +1201,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         forgetEmptyGroups()
         updateTabCount()
         tabAdapter.refresh()
+        reportWindowsToHub()
         saveTabs()
     }
 
@@ -1693,6 +1698,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         // view it thinks is hidden.
         if (tab === activeTab && !binding.tabSwitcher.root.isVisible)
             view.impl.setVisible(true)
+        reportWindowsToHub()
     }
 
     // --- Swiping the toolbar to the tab before or after, as in Chrome ---
@@ -1878,6 +1884,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     override fun onTabStateChanged(tab: Tab) {
+        reportWindowsToHub()
         // The indicator of a pull to refresh spins until the page has started loading again and finished.
         if (tab === pullRefreshingTab) {
             if (tab.isLoading)
@@ -3357,6 +3364,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             add(R.drawable.ic_tab_reopen, R.string.recently_closed_tabs) { showRecentlyClosedTabs() }
             add(R.drawable.ic_download, R.string.downloads) { showDownloads() }
             add(R.drawable.ic_star_border, R.string.bookmarks) { showBookmarks() }
+            add(R.drawable.ic_extension, R.string.extensions) { showExtensions() }
             divider()
         }
         if (hasPage) {
@@ -4500,7 +4508,10 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val onOpen: (() -> Unit)? = null,
         /** Ask before removing (removing deletes something). */
         val removeConfirmation: String? = null,
-        val onRemove: () -> Unit,
+        /** A picture instead of the site's first letter, shown as it is. */
+        val bitmap: Bitmap? = null,
+        /** What the remove button does; without one, the entry has none. */
+        val onRemove: (() -> Unit)?,
     )
 
     private fun showHistory() {
@@ -4533,6 +4544,197 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         showListScreen(getString(R.string.bookmarks), null, getString(R.string.bookmarks_empty), {
             store.bookmarks.map { b -> ListEntry(b.title.ifBlank { b.url }, b.url, BrowserStore.stripScheme(b.url)) { store.removeBookmark(b) } }
         }, null)
+    }
+
+    // --- Extensions: Firefox's, which the Hub runs. The app shows their buttons, popups and prompts, and tells the Hub
+    // of its tabs. ---
+
+    private var extensionButtons = emptyList<ExtensionButton>()
+    private var extensionPopup: ExtensionPopup? = null
+    private val extensionPrompts = mutableMapOf<Long, androidx.appcompat.app.AlertDialog>()
+
+    private fun showExtensions() {
+        showListScreen(getString(R.string.extensions), getString(R.string.install_extension), getString(R.string.extensions_empty), {
+            if (extensionButtons.isEmpty())
+                return@showListScreen emptyList()
+            val manage = ListEntry(getString(R.string.manage_extensions), ABOUT_EXTENSIONS, getString(R.string.manage_extensions_summary), icon = R.drawable.ic_settings, onOpen = {
+                closeScreens()
+                hideTabSwitcherIfShown()
+                createTab(ABOUT_EXTENSIONS, activate = true)
+            }, onRemove = null)
+            listOf(manage) + extensionButtons.map { button ->
+                val summary = if (isOffInTab(button, activeTab)) getString(R.string.extension_off_in_incognito) else button.badge.ifBlank { getString(R.string.extension_open_popup) }
+                ListEntry(button.name, "", summary, icon = if (button.icon == null) R.drawable.ic_extension else null, bitmap = button.icon, onOpen = {
+                    closeScreens()
+                    clickExtension(button)
+                }, onRemove = null)
+            }
+        }, { _ -> extensionFilePicker.launch(arrayOf("*/*")) }, liveRefresh = true)
+    }
+
+    /** How many extensions are installed, as counted before the Hub runs: it keeps a file of each. */
+    private fun installedExtensionCount() = File(filesDir, "data/Ladybird/Extensions/Installed").list { _, name -> name.endsWith(".xpi") }?.size ?: 0
+
+    /** Extensions stay out of incognito tabs until the user lets them in, and the Hub ignores their buttons there. */
+    private fun isOffInTab(button: ExtensionButton, tab: Tab?) = tab?.isIncognito == true && !button.runsInIncognito
+
+    private fun clickExtension(button: ExtensionButton) {
+        val tab = activeTab
+        if (isOffInTab(button, tab)) {
+            Toast.makeText(this, R.string.extension_allow_in_incognito, Toast.LENGTH_LONG).show()
+            return
+        }
+        val view = tab?.view?.impl?.takeIf { it.isInitialized }
+        if (tab == null || view == null) {
+            Toast.makeText(this, R.string.extension_needs_page, Toast.LENGTH_LONG).show()
+            return
+        }
+        nativeExtensionActionClicked(view.viewId, button.id)
+    }
+
+    /** An extension's file, which the Hub installs from a copy in the app's cache once the user agrees to it. */
+    private val extensionFilePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@registerForActivityResult
+        Thread {
+            val copy = try {
+                val directory = File(cacheDir, "extensions").apply { mkdirs() }
+                // The Hub keeps a file of its own once it has installed one, and doesn't say when it's done with this.
+                directory.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > DateUtils.HOUR_IN_MILLIS }?.forEach { it.delete() }
+                val file = File(directory, "install-${System.currentTimeMillis()}.xpi")
+                contentResolver.openInputStream(uri)!!.use { input -> file.outputStream().use { input.copyTo(it) } }
+                file
+            } catch (e: Exception) {
+                null
+            }
+            runOnUiThread {
+                if (copy == null)
+                    Toast.makeText(this, R.string.extension_install_failed, Toast.LENGTH_LONG).show()
+                else
+                    nativeInstallExtensionFromFile(copy.absolutePath)
+            }
+        }.start()
+    }
+
+    @Suppress("unused")
+    private fun onExtensionActionsChanged(ids: Array<String>, names: Array<String>, badges: Array<String>, enabled: BooleanArray, hasOptions: BooleanArray, runsInIncognito: BooleanArray, icons: Array<Any?>, widths: IntArray, heights: IntArray, hasLoadedExtensions: Boolean) {
+        extensionButtons = ids.indices.map { i ->
+            val pixels = icons[i] as? IntArray
+            val icon = pixels?.takeIf { widths[i] > 0 && heights[i] > 0 }?.let { Bitmap.createBitmap(it, widths[i], heights[i], Bitmap.Config.ARGB_8888) }
+            ExtensionButton(ids[i], names[i], badges[i], enabled[i], hasOptions[i], runsInIncognito[i], icon)
+        }
+    }
+
+    @Suppress("unused")
+    private fun onExtensionPopupOpen(viewId: Long, ownerViewId: Long, name: String, width: Int, height: Int) {
+        // NB: The popup opens over the tab that it is for, while that tab is shown. Otherwise the user has moved on.
+        val tab = activeTab
+        if (tab?.view?.impl?.takeIf { it.isInitialized }?.viewId != ownerViewId) {
+            nativeExtensionPopupDismissed(viewId)
+            return
+        }
+        extensionPopup?.dismiss()
+        extensionPopup = ExtensionPopup(this, viewId, name, tab.isIncognito, height) { popup ->
+            nativeExtensionPopupDismissed(popup.viewId)
+            if (extensionPopup === popup)
+                extensionPopup = null
+        }
+    }
+
+    @Suppress("unused")
+    private fun onExtensionPopupResize(viewId: Long, width: Int, height: Int) {
+        extensionPopup?.takeIf { it.viewId == viewId }?.resize(height)
+    }
+
+    @Suppress("unused")
+    private fun onExtensionPopupShow(viewId: Long) {
+        val popup = extensionPopup?.takeIf { it.viewId == viewId } ?: return
+        popup.show()
+        nativeExtensionPopupDidShow(viewId)
+    }
+
+    @Suppress("unused")
+    private fun onExtensionPopupClose(viewId: Long) {
+        extensionPopup?.takeIf { it.viewId == viewId }?.dismiss()
+    }
+
+    @Suppress("unused")
+    private fun onExtensionPrompt(requestId: Long, isInstall: Boolean, title: String, message: String) {
+        var answered = false
+        val answer = { accepted: Boolean ->
+            if (!answered) {
+                answered = true
+                extensionPrompts.remove(requestId)
+                nativeAnswerExtensionPrompt(requestId, isInstall, accepted)
+            }
+        }
+        val dialog = menuDialog()
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton(if (isInstall) R.string.extension_add else R.string.extension_allow) { _, _ -> answer(true) }
+            .setNegativeButton(android.R.string.cancel) { _, _ -> answer(false) }
+            .setOnDismissListener { answer(false) }
+            .show()
+        extensionPrompts[requestId] = dialog
+    }
+
+    /** The Hub no longer wants the answer of a permission prompt, as when the extension went away. */
+    @Suppress("unused")
+    private fun onExtensionPromptClose(requestId: Long) {
+        val dialog = extensionPrompts.remove(requestId) ?: return
+        dialog.setOnDismissListener(null)
+        dialog.dismiss()
+    }
+
+    @Suppress("unused")
+    private fun onExtensionNotice(title: String, text: String) {
+        menuDialog().setTitle(title).setMessage(text).setPositiveButton(android.R.string.ok, null).show()
+    }
+
+    @Suppress("unused")
+    private fun onChooseExtensionToInstall() = extensionFilePicker.launch(arrayOf("*/*"))
+
+    /**
+     * What extensions ask of the tabs. The app shows one tab at a time in one window, so it can show another tab, and
+     * the rest it can't do.
+     */
+    @Suppress("unused")
+    private fun onWindowRequest(requestId: Long, kind: Int, viewId: Long) {
+        if (kind == WINDOW_REQUEST_ACTIVATE_TAB) {
+            val tab = tabs.firstOrNull { it.view?.impl?.takeIf { impl -> impl.isInitialized }?.viewId == viewId }
+            if (tab == null) {
+                nativeWindowRequestDone(requestId, "There is no such tab")
+                return
+            }
+            hideTabSwitcherIfShown()
+            activateTab(tab)
+            reportWindowsToHub()
+            nativeWindowRequestDone(requestId, null)
+            return
+        }
+        nativeWindowRequestDone(requestId, "Vedalia shows its tabs in one window, which can't do this")
+    }
+
+    /** What the Hub was last told of the window of normal tabs and that of incognito tabs, to tell it only of changes. */
+    private val reportedWindows = arrayOfNulls<String>(2)
+
+    /**
+     * Tells the Hub which tabs there are and which one is shown, for the tabs API of extensions. The normal tabs and the
+     * incognito tabs are two windows, as the Hub takes no window with both, and a tab that shows no page has no view.
+     */
+    private fun reportWindowsToHub() {
+        for (isPrivate in listOf(false, true)) {
+            val slot = if (isPrivate) 1 else 0
+            val windowTabs = tabs.filter { it.isIncognito == isPrivate }
+            val viewIds = windowTabs.map { it.view?.impl?.takeIf { impl -> impl.isInitialized }?.viewId ?: -1L }.toLongArray()
+            val current = windowTabs.indexOf(activeTab)
+            val isClosing = windowTabs.isEmpty()
+            val focused = current >= 0
+            val summary = "${viewIds.joinToString()}|$current|$focused|$isClosing"
+            if (reportedWindows[slot] == summary || (isClosing && reportedWindows[slot] == null))
+                continue
+            reportedWindows[slot] = if (isClosing) null else summary
+            nativeReportWindow(slot + 1L, isPrivate, focused, isClosing, viewIds, current, binding.webContainer.width, binding.webContainer.height)
+        }
     }
 
     @SuppressLint("NotifyDataSetChanged")
@@ -4573,9 +4775,12 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 val v = holder.itemView
                 val letter = v.findViewById<TextView>(R.id.entry_letter)
                 val icon = v.findViewById<ImageView>(R.id.entry_icon)
-                letter.isVisible = e.icon == null
-                icon.isVisible = e.icon != null
-                if (e.icon != null) {
+                letter.isVisible = e.icon == null && e.bitmap == null
+                icon.isVisible = e.icon != null || e.bitmap != null
+                if (e.bitmap != null) {
+                    icon.setImageBitmap(e.bitmap)
+                    icon.imageTintList = null
+                } else if (e.icon != null) {
                     icon.setImageResource(e.icon)
                     icon.imageTintList = ColorStateList.valueOf(getColor(R.color.accent))
                 } else {
@@ -4599,20 +4804,23 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                         navigate(e.url)
                     }
                 }
-                v.findViewById<View>(R.id.entry_remove).setOnClickListener {
+                val remove = v.findViewById<View>(R.id.entry_remove)
+                remove.isVisible = e.onRemove != null
+                remove.setOnClickListener {
+                    val onRemove = e.onRemove ?: return@setOnClickListener
                     val confirmation = e.removeConfirmation
                     if (confirmation != null) {
                         menuDialog()
                             .setTitle(confirmation)
                             .setMessage(getString(R.string.file_will_be_removed))
                             .setPositiveButton(getString(R.string.delete)) { _, _ ->
-                                e.onRemove()
+                                onRemove()
                                 refresh()
                             }
                             .setNegativeButton(android.R.string.cancel, null)
                             .show()
                     } else {
-                        e.onRemove()
+                        onRemove()
                         refresh()
                     }
                 }
@@ -5247,6 +5455,26 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         /** The user's yes or no to what a view asked. */
         @JvmStatic
         private external fun nativeAnswerView(viewId: Long, answerId: Long, answer: Boolean)
+
+        /** The kind of a request of extensions for the tabs that shows a tab, as in WebView::WindowRequest::Kind. */
+        private const val WINDOW_REQUEST_ACTIVATE_TAB = 1
+        private const val ABOUT_EXTENSIONS = "about:extensions"
+        @JvmStatic
+        private external fun nativeReportWindow(windowKey: Long, isPrivate: Boolean, isFocused: Boolean, isClosing: Boolean, viewIds: LongArray, currentIndex: Int, width: Int, height: Int)
+        @JvmStatic
+        private external fun nativeWindowRequestDone(requestId: Long, error: String?)
+        @JvmStatic
+        private external fun nativeExtensionActionClicked(ownerViewId: Long, extensionId: String)
+        @JvmStatic
+        private external fun nativeOpenExtensionOptionsPage(ownerViewId: Long, extensionId: String)
+        @JvmStatic
+        private external fun nativeExtensionPopupDidShow(viewId: Long)
+        @JvmStatic
+        private external fun nativeExtensionPopupDismissed(viewId: Long)
+        @JvmStatic
+        private external fun nativeInstallExtensionFromFile(path: String)
+        @JvmStatic
+        private external fun nativeAnswerExtensionPrompt(requestId: Long, isInstall: Boolean, accepted: Boolean)
 
         /** The tab whose page waits for the files that the user picks. */
         private var pendingFilePickerTab: Tab? = null

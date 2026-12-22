@@ -66,9 +66,12 @@ class IsolatedHelperService : Service() {
         private var ready = 0
         private val connections = mutableSetOf<ServiceConnection>()
 
-        /** Makes processes ready until [SPARE] are. */
-        fun fill() {
-            handler.post { fillNow() }
+        /**
+         * Makes processes ready until [SPARE] are, and [extra] more. The Hub takes some while it starts, when the UI
+         * thread waits for it and can't be told to make others.
+         */
+        fun fill(extra: Int = 0) {
+            handler.post { fillNow(SPARE + extra) }
         }
 
         /** The Hub started a helper in one. */
@@ -80,8 +83,8 @@ class IsolatedHelperService : Service() {
             }
         }
 
-        private fun fillNow() {
-            while (ready + starting < SPARE) {
+        private fun fillNow(count: Int = SPARE) {
+            while (ready + starting < count) {
                 if (!startOne())
                     break
             }

@@ -27,7 +27,8 @@ public:
     static HubConnection* the_if_connected();
 
     // Starts the Hub from the APK's native library directory and connects to it.
-    // Gives the Hub the connection to the launcher of an isolated process, on the channel it got when it started.
+    // Gives the Hub the connection to the launcher of an isolated process, on the channel it gets when it starts.
+    // It may be given before the Hub starts.
     static bool give_isolated_process_launcher(int fd);
 
     static ErrorOr<NonnullRefPtr<HubConnection>> launch(ByteString const& native_library_directory, Hub::UIInfo const&, Vector<ByteString> extra_arguments);
@@ -128,6 +129,25 @@ private:
     virtual void spell_checker_find_text_replacement(u64, i64, Utf16String) override;
     virtual void view_discard(u64) override;
     virtual void view_web_content_crashed(u64, WebView::ViewImplementation::WebContentCrashReason) override;
+
+    virtual void extension_actions_changed(Vector<Hub::ExtensionAction>, bool) override;
+    virtual void extension_popup_open(u64, u64, String, Gfx::IntSize) override;
+    virtual void extension_popup_resize(u64, Gfx::IntSize) override;
+    virtual void extension_popup_show(u64) override;
+    virtual void extension_popup_close(u64) override;
+    virtual void extension_install_prompt(Hub::ExtensionInstallPrompt) override;
+    virtual void extension_permission_prompt(Hub::ExtensionPermissionPrompt) override;
+    virtual void extension_permission_prompt_close(u64) override;
+    virtual void extension_notice(String, String) override;
+    virtual void choose_extension_to_install() override;
+    virtual void extension_sidebar_open(u64, u64, String) override;
+    virtual void window_request(WebView::WindowRequest) override;
+    virtual void extension_history_search(WebView::ExtensionHistorySearch) override;
+    virtual void extension_bookmarks_read(u64) override;
+    virtual void extension_sessions_request(u64, bool, Optional<u64>) override;
+
+    // The names of the extensions, as the Hub last told of their buttons, for the headers of their popups.
+    HashMap<String, String> m_extension_names;
 
     Hub::InitialState m_initial_state;
     ByteString m_settings_json;

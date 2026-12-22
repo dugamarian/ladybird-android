@@ -53,6 +53,8 @@ class WebViewImplementation(private val view: WebView) {
 
     /** What a page names this tab by when it opens a view in it. */
     val handle: String get() = nativeViewId(nativeInstance).toString()
+    /** The ID of the view in the Hub, which extensions know the tab by. */
+    val viewId: Long get() = nativeViewId(nativeInstance)
 
     fun loadURL(url: String) {
         view.autofill.cancel()

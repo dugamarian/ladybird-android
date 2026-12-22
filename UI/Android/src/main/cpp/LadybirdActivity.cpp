@@ -51,6 +51,16 @@ static jmethodID s_resolve_external_url_method;
 static jmethodID s_launch_external_url_method;
 static jmethodID s_release_external_url_method;
 static jmethodID s_confirm_external_url_method;
+static jmethodID s_extension_actions_changed_method;
+static jmethodID s_extension_popup_open_method;
+static jmethodID s_extension_popup_resize_method;
+static jmethodID s_extension_popup_show_method;
+static jmethodID s_extension_popup_close_method;
+static jmethodID s_extension_prompt_method;
+static jmethodID s_extension_prompt_close_method;
+static jmethodID s_extension_notice_method;
+static jmethodID s_choose_extension_to_install_method;
+static jmethodID s_window_request_method;
 static jmethodID s_translator_detect_language_method;
 static jmethodID s_translator_target_languages_method;
 static jmethodID s_translator_create_session_method;
@@ -457,6 +467,122 @@ void AndroidApplication::request_external_url_confirmation(u64 view_id, u64 answ
     env.get()->DeleteLocalRef(jname);
 }
 
+// NB: Kotlin shows each extension once, with what its button shows for any tab.
+void AndroidApplication::extension_actions_changed(Vector<Hub::ExtensionAction> const& actions, bool has_loaded_extensions)
+{
+    JavaEnvironment env(global_vm);
+    auto* jenv = env.get();
+    Vector<String> ids;
+    Vector<String> names;
+    Vector<String> badges;
+    for (auto const& action : actions) {
+        ids.append(action.extension_id);
+        names.append(action.display_name);
+        badges.append(action.state.badge_text);
+    }
+    auto count = static_cast<jsize>(actions.size());
+    auto jids = jstring_array(jenv, ids);
+    auto jnames = jstring_array(jenv, names);
+    auto jbadges = jstring_array(jenv, badges);
+    auto jenabled = jenv->NewBooleanArray(count);
+    auto jhas_options = jenv->NewBooleanArray(count);
+    auto jruns_in_incognito = jenv->NewBooleanArray(count);
+    auto object_class = jenv->FindClass("java/lang/Object");
+    auto jicons = jenv->NewObjectArray(count, object_class, nullptr);
+    jenv->DeleteLocalRef(object_class);
+    auto jwidths = jenv->NewIntArray(count);
+    auto jheights = jenv->NewIntArray(count);
+    for (jsize i = 0; i < count; ++i) {
+        auto const& action = actions[i];
+        jboolean enabled = action.state.enabled;
+        jboolean has_options = action.has_options_page;
+        jenv->SetBooleanArrayRegion(jenabled, i, 1, &enabled);
+        jenv->SetBooleanArrayRegion(jhas_options, i, 1, &has_options);
+        jboolean runs_in_incognito = action.runs_in_private_windows;
+        jenv->SetBooleanArrayRegion(jruns_in_incognito, i, 1, &runs_in_incognito);
+        auto const& icon = action.state.icon;
+        if (!icon.has_value() || !icon->is_valid())
+            continue;
+        if (auto pixels = argb_pixels(jenv, *icon->bitmap(), 256)) {
+            jint width = icon->bitmap()->width();
+            jint height = icon->bitmap()->height();
+            jenv->SetObjectArrayElement(jicons, i, pixels);
+            jenv->SetIntArrayRegion(jwidths, i, 1, &width);
+            jenv->SetIntArrayRegion(jheights, i, 1, &height);
+            jenv->DeleteLocalRef(pixels);
+        }
+    }
+    jenv->CallVoidMethod(s_java_instance, s_extension_actions_changed_method, jids, jnames, jbadges, jenabled, jhas_options, jruns_in_incognito, jicons, jwidths, jheights, static_cast<jboolean>(has_loaded_extensions));
+    for (jobject reference : { static_cast<jobject>(jids), static_cast<jobject>(jnames), static_cast<jobject>(jbadges), static_cast<jobject>(jenabled), static_cast<jobject>(jhas_options), static_cast<jobject>(jruns_in_incognito), static_cast<jobject>(jicons), static_cast<jobject>(jwidths), static_cast<jobject>(jheights) })
+        jenv->DeleteLocalRef(reference);
+}
+
+void AndroidApplication::extension_popup_open(u64 view_id, u64 owner_view_id, String const& extension_name, Gfx::IntSize size)
+{
+    JavaEnvironment env(global_vm);
+    auto jname = env.jstring_from_ak_string(extension_name);
+    env.get()->CallVoidMethod(s_java_instance, s_extension_popup_open_method, static_cast<jlong>(view_id), static_cast<jlong>(owner_view_id), jname, size.width(), size.height());
+    env.get()->DeleteLocalRef(jname);
+}
+
+void AndroidApplication::extension_popup_resize(u64 view_id, Gfx::IntSize size)
+{
+    JavaEnvironment env(global_vm);
+    env.get()->CallVoidMethod(s_java_instance, s_extension_popup_resize_method, static_cast<jlong>(view_id), size.width(), size.height());
+}
+
+void AndroidApplication::extension_popup_show(u64 view_id)
+{
+    JavaEnvironment env(global_vm);
+    env.get()->CallVoidMethod(s_java_instance, s_extension_popup_show_method, static_cast<jlong>(view_id));
+}
+
+void AndroidApplication::extension_popup_close(u64 view_id)
+{
+    JavaEnvironment env(global_vm);
+    env.get()->CallVoidMethod(s_java_instance, s_extension_popup_close_method, static_cast<jlong>(view_id));
+}
+
+void AndroidApplication::extension_prompt(u64 request_id, bool is_install, String const& title, String const& message)
+{
+    JavaEnvironment env(global_vm);
+    auto jtitle = env.jstring_from_ak_string(title);
+    auto jmessage = env.jstring_from_ak_string(message);
+    env.get()->CallVoidMethod(s_java_instance, s_extension_prompt_method, static_cast<jlong>(request_id), static_cast<jboolean>(is_install), jtitle, jmessage);
+    env.get()->DeleteLocalRef(jtitle);
+    env.get()->DeleteLocalRef(jmessage);
+}
+
+void AndroidApplication::extension_prompt_close(u64 request_id)
+{
+    JavaEnvironment env(global_vm);
+    env.get()->CallVoidMethod(s_java_instance, s_extension_prompt_close_method, static_cast<jlong>(request_id));
+}
+
+void AndroidApplication::extension_notice(String const& title, String const& text)
+{
+    JavaEnvironment env(global_vm);
+    auto jtitle = env.jstring_from_ak_string(title);
+    auto jtext = env.jstring_from_ak_string(text);
+    env.get()->CallVoidMethod(s_java_instance, s_extension_notice_method, jtitle, jtext);
+    env.get()->DeleteLocalRef(jtitle);
+    env.get()->DeleteLocalRef(jtext);
+}
+
+void AndroidApplication::choose_extension_to_install()
+{
+    JavaEnvironment env(global_vm);
+    env.get()->CallVoidMethod(s_java_instance, s_choose_extension_to_install_method);
+}
+
+// NB: Kotlin does what it can of the request and answers it with nativeWindowRequestDone().
+void AndroidApplication::window_request(WebView::WindowRequest const& request)
+{
+    JavaEnvironment env(global_vm);
+    auto view_id = request.view_id.has_value() ? static_cast<jlong>(*request.view_id) : -1;
+    env.get()->CallVoidMethod(s_java_instance, s_window_request_method, static_cast<jlong>(request.id), static_cast<jint>(request.kind), view_id);
+}
+
 }
 
 extern "C" JNIEXPORT jboolean JNICALL Java_org_serenityos_ladybird_LadybirdActivity_initNativeCode(JNIEnv*, jobject, jstring, jstring, jstring, jstring, jstring, jstring, jstring, jobject, jboolean);
@@ -535,6 +661,18 @@ Java_org_serenityos_ladybird_LadybirdActivity_initNativeCode(JNIEnv* env, jobjec
     s_release_external_url_method = env->GetMethodID(clazz, "onReleaseExternalUrlHandler", "(J)V");
     s_confirm_external_url_method = env->GetMethodID(clazz, "onConfirmExternalUrl", "(JJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V");
     VERIFY(s_resolve_external_url_method && s_launch_external_url_method && s_release_external_url_method && s_confirm_external_url_method);
+    s_extension_actions_changed_method = env->GetMethodID(clazz, "onExtensionActionsChanged", "([Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;[Z[Z[Z[Ljava/lang/Object;[I[IZ)V");
+    s_extension_popup_open_method = env->GetMethodID(clazz, "onExtensionPopupOpen", "(JJLjava/lang/String;II)V");
+    s_extension_popup_resize_method = env->GetMethodID(clazz, "onExtensionPopupResize", "(JII)V");
+    s_extension_popup_show_method = env->GetMethodID(clazz, "onExtensionPopupShow", "(J)V");
+    s_extension_popup_close_method = env->GetMethodID(clazz, "onExtensionPopupClose", "(J)V");
+    s_extension_prompt_method = env->GetMethodID(clazz, "onExtensionPrompt", "(JZLjava/lang/String;Ljava/lang/String;)V");
+    s_extension_prompt_close_method = env->GetMethodID(clazz, "onExtensionPromptClose", "(J)V");
+    s_extension_notice_method = env->GetMethodID(clazz, "onExtensionNotice", "(Ljava/lang/String;Ljava/lang/String;)V");
+    s_choose_extension_to_install_method = env->GetMethodID(clazz, "onChooseExtensionToInstall", "()V");
+    s_window_request_method = env->GetMethodID(clazz, "onWindowRequest", "(JIJ)V");
+    VERIFY(s_extension_actions_changed_method && s_extension_popup_open_method && s_extension_popup_resize_method && s_extension_popup_show_method && s_extension_popup_close_method);
+    VERIFY(s_extension_prompt_method && s_extension_prompt_close_method && s_extension_notice_method && s_choose_extension_to_install_method && s_window_request_method);
     s_translator_detect_language_method = env->GetMethodID(clazz, "onTranslatorDetectLanguage", "(JLjava/lang/String;Ljava/lang/String;)V");
     s_translator_target_languages_method = env->GetMethodID(clazz, "onTranslatorTargetLanguages", "(JLjava/lang/String;[Ljava/lang/String;)V");
     s_translator_create_session_method = env->GetMethodID(clazz, "onTranslatorCreateSession", "(JLjava/lang/String;Ljava/lang/String;)V");
@@ -843,6 +981,14 @@ Java_org_serenityos_ladybird_LadybirdActivity_00024Companion_nativeSetEnvironmen
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeExternalUrlHandlerResolved(JNIEnv*, jclass, jlong, jlong, jstring);
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeExternalUrlLaunched(JNIEnv*, jclass, jlong, jboolean);
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeAnswerView(JNIEnv*, jclass, jlong, jlong, jboolean);
+extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeReportWindow(JNIEnv*, jclass, jlong, jboolean, jboolean, jboolean, jlongArray, jint, jint, jint);
+extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeWindowRequestDone(JNIEnv*, jclass, jlong, jstring);
+extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeExtensionActionClicked(JNIEnv*, jclass, jlong, jstring);
+extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeOpenExtensionOptionsPage(JNIEnv*, jclass, jlong, jstring);
+extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeExtensionPopupDidShow(JNIEnv*, jclass, jlong);
+extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeExtensionPopupDismissed(JNIEnv*, jclass, jlong);
+extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeInstallExtensionFromFile(JNIEnv*, jclass, jstring);
+extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeAnswerExtensionPrompt(JNIEnv*, jclass, jlong, jboolean, jboolean);
 
 // A negative handler means that no app opens the link.
 extern "C" JNIEXPORT void JNICALL
@@ -971,4 +1117,85 @@ Java_org_serenityos_ladybird_LadybirdActivity_nativeAnswerView(JNIEnv*, jclass, 
 {
     if (s_hub_connection)
         s_hub_connection->async_view_answer(static_cast<u64>(view_id), static_cast<u64>(answer_id), answer);
+}
+
+// The app's tabs, which it reports to the Hub as one window for its normal tabs and one for its incognito tabs, for the
+// tabs API of extensions. A tab that shows no page has a view ID of -1.
+extern "C" JNIEXPORT void JNICALL
+Java_org_serenityos_ladybird_LadybirdActivity_nativeReportWindow(JNIEnv* env, jclass, jlong window_key, jboolean is_private, jboolean is_focused, jboolean is_closing, jlongArray view_ids, jint current_index, jint width, jint height)
+{
+    if (!s_hub_connection)
+        return;
+    WebView::WindowReport report;
+    report.window_key = static_cast<u64>(window_key);
+    report.is_private = is_private;
+    report.is_focused = is_focused;
+    report.is_closing = is_closing;
+    report.state = WebView::WindowState::Maximized;
+    report.bounds = { 0, 0, width, height };
+    auto count = min(static_cast<size_t>(env->GetArrayLength(view_ids)), WebView::WindowReport::max_view_count);
+    auto* ids = env->GetLongArrayElements(view_ids, nullptr);
+    for (size_t i = 0; i < count; ++i)
+        report.view_ids.append(ids[i] >= 0 ? Optional<u64> { static_cast<u64>(ids[i]) } : Optional<u64> {});
+    env->ReleaseLongArrayElements(view_ids, ids, JNI_ABORT);
+    if (current_index >= 0 && static_cast<size_t>(current_index) < count)
+        report.current_index = static_cast<u32>(current_index);
+    s_hub_connection->async_window_did_report(report);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_serenityos_ladybird_LadybirdActivity_nativeWindowRequestDone(JNIEnv* env, jclass, jlong request_id, jstring error)
+{
+    if (!s_hub_connection)
+        return;
+    Optional<String> message;
+    if (error)
+        message = string_from_jstring(env, error);
+    s_hub_connection->async_window_request_done(static_cast<u64>(request_id), message, {});
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_serenityos_ladybird_LadybirdActivity_nativeExtensionActionClicked(JNIEnv* env, jclass, jlong owner_view_id, jstring extension_id)
+{
+    if (s_hub_connection)
+        s_hub_connection->async_extension_action_clicked(static_cast<u64>(owner_view_id), string_from_jstring(env, extension_id), false);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_serenityos_ladybird_LadybirdActivity_nativeOpenExtensionOptionsPage(JNIEnv* env, jclass, jlong owner_view_id, jstring extension_id)
+{
+    if (s_hub_connection)
+        s_hub_connection->async_open_extension_options_page(static_cast<u64>(owner_view_id), string_from_jstring(env, extension_id));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_serenityos_ladybird_LadybirdActivity_nativeExtensionPopupDidShow(JNIEnv*, jclass, jlong view_id)
+{
+    if (s_hub_connection)
+        s_hub_connection->async_extension_popup_did_show(static_cast<u64>(view_id));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_serenityos_ladybird_LadybirdActivity_nativeExtensionPopupDismissed(JNIEnv*, jclass, jlong view_id)
+{
+    if (s_hub_connection)
+        s_hub_connection->async_extension_popup_dismissed(static_cast<u64>(view_id));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_serenityos_ladybird_LadybirdActivity_nativeInstallExtensionFromFile(JNIEnv* env, jclass, jstring path)
+{
+    if (s_hub_connection)
+        s_hub_connection->async_install_extension_from_file(string_from_jstring(env, path).to_byte_string());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_serenityos_ladybird_LadybirdActivity_nativeAnswerExtensionPrompt(JNIEnv*, jclass, jlong request_id, jboolean is_install, jboolean accepted)
+{
+    if (!s_hub_connection)
+        return;
+    if (is_install)
+        s_hub_connection->async_answer_extension_install(static_cast<u64>(request_id), accepted);
+    else
+        s_hub_connection->async_answer_extension_permission_prompt(static_cast<u64>(request_id), accepted);
 }

@@ -66,6 +66,19 @@ struct AndroidApplication {
     static void launch_external_url(u64 handler_id, u64 request_id, String const& url);
     static void release_external_url_handler(u64 handler_id);
     static void request_external_url_confirmation(u64 view_id, u64 answer_id, String const& url, String const& initiator, String const& application_name, bool is_private);
+
+    // Extensions, which Kotlin's Extensions shows: their buttons, popups and prompts, and what they ask of the tabs.
+    static void extension_actions_changed(Vector<Hub::ExtensionAction> const&, bool has_loaded_extensions);
+    static void extension_popup_open(u64 view_id, u64 owner_view_id, String const& extension_name, Gfx::IntSize);
+    static void extension_popup_resize(u64 view_id, Gfx::IntSize);
+    static void extension_popup_show(u64 view_id);
+    static void extension_popup_close(u64 view_id);
+    // An install prompt or a permission prompt, as a title and a message of plain text.
+    static void extension_prompt(u64 request_id, bool is_install, String const& title, String const& message);
+    static void extension_prompt_close(u64 request_id);
+    static void extension_notice(String const& title, String const& text);
+    static void choose_extension_to_install();
+    static void window_request(WebView::WindowRequest const&);
 };
 
 }
