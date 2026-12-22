@@ -217,7 +217,7 @@ mod platform {
 
     // Written through the descriptor: the write seal fails with EBUSY while any process maps the memory writable, which
     // a helper forked by the main thread would do until it execs.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn create_immutable_shared_memory(bytes: &[u8]) -> io::Result<OwnedFd> {
         use std::io::Write;
 
@@ -233,7 +233,7 @@ mod platform {
 
     // Without file seals, hand out a descriptor that was opened read-only, so that a helper cannot map the data writable
     // and change it for every other process that uses it. Fill the object through a descriptor that nobody else sees.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     pub fn create_immutable_shared_memory(bytes: &[u8]) -> io::Result<OwnedFd> {
         use std::os::fd::FromRawFd;
 

@@ -28,7 +28,7 @@ pub fn create_anonymous_file() -> io::Result<OwnedFd> {
 }
 
 /// Calls the function with a new shared memory object, which has its name only until the function returns.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub(crate) fn with_new_shared_memory_object(
     use_object: impl FnOnce(&std::ffi::CStr, OwnedFd) -> io::Result<OwnedFd>,
 ) -> io::Result<OwnedFd> {
