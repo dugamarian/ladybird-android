@@ -23,6 +23,7 @@
 #include <AK/Utf16StringBuilder.h>
 #include <AK/Utf16View.h>
 #include <AK/Utf8View.h>
+#include <LibCompositing/RustFFI.h>
 #include <LibCore/AndroidTrace.h>
 #include <LibCore/Timer.h>
 #include <LibFetch/Fetch/Engine/NetworkTransportHandle.h>
@@ -8950,6 +8951,24 @@ Painting::DisplayListRecording Document::commit_display_list_recording(Layout::B
     return start_recording(read, config, Painting::PaintCommandCacheMode::ReadWrite, move(presentation)).release_value();
 }
 
+// The canvas as a recording with `config` paints it: force-dark darkens the canvas's system color and the root's
+// background each on its own, as backgrounds.
+static Color painted_canvas_background_color(Document const& document, Layout::BegunRead const& read, HTML::PaintConfig const& config)
+{
+    auto canvas_color = CSS::SystemColor::canvas(document.canvas_color_scheme(read));
+    auto background_color = document.background_color(read);
+    if (config.force_dark_enabled) {
+        auto darken = [&](Color color) {
+            if (!color.alpha())
+                return color;
+            return Color::from_bgra(Compositing::RustFFI::ladybird_web_force_dark_background_color(color.value(), config.force_dark_background_threshold));
+        };
+        canvas_color = darken(canvas_color);
+        background_color = darken(background_color);
+    }
+    return canvas_color.blend(background_color);
+}
+
 Optional<Painting::DisplayListRecording> Document::start_recording(Layout::BegunRead const& read, HTML::PaintConfig config, Painting::PaintCommandCacheMode cache_mode, Optional<Compositor::FlightPresentation>&& committed)
 {
     update_highlight_states_if_needed(read);
@@ -8968,8 +8987,11 @@ Optional<Painting::DisplayListRecording> Document::start_recording(Layout::Begun
 
     // https://drafts.csswg.org/css-color-adjust-1/#color-scheme-effect
     // On the root element, the used color scheme additionally must affect the surface color of the canvas, and the viewport’s scrollbars.
+    // NB: The recording fills the canvas only within the viewport. The compositor clears the rest of the surface with
+    //     this color, such as what a phone shows above the viewport under its status bar, and the UI takes it as the
+    //     page's color. Both take the canvas as it is painted, or a page darkened by force-dark shows white there.
     if (navigable()->is_top_level_traversable()) {
-        auto canvas_background_color = this->canvas_background_color(read);
+        auto canvas_background_color = painted_canvas_background_color(*this, read, config);
         surface_clear_color = canvas_background_color;
         page().client().page_did_change_background_color(canvas_background_color);
     }

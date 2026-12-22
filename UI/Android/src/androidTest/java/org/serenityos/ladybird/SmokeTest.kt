@@ -7,6 +7,7 @@ import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.WindowCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.NoMatchingRootException
@@ -402,6 +403,51 @@ class SmokeTest {
         }
     }
 
+    /**
+     * In dark mode, the engine darkens a light page that has no dark theme of its own. What shows of the page above the
+     * viewport, under the clock, is darkened as well, and the status bar's icons turn light over it.
+     */
+    @Test
+    fun aDarkenedPageStaysDarkUnderTheClock() {
+        val store = BrowserStore(instrumentation.targetContext)
+        val theme = store.theme
+        try {
+            store.theme = WebViewImplementation.COLOR_SCHEME_DARK
+            PageServer().use { server ->
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(server.url + "light"))
+                    .setClass(instrumentation.targetContext, LadybirdActivity::class.java)
+                ActivityScenario.launch<LadybirdActivity>(intent).use { scenario ->
+                    dismissDefaultBrowserPrompt()
+                    val darkCanvas = Color.rgb(DARK_CANVAS_RED, DARK_CANVAS_GREEN, DARK_CANVAS_BLUE)
+                    // The page has no background of its own, so its white canvas shows below its header.
+                    val canvas = visiblePageArea(scenario).apply { top = centerY() }
+                    assertTrue("The page was not darkened", waitUntil(LOAD_TIMEOUT_SECONDS) { colorCovers(canvas, darkCanvas) })
+
+                    // Scroll the header far above the viewport, leaving only the canvas under the clock. Sample the
+                    // lower part of the strip, allowing for the system icons and camera cutout.
+                    onView(withId(R.id.web_container)).perform(click())
+                    val strip = Rect()
+                    scenario.onActivity { it.findViewById<View>(R.id.status_bar_background).getGlobalVisibleRect(strip) }
+                    if (strip.isEmpty)
+                        return
+                    strip.top += strip.height() / 2
+                    assertTrue("The canvas under the clock was not darkened", waitUntil(PAINT_TIMEOUT_SECONDS) {
+                        colorCovers(strip, darkCanvas, minimumPercent = 60)
+                    })
+                    assertTrue("The status bar's icons were dark over a dark page", waitUntil(PAINT_TIMEOUT_SECONDS) {
+                        var lightIcons = false
+                        scenario.onActivity {
+                            lightIcons = !WindowCompat.getInsetsController(it.window, it.window.decorView).isAppearanceLightStatusBars
+                        }
+                        lightIcons
+                    })
+                }
+            }
+        } finally {
+            store.theme = theme
+        }
+    }
+
     private fun visiblePageArea(scenario: ActivityScenario<LadybirdActivity>): Rect {
         val area = Rect()
         scenario.onActivity {
@@ -434,7 +480,11 @@ class SmokeTest {
     }
 
     /** Whether at least [minimumPercent] of a grid of points have the page's background color. */
-    private fun pageColorCovers(area: Rect, minimumPercent: Int = 90): Boolean {
+    private fun pageColorCovers(area: Rect, minimumPercent: Int = 90) =
+        colorCovers(area, Color.rgb(PAGE_RED, PAGE_GREEN, PAGE_BLUE), minimumPercent)
+
+    /** Whether at least [minimumPercent] of a grid of points in [area] have [color]. */
+    private fun colorCovers(area: Rect, color: Int, minimumPercent: Int = 90): Boolean {
         val screenshot = instrumentation.uiAutomation.takeScreenshot() ?: return false
         try {
             var matching = 0
@@ -446,7 +496,8 @@ class SmokeTest {
                     continue
                 total++
                 val pixel = screenshot.getPixel(x, y)
-                if (abs(Color.red(pixel) - PAGE_RED) < 16 && abs(Color.green(pixel) - PAGE_GREEN) < 16 && abs(Color.blue(pixel) - PAGE_BLUE) < 16)
+                if (abs(Color.red(pixel) - Color.red(color)) < 16 && abs(Color.green(pixel) - Color.green(color)) < 16 &&
+                    abs(Color.blue(pixel) - Color.blue(color)) < 16)
                     matching++
             }
             return total > 0 && matching * 100 >= total * minimumPercent
@@ -622,6 +673,20 @@ class SmokeTest {
             </script>
         """.trimIndent().toByteArray()
 
+        // A light page without a background of its own, nor a dark theme. Below its header, its canvas shows.
+        private val light = """
+            <!doctype html>
+            <meta name="viewport" content="width=device-width">
+            <style>
+                body { margin: 0; height: 400vh; }
+                header { height: 30vh; background: rgb($PAGE_RED, $PAGE_GREEN, $PAGE_BLUE); }
+            </style>
+            <header></header>
+            <script>
+                addEventListener("click", () => scrollTo(0, innerHeight));
+            </script>
+        """.trimIndent().toByteArray()
+
         init {
             thread(isDaemon = true, name = "SmokeTest page server") {
                 while (!socket.isClosed) {
@@ -649,6 +714,7 @@ class SmokeTest {
                 path == "/pulse" -> Triple("200 OK", "text/html; charset=utf-8", pulse)
                 path == "/toolbar" -> Triple("200 OK", "text/html; charset=utf-8", toolbar)
                 path == "/headers" -> Triple("200 OK", "text/html; charset=utf-8", headers)
+                path == "/light" -> Triple("200 OK", "text/html; charset=utf-8", light)
                 path.startsWith("/ran?sum=") -> {
                     reportedSum = path.substringAfter("=").toIntOrNull()
                     scriptRan.countDown()
@@ -674,5 +740,9 @@ class SmokeTest {
         const val PAGE_RED = 0x12
         const val PAGE_GREEN = 0xA8
         const val PAGE_BLUE = 0x6B
+        // The dark Canvas system color, which force-dark turns a white canvas into.
+        const val DARK_CANVAS_RED = 0x1C
+        const val DARK_CANVAS_GREEN = 0x1C
+        const val DARK_CANVAS_BLUE = 0x1E
     }
 }

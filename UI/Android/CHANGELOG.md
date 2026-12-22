@@ -79,6 +79,8 @@ explains how releases are made.
   you to be signed in to the site gets the file.
 
 ### Fixed
+- In dark mode, a light site that Ladybird darkens no longer shows a white strip behind the clock and battery as you
+  scroll it, where the site has no background of its own. The clock and battery turn light over such a site.
 - When itsme returns to an eHealth sign-in, the browser keeps the waiting tab when available. It can
   ask to reopen the requesting app, such as Helena, even if Android or the sign-in page opened a
   new tab for the SAML form.
