@@ -48,8 +48,9 @@ internal class SummaryKeys(context: Context) {
 
     /** The key, or null if there's none or the Keystore lost the key that opens it. */
     fun load(): String? {
-        val data = Base64.decode(preferences.getString("gemini", null) ?: return null, Base64.NO_WRAP)
+        val stored = preferences.getString("gemini", null) ?: return null
         return runCatching {
+            val data = Base64.decode(stored, Base64.NO_WRAP)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, data, 0, IV_LENGTH))
             String(cipher.doFinal(data, IV_LENGTH, data.size - IV_LENGTH), Charsets.UTF_8)
@@ -65,6 +66,6 @@ internal class SummaryKeys(context: Context) {
     }.getOrDefault(false)
 
     fun clear() {
-        preferences.edit().remove("gemini").commit()
+        preferences.edit().remove("gemini").apply()
     }
 }
