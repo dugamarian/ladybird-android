@@ -298,11 +298,11 @@
     <string name="recently_closed_tabs_empty">हाल ही में कोई टैब बंद नहीं किया गया</string>
     <string name="bookmarks_empty">कोई बुकमार्क नहीं। किसी पेज को बुकमार्क करने के लिए मेन्यू में ☆ पर टैप करें।</string>
     <string name="extensions">एक्सटेंशन</string>
-    <string name="extensions_empty">अभी कोई एक्सटेंशन नहीं है। addons.mozilla.org पर कोई एक्सटेंशन खोलें, उसके सभी वर्शन देखें और फ़ाइल डाउनलोड करें, फिर यहां इंस्टॉल करें पर टैप करें।</string>
+    <string name="extensions_empty">कोई एक्सटेंशन नहीं। addons.mozilla.org पर कोई एक्सटेंशन खोलें, उसके सभी वर्शन देखें और फ़ाइल डाउनलोड करें, फिर यहां \"इंस्टॉल करें\" पर टैप करें।</string>
     <string name="manage_extensions">एक्सटेंशन प्रबंधित करें</string>
     <string name="manage_extensions_summary">एक्सटेंशन बंद करें, हटाएं या उनके विकल्प बदलें</string>
     <string name="extension_open_popup">खोलने के लिए टैप करें</string>
-    <string name="extension_needs_page">पहले कोई पेज खोलें: एक्सटेंशन टैब के पेज के साथ काम करता है।</string>
+    <string name="extension_needs_page">पहले कोई पेज खोलें: एक्सटेंशन टैब में खुले पेज पर काम करता है।</string>
     <string name="extension_off_in_incognito">गुप्त टैब में बंद है</string>
     <string name="extension_allow_in_incognito">इस एक्सटेंशन को यहां इस्तेमाल करने के लिए, \"एक्सटेंशन प्रबंधित करें\" खोलें और \"Run in private windows\" चालू करें।</string>
     <string name="extension_add">जोड़ें</string>

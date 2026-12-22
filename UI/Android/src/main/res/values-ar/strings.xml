@@ -298,11 +298,11 @@
     <string name="recently_closed_tabs_empty">لم تُغلق أي علامة تبويب مؤخرًا</string>
     <string name="bookmarks_empty">لا توجد إشارات مرجعية. انقر على ☆ في القائمة لإضافة صفحة.</string>
     <string name="extensions">الإضافات</string>
-    <string name="extensions_empty">لا توجد إضافات بعد. افتح إضافة على addons.mozilla.org، واعرض جميع الإصدارات ونزّل ملفها، ثم انقر على \"تثبيت\" هنا.</string>
+    <string name="extensions_empty">لا توجد إضافات. افتح إضافة على addons.mozilla.org، واعرض جميع الإصدارات ونزّل الملف، ثم انقر على \"تثبيت\" هنا.</string>
     <string name="manage_extensions">إدارة الإضافات</string>
     <string name="manage_extensions_summary">إيقاف الإضافات أو إزالتها أو تغيير خياراتها</string>
     <string name="extension_open_popup">انقر للفتح</string>
-    <string name="extension_needs_page">افتح صفحة أولاً: تعمل الإضافة مع الصفحة المفتوحة في علامة التبويب.</string>
+    <string name="extension_needs_page">افتح صفحة أولًا: تعمل الإضافة على الصفحة المفتوحة في علامة التبويب.</string>
     <string name="extension_off_in_incognito">متوقفة في علامات تبويب التصفح المتخفي</string>
     <string name="extension_allow_in_incognito">لاستخدام هذه الإضافة هنا، افتح \"إدارة الإضافات\" وفعّل \"Run in private windows\".</string>
     <string name="extension_add">إضافة</string>

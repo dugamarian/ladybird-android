@@ -298,13 +298,13 @@
     <string name="recently_closed_tabs_empty">Brak ostatnio zamkniętych kart</string>
     <string name="bookmarks_empty">Brak zakładek. Dotknij ☆ w menu, aby dodać stronę do zakładek.</string>
     <string name="extensions">Rozszerzenia</string>
-    <string name="extensions_empty">Nie ma jeszcze rozszerzeń. Na addons.mozilla.org otwórz rozszerzenie, wyświetl wszystkie wersje i pobierz plik, a potem kliknij tutaj Zainstaluj.</string>
+    <string name="extensions_empty">Brak rozszerzeń. Na addons.mozilla.org otwórz rozszerzenie, wyświetl wszystkie wersje i pobierz plik, a potem dotknij tutaj „Zainstaluj”.</string>
     <string name="manage_extensions">Zarządzaj rozszerzeniami</string>
     <string name="manage_extensions_summary">Wyłączaj i usuwaj rozszerzenia lub zmieniaj ich opcje</string>
-    <string name="extension_open_popup">Kliknij, aby otworzyć</string>
-    <string name="extension_needs_page">Najpierw otwórz stronę: rozszerzenie działa na stronie z karty.</string>
+    <string name="extension_open_popup">Dotknij, aby otworzyć</string>
+    <string name="extension_needs_page">Najpierw otwórz stronę: rozszerzenie działa na stronie otwartej na karcie.</string>
     <string name="extension_off_in_incognito">Wyłączone na kartach incognito</string>
-    <string name="extension_allow_in_incognito">Aby używać tu tego rozszerzenia, otwórz „Zarządzaj rozszerzeniami” i włącz \"Run in private windows\".</string>
+    <string name="extension_allow_in_incognito">Aby używać tu tego rozszerzenia, otwórz „Zarządzaj rozszerzeniami” i włącz „Run in private windows”.</string>
     <string name="extension_add">Dodaj</string>
     <string name="extension_install_failed">Nie udało się odczytać pliku.</string>
     <string name="file_will_be_removed">Plik zostanie usunięty z urządzenia.</string>

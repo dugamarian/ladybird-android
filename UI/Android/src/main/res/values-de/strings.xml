@@ -302,9 +302,9 @@
     <string name="manage_extensions">Erweiterungen verwalten</string>
     <string name="manage_extensions_summary">Erweiterungen deaktivieren, entfernen oder ihre Optionen ändern</string>
     <string name="extension_open_popup">Zum Öffnen tippen</string>
-    <string name="extension_needs_page">Öffne zuerst eine Seite: Die Erweiterung arbeitet mit der Seite des Tabs.</string>
+    <string name="extension_needs_page">Öffne zuerst eine Seite: Die Erweiterung wird auf die Seite im Tab angewendet.</string>
     <string name="extension_off_in_incognito">In Inkognito-Tabs deaktiviert</string>
-    <string name="extension_allow_in_incognito">Um diese Erweiterung hier zu verwenden, öffne „Erweiterungen verwalten“ und aktiviere \"Run in private windows\".</string>
+    <string name="extension_allow_in_incognito">Um diese Erweiterung hier zu verwenden, öffne „Erweiterungen verwalten“ und aktiviere „Run in private windows“.</string>
     <string name="extension_add">Hinzufügen</string>
     <string name="extension_install_failed">Die Datei konnte nicht gelesen werden.</string>
     <string name="file_will_be_removed">Die Datei wird von deinem Gerät entfernt.</string>

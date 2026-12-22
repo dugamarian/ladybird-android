@@ -298,13 +298,13 @@
     <string name="recently_closed_tabs_empty">Aucun onglet fermé récemment</string>
     <string name="bookmarks_empty">Aucun favori. Appuyez sur ☆ dans le menu pour ajouter une page aux favoris.</string>
     <string name="extensions">Extensions</string>
-    <string name="extensions_empty">Aucune extension pour l\'instant. Sur addons.mozilla.org, ouvrez une extension, affichez toutes ses versions et téléchargez son fichier, puis appuyez ici sur Installer.</string>
+    <string name="extensions_empty">Aucune extension. Sur addons.mozilla.org, ouvrez une extension, affichez toutes ses versions et téléchargez le fichier, puis appuyez ici sur « Installer ».</string>
     <string name="manage_extensions">Gérer les extensions</string>
     <string name="manage_extensions_summary">Désactiver ou supprimer des extensions, ou modifier leurs options</string>
     <string name="extension_open_popup">Appuyez pour ouvrir</string>
     <string name="extension_needs_page">Ouvrez d\'abord une page : l\'extension agit sur la page de l\'onglet.</string>
     <string name="extension_off_in_incognito">Désactivée en navigation privée</string>
-    <string name="extension_allow_in_incognito">Pour utiliser cette extension ici, ouvrez « Gérer les extensions » et activez \"Run in private windows\".</string>
+    <string name="extension_allow_in_incognito">Pour utiliser cette extension ici, ouvrez « Gérer les extensions » et activez « Run in private windows ».</string>
     <string name="extension_add">Ajouter</string>
     <string name="extension_install_failed">Impossible de lire le fichier.</string>
     <string name="file_will_be_removed">Le fichier sera supprimé de votre appareil.</string>
