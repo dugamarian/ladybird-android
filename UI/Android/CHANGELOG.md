@@ -12,6 +12,8 @@ explains how releases are made.
   processes.
 - With the Light theme while the phone is in dark mode and Android's expanded dark theme is on, the app starts in its
   light colors, rather than with them inverted.
+- Sites behind Cloudflare's check, such as printables.com, open rather than checking for bots over and over. The app
+  tells sites it's Ladybird, as Ladybird does on computers, rather than only Chrome, which Cloudflare saw it isn't.
 
 ## 0.4.1.6 (2026-12-21)
 

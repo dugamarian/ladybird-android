@@ -17,7 +17,6 @@
 #include <LibWebCommon/Loader/UserAgent.h>
 #include <LibWebView/SearchEngine.h>
 #include <LibWebView/URL.h>
-#include <LibWebView/UserAgent.h>
 #include <android/bitmap.h>
 #include <android/native_window_jni.h>
 #include <jni.h>
@@ -145,10 +144,17 @@ LADYBIRD_JNI_STATIC(jobjectArray, nativeSearchEngineNames, JNIEnv* env, jobject)
     return result;
 }
 
+// Ladybird's own user agents, which name it before the Chrome token, as the desktop browser's does. Sites that check for
+// bots, such as Cloudflare's, compare what the engine does with the browser that the user agent names, and refuse one
+// that says it's only Chrome. "Mobile" asks for pages for phones; its Chrome token is SAD_COMPATIBILITY_HACK's.
 // NB: The desktop one names no phone, or sites that look for "Android" serve their pages for phones all the same.
+static constexpr auto mobile_user_agent = "Mozilla/5.0 (Linux; Android 10; K) " ENGINE_NAME "/" BROWSER_VERSION
+                                          " AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"sv;
+static constexpr auto desktop_user_agent = "Mozilla/5.0 (X11; Linux x86_64) " ENGINE_NAME "/" BROWSER_VERSION " " SAD_COMPATIBILITY_HACK ""sv;
+
 static StringView user_agent_for(bool mobile)
 {
-    return *WebView::user_agents.get(mobile ? "Chrome Android Mobile"sv : "Chrome Linux Desktop"sv);
+    return mobile ? mobile_user_agent : desktop_user_agent;
 }
 
 LADYBIRD_JNI_STATIC(jstring, nativeUserAgent, JNIEnv*, jobject, jboolean mobile)
