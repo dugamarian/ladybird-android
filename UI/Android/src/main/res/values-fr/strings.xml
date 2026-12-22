@@ -163,6 +163,7 @@
     <string name="link_copied">Lien copié</string>
     <string name="settings_general">Général</string>
     <string name="search_engine">Moteur de recherche</string>
+    <string name="suggest_favorites">Suggérer les favoris pendant la saisie</string>
     <string name="theme">Thème</string>
     <string name="autoplay">Lecture automatique</string>
     <string name="external_links_incognito">Ouvrir les liens des autres applications en navigation privée</string>

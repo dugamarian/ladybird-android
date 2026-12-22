@@ -22,6 +22,8 @@ explains how releases are made.
   key and the model. Summaries and answers can still be wrong and can't read figures or PDF files.
 - The new tab page shows your favorites. Add the current page from the menu or enter an address with the + tile.
   Long-press a favorite to edit or remove it.
+- Favorites that match what you type in the address bar appear before bookmarks and history in regular tabs.
+  You can turn off **Suggest favorites as you type** in **Settings → General**.
 - **Settings → General → Keep address bar visible** keeps the page at the same height as you scroll.
 - Ladybird hides common cookie banners by default without clicking a consent button. Turn off **Hide cookie
   banners** in **Settings → Privacy and security** to choose for yourself. To disable filtering just for the

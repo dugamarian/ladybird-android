@@ -38,6 +38,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.abs
+import org.hamcrest.Matchers.allOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -73,9 +74,12 @@ class SmokeTest {
         val store = BrowserStore(context)
         val favorite = "https://favorite.example.test/"
         val visited = "https://visited.example.test/"
+        val suggestFavorites = store.suggestFavorites
         store.addFavorite(favorite, "Saved site")
         store.recordVisit(visited, "Visited page")
         try {
+            store.suggestFavorites = true
+            assertTrue(store.suggestions("saved", 6, isIncognito = true).none { it.url == favorite })
             val intent = Intent(IncognitoTabs.ACTION_NEW_TAB).setClass(context, LadybirdActivity::class.java)
             ActivityScenario.launch<LadybirdActivity>(intent).use {
                 dismissDefaultBrowserPrompt()
@@ -85,6 +89,12 @@ class SmokeTest {
                 }
                 checkFavorites()
                 onView(withText("Visited page")).check(doesNotExist())
+                val favoriteSuggestion = allOf(withId(R.id.suggestion_title), withText("Saved site"))
+                onView(withId(R.id.url_field)).perform(replaceText("saved"))
+                onView(favoriteSuggestion).check(matches(isDisplayed()))
+                store.suggestFavorites = false
+                onView(withId(R.id.url_field)).perform(replaceText("favorite.ex"))
+                onView(favoriteSuggestion).check(doesNotExist())
                 onView(withId(R.id.url_field)).perform(replaceText("visited.ex"))
                 onView(withText("Visited page")).check(matches(isDisplayed()))
                 onView(withId(R.id.clear_button)).perform(click())
@@ -92,6 +102,7 @@ class SmokeTest {
             }
         } finally {
             val updated = BrowserStore(context)
+            updated.suggestFavorites = suggestFavorites
             updated.removeFavorite(favorite)
             updated.history.find { it.url == visited }?.let { updated.removeHistory(it) }
         }

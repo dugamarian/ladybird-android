@@ -52,6 +52,10 @@ class BrowserStore(context: Context) {
         get() = prefs.getString("searchEngine", null) ?: "DuckDuckGo"
         set(value) = prefs.edit().putString("searchEngine", value).apply()
 
+    var suggestFavorites: Boolean
+        get() = prefs.getBoolean("suggestFavorites", true)
+        set(value) = prefs.edit().putBoolean("suggestFavorites", value).apply()
+
     /** 0 = follow the system, 1 = dark, 2 = light (same values as WebViewImplementation.COLOR_SCHEME_*). */
     var theme: Int
         get() = prefs.getInt("theme", 0)
@@ -272,20 +276,12 @@ class BrowserStore(context: Context) {
 
     // --- Suggestions ---
 
-    data class Suggestion(val title: String, val url: String, val isBookmark: Boolean)
+    enum class SuggestionSource { Favorite, Bookmark, History }
 
-    fun suggestions(query: String, limit: Int): List<Suggestion> {
-        val q = query.trim().lowercase()
-        if (q.isEmpty())
-            return emptyList()
-        fun matches(url: String, title: String) = stripScheme(url).lowercase().contains(q) || title.lowercase().contains(q)
-        val results = LinkedHashMap<String, Suggestion>()
-        bookmarks.filter { matches(it.url, it.title) }.forEach { results.putIfAbsent(it.url, Suggestion(it.title, it.url, true)) }
-        history.filter { matches(it.url, it.title) }
-            .sortedWith(compareByDescending<HistoryEntry> { stripScheme(it.url).lowercase().startsWith(q) || hostOf(it.url).startsWith(q) }.thenByDescending { it.visitCount })
-            .forEach { results.putIfAbsent(it.url, Suggestion(it.title, it.url, false)) }
-        return results.values.take(limit)
-    }
+    data class Suggestion(val title: String, val url: String, val source: SuggestionSource)
+
+    fun suggestions(query: String, limit: Int, isIncognito: Boolean): List<Suggestion> =
+        matchingSuggestions(query, limit, if (!isIncognito && suggestFavorites) favorites else emptyList(), bookmarks, history)
 
     // --- Open tabs ---
 
@@ -345,6 +341,37 @@ class BrowserStore(context: Context) {
         fun isRecordable(url: String) = url.startsWith("http://") || url.startsWith("https://")
 
         fun stripScheme(url: String) = url.removePrefix("https://").removePrefix("http://").removePrefix("www.").removeSuffix("/")
+
+        internal fun matchingSuggestions(
+            query: String,
+            limit: Int,
+            favorites: List<Favorite>,
+            bookmarks: List<Bookmark>,
+            history: List<HistoryEntry>,
+        ): List<Suggestion> {
+            val q = query.trim().lowercase()
+            if (q.isEmpty())
+                return emptyList()
+            val address = stripScheme(q).ifEmpty { q }
+            fun matches(url: String, title: String) = stripScheme(url).lowercase().contains(address) || title.lowercase().contains(q)
+
+            // Keep the first match for each URL, so a favorite keeps its name even after a visit.
+            val results = LinkedHashMap<String, Suggestion>()
+            for (favorite in favorites) {
+                if (matches(favorite.url, favorite.title)) {
+                    val title = favorite.title.ifBlank { hostOf(favorite.url) }
+                    results.putIfAbsent(favorite.url, Suggestion(title, favorite.url, SuggestionSource.Favorite))
+                }
+            }
+            for (bookmark in bookmarks) {
+                if (matches(bookmark.url, bookmark.title))
+                    results.putIfAbsent(bookmark.url, Suggestion(bookmark.title, bookmark.url, SuggestionSource.Bookmark))
+            }
+            history.filter { matches(it.url, it.title) }
+                .sortedWith(compareByDescending<HistoryEntry> { stripScheme(it.url).lowercase().startsWith(address) || hostOf(it.url).startsWith(address) }.thenByDescending { it.visitCount })
+                .forEach { results.putIfAbsent(it.url, Suggestion(it.title, it.url, SuggestionSource.History)) }
+            return results.values.take(limit)
+        }
 
         fun hostOf(url: String): String = try {
             android.net.Uri.parse(url).host?.removePrefix("www.") ?: url

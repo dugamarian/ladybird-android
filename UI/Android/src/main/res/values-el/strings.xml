@@ -163,6 +163,7 @@
     <string name="link_copied">Ο σύνδεσμος αντιγράφηκε</string>
     <string name="settings_general">Γενικά</string>
     <string name="search_engine">Μηχανή αναζήτησης</string>
+    <string name="suggest_favorites">Προτάσεις αγαπημένων κατά την πληκτρολόγηση</string>
     <string name="theme">Θέμα</string>
     <string name="autoplay">Αυτόματη αναπαραγωγή</string>
     <string name="external_links_incognito">Άνοιγμα συνδέσμων από άλλες εφαρμογές σε ανώνυμη περιήγηση</string>

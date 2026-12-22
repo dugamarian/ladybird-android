@@ -163,6 +163,7 @@
     <string name="link_copied">लिंक कॉपी किया गया</string>
     <string name="settings_general">सामान्य</string>
     <string name="search_engine">सर्च इंजन</string>
+    <string name="suggest_favorites">टाइप करते समय पसंदीदा साइटें सुझाएँ</string>
     <string name="theme">थीम</string>
     <string name="autoplay">ऑटोप्ले</string>
     <string name="external_links_incognito">दूसरे ऐप के लिंक गुप्त मोड में खोलें</string>
