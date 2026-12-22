@@ -149,6 +149,14 @@ Process::~Process()
 }
 
 #if defined(AK_OS_LINUX)
+// The child has descriptors of its own but shares our memory, where Android's fdsan keeps which object owns each number.
+// Another of our threads can own the number that the child closes, such as by opening a directory meanwhile, and fdsan
+// would abort a close() of it. The system call closes the child's descriptor without asking.
+static void close_in_child(int fd)
+{
+    (void)syscall(SYS_close, fd);
+}
+
 static Optional<int> run_file_actions_in_child(ReadonlySpan<ProcessSpawnOptions::FileActionType> file_actions)
 {
     for (auto const& file_action : file_actions) {
@@ -164,15 +172,15 @@ static Optional<int> run_file_actions_in_child(ReadonlySpan<ProcessSpawnOptions:
                 if (fd != action.fd) {
                     if (dup2(fd, action.fd) < 0) {
                         auto saved_errno = errno;
-                        close(fd);
+                        close_in_child(fd);
                         return Optional<int> { saved_errno };
                     }
-                    close(fd);
+                    close_in_child(fd);
                 }
                 return Optional<int> {};
             },
             [&](FileAction::CloseFile const& action) {
-                close(action.fd);
+                close_in_child(action.fd);
                 return Optional<int> {};
             },
             [&](FileAction::DupFd const& action) {
@@ -249,7 +257,7 @@ static Optional<int> close_undeclared_descriptors_one_by_one(ReadonlySpan<int> d
         auto bytes_read = syscall(SYS_getdents64, directory_fd, buffer, sizeof(buffer));
         if (bytes_read < 0) {
             auto saved_errno = errno;
-            close(directory_fd);
+            close_in_child(directory_fd);
             return saved_errno;
         }
         if (bytes_read == 0)
@@ -269,13 +277,11 @@ static Optional<int> close_undeclared_descriptors_one_by_one(ReadonlySpan<int> d
                 }
                 fd = fd * 10 + (*character - '0');
             }
-            // NB: The descriptors are the parent's, so on Android, fdsan says that some belong to its objects and
-            //     aborts a close() of them. The system call itself closes them, as close_range() does.
             if (is_number && fd > STDERR_FILENO && fd != directory_fd && !is_declared(declared_descriptors, fd))
-                syscall(SYS_close, fd);
+                close_in_child(fd);
         }
     }
-    close(directory_fd);
+    close_in_child(directory_fd);
     return {};
 }
 

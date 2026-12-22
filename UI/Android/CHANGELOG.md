@@ -10,6 +10,9 @@ explains how releases are made.
 ### Changed
 - The Ladybird engine as of the evening of 22 December 2026, which frees the memory of hidden tabs sooner.
 
+### Fixed
+- The app rarely closed itself right after it was opened, most likely on the first start after an update.
+
 ## 0.4.1.9 (2026-12-22)
 
 ### Added
