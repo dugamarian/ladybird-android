@@ -379,7 +379,7 @@ void DisplayCaptureManager::carry_out(Commands const& commands)
                 break;
             }
             ScreenCapture::SelectionOptions options { .offer_monitors = command.offer_monitors, .offer_windows = command.offer_windows };
-#if defined(AK_OS_LINUX)
+#if defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)
             // Tests never reach the desktop: the tab's own picker answers them as they set it up.
             if (!screen_capture_server_uses_synthetic_sources() && !tab_view->has_next_display_capture_choice_for_testing()) {
                 choose_through_screen_cast_portal(command.tab, command.session, options, command.show_cursor);
@@ -390,7 +390,7 @@ void DisplayCaptureManager::carry_out(Commands const& commands)
             break;
         }
         case FFI::FfiDisplayCaptureCommandKind::WithdrawChoice:
-#if defined(AK_OS_LINUX)
+#if defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)
             if (m_screen_cast_portal && m_screen_cast_portal->is_choosing(command.session)) {
                 m_screen_cast_portal->withdraw(command.session);
                 break;
@@ -405,7 +405,7 @@ void DisplayCaptureManager::carry_out(Commands const& commands)
                 break;
             }
             Optional<IPC::File> platform_file;
-#if defined(AK_OS_LINUX)
+#if defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)
             if (auto choice = m_screen_cast_choices.take(command.session); choice.has_value()) {
                 keep_screen_cast_session(command.session, choice->session);
                 platform_file = move(choice->pipewire_remote);
@@ -448,7 +448,7 @@ void DisplayCaptureManager::carry_out(Commands const& commands)
             break;
         // NB: The state machine's side of the C ABI let go of what it keeps for the source as it handed this over.
         case FFI::FfiDisplayCaptureCommandKind::ReleaseChosenSource:
-#if defined(AK_OS_LINUX)
+#if defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)
             if (auto session = m_screen_cast_sessions.take(command.session); session.has_value()) {
                 session.value()->on_closed_by_desktop = nullptr;
                 session.value()->close();
@@ -459,7 +459,7 @@ void DisplayCaptureManager::carry_out(Commands const& commands)
     }
 }
 
-#if defined(AK_OS_LINUX)
+#if defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)
 void DisplayCaptureManager::choose_through_screen_cast_portal(u64 view_id, u64 choice_id, ScreenCapture::SelectionOptions options, bool show_cursor)
 {
     if (!m_screen_cast_portal)

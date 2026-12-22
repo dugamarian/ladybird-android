@@ -15,7 +15,7 @@
 #include <LibWebView/Export.h>
 #include <LibWebView/Forward.h>
 
-#if defined(AK_OS_LINUX)
+#if defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)
 #    include <AK/HashMap.h>
 #    include <AK/OwnPtr.h>
 #    include <LibWebView/ScreenCastPortal.h>
@@ -82,7 +82,7 @@ private:
     void handle(FFI::FfiDisplayCaptureEvent const&);
     void carry_out(Vector<DisplayCaptureCommand> const&);
 
-#if defined(AK_OS_LINUX)
+#if defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)
     void choose_through_screen_cast_portal(u64 view_id, u64 choice_id, ScreenCapture::SelectionOptions, bool show_cursor);
     void screen_cast_choice_answered(u64 view_id, u64 choice_id, ScreenCastPortal::Answer);
     void keep_screen_cast_session(u64 session_id, NonnullRefPtr<ScreenCastSession>);
@@ -91,7 +91,7 @@ private:
 
     FFI::FfiDisplayCapture& m_machine;
 
-#if defined(AK_OS_LINUX)
+#if defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)
     OwnPtr<ScreenCastPortal> m_screen_cast_portal;
     // What the portal answered a choice with, from its answer until the server is handed the chosen source.
     HashMap<u64, ScreenCastChoice> m_screen_cast_choices;
