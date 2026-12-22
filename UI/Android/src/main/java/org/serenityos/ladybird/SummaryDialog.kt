@@ -179,10 +179,10 @@ internal class SummaryDialog(private val activity: LadybirdActivity, private val
             if (progress.isShowing) {
                 val text = message.data.getString("text").orEmpty()
                 when (message.what) {
-                    SummaryService.STATUS -> progress.setMessage(text)
+                    SummaryService.STATUS -> show(text)
                     SummaryService.PASSAGE -> {
                         passages.add(text)
-                        progress.setMessage(activity.getString(R.string.summary_part, message.arg1, message.arg2))
+                        show(activity.getString(R.string.summary_part, message.arg1, message.arg2))
                     }
                     SummaryService.RETRY_TEXT -> requestPage(renderedText = true)
                     SummaryService.ERROR -> fail(text)
@@ -196,18 +196,37 @@ internal class SummaryDialog(private val activity: LadybirdActivity, private val
                     }
                     SummaryService.DONE -> {
                         progress.dismiss()
-                        if (command == SummaryService.INSTALL) show()
+                        if (command == SummaryService.INSTALL) this@SummaryDialog.show()
                     }
                 }
             }
             true
         })
 
+        // The seconds that pass show that it still works when a model takes long to answer.
+        private var message = activity.getString(R.string.summary_preparing)
+        private var ticks = 0
+        private val clock = Handler(Looper.getMainLooper())
+        private val tick = object : Runnable {
+            override fun run() {
+                if (!progress.isShowing) return
+                show(message)
+                ticks++
+                clock.postDelayed(this, 1000)
+            }
+        }
+
+        private fun show(text: String) {
+            message = text
+            progress.setMessage(activity.getString(R.string.summary_elapsed, text, ticks))
+        }
+
         fun start() {
             activity.lifecycle.addObserver(this)
             progress.setCanceledOnTouchOutside(false)
             progress.setOnDismissListener { release() }
             progress.show()
+            tick.run()
             progress.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             bound = activity.bindService(Intent(activity, SummaryService::class.java), this, Context.BIND_AUTO_CREATE)
             if (!bound) fail()
@@ -215,6 +234,7 @@ internal class SummaryDialog(private val activity: LadybirdActivity, private val
 
         private fun release() {
             activity.lifecycle.removeObserver(this)
+            clock.removeCallbacks(tick)
             if (!bound) return
             bound = false
             runCatching { service?.send(request(SummaryService.CANCEL)) }
@@ -253,7 +273,7 @@ internal class SummaryDialog(private val activity: LadybirdActivity, private val
         }
 
         private fun requestPage(renderedText: Boolean) {
-            if (renderedText) progress.setMessage(activity.getString(R.string.summary_reading_text))
+            if (renderedText) show(activity.getString(R.string.summary_reading_text))
             tab.requestPageContent(renderedText) { content ->
                 if (!progress.isShowing) return@requestPageContent
                 when {

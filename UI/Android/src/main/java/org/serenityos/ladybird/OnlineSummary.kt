@@ -75,7 +75,7 @@ internal object OnlineSummary {
     /** The longest article to send in one request: a long paper is 30 000 words, and the free limit per minute is low. */
     fun maxChars(model: GeminiClient.Model) = if (model.inputTokens > 0) minOf(600_000, model.inputTokens * 3) else 600_000
 
-    fun request(source: ArticleSource, romanian: Boolean, maxChars: Int, quoteWords: Int = 20): JSONObject {
+    fun request(source: ArticleSource, romanian: Boolean, maxChars: Int, quoteWords: Int = 20, thinking: JSONObject? = null): JSONObject {
         val document = buildString {
             if (source.title.isNotBlank()) append("Title: ").append(source.title).append('\n')
             source.journal?.let { append("Journal: ").append(it).append('\n') }
@@ -92,8 +92,15 @@ internal object OnlineSummary {
                 .put(text(task(romanian, quoteWords))))))
             .put("generationConfig", JSONObject()
                 .put("responseMimeType", "application/json")
-                .put("responseSchema", schema()))
+                .put("responseSchema", schema())
+                // Null leaves it out.
+                .put("thinkingConfig", thinking))
     }
+
+    // Left to itself, a model can think for minutes before the first word, which a summary of a given text doesn't need.
+    private fun briefThinking(model: String) =
+        if (Regex("gemini-[12]\\.").containsMatchIn(model)) JSONObject().put("thinkingBudget", 1024)
+        else JSONObject().put("thinkingLevel", "low")
 
     fun nextPacificMidnight(now: Long): Long {
         // The free limits per day start again at midnight in California.
@@ -109,19 +116,34 @@ internal object OnlineSummary {
         fromEuropePmc: Boolean = false,
         now: () -> Long = System::currentTimeMillis,
         sleep: (Long) -> Unit,
-        status: (model: String, waitSeconds: Int) -> Unit,
+        status: (model: String, waitSeconds: Int, points: Int) -> Unit,
     ): Result {
         val evidence = Evidence.Source(source.text)
 
         fun attempt(model: GeminiClient.Model): Result {
-            status(model.id, 0)
             val max = maxChars(model)
-            var reply = client.generate(model.id, request(source, romanian, max, 20))
-            // Gemini stops an answer that repeats much of a text it knows, as quotes might.
-            if (reply.finishReason == "RECITATION") {
-                status(model.id, 0)
-                reply = client.generate(model.id, request(source, romanian, max, 8))
+            var thinking: JSONObject? = briefThinking(model.id)
+            fun ask(quoteWords: Int): GeminiClient.Reply {
+                status(model.id, 0, 0)
+                var points = 0
+                return client.generate(model.id, request(source, romanian, max, quoteWords, thinking)) { text ->
+                    val written = quoteField.findAll(text).count()
+                    if (written > points) {
+                        points = written
+                        status(model.id, 0, points)
+                    }
+                }
             }
+            var reply = try {
+                ask(20)
+            } catch (failure: GeminiClient.Failure) {
+                // Which settings for thinking a model takes changes from one to the next, and a wrong one is an error.
+                if (failure.code != 400) throw failure
+                thinking = null
+                ask(20)
+            }
+            // Gemini stops an answer that repeats much of a text it knows, as quotes might.
+            if (reply.finishReason == "RECITATION") reply = ask(8)
             if (reply.finishReason !in setOf("STOP", ""))
                 throw GeminiClient.Failure(GeminiClient.Problem.Declined, reply.finishReason)
             val answer = parse(reply.text, evidence)
@@ -140,6 +162,7 @@ internal object OnlineSummary {
             )
         }
 
+        val deadline = now() + PATIENCE
         var models: List<GeminiClient.Model>? = null
         var last = GeminiClient.Failure(GeminiClient.Problem.DailyLimit, "No model has free use left today")
         // A busy model is often busy for minutes while another answers at once, so every model gets its turn before
@@ -158,6 +181,7 @@ internal object OnlineSummary {
                 later(failure)
             }
             for (model in models.orEmpty()) {
+                if (now() > deadline) throw last
                 try {
                     return attempt(model)
                 } catch (failure: GeminiClient.Failure) {
@@ -177,8 +201,8 @@ internal object OnlineSummary {
                 }
             }
             if (models != null) models = busy
-            if (models?.isEmpty() == true || round == PAUSES.size || wait > 60_000) break
-            status("", ((wait + 999) / 1000).toInt())
+            if (models?.isEmpty() == true || round == PAUSES.size || wait > 60_000 || now() + wait > deadline) break
+            status("", ((wait + 999) / 1000).toInt(), 0)
             sleep(wait)
         }
         throw last
@@ -186,6 +210,11 @@ internal object OnlineSummary {
 
     // The waits after each round of the models, when the API doesn't say how long to wait.
     private val PAUSES = listOf(5_000L, 15_000L, 30_000L)
+
+    // No model is asked anew after this long, though one that is answering may finish.
+    private const val PATIENCE = 180_000L
+
+    private val quoteField = Regex("\"quote\"\\s*:")
 
     private val GeminiClient.Failure.passes
         get() = problem == GeminiClient.Problem.RateLimited || problem == GeminiClient.Problem.Unavailable

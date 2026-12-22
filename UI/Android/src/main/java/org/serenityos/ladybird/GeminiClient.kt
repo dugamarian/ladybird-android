@@ -7,7 +7,9 @@
 package org.serenityos.ladybird
 
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
 import org.json.JSONException
@@ -21,12 +23,14 @@ import org.json.JSONObject
 internal class GeminiClient(
     private val key: String,
     private val base: String = "https://generativelanguage.googleapis.com/v1beta/",
+    // How long a model may stay silent, while it reads and thinks or between two parts of its answer.
+    private val silenceMillis: Int = 60_000,
 ) {
     class Model(val id: String, val inputTokens: Int)
 
     enum class Problem { Key, RateLimited, DailyLimit, Unavailable, Declined, Network, Other }
 
-    class Failure(val problem: Problem, message: String, val retryAfterMillis: Long = 0) : Exception(message)
+    class Failure(val problem: Problem, message: String, val retryAfterMillis: Long = 0, val code: Int = 0) : Exception(message)
 
     class Reply(val text: String, val finishReason: String)
 
@@ -49,7 +53,7 @@ internal class GeminiClient(
         var page = ""
         do {
             val query = "models?pageSize=1000" + if (page.isEmpty()) "" else "&pageToken=" + URLEncoder.encode(page, "UTF-8")
-            val json = parse(call("GET", query, null))
+            val json = parse(call("GET", query, null) { it.readBytes().toString(Charsets.UTF_8) })
             val list = json.optJSONArray("models") ?: break
             for (i in 0 until list.length()) {
                 val model = list.optJSONObject(i) ?: continue
@@ -62,22 +66,33 @@ internal class GeminiClient(
         return rank(models)
     }
 
-    fun generate(model: String, request: JSONObject): Reply {
-        val json = parse(call("POST", "models/${URLEncoder.encode(model, "UTF-8")}:generateContent", request.toString()))
-        json.optJSONObject("promptFeedback")?.optString("blockReason")?.takeIf { it.isNotEmpty() }?.let {
-            throw Failure(Problem.Declined, it)
-        }
-        val candidate = json.optJSONArray("candidates")?.optJSONObject(0) ?: throw Failure(Problem.Other, "No candidate")
-        val parts = candidate.optJSONObject("content")?.optJSONArray("parts")
+    /** The answer, which arrives in parts: [progress] gets what there is of it after each. */
+    fun generate(model: String, request: JSONObject, progress: (String) -> Unit = {}): Reply {
         val text = StringBuilder()
-        if (parts != null) {
-            for (i in 0 until parts.length()) {
-                val part = parts.optJSONObject(i) ?: continue
-                // A thinking model can return a summary of its thoughts, which isn't the answer.
-                if (!part.optBoolean("thought")) text.append(part.optString("text"))
+        var finishReason = ""
+        var answered = false
+        call("POST", "models/${URLEncoder.encode(model, "UTF-8")}:streamGenerateContent?alt=sse", request.toString()) { input ->
+            input.bufferedReader().forEachLine { line ->
+                if (!line.startsWith("data:")) return@forEachLine
+                val json = parse(line.removePrefix("data:"))
+                json.optJSONObject("error")?.let { throw failure(it.optInt("code", 500), json.toString()) }
+                json.optJSONObject("promptFeedback")?.optString("blockReason")?.takeIf { it.isNotEmpty() }?.let {
+                    throw Failure(Problem.Declined, it)
+                }
+                val candidate = json.optJSONArray("candidates")?.optJSONObject(0) ?: return@forEachLine
+                answered = true
+                candidate.optString("finishReason").takeIf { it.isNotEmpty() }?.let { finishReason = it }
+                val parts = candidate.optJSONObject("content")?.optJSONArray("parts") ?: return@forEachLine
+                for (i in 0 until parts.length()) {
+                    val part = parts.optJSONObject(i) ?: continue
+                    // A thinking model can return a summary of its thoughts, which isn't the answer.
+                    if (!part.optBoolean("thought")) text.append(part.optString("text"))
+                }
+                progress(text.toString())
             }
         }
-        return Reply(text.toString(), candidate.optString("finishReason"))
+        if (!answered) throw Failure(Problem.Other, "No candidate")
+        return Reply(text.toString(), finishReason)
     }
 
     private fun parse(text: String) = try {
@@ -86,31 +101,37 @@ internal class GeminiClient(
         throw Failure(Problem.Other, "Unreadable response")
     }
 
-    private fun call(method: String, path: String, body: String?): String {
+    private fun <T> call(method: String, path: String, body: String?, read: (InputStream) -> T): T {
         if (canceled) throw Failure(Problem.Other, "Canceled")
         val connection = URL(base + path).openConnection() as HttpURLConnection
         this.connection = connection
+        var connected = false
         try {
             connection.requestMethod = method
             connection.connectTimeout = 20_000
-            // A model may think for a minute or two before it answers on a long paper.
-            connection.readTimeout = 240_000
+            connection.readTimeout = silenceMillis
             connection.useCaches = false
             connection.instanceFollowRedirects = false
             // Unlike the URL, a header doesn't end up in the logs of proxies.
             connection.setRequestProperty("x-goog-api-key", key)
+            // Compression could hold back the parts of an answer.
+            connection.setRequestProperty("Accept-Encoding", "identity")
             if (body != null) {
                 val bytes = body.toByteArray()
                 connection.doOutput = true
                 connection.setFixedLengthStreamingMode(bytes.size)
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                connection.connect()
+                connected = true
                 connection.outputStream.use { it.write(bytes) }
             }
             val code = connection.responseCode
-            val text = (if (code >= 400) connection.errorStream else connection.inputStream)
-                ?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
-            if (code !in 200..299) throw failure(code, text)
-            return text
+            if (code !in 200..299)
+                throw failure(code, connection.errorStream?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty())
+            return connection.inputStream.use(read)
+        } catch (e: SocketTimeoutException) {
+            // Reached but silent, it is the model that is stuck and not the network.
+            throw Failure(if (connected) Problem.Unavailable else Problem.Network, "No answer in time")
         } catch (e: IOException) {
             throw Failure(if (canceled) Problem.Other else Problem.Network, e.message.orEmpty())
         } finally {
@@ -161,7 +182,7 @@ internal class GeminiClient(
                 code == 429 && daily -> Failure(Problem.DailyLimit, message)
                 code == 429 -> Failure(Problem.RateLimited, message, retry)
                 code >= 500 -> Failure(Problem.Unavailable, message, retry)
-                else -> Failure(Problem.Other, message)
+                else -> Failure(Problem.Other, message, code = code)
             }
         }
     }

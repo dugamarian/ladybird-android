@@ -226,8 +226,12 @@ class SummaryService : Service() {
                 }.toMap(mutableMapOf())
             )
             try {
-                return OnlineSummary.summarize(client, article, romanian, memory, fromEuropePmc, sleep = ::pause) { model, wait ->
-                    send(STATUS, if (wait > 0) getString(R.string.summary_waiting, wait) else getString(R.string.summary_asking, model))
+                return OnlineSummary.summarize(client, article, romanian, memory, fromEuropePmc, sleep = ::pause) { model, wait, points ->
+                    send(STATUS, when {
+                        wait > 0 -> getString(R.string.summary_waiting, wait)
+                        points > 0 -> getString(R.string.summary_writing, model, points)
+                        else -> getString(R.string.summary_asking, model)
+                    })
                 }
             } finally {
                 val editor = preferences.edit().clear().putString("preferred", memory.preferred)

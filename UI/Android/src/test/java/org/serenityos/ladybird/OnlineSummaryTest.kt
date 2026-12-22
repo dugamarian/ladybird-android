@@ -32,10 +32,10 @@ class OnlineSummaryTest {
         })))
         .put("tldr", tldr).toString()
 
-    private fun reply(text: String, finish: String = "STOP") = JSONObject()
+    private fun reply(text: String, finish: String = "STOP") = "data: " + JSONObject()
         .put("candidates", listOf(JSONObject().put("content", JSONObject().put("parts", listOf(JSONObject().put("text", text))))
             .put("finishReason", finish)))
-        .toString()
+        .toString() + "\r\n\r\n"
 
     private val models = """{"models":[
         {"name":"models/gemini-flash-latest","inputTokenLimit":1048576,"supportedGenerationMethods":["generateContent"]},
@@ -73,8 +73,8 @@ class OnlineSummaryTest {
         FakeServer { request ->
             when (request.path) {
                 "/models?pageSize=1000" -> 200 to models
-                "/models/gemini-flash-latest:generateContent" -> 429 to daily
-                "/models/gemini-2.5-flash:generateContent" -> if (!recited) {
+                "/models/gemini-flash-latest:streamGenerateContent?alt=sse" -> 429 to daily
+                "/models/gemini-2.5-flash:streamGenerateContent?alt=sse" -> if (!recited) {
                     recited = true
                     200 to reply("", "RECITATION")
                 } else 200 to reply(answer(
@@ -90,13 +90,13 @@ class OnlineSummaryTest {
             val now = Instant.parse("2026-12-22T07:30:00Z").toEpochMilli()
             val statuses = mutableListOf<String>()
             val result = OnlineSummary.summarize(GeminiClient("k", server.url), article, romanian = true, memory = memory,
-                now = { now }, sleep = { error("No wait expected") }, status = { model, wait -> statuses.add("$model $wait") })
+                now = { now }, sleep = { error("No wait expected") }, status = { model, wait, points -> statuses.add("$model $wait $points") })
 
             assertEquals("gemini-2.5-flash", result.model)
             assertEquals("gemini-2.5-flash", memory.preferred)
             // The free requests per day start again at midnight in California, 08:00 UTC in winter.
             assertEquals(Instant.parse("2026-12-22T08:00:00Z").toEpochMilli(), memory.unavailableUntil["gemini-flash-latest"])
-            assertEquals(listOf("gemini-flash-latest 0", "gemini-2.5-flash 0", "gemini-2.5-flash 0"), statuses)
+            assertEquals(listOf("gemini-flash-latest 0 0", "gemini-2.5-flash 0 0", "gemini-2.5-flash 0 0", "gemini-2.5-flash 0 4"), statuses)
             val retried = server.requests.filter { it.path.startsWith("/models/gemini-2.5-flash:") }
             assertEquals(2, retried.size)
             assertTrue(retried[1].body.contains("at most 8 words"))
@@ -123,7 +123,7 @@ class OnlineSummaryTest {
         FakeServer { request ->
             when (request.path) {
                 "/models?pageSize=1000" -> 200 to models
-                "/models/gemini-flash-latest:generateContent" -> if (!limited) {
+                "/models/gemini-flash-latest:streamGenerateContent?alt=sse" -> if (!limited) {
                     limited = true
                     429 to """{"error":{"code":429,"message":"Slow down","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"2s"}]}}"""
                 } else 200 to reply(answer("Un punct." to "The trial was open-label", tldr = "Pe scurt."))
@@ -133,7 +133,7 @@ class OnlineSummaryTest {
             val waits = mutableListOf<Long>()
             val statuses = mutableListOf<Int>()
             val result = OnlineSummary.summarize(GeminiClient("k", server.url), article, false, OnlineSummary.Memory(),
-                sleep = { waits.add(it) }, status = { _, wait -> statuses.add(wait) })
+                sleep = { waits.add(it) }, status = { _, wait, points -> if (points == 0) statuses.add(wait) })
             assertEquals("gemini-flash-latest", result.model)
             assertEquals(listOf(2000L), waits)
             // The other models are asked before the wait.
@@ -145,9 +145,45 @@ class OnlineSummaryTest {
             else 400 to """{"error":{"message":"API key not valid.","details":[{"reason":"API_KEY_INVALID"}]}}"""
         }.use { server ->
             val failure = assertThrows(GeminiClient.Failure::class.java) {
-                OnlineSummary.summarize(GeminiClient("bad", server.url), article, false, OnlineSummary.Memory(), sleep = {}, status = { _, _ -> })
+                OnlineSummary.summarize(GeminiClient("bad", server.url), article, false, OnlineSummary.Memory(), sleep = {}, status = { _, _, _ -> })
             }
             assertEquals(GeminiClient.Problem.Key, failure.problem)
+            assertEquals(2, server.requests.size)
+        }
+    }
+
+    @Test
+    fun leavesASilentModelAndDropsThinkingSettingsThatAModelRefuses() {
+        FakeServer { request ->
+            when {
+                request.path.startsWith("/models?") -> 200 to models
+                request.path.contains("latest") -> {
+                    Thread.sleep(3000)
+                    200 to ""
+                }
+                request.body.contains("thinkingConfig") -> 400 to """{"error":{"message":"Thinking is not supported."}}"""
+                else -> 200 to reply(answer("Un punct." to "The trial was open-label", tldr = "Pe scurt."))
+            }
+        }.use { server ->
+            val result = OnlineSummary.summarize(GeminiClient("k", server.url, silenceMillis = 500), article, true, OnlineSummary.Memory(),
+                sleep = { error("No wait expected") }, status = { _, _, _ -> })
+            assertEquals("gemini-2.5-flash", result.model)
+            assertTrue(server.requests[1].body.contains("\"thinkingLevel\":\"low\""))
+            assertEquals(4, server.requests.size)
+        }
+    }
+
+    @Test
+    fun stopsAskingAfterThreeMinutes() {
+        var time = 0L
+        FakeServer { request ->
+            time += 100_000
+            if (request.path.startsWith("/models?")) 200 to models else 503 to overloaded
+        }.use { server ->
+            assertThrows(GeminiClient.Failure::class.java) {
+                OnlineSummary.summarize(GeminiClient("k", server.url), article, true, OnlineSummary.Memory(), now = { time },
+                    sleep = { error("No wait expected") }, status = { _, _, _ -> })
+            }
             assertEquals(2, server.requests.size)
         }
     }
@@ -165,7 +201,7 @@ class OnlineSummaryTest {
         }.use { server ->
             val memory = OnlineSummary.Memory()
             val result = OnlineSummary.summarize(GeminiClient("k", server.url), article, true, memory,
-                sleep = { error("No wait expected") }, status = { _, _ -> })
+                sleep = { error("No wait expected") }, status = { _, _, _ -> })
             assertEquals("gemini-2.5-flash-lite", result.model)
             assertNull(memory.preferred)
         }
@@ -177,14 +213,14 @@ class OnlineSummaryTest {
             val waits = mutableListOf<Long>()
             val failure = assertThrows(GeminiClient.Failure::class.java) {
                 OnlineSummary.summarize(GeminiClient("k", server.url), article, true, OnlineSummary.Memory(),
-                    sleep = { waits.add(it) }, status = { _, _ -> })
+                    sleep = { waits.add(it) }, status = { _, _, _ -> })
             }
             assertEquals("The model is overloaded.", failure.message)
             assertEquals(listOf(5000L, 15000L, 30000L), waits)
         }
         FakeServer { request -> if (request.path.startsWith("/models?")) 200 to models else 503 to overloaded }.use { server ->
             assertThrows(GeminiClient.Failure::class.java) {
-                OnlineSummary.summarize(GeminiClient("k", server.url), article, true, OnlineSummary.Memory(), sleep = {}, status = { _, _ -> })
+                OnlineSummary.summarize(GeminiClient("k", server.url), article, true, OnlineSummary.Memory(), sleep = {}, status = { _, _, _ -> })
             }
             assertEquals(1 + 4 * 3, server.requests.size)
         }
@@ -195,14 +231,14 @@ class OnlineSummaryTest {
         FakeServer { request -> if (request.path.startsWith("/models?")) 200 to models else 429 to daily }.use { server ->
             val memory = OnlineSummary.Memory()
             val failure = assertThrows(GeminiClient.Failure::class.java) {
-                OnlineSummary.summarize(GeminiClient("k", server.url), article, false, memory, sleep = {}, status = { _, _ -> })
+                OnlineSummary.summarize(GeminiClient("k", server.url), article, false, memory, sleep = {}, status = { _, _, _ -> })
             }
             assertEquals(GeminiClient.Problem.DailyLimit, failure.problem)
             assertEquals(3, memory.unavailableUntil.size)
             val asked = server.requests.size
             // Tried again on the same day, the summary doesn't spend requests on them.
             assertThrows(GeminiClient.Failure::class.java) {
-                OnlineSummary.summarize(GeminiClient("k", server.url), article, false, memory, sleep = {}, status = { _, _ -> })
+                OnlineSummary.summarize(GeminiClient("k", server.url), article, false, memory, sleep = {}, status = { _, _, _ -> })
             }
             assertEquals(asked + 1, server.requests.size)
         }

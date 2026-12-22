@@ -60,8 +60,11 @@ class GeminiClientTest {
                     "supportedGenerationMethods":["generateContent","countTokens"]}],"nextPageToken":"two"}"""
                 "/models?pageSize=1000&pageToken=two" -> 200 to """{"models":[{"name":"models/gemini-2.5-flash","inputTokenLimit":200000,
                     "supportedGenerationMethods":["generateContent"]},{"name":"models/gemini-2.5-flash-embedding","supportedGenerationMethods":["embedContent"]}]}"""
-                "/models/gemini-2.5-flash:generateContent" -> 200 to """{"candidates":[{"content":{"role":"model","parts":[
-                    {"text":"Considering the methods","thought":true},{"text":"{\"tldr\":"},{"text":"\"x\"}"}]},"finishReason":"STOP"}]}"""
+                "/models/gemini-2.5-flash:streamGenerateContent?alt=sse" -> 200 to listOf(
+                    """{"candidates":[{"content":{"role":"model","parts":[{"text":"Considering the methods","thought":true},{"text":"{\"tldr\":"}]}}]}""",
+                    """{"candidates":[{"content":{"parts":[{"text":"\"x\"}"}]},"finishReason":"STOP"}]}""",
+                    """{"usageMetadata":{"totalTokenCount":9}}""",
+                ).joinToString("") { "data: $it\r\n\r\n" }
                 else -> 404 to ""
             }
         }.use { server ->
@@ -69,7 +72,9 @@ class GeminiClientTest {
             val models = client.models()
             assertEquals(listOf("gemini-2.5-flash", "gemini-2.5-flash-lite"), models.map { it.id })
             assertEquals(200000, models.first().inputTokens)
-            val reply = client.generate("gemini-2.5-flash", JSONObject().put("contents", "x"))
+            val progress = mutableListOf<String>()
+            val reply = client.generate("gemini-2.5-flash", JSONObject().put("contents", "x")) { progress.add(it) }
+            assertEquals(listOf("{\"tldr\":", "{\"tldr\":\"x\"}"), progress)
             assertEquals("{\"tldr\":\"x\"}", reply.text)
             assertEquals("STOP", reply.finishReason)
             assertEquals(listOf("secret"), server.requests.map { it.key }.distinct())
@@ -82,7 +87,11 @@ class GeminiClientTest {
 
     @Test
     fun reportsBlockedPromptsAndUnreachableServers() {
-        FakeServer { 200 to """{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}""" }.use { server ->
+        FakeServer { 200 to "data: {\"error\":{\"code\":503,\"message\":\"Overloaded\"}}\n\n" }.use { server ->
+            val failure = assertThrows(GeminiClient.Failure::class.java) { GeminiClient("k", server.url).generate("m", JSONObject()) }
+            assertEquals(GeminiClient.Problem.Unavailable, failure.problem)
+        }
+        FakeServer { 200 to """data: {"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}""" }.use { server ->
             val failure = assertThrows(GeminiClient.Failure::class.java) { GeminiClient("k", server.url).generate("m", JSONObject()) }
             assertEquals(GeminiClient.Problem.Declined, failure.problem)
         }

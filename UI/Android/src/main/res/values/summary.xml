@@ -26,7 +26,9 @@
     <string name="summary_online_failed">Gemini couldn\'t summarize the page: %1$s</string>
     <string name="summary_online_unknown">Gemini couldn\'t summarize the page. Try again.</string>
     <string name="summary_europe_pmc">Looking for the full text in Europe PMC…</string>
-    <string name="summary_asking">Summarizing with %1$s…</string>
+    <string name="summary_asking">%1$s is reading the page…</string>
+    <string name="summary_writing">%1$s is writing the summary. Points so far: %2$d</string>
+    <string name="summary_elapsed">%1$s\n\n%2$d s</string>
     <string name="summary_waiting">Gemini is busy, or its limit per minute is reached. Trying again in %1$d s…</string>
 
     <string name="summary_quotes">Quotes</string>
