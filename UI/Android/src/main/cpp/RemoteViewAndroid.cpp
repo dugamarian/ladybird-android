@@ -1001,12 +1001,12 @@ void RemoteViewAndroid::did_request_context_menu(WebView::ContextMenuRequest con
 {
     int kind = 0;
     Optional<URL::URL> url;
-    if (request.kind == WebView::ContextMenuKind::Image && request.navigation.has_value()) {
+    if (request.kind == WebView::ContextMenuKind::Image && request.resource_url.has_value()) {
         kind = 2;
-        url = request.navigation->url;
-    } else if (request.link_navigation.has_value()) {
+        url = *request.resource_url;
+    } else if (request.link_url.has_value()) {
         kind = 1;
-        url = request.link_navigation->url;
+        url = *request.link_url;
     } else if (request.is_editable) {
         kind = 3;
     }

@@ -21,7 +21,6 @@ Gfx::DecodedImageFrame const* web_html_canvas_element_bitmap_renderer_frame(Web:
 bool web_html_canvas_element_is_origin_clean(Web::DOM::Node const*);
 void web_html_canvas_element_prepare_for_compositing(Web::DOM::Node*);
 void web_html_canvas_element_present(Web::DOM::Node*);
-bool web_html_canvas_element_has_unpresented_content(Web::DOM::Node const*);
 bool web_html_canvas_element_flush_webgl_commands(Web::DOM::Node*);
 void web_html_canvas_element_ensure_backing_storage(Web::DOM::Node*);
 void web_html_canvas_element_notify_backing_storage_lost(Web::DOM::Node*);
@@ -38,8 +37,6 @@ public:
     Gfx::IntSize bitmap_size_for_canvas() const;
     void did_change_canvas_content();
     void did_create_canvas_backing_storage();
-    CSS::FontComputer& canvas_font_computer();
-    CSS::ComputationContext canvas_font_computation_context();
     CSS::ColorResolutionStyle canvas_color_resolution_style();
     CSSPixelRect canvas_viewport_rect() const;
 
@@ -66,7 +63,6 @@ public:
     GC::Ref<MediaCapture::MediaStream> capture_stream(Optional<double> frame_request_rate);
 
     void prepare_for_compositing() { web_html_canvas_element_prepare_for_compositing(this); }
-    bool has_unpresented_content() const { return web_html_canvas_element_has_unpresented_content(this); }
     void notify_compositor_backing_storage_lost() { web_html_canvas_element_notify_backing_storage_lost(this); }
     // Presents what the context drew, whether the canvas has a box or not.
     void present_context() { web_html_canvas_element_present(this); }

@@ -3584,6 +3584,7 @@ pub fn generate_ffi_headers(manifest_dir: &Path, out_dir: &Path) -> Result<(), B
         "FfiQueryHandle".to_string(),
         "FfiMediaEnvironment".to_string(),
         "MediaFeatureEnvironment".to_string(),
+        "FfiViewportSize".to_string(),
         "FfiSteadyViewport".to_string(),
         "ParseContext".to_string(),
     ];
@@ -3598,15 +3599,6 @@ pub fn generate_ffi_headers(manifest_dir: &Path, out_dir: &Path) -> Result<(), B
         .export
         .exclude
         .push("RandomFunctionIndex".to_string());
-    // A parse context names the lengths it resolves against as the computed values header declares them.
-    value_parser_config.export.rename.insert(
-        "FfiLengthResolutionContext".to_string(),
-        "Web::CSS::ComputedValuesFFI::FfiLengthResolutionContext".to_string(),
-    );
-    value_parser_config
-        .after_includes
-        .get_or_insert_with(String::new)
-        .push_str("\nnamespace Web::CSS::ComputedValuesFFI { struct FfiLengthResolutionContext; }");
     // A counter style's system is read as the style value header declares it.
     value_parser_config.export.rename.insert(
         "StyleValueData".to_string(),
@@ -3814,7 +3806,6 @@ pub fn generate_ffi_headers(manifest_dir: &Path, out_dir: &Path) -> Result<(), B
             manifest_dir.join("src/css/style/identities.rs"),
             manifest_dir.join("src/css/style/engine_calls.rs"),
             manifest_dir.join("src/css/style/font_computer.rs"),
-            manifest_dir.join("src/css/style/font_face_snapshot.rs"),
             manifest_dir.join("src/css/style/dom_inputs.rs"),
             manifest_dir.join("src/css/style/style_nodes.rs"),
             manifest_dir.join("src/css/style/arrivals.rs"),
@@ -4045,10 +4036,7 @@ pub fn generate_ffi_headers(manifest_dir: &Path, out_dir: &Path) -> Result<(), B
         "NodeFlag".to_string(),
         "NodeKind".to_string(),
     ];
-    tree_builder_config.export.exclude = vec![
-        "ladybird_layout_node_shell_destroy".to_string(),
-        "rust_calc_resolve".to_string(),
-    ];
+    tree_builder_config.export.exclude = vec!["ladybird_layout_node_shell_destroy".to_string()];
     // The groups of a style record are opaque to C++, which holds them by pointer.
     declare_style_record_groups_of_computed_values_header(&mut tree_builder_config);
     expose_css_pixel_types_as_web_types(&mut tree_builder_config);
@@ -4281,7 +4269,6 @@ pub fn generate_ffi_headers(manifest_dir: &Path, out_dir: &Path) -> Result<(), B
     let mut layout_config = base_config;
     layout_config.namespaces = Some(vec!["Web".to_string(), "Layout".to_string(), "RustFFI".to_string()]);
     layout_config.export.exclude = vec![
-        "rust_calc_resolve".to_string(),
         "rust_calc_root_from_calculated".to_string(),
         "rust_calc_external_resolutions".to_string(),
         "rust_calc_external_resolutions_release".to_string(),

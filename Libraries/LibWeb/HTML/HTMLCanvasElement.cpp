@@ -23,7 +23,6 @@
 #include <LibWeb/MediaCapture/MediaStream.h>
 #include <LibWeb/Page/Page.h>
 #include <LibWeb/Painting/PaintFacts.h>
-#include <LibWeb/Platform/FontPlugin.h>
 #include <LibWeb/WebIDL/AbstractOperations.h>
 
 // Defined in Bindings/Rust/src/html/html_canvas_element.rs.
@@ -116,13 +115,6 @@ void HTMLCanvasElement::did_create_canvas_backing_storage()
     set_needs_repaint(InvalidateDisplayList::PaintCommands);
 }
 
-// https://drafts.csswg.org/css-font-loading/#font-source
-CSS::FontComputer& HTMLCanvasElement::canvas_font_computer()
-{
-    // 1. If object's font style source object is a canvas element, return the element's node document.
-    return document().font_computer();
-}
-
 CSS::ColorResolutionStyle HTMLCanvasElement::canvas_color_resolution_style()
 {
     document().update_style_for_element(*this, DOM::Document::StyleUpdateMode::OnlyIfNeeded);
@@ -134,40 +126,6 @@ CSSPixelRect HTMLCanvasElement::canvas_viewport_rect() const
     if (auto navigable = this->navigable())
         return navigable->viewport_rect();
     return {};
-}
-
-CSS::ComputationContext HTMLCanvasElement::canvas_font_computation_context()
-{
-    DOM::AbstractElement abstract_element { *this };
-    Optional<CSS::Length::ResolutionContext> length_resolution_context;
-
-    if (is_connected() && this->navigable()) {
-        length_resolution_context = CSS::Length::ResolutionContext::for_element(abstract_element);
-    } else {
-        // NB: This is similar to the document's LRC but using the default canvas context font size of 10px
-        CSS::Length::FontMetrics font_metrics { 10, Platform::FontPlugin::default_font(8)->pixel_metrics(), CSS::InitialValues::line_height() };
-
-        CSSPixelRect viewport_rect;
-        if (auto navigable = this->navigable())
-            viewport_rect = navigable->viewport_rect();
-
-        length_resolution_context = {
-            .viewport_rect = viewport_rect,
-            .font_metrics = font_metrics,
-            .root_font_metrics = font_metrics
-        };
-    }
-
-    return CSS::ComputationContext {
-        .length_resolution_context = length_resolution_context.value(),
-
-        // NB: We require a abstract element here since tree counting functions are allowed in font values unlike for
-        //     OffscreenCanvas
-        .abstract_element = abstract_element,
-
-        // NB: We don't require a color scheme since this is only used for resolving font values, not colors
-        .color_scheme = {}
-    };
 }
 
 void HTMLCanvasElement::attribute_changed(Utf16FlyString const& local_name, Optional<Utf16String> const& old_value, Optional<Utf16String> const& value, Optional<Utf16FlyString> const& namespace_)
@@ -249,26 +207,10 @@ Optional<Gfx::DecodedImageFrame> HTMLCanvasElement::get_frame_from_surface()
 // What the members of HTMLCanvasElement that the Rust bindings implement ask of it, in
 // Libraries/LibWeb/Bindings/Rust/src/html/html_canvas_element.rs.
 extern "C" {
-Gfx::DecodedImageFrame* web_html_canvas_element_placeholder_frame(Web::DOM::Node*, u64 canvas_id, i32 width, i32 height, bool* is_tainted);
 Web::Compositor::CompositorConnection* web_html_canvas_element_compositor_connection(Web::DOM::Node*);
 void web_html_canvas_element_queue_blob_serialization_task(Web::DOM::Node*, GC::Cell*, void (*steps)(void*));
 void web_html_canvas_element_push_paint_facts(Web::DOM::Node*);
 Web::Bindings::RustInterfaceCell* web_html_canvas_element_capture_stream(Web::DOM::Node*, bool has_frame_request_rate, double frame_request_rate);
-}
-
-Gfx::DecodedImageFrame* web_html_canvas_element_placeholder_frame(Web::DOM::Node* node, u64 canvas_id, i32 width, i32 height, bool* is_tainted)
-{
-    auto& page = node->document().page();
-    if (!page.has_compositor_host())
-        return nullptr;
-    auto pixels = page.compositor_host().read_placeholder_canvas_pixels(Compositing::CanvasId { canvas_id }, { 0, 0, width, height });
-    *is_tainted = !pixels.origin_clean;
-    if (!pixels.bitmap || pixels.bitmap->size() != Gfx::IntSize { width, height })
-        return nullptr;
-    auto frame = Gfx::DecodedImageFrame::create(*pixels.bitmap);
-    if (frame.is_error())
-        return nullptr;
-    return new Gfx::DecodedImageFrame { frame.release_value() };
 }
 
 Web::Compositor::CompositorConnection* web_html_canvas_element_compositor_connection(Web::DOM::Node* node)

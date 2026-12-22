@@ -9,7 +9,6 @@
 //! resolves on demand from the stored computed representation, so readers
 //! need no intermediate decoded value.
 
-use crate::css::calc;
 use crate::css::computed_value_types::{
     AlignmentValues, AnchorValues, AnimationValues, BackgroundValues, BorderLayoutFacts, BorderValues, BoxValues,
     ComputedAspectRatio, ComputedGap, ComputedLengthPercentageOrAuto, ComputedSize, ComputedSizeKind,
@@ -25,16 +24,6 @@ use crate::css::style_value::StyleValueData;
 use crate::css::style_value::{CalculatedPayload, ContentPayload, CounterDefinitionsPayload};
 use crate::css::table_group_builder::group_index;
 use std::ffi::c_void;
-
-pub(crate) fn px_calc_resolution_context(percentage_basis: CssPixels) -> calc::FfiCalcResolutionContext {
-    calc::FfiCalcResolutionContext {
-        basis_kind: 3,
-        basis_value: percentage_basis.to_double(),
-        basis_unit: crate::css::style_compute::px_length_unit(),
-        length_resolution_context: std::ptr::null(),
-        element_facts: std::ptr::null(),
-    }
-}
 
 pub(crate) fn resolve_calc_to_px_without_rounding(calculated: *const c_void, percentage_basis: CssPixels) -> f64 {
     assert!(!calculated.is_null());
@@ -640,6 +629,8 @@ scalar_accessors! {
         contain_intrinsic_width_px: f64 => contain_intrinsic_width.length_px,
         contain_intrinsic_height_has_length: bool => contain_intrinsic_height.has_length,
         contain_intrinsic_height_px: f64 => contain_intrinsic_height.length_px,
+        contain_intrinsic_width_has_auto: bool => contain_intrinsic_width.has_auto,
+        contain_intrinsic_height_has_auto: bool => contain_intrinsic_height.has_auto,
         is_size_container: bool => is_size_container,
         is_inline_size_container: bool => is_inline_size_container,
         aspect_ratio_uses_natural_when_available: bool => aspect_ratio.use_natural_aspect_ratio_if_available,

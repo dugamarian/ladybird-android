@@ -269,14 +269,7 @@ impl Client {
     }
 
     pub(crate) fn post<M: EndpointMessage<Endpoint = media_server::Endpoint>>(&self, message: M) {
-        let _ = self.try_post(message);
-    }
-
-    pub(crate) fn try_post<M: EndpointMessage<Endpoint = media_server::Endpoint>>(
-        &self,
-        message: M,
-    ) -> Result<(), libipc_rust::PostError> {
-        self.connection.post(message)
+        let _ = self.connection.post(message);
     }
 
     // A server found gone during a wait ends the connection before the wait returns. A request that could not be sent
@@ -980,22 +973,6 @@ impl media_client::Handler for MessagesFromServer {
         Ok(())
     }
 
-    fn live_audio_samples_taken(
-        &mut self,
-        message: media_client::messages::LiveAudioSamplesTaken,
-    ) -> Result<(), Misbehavior> {
-        if let Some(source) = self
-            .client
-            .live_audio_sources
-            .borrow()
-            .get(&message.audio_source_id)
-            .and_then(Weak::upgrade)
-        {
-            source.samples_taken();
-        }
-        Ok(())
-    }
-
     fn audio_encoder_refused(
         &mut self,
         message: media_client::messages::AudioEncoderRefused,
@@ -1003,25 +980,6 @@ impl media_client::Handler for MessagesFromServer {
         let encoder = self.client.audio_encoders.borrow_mut().remove(&message.encoder_id);
         if let Some(encoder) = encoder.and_then(|encoder| encoder.upgrade()) {
             encoder.refused();
-        }
-        Ok(())
-    }
-
-    fn audio_frame_encoded(&mut self, message: media_client::messages::AudioFrameEncoded) -> Result<(), Misbehavior> {
-        let encoder = self
-            .client
-            .audio_encoders
-            .borrow()
-            .get(&message.encoder_id)
-            .and_then(Weak::upgrade);
-        if let Some(encoder) = encoder {
-            self.client.post(media_server::messages::AudioFrameTaken {
-                encoder_id: message.encoder_id,
-            });
-            // A stalled page can leave packets waiting even after the encoder has sent them.
-            if MonotonicTime::now() - message.encoded_at <= Duration::from_milliseconds(100) {
-                encoder.frame_encoded(message.first_sample_index, &message.data);
-            }
         }
         Ok(())
     }

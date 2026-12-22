@@ -10,6 +10,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crate::client::Client;
+use crate::live_audio_feed::LiveAudioFeed;
 use crate::remote_audio_encoder::RemoteAudioEncoder;
 use crate::remote_live_audio_source::RemoteLiveAudioSource;
 use crate::remote_live_picture_source::RemoteLivePictureSource;
@@ -45,6 +46,7 @@ use libmedia_rust::video_sink_handle::VideoSinkHandle;
 use libmediadecoders_rust::ffmpeg::ffmpeg_audio_decoder::FFmpegAudioDecoder;
 use libmediadecoders_rust::ffmpeg::ffmpeg_decoder_shim::FFmpegLibrary;
 use std::rc::Rc;
+use std::sync::Arc;
 
 // A Media::DecoderError, lent for a call.
 #[repr(C)]
@@ -740,6 +742,7 @@ pub extern "C" fn media_client_live_source_play_audio_source(
     source.play_audio_source(audio_source, sample_rate, channel_count, utf16_string_from(label));
 }
 
+// Null if there is no channel for the samples of the source.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn media_client_live_audio_source_create(
     client: *const Client,
@@ -750,13 +753,20 @@ pub unsafe extern "C" fn media_client_live_audio_source_create(
     let callback = CppCallbackContext { context, destroy };
     // SAFETY: C++ holds a reference to the client.
     let client = unsafe { borrow_rc(client) };
-    Rc::into_raw(RemoteLiveAudioSource::create(
+    let source = RemoteLiveAudioSource::create(
         client,
         Box::new(move || {
             // SAFETY: The callback owns its context.
             unsafe { on_connection_lost(callback.get()) };
         }),
-    ))
+    );
+    match source {
+        Ok(source) => Rc::into_raw(source),
+        Err(error) => {
+            ak::warnln!("Unable to create the feed of a live audio source: {error}");
+            std::ptr::null()
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -765,16 +775,28 @@ pub unsafe extern "C" fn media_client_live_audio_source_destroy(source: *const R
     drop(unsafe { adopt_rc(source) });
 }
 
+// One reference to the feed, which any thread may use and let go of.
 #[unsafe(no_mangle)]
-pub extern "C" fn media_client_live_audio_source_add_samples(
-    source: &RemoteLiveAudioSource,
+pub extern "C" fn media_client_live_audio_source_acquire_feed(source: &RemoteLiveAudioSource) -> *const LiveAudioFeed {
+    Arc::into_raw(source.feed.clone())
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn media_client_live_audio_feed_release(feed: *const LiveAudioFeed) {
+    // SAFETY: The caller gives up its reference.
+    drop(unsafe { Arc::from_raw(feed) });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn media_client_live_audio_feed_add_samples(
+    feed: &LiveAudioFeed,
     captured_at_in_nanoseconds: i64,
     start_time_ns: i64,
     sample_rate: u32,
     channel_count: u8,
     interleaved_samples: ak::Span<'_, u8>,
 ) {
-    source.add_samples(
+    feed.add_samples(
         MonotonicTime::from_nanoseconds(captured_at_in_nanoseconds),
         start_time_ns,
         sample_rate,
@@ -839,17 +861,41 @@ pub extern "C" fn media_client_live_picture_source_add_black_picture(
     source.add_black_picture(IntSize::new(width, height));
 }
 
+// C++ state that a callback uses on whichever thread it is called, and that is destroyed on whichever thread lets go of
+// the callback last.
+struct CppCallbackContextForAnyThread(CppCallbackContext);
+
+// SAFETY: C++ hands over only contexts that may be used and destroyed on any thread.
+unsafe impl Send for CppCallbackContextForAnyThread {}
+// SAFETY: As above.
+unsafe impl Sync for CppCallbackContextForAnyThread {}
+
+impl CppCallbackContextForAnyThread {
+    fn get(&self) -> *mut c_void {
+        self.0.get()
+    }
+}
+
+// Any thread may call on_packet and destroy its context. Null if there is no channel for the packets.
 #[unsafe(no_mangle)]
-pub extern "C" fn media_client_audio_encoder_create(
+pub unsafe extern "C" fn media_client_audio_encoder_create(
     source: &RemoteLiveAudioSource,
     codec_id: u8,
-    context: *mut c_void,
-    on_frame: unsafe extern "C" fn(*mut c_void, u64, ak::Span<'_, u8>),
+    packet_context: *mut c_void,
+    on_packet: unsafe extern "C" fn(*mut c_void, u64, ak::Span<'_, u8>),
+    destroy_packet_context: unsafe extern "C" fn(*mut c_void),
+    refusal_context: *mut c_void,
     on_refused: unsafe extern "C" fn(*mut c_void),
-    destroy: unsafe extern "C" fn(*mut c_void),
+    destroy_refusal_context: unsafe extern "C" fn(*mut c_void),
 ) -> *const RemoteAudioEncoder {
-    let callback = Rc::new(CppCallbackContext { context, destroy });
-    let refusal = callback.clone();
+    let packet_context = CppCallbackContextForAnyThread(CppCallbackContext {
+        context: packet_context,
+        destroy: destroy_packet_context,
+    });
+    let refusal_context = CppCallbackContext {
+        context: refusal_context,
+        destroy: destroy_refusal_context,
+    };
     let Some(codec_id) = codec_id_of(codec_id) else {
         return std::ptr::null();
     };
@@ -858,14 +904,20 @@ pub extern "C" fn media_client_audio_encoder_create(
         codec_id,
         Box::new(move |first_sample_index, data| {
             // SAFETY: The callback owns its context and C++ copies the bytes during the call.
-            unsafe { on_frame(callback.get(), first_sample_index, ak::Span::new(data)) };
+            unsafe { on_packet(packet_context.get(), first_sample_index, ak::Span::new(data)) };
         }),
         Box::new(move || {
-            // SAFETY: The callbacks share ownership of the context.
-            unsafe { on_refused(refusal.get()) };
+            // SAFETY: The callback owns its context.
+            unsafe { on_refused(refusal_context.get()) };
         }),
     );
-    Rc::into_raw(encoder)
+    match encoder {
+        Ok(encoder) => Rc::into_raw(encoder),
+        Err(error) => {
+            ak::warnln!("Unable to create the packet channel of an audio encoder: {error}");
+            std::ptr::null()
+        }
+    }
 }
 
 #[unsafe(no_mangle)]

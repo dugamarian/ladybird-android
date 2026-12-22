@@ -157,7 +157,8 @@ pub struct ParseContext<'a> {
     pub declared_namespaces: Option<&'a crate::css::rule::NativeNamespaceContext>,
     pub document_url: ak::Span<'a, u8>,
     pub document_base_url: ak::Span<'a, u8>,
-    pub length_resolution_context: Option<&'a crate::css::style_compute::FfiLengthResolutionContext>,
+    /// The viewport of the document that a calculated descriptor resolves its lengths in.
+    pub viewport_size: Option<&'a crate::css::media_features::FfiViewportSize>,
     pub random_function_index: Option<&'a RandomFunctionIndex>,
 }
 
@@ -174,7 +175,7 @@ impl Default for ParseContext<'_> {
             declared_namespaces: None,
             document_url: ak::Span::default(),
             document_base_url: ak::Span::default(),
-            length_resolution_context: None,
+            viewport_size: None,
             random_function_index: None,
         }
     }
@@ -1804,9 +1805,6 @@ fn parse_contain_intrinsic_size_shorthand(
 }
 
 // https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override
-// FIXME: auto parses and computes here, but doesn't change layout yet: "If auto is specified and the element has a
-//        last remembered size and is currently skipping its contents, its explicit intrinsic inner size in the
-//        corresponding axis is the last remembered size in that axis." Nothing tracks a last remembered size yet.
 fn parse_contain_intrinsic_size_property(
     context: &ParseContext,
     property: u16,
@@ -4276,7 +4274,7 @@ pub(crate) fn parse_initial_value(property: u16) -> Option<StyleValueArc> {
         declared_namespaces: None,
         document_url: ak::Span::default(),
         document_base_url: ak::Span::default(),
-        length_resolution_context: None,
+        viewport_size: None,
         random_function_index: None,
     };
     let values = component_values_from_source(property_initial_value(property).as_bytes()).ok()?;

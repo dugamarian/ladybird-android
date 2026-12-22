@@ -659,6 +659,7 @@ version = "0.1.0"
 dependencies = [
  "ak",
  "cbindgen",
+ "getrandom 0.4.2",
  "ladybird_allocator",
  "ladybird_build_support",
  "ladybird_objc",
@@ -2106,6 +2107,8 @@ dependencies = [
  "libipc_rust",
  "png",
  "rustc-demangle",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
  "yuv",
 ]
 

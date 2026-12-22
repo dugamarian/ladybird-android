@@ -59,10 +59,11 @@ public:
     WebContentClient* host() const { return m_host.ptr(); }
     void set_host(WebContentClient&);
 
-    Optional<CanonicalEnvironmentSettingsObject const&> hosted_environment(Web::HTML::EnvironmentId const& environment_id) const;
+    Optional<CanonicalWorkerEnvironmentSettingsObject const&> hosted_environment(Web::HTML::EnvironmentId const& environment_id) const;
 
     void set_inside_settings(NonnullOwnPtr<CanonicalWorkerEnvironmentSettingsObject>, bool may_read_local_files);
     CanonicalWorkerEnvironmentSettingsObject const* inside_settings() const { return m_inside_settings.ptr(); }
+    CanonicalWorkerEnvironmentSettingsObject* inside_settings() { return m_inside_settings.ptr(); }
     void forget_inside_settings_of_closing_worker();
     Optional<URL::Origin> const& top_level_origin() const { return m_top_level_origin; }
     bool may_read_local_files() const { return m_may_read_local_files; }
@@ -70,7 +71,8 @@ public:
 
     virtual void did_close_worker() override;
     virtual void did_close_shared_worker() override;
-    virtual void did_finish_loading_worker_script(bool worker_is_secure_context, Optional<URL::URL> creation_url) override;
+    virtual void did_set_execution_ready_flag(Optional<URL::URL> creation_url) override;
+    virtual void did_finish_loading_worker_script() override;
     virtual void did_fail_loading_worker_script() override;
     virtual void did_report_outside_settings_content_security_policy_violation(u64 policy_index, String effective_directive, URL::URL resource) override;
     virtual Messages::WebWorkerClient::DidRequestCookieResponse did_request_cookie(URL::URL, HTTP::Cookie::Source) override;
@@ -82,7 +84,7 @@ public:
     virtual Messages::WebWorkerClient::DidRequestBlobUrlEntryResponse did_request_blob_url_entry(Utf16String url, Optional<URL::BlobURLEntry::Token> token) override;
     virtual void did_request_file(ByteString path, i32 request_id) override;
     virtual void did_request_extension_resource(URL::URL url, ByteString method, Optional<URL::URL> url_that_redirected, ByteString web_request_type, i32 request_id) override;
-    virtual Messages::WebWorkerClient::DidRequestPermissionSnapshotResponse did_request_permission_snapshot(URL::Origin top_level_origin) override;
+    virtual Messages::WebWorkerClient::DidRequestPermissionSnapshotResponse did_request_permission_snapshot() override;
     virtual void request_media_server_connection() override;
     virtual Messages::WebWorkerClient::RequestImageDecoderConnectionResponse request_image_decoder_connection() override;
     virtual void did_release_image_decoder() override;

@@ -28,7 +28,7 @@ use libcompositing_rust::display_list::commands::CanvasId;
 use libcompositing_rust::display_list::raster_caches::RasterCaches;
 use libcompositing_rust::display_list::raster_inside_context::MAXIMUM_SNAPSHOT_LENGTH;
 use libcompositing_rust::display_list::replay::{
-    OpaqueVideoFrame, ReplayCanvas, ReplayFrame, ReplayPainter, ReplaySelection, replay_display_list,
+    OpaqueSurface, OpaqueVideoFrame, ReplayCanvas, ReplayFrame, ReplayPainter, ReplaySelection, replay_display_list,
 };
 use libcompositing_rust::ipc_types::compositor_control_server::messages::{
     AwaitSynchronizedResizeFrame, BeginSynchronizedResize, BindPresentation, BindPresentationResponse,
@@ -42,17 +42,18 @@ use libcompositing_rust::ipc_types::compositor_presentation_server::messages::{
     SetReducesMotion, SetScrollbarTrackPressJumps, SetScrollbarsAlwaysShown,
 };
 use libcompositing_rust::ipc_types::compositor_web_content_server::messages::{
-    AddVideoSink, ApplyScrollRequests, AttachCanvasCaptureReader, BeginInputTraceForTesting,
-    BeginInputTraceForTestingResponse, BringVideoSinkUpToDate, CaptureCanvas, CaptureImageFrame,
-    ClearPerTestInputStateForTesting, ClearPerTestInputStateForTestingResponse, CreateCanvas2dContext, CreateSnapshot,
-    CreateWebglContext, CreateWebglContextResponse, DestroyCanvas2dContext, DestroyWebglContext,
+    AddVideoSink, AllocatePlaceholderCanvas, AllocatePlaceholderCanvasResponse, ApplyScrollRequests,
+    AttachCanvasCaptureReader, BeginInputTraceForTesting, BeginInputTraceForTestingResponse, BringVideoSinkUpToDate,
+    CaptureCanvas, CaptureImageFrame, ClearPerTestInputStateForTesting, ClearPerTestInputStateForTestingResponse,
+    CommitPlaceholderCanvas, CreateCanvas2dContext, CreateSnapshot, CreateWebglContext, CreateWebglContextResponse,
+    DestroyCanvas2dContext, DestroyWebglContext, GetPlaceholderCanvasPixels, GetPlaceholderCanvasPixelsResponse,
     HurryRenderingOpportunity, InvalidateKeyboardScrollState, InvalidateKeyboardScrollStateResponse,
     InvalidateWheelEventListenerState, PresentFrame, RasterizeDisplayList, RasterizeDisplayListResponse,
-    RasterizeDisplayListWithoutReply, ReadBackCanvas2dPixels, ReadBackCanvas2dPixelsResponse, ReleaseSnapshot,
-    ReleaseVideoFrameHold, RemoveVideoSink, RequestRenderingOpportunity, ReserveCanvasIds, ReserveCanvasIdsResponse,
-    RouteFirstWheelStepForTesting, RouteFirstWheelStepForTestingResponse, ScrollStateForTesting,
-    ScrollStateForTestingResponse, SetParentContext, ShowDragImage, StopCanvasCapture, StopPresentingToClient,
-    TakeInputTraceForTesting, TakeInputTraceForTestingResponse, TakePendingAsyncScrollUpdates,
+    RasterizeDisplayListWithoutReply, ReadBackCanvas2dPixels, ReadBackCanvas2dPixelsResponse, ReleasePlaceholderCanvas,
+    ReleaseSnapshot, ReleaseVideoFrameHold, RemoveVideoSink, RequestRenderingOpportunity, ReserveCanvasIds,
+    ReserveCanvasIdsResponse, RouteFirstWheelStepForTesting, RouteFirstWheelStepForTestingResponse,
+    ScrollStateForTesting, ScrollStateForTestingResponse, SetParentContext, ShowDragImage, StopCanvasCapture,
+    StopPresentingToClient, TakeInputTraceForTesting, TakeInputTraceForTestingResponse, TakePendingAsyncScrollUpdates,
     TakePendingAsyncScrollUpdatesResponse, TakeWheelEventFromMainThread, TakeWheelEventFromMainThreadResponse,
     UpdateCanvas2dStream, UpdateDisplayList, UpdateScrollState, UpdateVisualContextTree, WebglClearDrawingBuffer,
     WebglCommands, WebglCommandsFromSharedBuffer, WebglDrainCommandBuffer, WebglDrainCommandBufferResponse,
@@ -347,10 +348,15 @@ impl MessagesFromWebContent<'_> {
             let frame = raster.current_video_frame(self.client_id, sink_handle)?;
             Some(frame)
         };
+        let current_canvas_surface = |canvas_id| -> Option<OpaqueSurface> {
+            let surface = raster.canvas_surfaces().shown(self.client_id, canvas_id)?;
+            Some(surface)
+        };
         let success = raster.rasterize_staged(client, token, snapshot, |painter| {
             let frame = ReplayFrame {
                 scroll_offsets: &scroll_offsets,
                 current_video_frame: &current_video_frame,
+                current_canvas_surface: &current_canvas_surface,
                 ..ReplayFrame::unscrolled(time_ns)
             };
             let mut start = painter.start;
@@ -860,18 +866,66 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
         message: ReadBackCanvas2dPixels,
     ) -> Result<ReadBackCanvas2dPixelsResponse, Misbehavior> {
         let pixels = self.map_shared_memory(message.pixels)?;
-        let size = pixels.and_then(|pixels| {
-            self.core.raster().read_back_canvas_2d_pixels(
-                self.client_id.0,
-                message.canvas_id,
-                message.rect,
-                message.alpha_type,
-                message.color_space,
-                &pixels,
-            )
+        let raster = self.core.raster();
+        let surface = raster.canvas_surfaces().drawn_into(self.client_id, message.canvas_id);
+        let size = surface.zip(pixels).and_then(|(surface, pixels)| {
+            raster.read_back_surface(&surface, message.rect, message.alpha_type, message.color_space, &pixels)
         });
         Ok(ReadBackCanvas2dPixelsResponse {
             size: size.unwrap_or_default(),
+        })
+    }
+
+    fn allocate_placeholder_canvas(
+        &mut self,
+        message: AllocatePlaceholderCanvas,
+    ) -> Result<AllocatePlaceholderCanvasResponse, Misbehavior> {
+        let (canvas_id, secret) = self.core.allocate_placeholder_canvas(self.client_id, message.size);
+        Ok(AllocatePlaceholderCanvasResponse { canvas_id, secret })
+    }
+
+    fn release_placeholder_canvas(&mut self, message: ReleasePlaceholderCanvas) -> Result<(), Misbehavior> {
+        self.core.release_placeholder_canvas(self.client_id, message.canvas_id);
+        Ok(())
+    }
+
+    fn commit_placeholder_canvas(&mut self, message: CommitPlaceholderCanvas) -> Result<(), Misbehavior> {
+        let frame = match message.source_canvas_id {
+            Some(source_canvas_id) => {
+                let Some(surface) = self
+                    .core
+                    .raster()
+                    .canvas_surfaces()
+                    .shown(self.client_id, source_canvas_id)
+                else {
+                    return Ok(());
+                };
+                Some(surface)
+            }
+            None => None,
+        };
+        self.core.commit_placeholder_canvas(
+            message.canvas_id,
+            message.secret,
+            frame.as_ref(),
+            message.size,
+            message.origin_clean,
+            self.now,
+        );
+        Ok(())
+    }
+
+    fn get_placeholder_canvas_pixels(
+        &mut self,
+        message: GetPlaceholderCanvasPixels,
+    ) -> Result<GetPlaceholderCanvasPixelsResponse, Misbehavior> {
+        let pixels = self.map_shared_memory(message.pixels)?;
+        let (size, origin_clean) =
+            self.core
+                .read_placeholder_canvas_pixels(self.client_id, message.canvas_id, message.rect, pixels.as_ref());
+        Ok(GetPlaceholderCanvasPixelsResponse {
+            size: size.unwrap_or_default(),
+            origin_clean,
         })
     }
 

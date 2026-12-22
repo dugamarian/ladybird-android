@@ -93,26 +93,30 @@ void WebWorkerClient::did_close_shared_worker()
     WorkerAgentManager::the().shared_worker_did_close(m_agent_id);
 }
 
-void WebWorkerClient::did_finish_loading_worker_script(bool worker_is_secure_context, Optional<URL::URL> creation_url)
+// https://html.spec.whatwg.org/multipage/workers.html#run-a-worker
+void WebWorkerClient::did_set_execution_ready_flag(Optional<URL::URL> creation_url)
 {
-    m_script_blob_url = {};
-    WorkerAgentManager::the().worker_did_finish_loading_script(m_agent_id, worker_is_secure_context);
+    if (!m_inside_settings)
+        return;
 
-    // https://html.spec.whatwg.org/multipage/workers.html#run-a-worker
     // 2. Set inside settings's creation URL to response's URL.
     // NB: A worker's script is of the origin of the URL that was requested, wherever a redirect leads.
-    if (m_inside_settings) {
-        if (creation_url.has_value()) {
-            auto session = m_session.strong_ref();
-            (void)rebind_blob_url_entry(session ? session->blob_url_store.ptr() : nullptr, *creation_url);
-        }
-        if (auto requested_url = m_inside_settings->creation_url(); creation_url.has_value() && requested_url.has_value() && creation_url->origin().is_same_origin(requested_url->origin()))
-            m_inside_settings->set_creation_url(creation_url.release_value());
-
-        // 9. Set inside settings's execution ready flag.
-        m_inside_settings->set_execution_ready_flag(true);
-        ServiceWorkerRegistry::environment_became_execution_ready(m_inside_settings->id());
+    if (creation_url.has_value()) {
+        auto session = m_session.strong_ref();
+        (void)rebind_blob_url_entry(session ? session->blob_url_store.ptr() : nullptr, *creation_url);
     }
+    if (auto requested_url = m_inside_settings->creation_url(); creation_url.has_value() && requested_url.has_value() && creation_url->origin().is_same_origin(requested_url->origin()))
+        m_inside_settings->set_creation_url(creation_url.release_value());
+
+    // 9. Set inside settings's execution ready flag.
+    m_inside_settings->set_execution_ready_flag(true);
+    ServiceWorkerRegistry::environment_became_execution_ready(m_inside_settings->id());
+}
+
+void WebWorkerClient::did_finish_loading_worker_script()
+{
+    m_script_blob_url = {};
+    WorkerAgentManager::the().worker_did_finish_loading_script(m_agent_id);
 }
 
 void WebWorkerClient::did_fail_loading_worker_script()
@@ -152,23 +156,23 @@ void WebWorkerClient::forget_inside_settings_of_closing_worker()
 }
 
 // The environment a worker names is its own.
-Optional<CanonicalEnvironmentSettingsObject const&> WebWorkerClient::hosted_environment(Web::HTML::EnvironmentId const& environment_id) const
+Optional<CanonicalWorkerEnvironmentSettingsObject const&> WebWorkerClient::hosted_environment(Web::HTML::EnvironmentId const& environment_id) const
 {
     if (!m_inside_settings || m_inside_settings->id() != environment_id)
         return {};
     return *m_inside_settings;
 }
 
-// A worker may learn the permissions only of its own top-level site; asking about any other gets just the defaults.
-Messages::WebWorkerClient::DidRequestPermissionSnapshotResponse WebWorkerClient::did_request_permission_snapshot(URL::Origin top_level_origin)
+// A worker learns the permissions only of its own top-level site.
+Messages::WebWorkerClient::DidRequestPermissionSnapshotResponse WebWorkerClient::did_request_permission_snapshot()
 {
     auto session = m_session.strong_ref();
     if (!session)
         return Web::Permissions::PermissionSnapshot {};
 
-    auto worker_top_level_origin = m_inside_settings ? m_inside_settings->top_level_origin() : Optional<URL::Origin> {};
-    if (worker_top_level_origin.has_value() && worker_top_level_origin->is_same_origin(top_level_origin) && !top_level_origin.is_opaque() && !m_permission_origins.contains_slow(top_level_origin))
-        m_permission_origins.append(top_level_origin);
+    auto top_level_origin = m_inside_settings ? m_inside_settings->top_level_origin() : Optional<URL::Origin> {};
+    if (top_level_origin.has_value() && !top_level_origin->is_opaque() && !m_permission_origins.contains_slow(*top_level_origin))
+        m_permission_origins.append(*top_level_origin);
     return session->permission_manager->snapshot_for(m_permission_origins);
 }
 
@@ -391,7 +395,6 @@ void WebWorkerClient::did_schedule_service_worker_job(Web::ServiceWorker::Servic
     ServiceWorkerClientEnvironment client_environment {
         .connection = ServiceWorkerClientConnection { *this },
         .settings = *settings,
-        .has_cross_site_ancestor = static_cast<CanonicalWorkerEnvironmentSettingsObject const&>(*settings).has_cross_site_ancestor(),
     };
     session->service_worker_registry->schedule_job(client_environment, move(request));
 }
@@ -405,7 +408,6 @@ void WebWorkerClient::did_request_service_worker_registration(Web::HTML::Environ
     ServiceWorkerClientEnvironment client_environment {
         .connection = ServiceWorkerClientConnection { *this },
         .settings = *settings,
-        .has_cross_site_ancestor = static_cast<CanonicalWorkerEnvironmentSettingsObject const&>(*settings).has_cross_site_ancestor(),
     };
     session->service_worker_registry->get_registration(client_environment, request_id, move(client_url));
 }
@@ -419,7 +421,6 @@ void WebWorkerClient::did_request_service_worker_registrations(Web::HTML::Enviro
     ServiceWorkerClientEnvironment client_environment {
         .connection = ServiceWorkerClientConnection { *this },
         .settings = *settings,
-        .has_cross_site_ancestor = static_cast<CanonicalWorkerEnvironmentSettingsObject const&>(*settings).has_cross_site_ancestor(),
     };
     session->service_worker_registry->get_registrations(client_environment, request_id);
 }
@@ -433,7 +434,6 @@ void WebWorkerClient::did_request_service_worker_ready(Web::HTML::EnvironmentId 
     ServiceWorkerClientEnvironment client_environment {
         .connection = ServiceWorkerClientConnection { *this },
         .settings = *settings,
-        .has_cross_site_ancestor = static_cast<CanonicalWorkerEnvironmentSettingsObject const&>(*settings).has_cross_site_ancestor(),
     };
     session->service_worker_registry->get_ready_registration(client_environment, request_id, move(creation_url));
 }
@@ -462,7 +462,6 @@ void WebWorkerClient::did_post_message_to_service_worker(Web::ServiceWorker::Ser
     ServiceWorkerClientEnvironment client_environment {
         .connection = ServiceWorkerClientConnection { *this },
         .settings = *settings,
-        .has_cross_site_ancestor = static_cast<CanonicalWorkerEnvironmentSettingsObject const&>(*settings).has_cross_site_ancestor(),
     };
     registry.post_message_to_service_worker(client_environment, move(source), service_worker_id, move(message));
 }
@@ -495,7 +494,6 @@ void WebWorkerClient::did_request_cache_storage_operation(Web::HTML::Environment
     ServiceWorkerClientEnvironment client_environment {
         .connection = ServiceWorkerClientConnection { *this },
         .settings = *settings,
-        .has_cross_site_ancestor = static_cast<CanonicalWorkerEnvironmentSettingsObject const&>(*settings).has_cross_site_ancestor(),
     };
     session->service_worker_registry->cache_storage_operation(client_environment, request_id, request);
 }
@@ -509,7 +507,6 @@ void WebWorkerClient::did_request_navigation_preload(Web::HTML::EnvironmentId en
     ServiceWorkerClientEnvironment client_environment {
         .connection = ServiceWorkerClientConnection { *this },
         .settings = *settings,
-        .has_cross_site_ancestor = static_cast<CanonicalWorkerEnvironmentSettingsObject const&>(*settings).has_cross_site_ancestor(),
     };
     session->service_worker_registry->navigation_preload(client_environment, request_id, registration_id, operation, move(header_value));
 }
@@ -550,7 +547,6 @@ void WebWorkerClient::did_request_service_worker_match(u64 request_id, Web::HTML
     ServiceWorkerClientEnvironment client_environment {
         .connection = ServiceWorkerClientConnection { *this },
         .settings = *settings,
-        .has_cross_site_ancestor = static_cast<CanonicalWorkerEnvironmentSettingsObject const&>(*settings).has_cross_site_ancestor(),
     };
     async_service_worker_match_finished(request_id, session->service_worker_registry->match_reserved_client_of_worker(client_environment, url));
 }
@@ -641,7 +637,9 @@ void WebWorkerClient::did_call_service_worker_skip_waiting(u64 request_id)
 void WebWorkerClient::register_dedicated_worker(Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport)
 {
     auto outside_settings = hosted_environment(request.outside_settings.id);
-    WorkerAgentManager::the().register_dedicated_worker(*this, outside_settings, move(request), move(worker_transport));
+    if (!outside_settings.has_value())
+        return;
+    WorkerAgentManager::the().register_dedicated_worker(*this, *outside_settings, move(request), move(worker_transport));
 }
 
 Messages::WebWorkerClient::ConnectToIndexedDbResponse WebWorkerClient::connect_to_indexed_db(Web::HTML::EnvironmentId environment_id)

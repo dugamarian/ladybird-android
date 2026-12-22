@@ -46,6 +46,7 @@
 #include <LibWebView/HSTSStore.h>
 #include <LibWebView/RequestServerManager.h>
 #include <LibWebView/Utilities.h>
+#include <LibWebView/ViewImplementation.h>
 #include <LibWebView/WebDriverBiDi.h>
 
 namespace WebView {
@@ -153,6 +154,19 @@ Web::Fetch::Engine::FetchExecutor& fetch_executor(BrowsingSession& session)
 NonnullRefPtr<NetworkLoader> NetworkLoader::create(ClientProvider client_provider, ContentBlocking content_blocking, MayReadLocalFile may_read_local_file)
 {
     return adopt_ref(*new NetworkLoader(move(client_provider), content_blocking, may_read_local_file));
+}
+
+NonnullRefPtr<NetworkLoader> NetworkLoader::create(BrowsingSession& session, ViewImplementation const* view, MayReadLocalFile may_read_local_file, Optional<NavigationFrame> frame, RefPtr<PartitionedRequestServerClient> previous_client)
+{
+    auto content_blocking = Application::the().content_blocking_enabled() ? ContentBlocking::Enabled : ContentBlocking::Disabled;
+    auto performance_owner = view ? view->owner_view_id().value_or(view->view_id()) : Optional<u64> {};
+    auto network_loader = create(client_provider_for(session, performance_owner, move(frame), move(previous_client)), content_blocking, may_read_local_file);
+    if (Application::web_content_options().proxy_autoconfig_url.has_value())
+        network_loader->set_uses_proxy_autoconfig();
+    if (view && view->disk_cache_enabled_for_navigations_for_testing())
+        network_loader->set_disk_cache_enabled_for_testing();
+    network_loader->set_sites_without_content_blocking(Application::the().sites_without_content_blocking());
+    return network_loader;
 }
 
 NonnullRefPtr<Web::LoaderConfigSnapshot const> NetworkLoader::loader_config() const
@@ -399,7 +413,7 @@ void NetworkLoader::load_extension_resource(Web::Fetch::Engine::NetworkLoadReque
         return;
     }
     auto const& frame = m_extension_access.frame;
-    ExtensionWebRequest web_request { .id = 0, .url = url, .method = request.method(), .resource_type = request.web_request_type(), .document_url = request.web_request_document_url(), .request_headers = {}, .status_code = {}, .response_headers = {}, .from_cache = false, .tab_id = m_extension_access.tab_id, .redirect_url = {}, .error = {}, .frame_id = frame.frame_id, .parent_frame_id = frame.parent_frame_id, .is_of_background_page = false };
+    ExtensionWebRequest web_request { .id = 0, .url = url, .method = request.method(), .resource_type = request.web_request_type(), .document_url = frame.inherited_url.has_value() ? frame.inherited_url : request.web_request_document_url(), .document_origin = frame.document_origin, .parent_document_url = frame.parent_document_url, .request_headers = {}, .status_code = {}, .response_headers = {}, .from_cache = false, .tab_id = m_extension_access.tab_id, .redirect_url = {}, .error = {}, .frame_id = frame.frame_id, .parent_frame_id = frame.parent_frame_id, .is_of_background_page = false };
     web_request.is_private = m_extension_access.is_private == IsPrivate::Yes;
     ExtensionWebRequests::will_load_extension_resource(move(web_request), m_resource_requester_id, move(load));
 }

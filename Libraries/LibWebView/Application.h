@@ -68,6 +68,7 @@
 #include <LibWebView/Profile.h>
 #include <LibWebView/Settings.h>
 #include <LibWebView/StorageJar.h>
+#include <LibWebView/WebContentPage.h>
 #include <LibWebView/WebDriverSessionConfig.h>
 #include <RequestServer/SiteBinding.h>
 
@@ -482,8 +483,8 @@ public:
     virtual void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab, ViewImplementation const* source_view = nullptr) const;
     virtual void open_urls_in_new_tabs(ReadonlySpan<URL::URL>) const;
     virtual void open_url_in_new_window(URL::URL const&, IsPrivate) { }
-    virtual void open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor, Web::HTML::ActivateTab, ViewImplementation const* source_view = nullptr) const;
-    virtual void open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor, IsPrivate) { }
+    virtual void open_navigation_in_new_tab(WebContentPage::NavigationFromPage, Web::HTML::ActivateTab, ViewImplementation const* source_view = nullptr) const;
+    virtual void open_navigation_in_new_window(WebContentPage::NavigationFromPage, IsPrivate) { }
 
     virtual void resolve_external_url_handler(URL::URL const&, ExternalURLHandlerCallback callback) const { callback(nullptr); }
 
@@ -562,6 +563,7 @@ public:
     void set_shows_compositor_layers(bool);
 
     bool devtools_enabled() const { return m_devtools; }
+    Optional<u16> bound_devtools_port() const { return m_bound_devtools_port; }
     void dump_cookies() const;
     void crash_compositor_process();
     bool has_compositor_process() const { return m_compositor_client; }
@@ -974,8 +976,8 @@ private:
     HashTable<NonnullRefPtr<WebContentClient>> m_web_content_clients;
     bool m_has_queued_task_to_launch_spare_web_content_process { false };
     u64 m_next_page_or_compositor_context_id { 1 };
-    u64 m_next_cross_process_id_namespace { 1 };
-    Web::HTML::CrossProcessIdAllocator m_ui_process_cross_process_id_allocator;
+    u64 m_next_cross_process_id_namespace { Web::HTML::CrossProcessId::first_renderer_namespace_id };
+    Web::HTML::CrossProcessIdAllocator m_ui_process_cross_process_id_allocator { .namespace_id = Web::HTML::CrossProcessId::hub_namespace_id };
 
     OwnPtr<DownloadStore> m_download_store;
     RefPtr<BrowsingSession> m_default_session;
@@ -1036,6 +1038,7 @@ private:
 #endif
 
     OwnPtr<DevTools::DevToolsServer> m_devtools;
+    Optional<u16> m_bound_devtools_port;
     OwnPtr<DevTools::FirefoxClient> m_devtools_client;
 
     mutable HashMap<u64, u64> m_navigation_listener_ids;

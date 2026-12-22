@@ -323,7 +323,7 @@ void FileDownloader::follow_download_redirect(u64 download_id, HTTP::HeaderList 
     start_download_request(download_id, redirect_url.release_value());
 }
 
-u64 FileDownloader::adopt_download(BrowsingSession& session, URL::URL const& url, LexicalPath destination, Optional<u64> total_size, HTTP::Cookie::SameSiteContext same_site_context, int request_server_client_id, u64 request_server_request_id, int owner_client_id, MayIssueOwnRequests may_issue_own_requests, Optional<RequestCredentials> retry_credentials, ResponseFinished on_response_finished)
+u64 FileDownloader::adopt_download(BrowsingSession& session, URL::URL const& url, LexicalPath destination, Optional<u64> total_size, HTTP::Cookie::SameSiteContext same_site_context, int request_server_client_id, u64 request_server_request_id, int owner_client_id, MayIssueOwnRequests may_issue_own_requests, Optional<RequestCredentials> retry_credentials, ResponseFinished on_response_finished, MayReplaceDestination may_replace_destination)
 {
     ScopeGuard report_failure = [&] {
         if (on_response_finished)
@@ -331,9 +331,9 @@ u64 FileDownloader::adopt_download(BrowsingSession& session, URL::URL const& url
                 "Unable to adopt the download response"sv);
     };
     auto retry_request = retry_credentials.map([&](auto credentials) {
-        return RetryRequest { .same_site_context = same_site_context, .credentials = credentials };
+        return RetryRequest { .same_site_context = same_site_context, .credentials = credentials, .may_replace_destination = may_replace_destination };
     });
-    auto download_id = start_download(session, url, move(destination), total_size, MayReplaceDestination::No, move(retry_request));
+    auto download_id = start_download(session, url, move(destination), total_size, may_replace_destination, move(retry_request));
     auto* active = active_download(download_id);
     if (!active)
         return download_id;
@@ -1084,6 +1084,30 @@ void FileDownloader::finish_pending_download(u64 id)
     auto pending = m_pending_downloads.take(id);
     if (pending.has_value() && pending->session->is_private() == IsPrivate::Yes)
         notify_detached_downloads_changed();
+}
+
+u64 FileDownloader::add_failed_download(DownloadSource const& source, URL::URL const& url, LexicalPath destination, String error)
+{
+    auto const& [is_private, private_session] = source;
+    auto download_id = m_next_download_id++;
+
+    m_downloads.append(Download {
+        .id = download_id,
+        .is_private = is_private,
+        .private_session_id = private_session ? Optional<u64> { private_session->id() } : OptionalNone {},
+        .url = url,
+        .destination = move(destination),
+        .total_size = {},
+        .error = {},
+        .is_detached = private_session && private_session->browsing_has_ended(),
+        .bytes_per_second = {},
+        .created_time = UnixDateTime::now(),
+    });
+    if (auto const& download = m_downloads.last(); !download.is_detached)
+        notify_download_added(download);
+    fail_download(download_id, move(error));
+
+    return download_id;
 }
 
 bool FileDownloader::has_active_downloads() const

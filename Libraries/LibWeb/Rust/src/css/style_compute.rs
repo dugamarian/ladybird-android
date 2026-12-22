@@ -23,6 +23,8 @@ use crate::css::style_value::{
     ImagePayload, OpenTypeTaggedPayload, RandomValueSharingPayload, ShorthandPayload, UrlPayload,
 };
 use crate::css::style_value_arc::StyleValueArc;
+use crate::dom::node_ref::NodeRef;
+use crate::stage::MainThread;
 use ak::math;
 use smallvec::SmallVec;
 use std::ffi::c_void;
@@ -35,6 +37,7 @@ use crate::css::computed_longhand_table::{
 };
 use crate::css::css_pixels::{CssPixelRect, CssPixels};
 use crate::css::display::FfiDisplay;
+use crate::css::media_features::FfiViewportSize;
 use crate::css::property_metadata::longhands_for_shorthand;
 use crate::css::property_metadata::property_id;
 use crate::css::property_metadata::property_is_inherited;
@@ -57,7 +60,46 @@ pub struct FfiFontMetrics {
     pub line_height: f64,
 }
 
-/// Mirror of the length resolution parts of Length::ResolutionContext.
+impl FfiFontMetrics {
+    /// The metrics of a font whose x-height, cap height and advance of zero these are, beside the size and the line
+    /// height that a style gives it.
+    /// NB: Lengths resolve against fixed-point metrics, so an `ex` is not the font's floating-point x-height.
+    pub(crate) fn new(font_size: f64, [x_height, cap_height, zero_advance]: [f32; 3], line_height: f64) -> Self {
+        let fixed_point = |metric| CssPixels::nearest_value_for_f32(metric).to_double();
+        Self {
+            font_size,
+            x_height: fixed_point(x_height),
+            cap_height: fixed_point(cap_height),
+            zero_advance: fixed_point(zero_advance),
+            line_height,
+        }
+    }
+
+    /// The metrics that the lengths relative to the font of a style with `font` resolve against.
+    pub(crate) fn of(font: &crate::css::computed_value_types::FontValues) -> Self {
+        let first_available = font.first_available_font_metrics();
+        Self::new(
+            font.font_size_for_lengths(),
+            [
+                first_available.x_height,
+                first_available.cap_height,
+                first_available.zero_advance,
+            ],
+            font.line_height_used().to_double(),
+        )
+    }
+
+    /// The metrics corresponding to the initial values of the font and line-height properties.
+    pub(crate) fn initial() -> Self {
+        // NB: The unit tests run without the fonts of a system.
+        if cfg!(test) {
+            return Self::new(16.0, [8.0, 12.0, 8.0], 18.0);
+        }
+        crate::platform::font_plugin::FontPlugin::the().initial_font_metrics()
+    }
+}
+
+/// What the lengths of a value resolve against.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq)]
 pub struct FfiLengthResolutionContext {
@@ -74,8 +116,7 @@ pub struct FfiLengthResolutionContext {
     pub container_width_basis_depends_on_viewport_metrics: bool,
     pub container_height_basis_depends_on_viewport_metrics: bool,
     pub subject_inline_axis_is_horizontal: bool,
-    /// Optional flag owned by Length::ResolutionContext, set to true whenever a
-    /// resolution here consumed viewport metrics. Callers that report the
+    /// Optional flag set to true whenever a resolution here consumed viewport metrics. Callers that report the
     /// dependency through their return value may leave this null.
     pub resolved_viewport_relative_length: *mut bool,
     /// https://drafts.csswg.org/css-viewport/#effective-zoom
@@ -107,20 +148,69 @@ impl Default for FfiLengthResolutionContext {
     }
 }
 
+impl FfiLengthResolutionContext {
+    /// The context of a viewport size, and of the metrics of a font and of the root element's font, each with whether
+    /// they depend on the viewport. No container resolves container-relative lengths in it.
+    pub(crate) fn new(
+        (viewport_width, viewport_height): (f64, f64),
+        (font_metrics, font_metrics_depend_on_viewport_metrics): (FfiFontMetrics, bool),
+        (root_font_metrics, root_font_metrics_depend_on_viewport_metrics): (FfiFontMetrics, bool),
+        subject_inline_axis_is_horizontal: bool,
+    ) -> Self {
+        Self {
+            viewport_width,
+            viewport_height,
+            font_metrics,
+            root_font_metrics,
+            font_metrics_depend_on_viewport_metrics,
+            root_font_metrics_depend_on_viewport_metrics,
+            subject_inline_axis_is_horizontal,
+            ..Default::default()
+        }
+    }
+
+    /// The context for a value of no element, in a document with this viewport.
+    /// https://drafts.csswg.org/css-values-4/#font-relative-lengths
+    pub fn outside_an_element(viewport: FfiViewportSize) -> Self {
+        // When used outside the context of an element (such as in media queries), the font-relative lengths units refer
+        // to the metrics corresponding to the initial values of the font and line-height properties.
+        let initial = (FfiFontMetrics::initial(), false);
+        Self::new((viewport.width, viewport.height), initial, initial, true).with_viewport_as_container()
+    }
+
+    /// The context for a value of `document` that is not of an element.
+    pub(crate) fn of_document(main_thread: &mut MainThread<'_>, document: NodeRef) -> Self {
+        Self::outside_an_element(FfiViewportSize::of_document(main_thread, document).unwrap_or_default())
+    }
+
+    /// The context for a value of no element, which has no query container.
+    /// https://drafts.csswg.org/css-conditional-5/#container-lengths
+    pub(crate) fn with_viewport_as_container(self) -> Self {
+        // If no eligible query container is available, then use the small viewport size for that axis.
+        Self {
+            has_container_width_basis: true,
+            has_container_height_basis: true,
+            container_width_basis: self.viewport_width,
+            container_height_basis: self.viewport_height,
+            container_width_basis_depends_on_viewport_metrics: true,
+            container_height_basis_depends_on_viewport_metrics: true,
+            ..self
+        }
+    }
+}
+
 /// Records a viewport metric dependency on the context's tracking flag, if one is set.
 fn record_viewport_relative_length_resolution(context: &FfiLengthResolutionContext) {
     if context.resolved_viewport_relative_length.is_null() {
         return;
     }
-    // SAFETY: The flag belongs to a Length::ResolutionContext that outlives this call.
+    // SAFETY: Whoever gives a context a flag keeps the flag alive for as long as the context is used.
     unsafe { *context.resolved_viewport_relative_length = true };
 }
 
 /// Result of absolutizing a length.
-#[repr(C)]
-pub struct FfiAbsolutizedLength {
-    /// False when the unit cannot be handled with the supplied context; the
-    /// caller must fall back to the C++ resolution.
+pub struct AbsolutizedLength {
+    /// False when the unit cannot be handled with the supplied context.
     pub handled: bool,
     /// False when the length was already absolute pixels and is unchanged.
     pub changed: bool,
@@ -341,13 +431,13 @@ pub(crate) fn absolutize_length_for_calc(
     value: f64,
     unit: usize,
     context: &FfiLengthResolutionContext,
-) -> FfiAbsolutizedLength {
+) -> AbsolutizedLength {
     absolutize_length(value, unit, context)
 }
 
-pub(crate) fn absolutize_length(value: f64, unit: usize, context: &FfiLengthResolutionContext) -> FfiAbsolutizedLength {
+pub(crate) fn absolutize_length(value: f64, unit: usize, context: &FfiLengthResolutionContext) -> AbsolutizedLength {
     let kinds = length_unit_kinds();
-    let unhandled = FfiAbsolutizedLength {
+    let unhandled = AbsolutizedLength {
         handled: false,
         changed: false,
         resolved_viewport_relative_length: false,
@@ -363,19 +453,19 @@ pub(crate) fn absolutize_length(value: f64, unit: usize, context: &FfiLengthReso
     //          font metrics that are zoomed already.
     let zoom = context.zoom;
     match *kind {
-        LengthUnitKind::Px if zoom == 1.0 => FfiAbsolutizedLength {
+        LengthUnitKind::Px if zoom == 1.0 => AbsolutizedLength {
             handled: true,
             changed: false,
             resolved_viewport_relative_length: false,
             px: value,
         },
-        LengthUnitKind::Px => FfiAbsolutizedLength {
+        LengthUnitKind::Px => AbsolutizedLength {
             handled: true,
             changed: true,
             resolved_viewport_relative_length: false,
             px: value * zoom,
         },
-        LengthUnitKind::Absolute { px_per_unit } => FfiAbsolutizedLength {
+        LengthUnitKind::Absolute { px_per_unit } => AbsolutizedLength {
             handled: true,
             changed: true,
             resolved_viewport_relative_length: false,
@@ -395,7 +485,7 @@ pub(crate) fn absolutize_length(value: f64, unit: usize, context: &FfiLengthReso
             if depends_on_viewport {
                 record_viewport_relative_length_resolution(context);
             }
-            FfiAbsolutizedLength {
+            AbsolutizedLength {
                 handled: true,
                 changed: true,
                 resolved_viewport_relative_length: depends_on_viewport,
@@ -424,7 +514,7 @@ pub(crate) fn absolutize_length(value: f64, unit: usize, context: &FfiLengthReso
                 ViewportAxis::Min => context.viewport_width.min(context.viewport_height),
                 ViewportAxis::Max => context.viewport_width.max(context.viewport_height),
             };
-            FfiAbsolutizedLength {
+            AbsolutizedLength {
                 handled: true,
                 changed: true,
                 resolved_viewport_relative_length: true,
@@ -473,7 +563,7 @@ pub(crate) fn absolutize_length(value: f64, unit: usize, context: &FfiLengthReso
             if depends_on_viewport {
                 record_viewport_relative_length_resolution(context);
             }
-            FfiAbsolutizedLength {
+            AbsolutizedLength {
                 handled: true,
                 changed: true,
                 resolved_viewport_relative_length: depends_on_viewport,
@@ -481,20 +571,6 @@ pub(crate) fn absolutize_length(value: f64, unit: usize, context: &FfiLengthReso
             }
         }
     }
-}
-
-/// Absolutizes a length during style computation.
-///
-/// # Safety
-/// `context.resolved_viewport_relative_length` must be null or point to a live flag, which the
-/// absolutization may set.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_absolutize_length(
-    value: f64,
-    unit: u8,
-    context: &FfiLengthResolutionContext,
-) -> FfiAbsolutizedLength {
-    absolutize_length(value, unit as usize, context)
 }
 
 /// Result of computing a property that resolves to a number.
@@ -524,7 +600,7 @@ impl From<Option<ComputedNumber>> for FfiComputedNumber {
 
 /// What computing a property that resolves to a number came to.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum ComputedNumber {
+pub(crate) enum ComputedNumber {
     /// The absolutized value is already the computed value.
     Unchanged,
     Computed(f64),
@@ -542,7 +618,7 @@ enum ComputedLineHeight {
 
 // https://drafts.csswg.org/css-fonts-4/#font-weight-prop
 // a number, see below
-fn compute_font_weight(value: &StyleValueData, inherited_font_weight: f64) -> Option<ComputedNumber> {
+pub(crate) fn compute_font_weight(value: &StyleValueData, inherited_font_weight: f64) -> Option<ComputedNumber> {
     let computed = |value| Some(ComputedNumber::Computed(value));
     match value {
         // <number [1,1000]>
@@ -605,7 +681,7 @@ fn compute_font_weight(value: &StyleValueData, inherited_font_weight: f64) -> Op
 
 // https://drafts.csswg.org/css-fonts-4/#font-width-prop
 // a percentage, see below
-fn compute_font_width(value: &StyleValueData) -> Option<ComputedNumber> {
+pub(crate) fn compute_font_width(value: &StyleValueData) -> Option<ComputedNumber> {
     let computed = |value| Some(ComputedNumber::Computed(value));
     match value {
         // <percentage [0,inf]>
@@ -641,8 +717,7 @@ fn compute_font_width(value: &StyleValueData) -> Option<ComputedNumber> {
 }
 
 /// Computes the font-width property from its absolutized value.
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_compute_font_width(absolutized_value: &StyleValueData) -> FfiComputedNumber {
+pub(crate) fn rust_compute_font_width(absolutized_value: &StyleValueData) -> FfiComputedNumber {
     compute_font_width(absolutized_value).into()
 }
 
@@ -851,18 +926,6 @@ pub struct FontSizeRecascadeDocumentInputs {
     pub root_font_metrics_depend_on_viewport_metrics: bool,
     pub viewport_width: f64,
     pub viewport_height: f64,
-}
-
-impl FontSizeRecascadeDocumentInputs {
-    pub(crate) fn from_document(inputs: &crate::css::style::bridge::FfiDocumentStyleComputationInputs) -> Self {
-        Self {
-            root_font_size: inputs.root_font_size,
-            root_effective_zoom: inputs.root_effective_zoom,
-            root_font_metrics_depend_on_viewport_metrics: inputs.root_font_metrics_depend_on_viewport_metrics,
-            viewport_width: inputs.viewport_width,
-            viewport_height: inputs.viewport_height,
-        }
-    }
 }
 
 /// Drives the time-traveling font-size inheritance applied when the cascade
@@ -1836,33 +1899,15 @@ pub(crate) fn value_depends_on_inherited_info_for_property(value: &StyleValueDat
     }
 }
 
-/// The outcome of the font-style computation: whether a keyword was mapped to
-/// a font-style keyword the caller should construct, and that keyword's code.
-#[repr(C)]
-pub struct FfiFontStyleComputation {
-    pub is_keyword: bool,
-    pub font_style_keyword: u8,
-}
-
-/// Computes font-style: a bare keyword maps to a font-style keyword (the caller
+/// Computes font-style: a bare keyword maps to a font-style keyword, whose code this answers (the caller
 /// constructs the FontStyleStyleValue from it); any other value is already the
 /// computed value. Font-style normally parses straight to a FontStyleStyleValue;
 /// this keyword arm is reached when StylePropertyMap sets a keyword directly.
 /// https://drafts.csswg.org/css-fonts-4/#font-style-prop
-///
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_compute_font_style(absolutized_value: &StyleValueData) -> FfiFontStyleComputation {
-    if let StyleValueData::Keyword { keyword } = absolutized_value
-        && let Some(font_style_keyword) = keyword_to_font_style_keyword(*keyword)
-    {
-        return FfiFontStyleComputation {
-            is_keyword: true,
-            font_style_keyword,
-        };
-    }
-    FfiFontStyleComputation {
-        is_keyword: false,
-        font_style_keyword: 0,
+pub(crate) fn compute_font_style(absolutized_value: &StyleValueData) -> Option<u8> {
+    match absolutized_value {
+        StyleValueData::Keyword { keyword } => keyword_to_font_style_keyword(*keyword),
+        _ => None,
     }
 }
 
@@ -2472,7 +2517,6 @@ pub struct FfiEffectiveColorSchemeInput {
 #[repr(C)]
 pub struct FfiDocumentLonghandInput {
     pub color_scheme_input: FfiEffectiveColorSchemeInput,
-    pub length_resolution_context: FfiLengthResolutionContext,
     pub device_pixels_per_css_pixel: f64,
     pub initial_font_size_raw: i32,
     pub default_font_size_raw: i32,
@@ -6306,6 +6350,7 @@ pub(crate) fn display_of(value: &RetainedStyleValueData) -> FfiDisplay {
 unsafe fn create_document_style_record(
     defaults: &crate::css::computed_values::DefaultGroups,
     input: &FfiDocumentLonghandInput,
+    length: &FfiLengthResolutionContext,
 ) -> crate::css::style::pipeline::Record {
     let store = CascadedPropertyStore::new();
     let environment = FfiStyleComputationEnvironment {
@@ -6373,8 +6418,7 @@ unsafe fn create_document_style_record(
             LONGHAND_DRIVE_PHASE_COLOR_SCHEME,
             LONGHAND_DRIVE_PHASE_REMAINING,
         ] {
-            let length_resolution_context =
-                (phase != LONGHAND_DRIVE_PHASE_COLOR_SCHEME).then_some(&input.length_resolution_context);
+            let length_resolution_context = (phase != LONGHAND_DRIVE_PHASE_COLOR_SCHEME).then_some(length);
             unsafe {
                 drive_property_computation(
                     &mut writer,
@@ -6434,10 +6478,14 @@ pub unsafe extern "C" fn rust_intern_document_style(
 ) -> u64 {
     crate::css::style::engine_calls::with_engine(read, host, |engine| {
         // SAFETY: Guaranteed by the caller.
-        let record = unsafe { create_document_style_record(engine.default_groups(), input) };
+        let length = FfiLengthResolutionContext::outside_an_element(FfiViewportSize {
+            width: input.viewport_width,
+            height: input.viewport_height,
+        });
+        let record = unsafe { create_document_style_record(engine.default_groups(), input, &length) };
         let node = crate::css::style::tree::StyleNodeID::from_raw(document_node)
             .expect("a document whose layout is updated has a style node");
-        crate::css::style::bridge::intern_document_style(engine, &record, node, &input.length_resolution_context)
+        crate::css::style::bridge::intern_document_style(engine, &record, node, &length)
     })
 }
 
@@ -6744,26 +6792,6 @@ impl FfiHostAnimationSampleResult {
     }
 }
 
-pub(crate) fn animation_length_resolution_context(
-    context: &FfiLengthResolutionContext,
-) -> crate::css::animation::FfiAnimationLengthResolutionContext {
-    let font_metrics = |metrics: &FfiFontMetrics| crate::css::animation::FfiAnimationFontMetrics {
-        font_size: metrics.font_size,
-        x_height: metrics.x_height,
-        cap_height: metrics.cap_height,
-        zero_advance: metrics.zero_advance,
-        line_height: metrics.line_height,
-    };
-    crate::css::animation::FfiAnimationLengthResolutionContext {
-        viewport_width: context.viewport_width,
-        viewport_height: context.viewport_height,
-        font_metrics: font_metrics(&context.font_metrics),
-        root_font_metrics: font_metrics(&context.root_font_metrics),
-        font_metrics_depend_on_viewport_metrics: context.font_metrics_depend_on_viewport_metrics,
-        root_font_metrics_depend_on_viewport_metrics: context.root_font_metrics_depend_on_viewport_metrics,
-    }
-}
-
 /// One effect the host samples: its description, and the timing the host samples it with, from which the engine
 /// computes how far along it is on the scale the host keys keyframes by.
 pub(crate) struct HostSampledEffect {
@@ -6828,10 +6856,7 @@ impl AnimationSampleInput<'_> {
                 None,
             ),
             current_color: Some(&self.current_color),
-            has_length_resolution_context: length_resolution_context.is_some(),
-            length_resolution_context: length_resolution_context
-                .map(animation_length_resolution_context)
-                .unwrap_or_default(),
+            length_resolution_context: length_resolution_context.copied(),
             has_transform_reference_box: false,
             transform_reference_box_width: 0.0,
             transform_reference_box_height: 0.0,
@@ -7063,6 +7088,7 @@ pub unsafe extern "C" fn rust_compute_css_keyframe_values(
         environment.sibling_index = sibling_position.map_or(0, |(_, index)| u64::from(index));
         environment.random_base_values = random_base_values.as_ptr();
         environment.random_base_value_count = random_base_values.len();
+        environment.root_effective_zoom = engine.root_effective_zoom();
         compute_animation_keyframe_longhands(
             sample.longhands,
             engine,
@@ -7727,6 +7753,7 @@ fn finish_animation_sample(
     environment.sibling_index = sibling_position.map_or(0, |(_, index)| u64::from(index));
     environment.random_base_values = random_base_values.as_ptr();
     environment.random_base_value_count = random_base_values.len();
+    environment.root_effective_zoom = engine.root_effective_zoom();
 
     let registry = engine.custom_property_registry();
     let finalization = crate::css::custom_properties::CustomPropertyFinalization {
@@ -8229,8 +8256,7 @@ pub extern "C" fn rust_style_record_importance_bits(record: &crate::css::style::
 }
 
 /// Computes the font-weight property from its absolutized value.
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_compute_font_weight(
+pub(crate) fn rust_compute_font_weight(
     absolutized_value: &StyleValueData,
     inherited_font_weight: f64,
 ) -> FfiComputedNumber {

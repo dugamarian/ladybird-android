@@ -79,6 +79,7 @@ pub enum Kind {
 
 impl Kind {
     /// The kind with the value of TypedArrayBase::Kind, which the embedding ABI passes as JS_LAYOUT_TYPED_ARRAY_KIND_*.
+    #[inline(always)]
     pub fn from_u8(kind: u8) -> Self {
         match kind {
             typed_array_kind::UINT8 => Self::Uint8Array,
@@ -126,7 +127,7 @@ impl Kind {
 /// The parts of a TypedArrayBase the interpreter does not read.
 #[derive(Trace)]
 pub struct TypedArrayBaseStorage {
-    viewed_array_buffer: Cell<Option<Gc<ArrayBuffer>>>,
+    pub(crate) viewed_array_buffer: Cell<Option<Gc<ArrayBuffer>>>,
     #[gc(untraced)]
     byte_length: Cell<ByteLength>,
     #[gc(untraced)]
@@ -134,8 +135,8 @@ pub struct TypedArrayBaseStorage {
 }
 
 pub static TYPED_ARRAY_BASE_METHODS: ObjectMethods = ObjectMethods {
-    internal_prevent_extensions: TypedArrayBase::internal_prevent_extensions,
-    internal_get_own_property: TypedArrayBase::internal_get_own_property,
+    internal_prevent_extensions: Some(TypedArrayBase::internal_prevent_extensions),
+    internal_get_own_property: Some(TypedArrayBase::internal_get_own_property),
     // As in [[HasProperty]], avoid reading the element and possibly allocating a BigInt.
     has_own_index: Some(|object, key| {
         is_valid_integer_index(
@@ -143,16 +144,16 @@ pub static TYPED_ARRAY_BASE_METHODS: ObjectMethods = ObjectMethods {
             CanonicalIndex::new(CanonicalIndexType::Index, key.as_number()),
         )
     }),
-    internal_has_property: TypedArrayBase::internal_has_property,
-    internal_define_own_property: TypedArrayBase::internal_define_own_property,
-    internal_get: TypedArrayBase::internal_get,
+    internal_has_property: Some(TypedArrayBase::internal_has_property),
+    internal_define_own_property: Some(TypedArrayBase::internal_define_own_property),
+    internal_get: Some(TypedArrayBase::internal_get),
     is_cacheable_for_absence_of: |_, _, property_key| {
         property_key.is_symbol()
             || canonical_numeric_index_string(property_key, CanonicalIndexMode::DetectNumericRoundtrip).is_undefined()
     },
-    internal_set: TypedArrayBase::internal_set,
-    internal_delete: TypedArrayBase::internal_delete,
-    internal_own_property_keys: TypedArrayBase::internal_own_property_keys,
+    internal_set: Some(TypedArrayBase::internal_set),
+    internal_delete: Some(TypedArrayBase::internal_delete),
+    internal_own_property_keys: Some(TypedArrayBase::internal_own_property_keys),
     eligible_for_own_property_enumeration_fast_path: Some(|_| false),
     ..ORDINARY_OBJECT_METHODS
 };
@@ -283,6 +284,7 @@ impl TypedArrayBase {
         self.window.invalidate_cached_data_offset();
     }
 
+    #[inline]
     pub fn kind(&self) -> Kind {
         Kind::from_u8(self.kind.get())
     }

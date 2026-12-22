@@ -278,8 +278,8 @@ impl Handler for Rc<Service> {
         Ok(())
     }
 
-    fn view_load_navigation(&mut self, message: messages::ViewLoadNavigation) -> Result<(), Misbehavior> {
-        // LibWebView releases the held source of the navigation if the view has gone away.
+    fn view_load_held_navigation(&mut self, message: messages::ViewLoadHeldNavigation) -> Result<(), Misbehavior> {
+        // LibWebView releases the held navigation if the view has gone away.
         let view = self.browser.find(message.view_id);
         message.apply(view);
         Ok(())
@@ -555,7 +555,7 @@ impl Handler for Rc<Service> {
         reset_private_browsing_session => ResetPrivateBrowsingSession,
         ui_info_changed => UiInfoChanged,
         forget_state_of_discarded_tab => ForgetStateOfDiscardedTab,
-        release_held_source_of_navigation => ReleaseHeldSourceOfNavigation,
+        release_held_navigation => ReleaseHeldNavigation,
         request_platform_features_description => RequestPlatformFeaturesDescription,
         extension_sidebar_opened => ExtensionSidebarOpened,
         set_extension_pinned => SetExtensionPinned,
@@ -608,15 +608,13 @@ impl Handler for Rc<Service> {
         view_unload_by_user => ViewUnloadByUser,
         view_did_show_permission_prompt => ViewDidShowPermissionPrompt,
         view_did_choose_permission_prompt_device => ViewDidChoosePermissionPromptDevice,
-        view_open_navigation_in_new_tab => ViewOpenNavigationInNewTab,
-        view_open_navigation_in_new_window => ViewOpenNavigationInNewWindow,
         view_traverse_the_history_to_step => ViewTraverseTheHistoryToStep,
         view_traverse_the_history_by_delta => ViewTraverseTheHistoryByDelta,
-        view_download_url => ViewDownloadUrl,
         view_check_single_word_search => ViewCheckSingleWordSearch,
         view_inspect_context_menu_element => ViewInspectContextMenuElement,
         view_ignore_misspelling => ViewIgnoreMisspelling,
         view_learn_misspelling => ViewLearnMisspelling,
+        view_do_context_menu_navigation_action => ViewDoContextMenuNavigationAction,
         view_set_reports_session_history => ViewSetReportsSessionHistory,
         view_set_compositor_layer_hidden => ViewSetCompositorLayerHidden,
         view_set_selected_compositor_layers => ViewSetSelectedCompositorLayers,

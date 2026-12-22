@@ -14,7 +14,7 @@ ConnectionFromWebContent::ConnectionFromWebContent(NonnullOwnPtr<IPC::Transport>
     : IPC::ConnectionFromClient<CompositorWebContentClientEndpoint, CompositorWebContentServerEndpoint>(*this, move(transport), client_id)
     , m_compositor_state(move(compositor_state))
     , m_web_content_client_id(m_compositor_state->register_web_content_client(*this))
-    , m_canvas_host(m_compositor_state->skia_backend_context(), m_compositor_state->canvas_surface_registry())
+    , m_canvas_host(m_compositor_state->skia_backend_context(), m_registered_image_frames)
 {
     set_message_readiness_check([this](IPC::Message const& message) {
         return m_compositor_state->is_web_content_message_ready(m_web_content_client_id, message.message_id());
@@ -218,34 +218,6 @@ Messages::CompositorWebContentServer::DragImageForTestingResponse ConnectionFrom
     Optional<Gfx::Color> pixel_color;
     auto rect = m_compositor_state->drag_image_for_testing(*this, context_id, pixel, pixel_color);
     return { rect, pixel_color };
-}
-
-Messages::CompositorWebContentServer::AllocatePlaceholderCanvasResponse ConnectionFromWebContent::allocate_placeholder_canvas(Gfx::IntSize size)
-{
-    auto allocation = m_compositor_state->allocate_placeholder_canvas(*this, size);
-    return { allocation.canvas_id, allocation.secret };
-}
-
-void ConnectionFromWebContent::release_placeholder_canvas(Compositing::CanvasId canvas_id)
-{
-    m_compositor_state->release_placeholder_canvas(*this, canvas_id);
-}
-
-void ConnectionFromWebContent::commit_placeholder_canvas(Compositing::CanvasId canvas_id, u64 secret, Optional<Compositing::CanvasId> source_canvas_id, Gfx::IntSize size, bool origin_clean)
-{
-    RefPtr<Gfx::PaintingSurface> source_surface;
-    if (source_canvas_id.has_value()) {
-        source_surface = m_canvas_host.presented_surface(*source_canvas_id);
-        if (!source_surface)
-            return;
-    }
-    m_compositor_state->commit_placeholder_canvas(canvas_id, secret, move(source_surface), size, origin_clean);
-}
-
-Messages::CompositorWebContentServer::GetPlaceholderCanvasPixelsResponse ConnectionFromWebContent::get_placeholder_canvas_pixels(Compositing::CanvasId canvas_id, Gfx::IntRect rect)
-{
-    auto result = m_compositor_state->read_placeholder_canvas_pixels(*this, canvas_id, rect);
-    return { move(result.pixels), result.origin_clean };
 }
 
 void ConnectionFromWebContent::did_paint_contexts_for_screenshot(u64 preparation_id)

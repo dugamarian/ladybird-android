@@ -221,7 +221,7 @@ impl NativeStyleSheet {
     }
 
     /// Visit loaded sheets in the order of their active @import rules.
-    pub(super) fn for_each_loaded_import(&self, mut callback: impl FnMut(&NativeStyleSheet)) {
+    pub fn for_each_loaded_import(&self, mut callback: impl FnMut(&NativeStyleSheet)) {
         if self.imports.borrow().is_empty() {
             return;
         }
@@ -868,12 +868,11 @@ pub extern "C" fn rust_style_release_kept_data() {
     crate::render_state::process_style().release_kept_past_release();
 }
 
-/// Lets go of the shaped texts that the calling thread and the style and layout threads keep, for a process short of
-/// memory.
+/// Lets go of the shaped texts that the process keeps, for a process short of memory.
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_style_release_shaped_texts() {
     libgfx_rust::text_layout::clear_shaping_cache();
-    crate::render_state::release_caches_of_style_layout_threads();
+    crate::render_state::release_unused_memory_of_style_layout_threads();
 }
 
 /// Writes whether the conditions of each rule hold, for the rules the engine has.
@@ -934,38 +933,21 @@ pub(super) fn cascade_layer_order<S: std::ops::Deref<Target = NativeStyleSheet>>
     result
 }
 
-/// Visit font-face rules in document order and report each rule's normal cascade layer precedence.
-///
-/// # Safety
-/// The array and its sheets must be live for this call. The callback must not mutate the sheets.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_style_sheets_visit_font_face_rules(
-    sheets: *const *const NativeStyleSheet,
-    count: usize,
-    context: *mut c_void,
-    visit: unsafe extern "C" fn(*mut c_void, u64, usize),
-) {
-    if count == 0 {
-        return;
-    }
-    let sheets = unsafe { ak::slice_from_raw_parts(sheets, count) };
-    let active_sheets = || {
-        sheets
-            .iter()
-            .map(|&sheet| unsafe { &*sheet })
-            .filter(|sheet| sheet.media.matches())
-    };
+/// The identities of the font-face rules of `sheets` in document order, each with the rank of its normal cascade layer
+/// precedence, or none for a rule outside any layer.
+pub(crate) fn font_face_rules_with_layer_ranks(sheets: &[Rc<NativeStyleSheet>]) -> Vec<(u64, Option<usize>)> {
+    let mut rules = Vec::new();
     let mut ranks = None;
-    for sheet in active_sheets() {
+    for sheet in sheets {
         sheet.visit_effective_rule_data(FfiRuleTraversalOrder::Preorder, &[], &mut |rule, prefix, _| {
             if rule.rule_type() != NativeRuleType::FontFace {
                 return;
             }
             let rank = if prefix.is_empty() {
-                usize::MAX
+                None
             } else {
                 let ranks = ranks.get_or_insert_with(|| {
-                    cascade_layer_order(active_sheets())
+                    cascade_layer_order(sheets.iter().map(|sheet| &**sheet))
                         .into_iter()
                         .enumerate()
                         .map(|(rank, name)| (name, rank))
@@ -974,11 +956,12 @@ pub unsafe extern "C" fn rust_style_sheets_visit_font_face_rules(
                 let Some(&rank) = ranks.get(prefix) else {
                     return;
                 };
-                rank
+                Some(rank)
             };
-            unsafe { visit(context, rule.identity(), rank) };
+            rules.push((rule.identity(), rank));
         });
     }
+    rules
 }
 
 /// Publishes the layer order of `sheets`, the ordered, active author sheets of `tree_scope`, and answers whether they
@@ -1057,7 +1040,7 @@ mod tests {
 
         let evaluate = || {
             plain.with_document_media_state(&first, |state| {
-                plain.evaluate_media_queries(FfiMediaEnvironment::new(None, None).borrow(), state, &mut |_, _| {})
+                plain.evaluate_media_queries(FfiMediaEnvironment::new(None).borrow(), state, &mut |_, _| {})
             })
         };
         set_media(&plain, "not all");
@@ -1079,7 +1062,7 @@ mod tests {
 
     #[test]
     fn media_cache_invalidation_reads_shared_rules_without_owners() {
-        let environment = FfiMediaEnvironment::new(None, None);
+        let environment = FfiMediaEnvironment::new(None);
         for (text, reaches_cache) in [
             ("@media all { .target { color: red; } }", false),
             ("@media all { @keyframes motion { from { opacity: 0; } } }", true),

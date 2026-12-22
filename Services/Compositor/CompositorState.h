@@ -16,7 +16,6 @@
 #include <AK/OwnPtr.h>
 #include <AK/RefCounted.h>
 #include <Compositor/AnimatedImage.h>
-#include <Compositor/CanvasSurfaceRegistry.h>
 #include <Compositor/CompositorCoreRustFFI.h>
 #include <Compositor/ContextRasterTargets.h>
 #include <Compositor/Direct3DCompletionFence.h>
@@ -57,7 +56,6 @@ public:
     void destroy_contexts_for_web_content_client(ConnectionFromWebContent&);
 
     RefPtr<Gfx::SkiaBackendContext> skia_backend_context() const { return m_skia_backend_context; }
-    CanvasSurfaceRegistry& canvas_surface_registry() { return m_canvas_surface_registry; }
 
     void create_context(Web::CompositorContextId, Optional<u64> page_id, ConnectionFromWebContent&);
     void destroy_context(Web::CompositorContextId);
@@ -106,21 +104,6 @@ public:
     Optional<Gfx::ShareableBitmap> take_frame_snapshot(Web::CompositorContextId);
     void presented_bitmap_ready_to_paint(Web::CompositorContextId, i32 bitmap_id);
 
-    struct PlaceholderCanvasAllocation {
-        Compositing::CanvasId canvas_id;
-        u64 secret { 0 };
-    };
-    PlaceholderCanvasAllocation allocate_placeholder_canvas(ConnectionFromWebContent&, Gfx::IntSize);
-    void release_placeholder_canvas(ConnectionFromWebContent&, Compositing::CanvasId);
-    void commit_placeholder_canvas(Compositing::CanvasId, u64 secret, RefPtr<Gfx::PaintingSurface> source_surface, Gfx::IntSize, bool origin_clean);
-    struct PlaceholderCanvasPixels {
-        Gfx::ShareableBitmap pixels;
-        bool origin_clean { true };
-    };
-    PlaceholderCanvasPixels read_placeholder_canvas_pixels(ConnectionFromWebContent&, Compositing::CanvasId, Gfx::IntRect);
-    // The size of the frame that a capture of the client's placeholder reads, if it may read it.
-    Optional<Gfx::IntSize> placeholder_canvas_size_for_capture(WebContentClientId, Compositing::CanvasId);
-    Optional<Gfx::IntSize> read_back_placeholder_canvas_for_capture(WebContentClientId, Compositing::CanvasId, Bytes pixels);
     // The size of an image frame that the client registered, or none if it has not registered one under the id.
     Optional<Gfx::IntSize> image_frame_size_for_capture(WebContentClientId, Compositing::ImageFrameResourceId) const;
     Optional<Gfx::IntSize> read_image_frame_for_capture(WebContentClientId, Compositing::ImageFrameResourceId, Bytes pixels) const;
@@ -138,7 +121,7 @@ private:
     public:
         AK_ALLOC_WITH_KMALLOC;
 
-        PresentedContext(CompositorState const&, ConnectionFromWebContent&, OwnedCanvasSurfaces);
+        PresentedContext(CompositorState const&, ConnectionFromWebContent&);
 
         ConnectionFromWebContent& web_content_client;
         ContextRasterTargets raster_targets;
@@ -170,9 +153,7 @@ private:
     bool begin_staged_rasterization(WebContentClientId, u64 token, Gfx::PaintingSurface* snapshot, Compositing::RustFFI::FfiRasterPainter&);
     void finish_staged_rasterization(WebContentClientId, u64 token);
     CanvasHost& canvas_host_of(WebContentClientId);
-    void begin_canvas_2d_painting(WebContentClientId, Compositing::CanvasId, RustFFI::FfiCanvas2DPainter&);
-    bool end_canvas_2d_painting_reporting_whether_it_read_gpu_pixels_that_change_outside_skia();
-    void report_live_content(Web::CompositorContextId, ReadonlySpan<u64> canvas_ids, void* receiver, void (*receive)(void*, RustFFI::FfiLiveContent const*));
+    void report_image_frame_contents(Web::CompositorContextId, void* receiver, void (*receive)(void*, ReadonlySpan<RustFFI::FfiImageFrameContent>));
     bool window_server_gpu_device(RustFFI::FfiWindowServerGpuDevice&);
     Gfx::PaintingSurface const* wrap_d3d12_resource_as_surface(void* resource, Gfx::IntSize);
     void finish_gpu_work();
@@ -204,7 +185,6 @@ private:
         DrawnFonts fonts;
         DrawnImageFrames image_frames;
         DisplayListRasterCache raster_cache;
-        Optional<OwnedCanvasSurfaces> canvas_surfaces;
         Gfx::ShareableBitmap target_bitmap;
         RefPtr<Gfx::PaintingSurface> target_surface;
         // The painter is there while the target is painted into. It rasters a bitmap on the CPU, so the pixels match a
@@ -242,8 +222,6 @@ private:
     HashMap<u64, NonnullRefPtr<Core::Timer>> m_timers;
 
     RefPtr<Gfx::SkiaBackendContext> m_skia_backend_context;
-    CanvasSurfaceRegistry m_canvas_surface_registry;
-    CanvasHost* m_canvas_host_painting_2d_context { nullptr };
     HashMap<Optional<u64>, OwnPtr<VSyncScheduler>> m_vsync_schedulers_by_display;
     HashTable<u64> m_gpu_work_in_flight;
     HashMap<u64, IPC::File> m_acquire_fences;
@@ -281,16 +259,6 @@ private:
     HashMap<ConnectionFromWebContent*, HashMap<u64, NonnullOwnPtr<AnimatedImage>>> m_animated_images;
     RefPtr<Core::Timer> m_animated_image_update_timer;
 
-    struct PlaceholderCanvas {
-        ConnectionFromWebContent* owner { nullptr };
-        u64 secret { 0 };
-        PresentableSurfacePool presented_surfaces;
-        RefPtr<Gfx::PaintingSurface> surface;
-        Gfx::IntSize size;
-        bool origin_clean { true };
-    };
-    HashMap<Compositing::CanvasId, PlaceholderCanvas> m_placeholder_canvases;
-    PlaceholderCanvas* placeholder_canvas_of(WebContentClientId, Compositing::CanvasId);
     RefPtr<Compositing::RegisteredImageFrame> registered_image_frame_of(WebContentClientId, Compositing::ImageFrameResourceId) const;
 
     // What the threads that prepare the messages of WebContent wake the event loop through, to have it resume the

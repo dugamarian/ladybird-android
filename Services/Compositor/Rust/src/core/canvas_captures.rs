@@ -9,7 +9,7 @@
 use super::CompositorCore;
 use crate::canvas_capture::{CanvasFrame, CapturedContent, DueFrame};
 use crate::host::{Timer, WebContentClientId};
-use crate::raster_host::SharedMemory;
+use crate::webgl::host::MappedMemory;
 use ak::time::MonotonicTime;
 use libcompositing_rust::ipc_types::{Gfx_AlphaType, Web_Bindings_PredefinedColorSpace};
 use libgfx_rust::{IntRect, IntSize};
@@ -59,10 +59,10 @@ impl CompositorCore {
     fn capture_canvas_frame(&self, frame: &DueFrame, now: MonotonicTime) {
         let &DueFrame { client, capture_id, .. } = frame;
         let raster = self.raster();
-        let capture = |size: IntSize, read_back: &dyn Fn(&SharedMemory) -> Option<IntSize>| {
+        let capture = |size: IntSize, read_back: &dyn Fn(&dyn MappedMemory) -> Option<IntSize>| {
             self.canvas_captures
                 .borrow_mut()
-                .capture(client, capture_id, raster, size, now, read_back);
+                .capture(client, capture_id, size, now, read_back);
         };
         let canvas_id = match frame.content {
             CapturedContent::Canvas(canvas_id) => canvas_id,
@@ -73,12 +73,11 @@ impl CompositorCore {
                 return;
             }
         };
-        let canvas_2d_size = self.canvas_2d_contexts().size(client, canvas_id);
-        if let Some(size) = canvas_2d_size {
+        if let Some(surface) = raster.canvas_surfaces().drawn_into(client, canvas_id) {
+            let size = surface.size();
             capture(size, &|pixels| {
-                raster.read_back_canvas_2d_pixels(
-                    client.0,
-                    canvas_id,
+                raster.read_back_surface(
+                    &surface,
                     IntRect::new(0, 0, size.width, size.height),
                     Gfx_AlphaType::Premultiplied,
                     Web_Bindings_PredefinedColorSpace::Srgb,
@@ -92,9 +91,9 @@ impl CompositorCore {
                     .read_back_drawing_buffer(raster, client, canvas_id, rect, Some(pixels))
                     .ok()
             });
-        } else if let Some(size) = raster.placeholder_canvas_size_for_capture(client, canvas_id) {
+        } else if let Some(size) = self.placeholder_canvas_size_for_capture(client, canvas_id) {
             capture(size, &|pixels| {
-                raster.read_back_placeholder_canvas_for_capture(client, canvas_id, pixels)
+                self.read_back_placeholder_canvas_for_capture(client, canvas_id, size, pixels)
             });
         }
     }

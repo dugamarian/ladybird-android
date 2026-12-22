@@ -250,7 +250,7 @@ pub use crate::html::key_input::produces_keypress;
 use crate::html::label;
 use crate::html::legend;
 use crate::html::marquee;
-pub use crate::html::media::MediaException;
+pub use crate::html::media::{HAVE_ENOUGH_DATA, MediaException};
 use crate::html::named_properties;
 use crate::html::option;
 pub use crate::html::option::OptionMember;
@@ -2078,6 +2078,19 @@ pub fn document_throw_on_dynamic_markup_insertion_counter(cx: impl OnMainThread,
     node(cx, this)
         .document_core()
         .throw_on_dynamic_markup_insertion_counter()
+}
+
+pub fn document_has_parser_end_state(cx: impl OnMainThread, this: &NodeCell) -> bool {
+    node(cx, this).document_core().parser_end_state().get().is_some()
+}
+
+pub fn document_parser_body_is_exhausted(cx: impl OnMainThread, this: &NodeCell) -> bool {
+    // SAFETY: The parser is not used once something else can be associated with the document.
+    unsafe { document_parser(cx, this) }.is_some_and(|parser| parser.parser().streaming_body_is_exhausted())
+}
+
+pub fn document_had_user_edits(cx: impl OnMainThread, this: &NodeCell) -> bool {
+    node(cx, this).document_core().had_user_edits()
 }
 
 /// https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#active-parser-was-aborted
@@ -5199,6 +5212,19 @@ pub unsafe fn shadow_root(cx: impl OnMainThread, this: &NodeCell) -> Option<&Nod
     Some(cell_of(this, element.shadow_root()?))
 }
 
+pub fn ensure_input_shadow_tree(cx: impl OnMainThread, this: &NodeCell) {
+    let (mut main_thread, element) = main_thread_and_node(cx, this);
+    if element.class_id() == NodeClassId::HTMLInputElement {
+        crate::html::input_shadow_tree::create_shadow_tree_if_needed(&mut main_thread, element);
+    }
+}
+
+/// https://w3c.github.io/webdriver/#dfn-clear-algorithm
+pub fn run_clear_algorithm(cx: impl OnMainThread, this: &NodeCell) {
+    let (mut main_thread, element) = main_thread_and_node(cx, this);
+    crate::html::form_controls::run_clear_algorithm(&mut main_thread, element);
+}
+
 /// https://dom.spec.whatwg.org/#dom-shadowroot-mode
 ///
 /// Answers whether the mode is "closed", rather than "open".
@@ -5351,6 +5377,19 @@ pub fn form_element_elements(cx: impl OnMainThread, this: &NodeCell) -> NonNull<
 pub fn form_element_length(cx: impl OnMainThread, this: &NodeCell) -> u32 {
     let (mut main_thread, form) = main_thread_and_node(cx, this);
     form::length(&mut main_thread, form)
+}
+
+/// https://html.spec.whatwg.org/multipage/forms.html#dom-form-item
+///
+/// # Safety
+///
+/// The returned node is only guaranteed to stay alive until the caller next calls into C++, which any entry point that
+/// takes a call context may do, so the caller must root it, as wrapping it does, before then.
+#[inline(always)]
+pub unsafe fn form_element_item(cx: impl OnMainThread, this: &NodeCell, index: u32) -> Option<&NodeCell> {
+    let (mut main_thread, form) = main_thread_and_node(cx, this);
+    let element = form::item(&mut main_thread, form, index)?;
+    Some(cell_of(this, element))
 }
 
 /// What the named property of a form element is.
@@ -5625,6 +5664,7 @@ pub enum MediaFlag {
     Ended,
     /// https://html.spec.whatwg.org/multipage/media.html#dom-media-muted
     Muted,
+    IsPlayingAudio,
 }
 
 /// Whether the flag `flag` of `this`, a media element, is set.
@@ -5639,9 +5679,25 @@ pub unsafe fn media_flag(this: &NodeCell, flag: MediaFlag) -> bool {
         MediaFlag::Paused => crate::html::media::MEDIA_PAUSED,
         MediaFlag::Ended => crate::html::media::MEDIA_ENDED,
         MediaFlag::Muted => crate::html::media::MEDIA_MUTED,
+        MediaFlag::IsPlayingAudio => crate::html::media::MEDIA_IS_PLAYING_AUDIO,
     };
     // SAFETY: Guaranteed by the caller.
     unsafe { media_core_of(this) }.has(flag)
+}
+
+pub fn set_media_ready_state(cx: impl OnMainThread, this: &NodeCell, ready_state: u8) {
+    let (mut main_thread, element) = main_thread_and_node(cx, this);
+    crate::html::media::set_ready_state(&mut main_thread, element, ready_state);
+}
+
+pub fn set_media_paused(cx: impl OnMainThread, this: &NodeCell, paused: bool) {
+    let (mut main_thread, element) = main_thread_and_node(cx, this);
+    crate::html::media::set_paused(&mut main_thread, element, paused);
+}
+
+pub fn set_media_seeking(cx: impl OnMainThread, this: &NodeCell, seeking: bool) {
+    let (mut main_thread, element) = main_thread_and_node(cx, this);
+    crate::html::media::set_seeking(&mut main_thread, element, seeking);
 }
 
 /// The numbers of a media element that its duration, defaultPlaybackRate, playbackRate and volume attributes return.
@@ -5655,6 +5711,28 @@ pub enum MediaNumber {
     PlaybackRate,
     /// https://html.spec.whatwg.org/multipage/media.html#dom-media-volume
     Volume,
+}
+
+/// https://html.spec.whatwg.org/multipage/media.html#dom-media-buffered
+///
+/// # Safety
+///
+/// The node must be a live media element, and the call must be made on the main thread.
+pub unsafe fn media_buffered_ranges(this: &NodeCell) -> Vec<(f64, f64)> {
+    // SAFETY: Guaranteed by the caller.
+    let (mut main_thread, element) = unsafe { crate::html::media::media_element(this) };
+    crate::html::media::buffered_ranges(&mut main_thread, element)
+}
+
+/// https://html.spec.whatwg.org/multipage/media.html#dom-media-seekable
+///
+/// # Safety
+///
+/// The node must be a live media element, and the call must be made on the main thread.
+pub unsafe fn media_seekable_range(this: &NodeCell) -> Option<(f64, f64)> {
+    // SAFETY: Guaranteed by the caller.
+    let (mut main_thread, element) = unsafe { crate::html::media::media_element(this) };
+    crate::html::media::seekable_range(&mut main_thread, element)
 }
 
 /// The number `number` of `this`, a media element.

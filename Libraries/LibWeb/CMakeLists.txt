@@ -34,12 +34,9 @@ set(SOURCES
     CSS/ComputedStyleWorkingSet.cpp
     CSS/ComputedValues.cpp
     CSS/RustDeclarationBlock.cpp
-    CSS/RustDescriptorBlock.cpp
     CSS/CountersSet.cpp
     CSS/CustomPropertyRegistration.cpp
     CSS/CSS.cpp
-    CSS/CSSFontFaceRule.cpp
-    CSS/CSSFontFeatureValuesRule.cpp
     CSS/CSSGroupingRule.cpp
     CSS/CSSImportRule.cpp
     CSS/CSSNestedDeclarations.cpp
@@ -53,10 +50,7 @@ set(SOURCES
     CSS/Display.cpp
     CSS/EasingFunction.cpp
     CSS/Fetch.cpp
-    CSS/FontComputer.cpp
-    CSS/FontFace.cpp
     CSS/FontLoading.cpp
-    CSS/FontFaceSet.cpp
     CSS/HighlightRegistry.cpp
     CSS/Invalidation/AttributeInvalidator.cpp
     CSS/Invalidation/EmbeddedContentInvalidator.cpp
@@ -68,7 +62,6 @@ set(SOURCES
     CSS/Length.cpp
     CSS/MediaList.cpp
     CSS/MediaQueryList.cpp
-    CSS/NumericType.cpp
     CSS/Parser/ErrorReporter.cpp
     CSS/Parser/Helpers.cpp
     CSS/Parser/Parser.cpp
@@ -91,7 +84,6 @@ set(SOURCES
     CSS/StyleSheetIdentifier.cpp
     CSS/StyleSheetImport.cpp
     CSS/StyleSheetState.cpp
-    CSS/StyleValues/CalculatedStyleValue.cpp
     CSS/StyleValues/ColorStyleValue.cpp
     CSS/StyleValues/CursorStyleValue.cpp
     CSS/StyleValues/LengthStyleValue.cpp
@@ -285,7 +277,6 @@ set(SOURCES
     HTML/PolicyContainerFromFetchResponse.cpp
     HTML/PreparedNavigationDescriptor.cpp
     HTML/PopStateEvent.cpp
-    HTML/PotentialCORSRequest.cpp
     HTML/RemoteNavigable.cpp
     HTML/RemoteWindow.cpp
     HTML/SanitizerConfiguration.cpp
@@ -479,6 +470,10 @@ set(SOURCES
     WebIDL/CallbackType.cpp
     WebIDL/DOMException.cpp
     WebIDL/Promise.cpp
+    WebRTC/FrameSourceLog.cpp
+    WebRTC/IncomingAudioReceiver.cpp
+    WebRTC/IncomingAudioThread.cpp
+    WebRTC/OutgoingAudioSender.cpp
     WebRTC/RTCDataChannel.cpp
     WebRTC/RTCEncodedAudioFrame.cpp
     WebRTC/RTCEncodedVideoFrame.cpp
@@ -490,6 +485,8 @@ set(SOURCES
     WebRTC/RTCRtpTransceiver.cpp
     WebRTC/RTCSessionDescription.cpp
     WebRTC/RTCTransformEvent.cpp
+    WebRTC/ReceivedMediaTiming.cpp
+    WebRTC/TransformedAudioSink.cpp
     WebRTC/WebRTCAgent.cpp
     WebSockets/WebSocket.cpp
     XHR/FormData.cpp

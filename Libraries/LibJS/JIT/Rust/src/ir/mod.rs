@@ -41,6 +41,23 @@ use crate::code::ResumeMode;
 use crate::snapshot::CellId;
 use crate::snapshot::DirectGetter;
 use crate::snapshot::Intrinsic;
+
+/// What a generic `Call` (an `Op::Generic` or `Op::CallSlowPath` node) may
+/// assume of its callee, as the graph builder read it from the call's
+/// feedback and prepared for it. The code generator knows the callee only
+/// from this, never from the feedback: an inlined builtin's call of its
+/// callback has the feedback of the builtin's call site, not its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GenericCall {
+    /// The single native function that the call makes in a native frame,
+    /// with `Function.prototype.call` where every call went through it (see
+    /// `CallFeedbackSnapshot::native_call_of_generic_call()`). The code embeds
+    /// their cells and has room for the frame.
+    pub native: Option<(crate::snapshot::NativeCallTarget, Option<CellId>)>,
+    /// The single callee, if it is a builtin that forwards the call, which
+    /// the code makes itself. The code embeds the function.
+    pub intrinsic: Option<(CellId, Intrinsic)>,
+}
 use crate::snapshot::NativeCallTarget;
 use crate::snapshot::SampleSlot;
 
@@ -163,6 +180,9 @@ pub enum BranchCondition {
     Date,
     /// The input is the `Repr::Pointer` of an object: is it a DataView?
     DataView,
+    /// The input is the `Repr::Pointer` of an object: is it a typed array, of
+    /// any kind, like `Op::CheckTypedArray` checks?
+    TypedArray,
     /// The input is the `Repr::Pointer` of an object: is it an array whose
     /// prototype is the realm's `%Array.prototype%`, and do that and
     /// `%Object.prototype%` have no indexed properties and nothing that may
@@ -294,6 +314,32 @@ impl TypedArrayElement {
             self,
             TypedArrayElement::Uint32 | TypedArrayElement::Float32 | TypedArrayElement::Float64
         )
+    }
+}
+
+/// What an `AtomicsAccess` does to its element, as the function of `Atomics`
+/// of the same name does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AtomicsOperation {
+    Load,
+    Store,
+    Add,
+    Sub,
+    And,
+    Or,
+    Xor,
+    Exchange,
+    CompareExchange,
+}
+
+impl AtomicsOperation {
+    /// How many operands the operation takes after the index.
+    pub fn operand_count(self) -> usize {
+        match self {
+            AtomicsOperation::Load => 0,
+            AtomicsOperation::CompareExchange => 2,
+            _ => 1,
+        }
     }
 }
 
@@ -616,6 +662,9 @@ define_ops! {
             /// and its offset there.
             executable: u32,
             pc: u32,
+            /// For a `Call`: what the call may assume of its callee, the graph's
+            /// `generic_calls[call]`.
+            call: Option<u32>,
         },
         /// The `Call` instruction at `pc` of `executable`, like `Generic`, but
         /// calling its call feedback's `DirectCallTarget` directly: JIT code
@@ -641,29 +690,26 @@ define_ops! {
         /// its operands from the frame and writes the result there, like a
         /// `Generic` node.
         ///
-        /// The callee it calls is its call feedback's `DirectCallTarget`, or
-        /// with `target`, the graph's `direct_call_targets[target]`, a function
-        /// the code holds as a constant.
+        /// The callee it calls is the graph's `direct_call_targets[target]`.
         CallDirect {
             executable: u32,
             pc: u32,
             inlined_frame_bytes: u32,
             stores_operands: bool,
-            target: Option<u32>,
+            target: u32,
         },
         /// The `Call` instruction at `pc` of `executable`, like `Generic`, but
-        /// calling its call feedback's `NativeCallTarget` directly, in the
+        /// calling the graph's `native_call_targets[target]` directly, in the
         /// lightweight frame the interpreter's `Call` fast path builds for raw
         /// native functions. Other callees go through the `Generic` slow path.
         /// `inlined_frame_bytes`, `stores_operands` and the inputs are like
         /// `CallDirect`'s, but always with the `this` value.
         ///
-        /// With `through_call`, the callee is the call feedback's
-        /// `Function.prototype.call`, which forwards the call to its `this`
-        /// value: the node calls the forwarded call's `NativeCallTarget`
-        /// instead, with argument 0 (or undefined) as the `this` value and
-        /// the other arguments. Checks before the node exit unless the callee
-        /// is `Function.prototype.call` and its `this` value the target. It
+        /// With `through_call`, the callee is `Function.prototype.call`, which
+        /// forwards the call to its `this` value, the target: the node calls
+        /// it with argument 0 (or undefined) as the `this` value and the other
+        /// arguments. Checks before the node exit unless the callee is
+        /// `Function.prototype.call` and its `this` value the target. It
         /// always has inputs, and never stores operands.
         CallNative {
             executable: u32,
@@ -671,6 +717,7 @@ define_ops! {
             inlined_frame_bytes: u32,
             stores_operands: bool,
             through_call: bool,
+            target: u32,
         },
         /// The `GetById` or `GetLength` (for the getter) or `PutById` (for the
         /// setter) at `pc` of `executable`, whose checks established that the
@@ -797,6 +844,20 @@ define_ops! {
         /// invalid: accesses must first check the index against
         /// `LoadTypedArrayLength`, which is zero without cached storage.
         LoadTypedArrayDataOffset,
+        /// Like `LoadTypedArrayLength`, and also the length of a typed array
+        /// of a fixed-length SharedArrayBuffer in a shared store, whose data
+        /// is not cached, so that only the atomic accesses of compiled code
+        /// reach it (see `AtomicsAccess`).
+        LoadAtomicTypedArrayLength,
+        /// Like `LoadTypedArrayDataOffset`, and also the offset of the data of
+        /// a typed array of a fixed-length SharedArrayBuffer in a shared store:
+        /// that of the store, which never moves, plus the typed array's byte
+        /// offset. Accesses check the index against
+        /// `LoadAtomicTypedArrayLength` first.
+        LoadAtomicTypedArrayDataOffset,
+        /// The `TypedArrayBase::Kind` of the typed array at the
+        /// `Repr::Pointer` input 0, as a `Repr::Int32`, which never changes.
+        LoadTypedArrayKind,
         /// The `[[DateValue]]` of the Date object at the `Repr::Pointer` input
         /// 0, the address of what a `CheckDate` or a branch on
         /// `BranchCondition::Date` checked, as a `Repr::Float64`: a time
@@ -863,6 +924,27 @@ define_ops! {
         StoreDataViewValue {
             element: TypedArrayElement,
         },
+        /// `op` on the `element` (an integer type) at index input 1, a
+        /// `Repr::Int32` below the typed array's `LoadAtomicTypedArrayLength`,
+        /// sequentially consistent with every other atomic access: input 0 is
+        /// the typed array's `TypedArrayDataAddress` (of a
+        /// `LoadAtomicTypedArrayDataOffset`), then come the `Repr::Int32`
+        /// operands of `op` (the value of a store or a read-modify-write, the
+        /// expected and the replacement value of a compare-exchange), of which
+        /// the low bytes count, and the last input is the `Repr::Pointer`
+        /// address of the typed array, like for `LoadElementAt`. Its value
+        /// (but for stores) is the old element as a `Repr::Int32`: the bits of
+        /// a Uint32, and the others sign- or zero-extended. It reads the
+        /// elements of buffers and writes `Locations::SYNCHRONIZED`, even a
+        /// load: another thread may have written the elements and changed the
+        /// time zone by the time it synchronizes with that thread.
+        AtomicsAccess {
+            op: AtomicsOperation,
+            element: TypedArrayElement,
+        },
+        /// The hint of `Atomics.pause()` that the code spins in a loop waiting
+        /// for another thread. It lets time pass, which `HOST_TIME` stands for.
+        SpinLoopHint,
         /// The tagged input 0, which is known to be no hole (the empty value
         /// `LoadElementAt` finds there) from here on. Exits with
         /// `ExitKind::OutOfBounds` where it is one.
@@ -1172,6 +1254,9 @@ define_ops! {
             executable: u32,
             pc: u32,
             saves_registers: bool,
+            /// For a `Call`: what the call may assume of its callee, the graph's
+            /// `generic_calls[call]`.
+            call: Option<u32>,
         },
         // Numbers and strings.
         /// The `Repr::Int32` of the tagged input 0, which must be an int32: a
@@ -1935,8 +2020,12 @@ pub struct Graph<'z> {
     /// Immutable properties of embedded typed arrays. Their fixed lengths
     /// require a valid cached storage offset before each access.
     pub typed_array_constants: ZoneVec<'z, (u64, crate::snapshot::TypedArraySnapshot)>,
-    /// The targets of `Op::CallDirect` nodes that call function constants.
+    /// The targets of `Op::CallDirect` nodes.
     pub direct_call_targets: ZoneVec<'z, crate::snapshot::DirectCallTarget>,
+    /// The targets of `Op::CallNative` nodes.
+    pub native_call_targets: ZoneVec<'z, crate::snapshot::NativeCallTarget>,
+    /// What generic calls may assume of their callees (see `GenericCall`).
+    pub generic_calls: ZoneVec<'z, GenericCall>,
     /// The most bytes of interpreter stack that materializing the frames of
     /// inlined calls, and the frames of direct and native calls on top of
     /// them, take at once. Compiled code checks at entry that they fit.
@@ -2000,6 +2089,8 @@ impl<'z> Graph<'z> {
             heap_region_base: 0,
             typed_array_constants: ZoneVec::new_in(zone),
             direct_call_targets: ZoneVec::new_in(zone),
+            native_call_targets: ZoneVec::new_in(zone),
+            generic_calls: ZoneVec::new_in(zone),
             materialized_frame_bytes: 0,
             osr_entries: ZoneVec::new_in(zone),
             osr_loop_back_edges: ZoneVec::new_in(zone),
@@ -2034,6 +2125,8 @@ impl<'z> Graph<'z> {
             heap_region_base,
             typed_array_constants,
             direct_call_targets,
+            native_call_targets,
+            generic_calls,
             materialized_frame_bytes,
             osr_entries,
             osr_loop_back_edges,
@@ -2096,6 +2189,8 @@ impl<'z> Graph<'z> {
             heap_region_base: *heap_region_base,
             typed_array_constants: ZoneVec::from_slice_in(typed_array_constants, zone),
             direct_call_targets: ZoneVec::from_slice_in(direct_call_targets, zone),
+            native_call_targets: ZoneVec::from_slice_in(native_call_targets, zone),
+            generic_calls: ZoneVec::from_slice_in(generic_calls, zone),
             materialized_frame_bytes: *materialized_frame_bytes,
             osr_entries: ZoneVec::from_slice_in(osr_entries, zone),
             osr_loop_back_edges: ZoneVec::from_slice_in(osr_loop_back_edges, zone),

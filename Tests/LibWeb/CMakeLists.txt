@@ -4,6 +4,7 @@ if (BUILD_TESTING AND NOT WIN32)
     ladybird_python_test(test-webdriver-http-error-responses.py ARGS $<TARGET_FILE:WebDriver>)
     ladybird_python_test(test-devtools-extensions.py ARGS $<TARGET_FILE:test-web>)
     ladybird_python_test(test-devtools-module-environment.py ARGS $<TARGET_FILE:ladybird>)
+    ladybird_python_test(test-devtools-port.py ARGS $<TARGET_FILE:ladybird>)
     ladybird_python_test(test-devtools-indexed-db-records.py ARGS $<TARGET_FILE:ladybird>)
 endif()
 
@@ -49,7 +50,7 @@ if (NOT WIN32)
     list(APPEND TEST_SOURCES
         # These call Rust FFI symbols directly, which the lagom-web DLL does not export.
         TestCSSSyntaxParser.cpp
-        TestLengthAbsolutizeParity.cpp
+        TestCSSPixelsParity.cpp
         TestStylePropertyMetadataParity.cpp
         TestStructuredSerializeCorpus.cpp
         TestStructuredSerializeDurability.cpp

@@ -9,7 +9,6 @@ set(SOURCES
     Font/Font.cpp
     Font/FontDatabase.cpp
     Font/FontService.cpp
-    Font/FontSupport.cpp
     Font/FontVariationSettings.cpp
     Font/Typeface.cpp
     FontCascadeList.cpp
@@ -35,7 +34,7 @@ set(SOURCES
 )
 
 if (APPLE)
-    list(APPEND SOURCES Font/TypefaceCoreText.cpp MetalContext.mm VideoSurfaceImage.mm)
+    list(APPEND SOURCES MetalContext.mm VideoSurfaceImage.mm)
 endif()
 
 if (HAS_DIRECTX)
@@ -51,12 +50,8 @@ endif()
 
 if (HAS_FONTCONFIG)
     list(APPEND SOURCES Font/GlobalFontConfig.cpp)
-elseif (APPLE)
-    list(APPEND SOURCES Font/SystemFontMatcherCoreText.cpp)
 elseif (ANDROID)
     list(APPEND SOURCES Font/SystemFontMatcherAndroid.cpp)
-elseif (WIN32)
-    list(APPEND SOURCES Font/SystemFontMatcherDirectWrite.cpp)
 endif()
 
 compile_ipc(Point.ipc PointCodecs.h)
@@ -72,6 +67,10 @@ target_link_libraries(LibGfx PRIVATE JPEG::JPEG harfbuzz)
 set(LIBGFX_RUST_FEATURES allocator)
 if (HAS_FONTCONFIG)
     list(APPEND LIBGFX_RUST_FEATURES fontconfig)
+elseif (APPLE)
+    list(APPEND LIBGFX_RUST_FEATURES core-text)
+elseif (WIN32)
+    list(APPEND LIBGFX_RUST_FEATURES direct-write)
 endif()
 import_rust_crate(
     MANIFEST_PATH Rust/Cargo.toml

@@ -446,7 +446,7 @@ void NavigationParamsCreation::handle_fetch(NonnullRefPtr<Web::Fetch::Infrastruc
     // NB: The session's service worker registry runs the steps that follow.
     m_service_worker_response_body = nullptr;
     auto weak_this = make_weak_ptr();
-    m_navigation_fetch_event = m_session->service_worker_registry->handle_fetch_of_navigation(*reserved_client, *request, m_navigable.navigation_frame(), [weak_this, on_complete = move(on_complete)](Web::ServiceWorker::FetchEventResult result) {
+    m_navigation_fetch_event = m_session->service_worker_registry->handle_fetch_of_navigation(*reserved_client, *request, m_network_loader->navigation_frame(), [weak_this, on_complete = move(on_complete)](Web::ServiceWorker::FetchEventResult result) {
         auto self = weak_this.strong_ref();
         if (!self || self->m_cancelled)
             return;
@@ -735,12 +735,7 @@ void NavigationParamsCreation::report_violation_of_request(Web::ContentSecurityP
     auto const* container_document = violation.reported_to.get_pointer<Web::ContentSecurityPolicy::RequestViolation::ContainerDocument>();
     if (!container_document || !m_other_process_steps.report_container_document_violation)
         return;
-    Optional<Web::ContentSecurityPolicy::RemoteViolationDirective> directive;
-    if (violation.effective_directive == "frame-src"sv)
-        directive = Web::ContentSecurityPolicy::RemoteViolationDirective::FrameSrc;
-    else if (violation.effective_directive == "object-src"sv)
-        directive = Web::ContentSecurityPolicy::RemoteViolationDirective::ObjectSrc;
-    if (directive.has_value())
+    if (auto directive = Web::ContentSecurityPolicy::remote_violation_directive_from_name(violation.effective_directive); directive.has_value())
         m_other_process_steps.report_container_document_violation(*directive, container_document->policy_index, violation.resource);
 }
 

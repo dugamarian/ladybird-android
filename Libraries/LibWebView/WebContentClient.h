@@ -46,6 +46,7 @@
 #include <LibWebCommon/HTML/HistoryHandlingBehavior.h>
 #include <LibWebCommon/HTML/HistoryOperation.h>
 #include <LibWebCommon/HTML/MuteState.h>
+#include <LibWebCommon/HTML/RendererSeed.h>
 #include <LibWebCommon/HTML/ReplicatedNavigableState.h>
 #include <LibWebCommon/HTML/SameDocumentNavigationEntry.h>
 #include <LibWebCommon/HTML/Scripting/EnvironmentId.h>
@@ -130,6 +131,13 @@ public:
         m_initial_top_level_document_id = document_id;
         m_initial_top_level_environment_id = move(environment_id);
     }
+    void set_initialization_state(Badge<Application>, u64 cross_process_id_namespace, Web::HTML::RendererSeed const&);
+    Optional<u64> cross_process_id_namespace() const { return m_cross_process_id_namespace; }
+    Optional<Web::HTML::RendererSeed> const& renderer_seed() const { return m_renderer_seed; }
+    bool may_have_allocated(Web::HTML::CrossProcessId) const;
+    // NB: Admission is all-or-nothing.
+    [[nodiscard]] ErrorOr<void> admit_introduced_ids(ReadonlySpan<Web::HTML::CrossProcessId>);
+
     WebContentPage& open_initial_page_for_new_top_level_traversable();
     WebContentPage& open_page_for_fresh_top_level_traversable();
     WebContentPage& open_page_for_new_top_level_traversable(Web::PageId, CanonicalTraversable&);
@@ -203,7 +211,6 @@ public:
     void release_unneeded_representing_pages();
     bool hosts_an_environment_with_storage_key(Web::StorageAPI::StorageKey const&);
     Optional<CanonicalEnvironmentSettingsObject const&> hosted_environment(Web::HTML::EnvironmentId const& environment_id);
-    bool hosts_a_document_of_origin(URL::Origin const&);
 
     WebContentPage* page(Web::PageId page_id) const;
     template<CallableAs<IterationDecision, WebContentPage&> Callback>
@@ -295,7 +302,7 @@ private:
     virtual void did_destroy_compositor_context(Web::CompositorContextId) override;
     virtual Messages::WebContentClient::DidRequestAllCookiesWebdriverResponse did_request_all_cookies_webdriver(URL::URL, Optional<HTTP::Cookie::PartitionContext>) override;
     virtual Messages::WebContentClient::DidRequestAllCookiesCookiestoreResponse did_request_all_cookies_cookiestore(Web::PageId page_id, Web::HTML::EnvironmentId, URL::URL) override;
-    virtual Messages::WebContentClient::DidRequestPermissionSnapshotResponse did_request_permission_snapshot(Web::PageId, URL::Origin top_level_origin) override;
+    virtual Messages::WebContentClient::DidRequestPermissionSnapshotResponse did_request_permission_snapshot(Web::PageId, Web::HTML::EnvironmentId environment_id) override;
     virtual Messages::WebContentClient::DidRequestNamedCookieResponse did_request_named_cookie(URL::URL, String) override;
     virtual Messages::WebContentClient::DidRequestNotificationsStateForTestingResponse did_request_notifications_state_for_testing(Web::PageId) override;
     virtual void did_request_open_extension_popup_for_testing(Web::PageId, u64 request_id, String extension_id) override;
@@ -354,6 +361,10 @@ private:
     RefPtr<BrowsingSession> m_session;
     RequestServerSiteBindings m_request_server_site_bindings;
     bool m_requested_close { false };
+    Optional<u64> m_cross_process_id_namespace;
+    Optional<Web::HTML::RendererSeed> m_renderer_seed;
+    // NB: The Hub can keep state of an object by its ID once the object is gone, so an ID is introduced once ever.
+    u64 m_highest_introduced_local_id { 0 };
     bool m_rejected_ipc { false };
     RefPtr<Web::SharedSiteCompatibilityData const> m_site_compatibility_data_for_testing;
     bool m_exceeded_memory_limit { false };

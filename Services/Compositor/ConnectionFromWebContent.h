@@ -40,8 +40,6 @@ public:
     void resume_after_preparing_message() { resume_handling_messages(); }
     void post_message_to_render_clock(IPC::MessageBuffer&);
     void request_animated_image_frames(AnimatedImage::FrameRequest const&);
-    // The owner of this client's canvases, which are the only ones its contexts may draw.
-    Compositing::CanvasSurfaceOwnerId canvas_surface_owner_id() const { return m_canvas_host.canvas_surface_owner_id(); }
     CanvasHost& canvas_host() { return m_canvas_host; }
     Compositing::RegisteredImageFrames const& registered_image_frames() const { return m_registered_image_frames; }
 
@@ -64,10 +62,6 @@ private:
     virtual void unregister_image_frame(Compositing::ImageFrameResourceId) override;
     virtual void describe_display_list_fonts(Web::CompositorContextId, Vector<Compositing::DisplayListFontDescription>) override;
     virtual void describe_canvas_2d_fonts(Vector<Compositing::DisplayListFontDescription>) override;
-    virtual Messages::CompositorWebContentServer::AllocatePlaceholderCanvasResponse allocate_placeholder_canvas(Gfx::IntSize) override;
-    virtual void release_placeholder_canvas(Compositing::CanvasId) override;
-    virtual void commit_placeholder_canvas(Compositing::CanvasId, u64 secret, Optional<Compositing::CanvasId> source_canvas_id, Gfx::IntSize, bool origin_clean) override;
-    virtual Messages::CompositorWebContentServer::GetPlaceholderCanvasPixelsResponse get_placeholder_canvas_pixels(Compositing::CanvasId, Gfx::IntRect) override;
     virtual void stage_rasterization(u64 token, Vector<Compositing::DisplayListFontDescription>, Vector<Compositing::ImageFrameResourceId>, Optional<Gfx::ShareableBitmap> target_bitmap) override;
     virtual Messages::CompositorWebContentServer::DragImageForTestingResponse drag_image_for_testing(Web::CompositorContextId, Gfx::IntPoint pixel) override;
 
@@ -81,9 +75,9 @@ private:
 
     NonnullRefPtr<CompositorState> m_compositor_state;
     WebContentClientId m_web_content_client_id;
-    CanvasHost m_canvas_host;
     Compositing::RegisteredTypefaces m_registered_typefaces;
     Compositing::RegisteredImageFrames m_registered_image_frames;
+    CanvasHost m_canvas_host;
 
     Function<void(ConnectionFromWebContent&)> m_on_death;
 

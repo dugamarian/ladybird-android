@@ -40,9 +40,9 @@ pub mod sfnt;
 //     features of the crate.
 #[cfg(any(
     feature = "fontconfig",
-    target_vendor = "apple",
+    feature = "direct-write",
+    feature = "core-text",
     target_os = "android",
-    windows,
     test
 ))]
 mod system_fonts;
@@ -55,9 +55,9 @@ pub mod yuv;
 
 #[cfg(any(
     feature = "fontconfig",
-    target_vendor = "apple",
+    feature = "direct-write",
+    feature = "core-text",
     target_os = "android",
-    windows,
     test
 ))]
 use system_fonts::ipc_types;

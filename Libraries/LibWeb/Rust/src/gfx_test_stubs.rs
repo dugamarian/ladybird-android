@@ -36,7 +36,7 @@ extern "C" fn ladybird_gfx_process_typeface_destroyed(_typeface_id: u64) {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn ladybird_gfx_typeface_source_release(_source: *const c_void) {
+extern "C" fn ladybird_gfx_font_data_backing_release(_backing: *const c_void) {
     unreachable!("no unit test makes a typeface");
 }
 
@@ -47,16 +47,6 @@ extern "C" fn ladybird_gfx_rasterizer_data_destroy(_data: *mut c_void) {
 
 #[unsafe(no_mangle)]
 extern "C" fn ladybird_gfx_process_font_database() -> *const c_void {
-    unreachable!("no unit test reads a font");
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn ladybird_gfx_process_note_wanted_pending_face(_face_id: u64) {
-    unreachable!("no unit test reads a font");
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn ladybird_gfx_pending_face_resolve(_face_id: u64) -> u8 {
     unreachable!("no unit test reads a font");
 }
 
@@ -88,23 +78,6 @@ extern "C" fn ladybird_gfx_apply_case_mapping(
     _output: UnicodeTextMappingOutput,
 ) {
     unreachable!("no unit test shapes text");
-}
-
-#[cfg(target_os = "macos")]
-#[unsafe(no_mangle)]
-extern "C" fn ladybird_gfx_system_ui_typeface(_kind: u8, _weight: u16, _width: u16, _slope: u8) -> *const c_void {
-    unreachable!("no unit test resolves a font");
-}
-
-#[cfg(target_os = "macos")]
-#[unsafe(no_mangle)]
-extern "C" fn ladybird_gfx_font_core_text_glyph_paths(
-    _font: *const c_void,
-    _glyph_ids: *const u16,
-    _glyph_count: usize,
-    _out_paths: *mut *const c_void,
-) -> bool {
-    unreachable!("no unit test reads a font");
 }
 
 #[unsafe(no_mangle)]

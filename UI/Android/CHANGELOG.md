@@ -7,6 +7,9 @@ explains how releases are made.
 
 ## Unreleased
 
+### Changed
+- The Ladybird engine as of the evening of 22 December 2026, which frees the memory of hidden tabs sooner.
+
 ## 0.4.1.9 (2026-12-22)
 
 ### Added

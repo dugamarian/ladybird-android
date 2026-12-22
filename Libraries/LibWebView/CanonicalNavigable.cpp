@@ -95,6 +95,13 @@ RefPtr<WebContentPage> CanonicalNavigable::reporting_page() const
     return m_container->node_document->host();
 }
 
+void CanonicalNavigable::set_active_session_history_entry(RefPtr<CanonicalSessionHistoryEntry> entry)
+{
+    m_active_session_history_entry = move(entry);
+    if (m_active_session_history_entry && m_active_session_history_entry->document_state->document)
+        m_active_session_history_entry->document_state->document->set_navigable({}, this);
+}
+
 CanonicalDocument& CanonicalNavigable::active_document() const
 {
     // A navigable's active document is its active session history entry's document.
@@ -271,7 +278,7 @@ bool CanonicalNavigable::is_navigation_refused_by_extension_popup(URL::URL const
 }
 
 // https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate
-void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescriptor navigation, RefPtr<WebContentPage> source_page, Optional<WebContentPage::SourceOfNavigation> held_source, StartedInBrowserUI started_in_browser_ui)
+void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescriptor navigation, Optional<WebContentPage::SourceOfNavigation> source, StartedInBrowserUI started_in_browser_ui)
 {
     auto& traversable = top_level_traversable();
     auto const& url = navigation.url;
@@ -286,7 +293,8 @@ void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescripto
 
     // AD-HOC: While the navigable is handed to another page, continue against the document activated next.
     if (m_handoff.has_value()) {
-        m_handoff->waiting_navigations.append({ move(navigation), move(source_page), move(held_source), started_in_browser_ui });
+        auto blob_url = BlobURLHandle::for_url(blob_url_store(), url);
+        m_handoff->waiting_navigations.append({ move(navigation), move(source), started_in_browser_ui, move(blob_url) });
         return;
     }
 
@@ -410,12 +418,6 @@ void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescripto
     // NB: The page hosting navigable's active document, or standing in for it, runs the unload check and population's
     //     first steps.
     auto worker = traversable.page_hosting(*this);
-    // NB: The source of a navigation another page requested is in the process of that page. A navigation that the
-    //     browser's UI held on to before loading it keeps the source found as it was held, as if it had begun then. A
-    //     navigation that fetches without a source the UI process found makes no request.
-    Optional<WebContentPage::SourceOfNavigation> source = move(held_source);
-    if (auto const& fetch_client = navigation.source_snapshot_params.fetch_client; fetch_client.has_value() && worker && !source.has_value())
-        source = WebContentPage::find_source_of_navigation(source_page ? source_page->client() : worker->client(), *fetch_client);
     if (!worker || !worker->is_open()) {
         clear_ongoing_navigation();
         if (auto* webdriver_bidi = WebDriverBiDi::the())
@@ -441,7 +443,7 @@ void CanonicalNavigable::admit_navigation(URL::URL url, Utf16String navigation_i
 {
     auto retry = prepare_navigation_to_retry(url, start_request);
     if (source.has_value())
-        retry.source_page_id = source->page->id();
+        retry.source_page_id = source->page_id;
 
     // AD-HOC: Step 25 waits while a navigation being finalized is to activate a document in another page, so that it
     //         runs in the page hosting the navigable once that is settled.
@@ -752,6 +754,7 @@ CanonicalNavigable::InitializedDocument CanonicalNavigable::create_and_initializ
     //    URL: creationURL
     // NB: The Hub holds the policy container's embedder policy. The document's agent initializes the remaining fields.
     auto document = CanonicalDocument::create(initialization.document_id, initialization.creation_url, initialization.origin, browsing_context, window.release_nonnull(), initialization.sandboxing_flags, CanonicalDocument::IsInitialAboutBlank::No);
+    document->set_navigable({}, this);
     document->set_opener_policy(initialization.opener_policy);
     document->set_embedder_policy(navigation_params.policy_container->embedder_policy);
     document->set_permissions_policy(initialization.permissions_policy);
@@ -765,12 +768,27 @@ CanonicalNavigable::InitializedDocument CanonicalNavigable::create_and_initializ
     return { move(document), move(initialization) };
 }
 
+// NB: A document without a host lost it as its page closed, which tore down what the Hub kept for the document.
 static void extension_document_did_go_away(CanonicalDocument const& document)
 {
+    auto const& host = document.host();
+    if (!host)
+        return;
+    host->forget_extension_click(document.id());
+    ExtensionIdentity::document_did_go_away(*host, document.id());
+    ExtensionPorts::document_did_go_away(*host, document.id());
+}
+
+static void web_navigation_document_did_go_away(CanonicalDocument const& document)
+{
     if (auto const& host = document.host())
-        host->forget_extension_click(document.id());
-    ExtensionIdentity::document_did_go_away(document.id());
-    ExtensionPorts::document_did_go_away(document.id());
+        ExtensionWebNavigation::document_did_go_away(*host, document.id());
+}
+
+static void display_capture_document_did_go_away(CanonicalDocument const& document)
+{
+    if (auto const& host = document.host())
+        DisplayCaptureManager::the().document_did_go_away(*host, document.id());
 }
 
 CanonicalNavigable::~CanonicalNavigable()
@@ -778,8 +796,8 @@ CanonicalNavigable::~CanonicalNavigable()
     if (m_active_session_history_entry) {
         if (auto const& document = m_active_session_history_entry->document_state->document) {
             extension_document_did_go_away(*document);
-            ExtensionWebNavigation::document_did_go_away(document->id());
-            DisplayCaptureManager::the().document_did_go_away(document->id());
+            web_navigation_document_did_go_away(*document);
+            display_capture_document_did_go_away(*document);
         }
         m_active_session_history_entry->document_state->document = nullptr;
     }
@@ -996,7 +1014,7 @@ CanonicalNavigable::ChosenTopLevelTraversable CanonicalNavigable::choose_a_new_t
     // NB: The about:blank document created with an opener takes the opener's document base URL, which the renderer
     //     sends, as the UI process does not hold it.
     auto opener = no_opener ? Optional<CanonicalNavigable&> {} : current_navigable;
-    auto initial_history_entry = Web::HTML::create_initial_session_history_entry_descriptor(Application::the().allocate_ui_process_cross_process_id(), opener.has_value() ? move(current_document_base_url) : Optional<URL::URL> {}, move(target_name));
+    auto initial_history_entry = Web::HTML::create_initial_session_history_entry_descriptor(Application::the().allocate_ui_process_cross_process_id(), Application::the().allocate_ui_process_cross_process_id(), opener.has_value() ? move(current_document_base_url) : Optional<URL::URL> {}, move(target_name));
     auto& chosen = CanonicalTraversable::create_a_new_top_level_traversable(id, opener, move(initial_history_entry), document_id, {}, popup_sandboxing_flags);
 
     //    2. If sandboxingFlagSet's sandboxed navigation browsing context flag is set, then set chosen's active browsing
@@ -1743,7 +1761,7 @@ Optional<Web::HTML::ReplicatedNavigableState> CanonicalNavigable::replicated_sta
         .top_level_origin = traversable.active_document().origin(),
         .top_level_is_created_by_web_content = traversable.is_created_by_web_content(),
         .top_level_session_history_entry_count = traversable.session_history().size(),
-        .has_cross_site_ancestor = active_document_has_cross_site_ancestor(),
+        .has_cross_site_ancestor = active_document().relevant_global_object().relevant_settings_object().has_cross_site_ancestor(),
         .browsing_context_group_id = browsing_context_group_id,
         .opener_policy = active_document().opener_policy(),
         .active_browsing_context_is_auxiliary = browsing_context.is_auxiliary(),
@@ -1818,27 +1836,6 @@ void CanonicalNavigable::did_set_opener_browsing_context(Optional<Web::HTML::Cro
     // A process can stop needing the tab of the previous opener.
     for (auto& client : clients)
         client->release_unneeded_representing_pages();
-}
-
-// https://html.spec.whatwg.org/multipage/nav-history-apis.html#script-settings-for-window-objects:concept-settings-object-has-cross-site-ancestor
-bool CanonicalNavigable::active_document_has_cross_site_ancestor() const
-{
-    // 1. If window's navigable's parent is null, then return false.
-    auto const* parent = this->parent();
-    if (!parent)
-        return false;
-
-    // 2. Let parentDocument be window's navigable's parent's active document.
-    // 3. If parentDocument's relevant settings object's has cross-site ancestor is true, then return true.
-    if (parent->active_document_has_cross_site_ancestor())
-        return true;
-
-    // 4. If parentDocument's origin is not same site with window's associated Document's origin, then return true.
-    if (!parent->active_document().origin().is_same_site(active_document().origin()))
-        return true;
-
-    // 5. Return false.
-    return false;
 }
 
 // https://html.spec.whatwg.org/multipage/nav-history-apis.html#script-closable
@@ -1994,12 +1991,14 @@ void CanonicalNavigable::activate_history_entry(CanonicalSessionHistoryEntry& en
         displaced_document_state->document = nullptr;
 
     // 4. Set navigable's active session history entry to entry.
-    m_active_session_history_entry = entry;
+    if (activates_another_document && displaced_document)
+        displaced_document->set_navigable({}, nullptr);
+    set_active_session_history_entry(entry);
 
     // 5. Make active newDocument.
     if (activates_another_document) {
-        if (displaced_document)
-            ExtensionContentScripts::document_did_go_away(displaced_document->id());
+        if (displaced_document && displaced_document->host())
+            ExtensionContentScripts::document_did_go_away(*displaced_document->host(), displaced_document->id());
         new_document->make_active();
     }
 }
@@ -2073,9 +2072,9 @@ void CanonicalNavigable::did_commit_navigation(CanonicalSessionHistoryEntry& ent
     // document, the page that hosted the displaced one holds the navigable remotely from now on.
     if (document != previous_document) {
         extension_document_did_go_away(*previous_document);
-        ExtensionWebNavigation::document_did_go_away(previous_document->id());
+        web_navigation_document_did_go_away(*previous_document);
         ExtensionWebRequests::documents_may_have_gone_away();
-        DisplayCaptureManager::the().document_did_go_away(previous_document->id());
+        display_capture_document_did_go_away(*previous_document);
         auto& traversable = top_level_traversable();
         auto previous_host = previous_document->host();
         traversable.remove_child_navigables_of(*this, *previous_document);
@@ -2269,8 +2268,8 @@ void CanonicalNavigable::end_navigation(CanonicalNavigation& navigation)
 
 BlobURLStore* CanonicalNavigable::blob_url_store() const
 {
-    auto page = reporting_page();
-    return page ? page->client().session().blob_url_store.ptr() : nullptr;
+    auto view = top_level_traversable().view();
+    return view.has_value() ? view->session().blob_url_store.ptr() : nullptr;
 }
 
 void CanonicalNavigable::retain_blob_url_token(URL::BlobURLEntry::Token token)
@@ -2329,7 +2328,7 @@ void CanonicalNavigable::end_handoff(Web::HTML::CrossProcessId operation_id)
         for (auto& waiting : handoff.waiting_navigations) {
             if (!weak_this)
                 return;
-            weak_this->begin_navigation(move(waiting.navigation), move(waiting.source_page), move(waiting.held_source), waiting.started_in_browser_ui);
+            weak_this->begin_navigation(move(waiting.navigation), move(waiting.source), waiting.started_in_browser_ui);
         }
         if (weak_this)
             weak_this->top_level_traversable().run_webdriver_commands_waiting_for_a_document();

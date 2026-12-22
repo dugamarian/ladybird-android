@@ -11,7 +11,13 @@ namespace WebRTCClient {
 
 Client::Client(NonnullOwnPtr<IPC::Transport> transport)
     : IPC::ConnectionToServer<WebRTCClientClientEndpoint, WebRTCClientServerEndpoint>(*this, move(transport))
+    , m_message_poster(IPC::ThreadSafeMessagePoster::create(this->transport()))
 {
+}
+
+Client::~Client()
+{
+    m_message_poster->detach_from_transport();
 }
 
 void Client::on_stats(u64 pc_id, u64 request_id, String reports, String error)
@@ -22,6 +28,7 @@ void Client::on_stats(u64 pc_id, u64 request_id, String reports, String error)
 
 void Client::die()
 {
+    m_message_poster->detach_from_transport();
     if (auto callback = move(on_death))
         callback();
 }
@@ -78,12 +85,6 @@ void Client::on_track_ended(u64 pc_id, u64 receiver_id)
 {
     if (on_track_ended_event)
         on_track_ended_event(pc_id, receiver_id);
-}
-
-void Client::on_encoded_audio_frame(u64 pc_id, u64 receiver_id, u32 ssrc, Vector<u32> csrcs, Optional<u8> audio_level, Vector<u8> csrc_levels, u32 rtp_timestamp, u16 sequence_number, u8 payload_type, ByteBuffer payload)
-{
-    if (on_encoded_audio_frame_event)
-        on_encoded_audio_frame_event(pc_id, receiver_id, ssrc, move(csrcs), audio_level, move(csrc_levels), rtp_timestamp, sequence_number, payload_type, move(payload));
 }
 
 void Client::on_encoded_video_frame(u64 pc_id, u64 receiver_id, u32 ssrc, Vector<u32> csrcs, u32 rtp_timestamp, u8 payload_type, String codec, bool is_key_frame, ByteBuffer payload)

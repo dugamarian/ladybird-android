@@ -184,7 +184,7 @@ void hub_initialize(void* reply)
     state.raw_urls = options.raw_urls;
     state.new_window = options.new_window;
     state.crash_report_directory = WebView::CrashReportStore::the().directory();
-    state.devtools_port = options.devtools_port;
+    state.devtools_port = Application::the().devtools_enabled() ? Application::the().bound_devtools_port() : options.devtools_port;
     auto const& profile = Application::profile();
     state.config_directory = profile.paths().config;
     state.data_directory = profile.paths().data;
@@ -427,10 +427,10 @@ void hub_forget_state_of_discarded_tab(u64 discarded_tab_state_id)
     WebView::ViewImplementation::forget_state_of_discarded_tab(discarded_tab_state_id);
 }
 
-void hub_release_held_source_of_navigation(Arguments::ReleaseHeldSourceOfNavigation& arguments)
+void hub_release_held_navigation(Arguments::ReleaseHeldNavigation& arguments)
 {
     auto& navigation_id = arguments.navigation_id;
-    WebView::WebContentPage::release_held_source_of_navigation(navigation_id);
+    (void)WebView::WebContentPage::take_held_navigation(navigation_id);
 }
 
 size_t hub_current_history_step_index(View const* view)
@@ -461,13 +461,12 @@ void hub_view_page_description(View* view, void* reply)
     return respond(reply, page.url, page.user_agent, page.viewport_size, page.device_pixel_ratio, page.zoom_level);
 }
 
-void hub_view_load_navigation(View* view, Arguments::ViewLoadNavigation& arguments)
+void hub_view_load_held_navigation(View* view, Arguments::ViewLoadHeldNavigation& arguments)
 {
-    auto& navigation = arguments.navigation;
-    if (view)
-        view->load(move(navigation));
-    else
-        WebView::WebContentPage::release_held_source_of_navigation(navigation.navigation_id);
+    auto& navigation_id = arguments.navigation_id;
+    auto navigation = WebView::WebContentPage::take_held_navigation(navigation_id);
+    if (view && navigation.has_value())
+        view->load(navigation.release_value());
 }
 
 void hub_view_translate_to(View* view, Arguments::ViewTranslateTo& arguments)
@@ -490,12 +489,6 @@ void hub_view_download_translation_languages(View* view, Arguments::ViewDownload
 void hub_view_prefer_higher_quality_translation(View* view, bool prefers_higher_quality)
 {
     view->page_translation().prefer_higher_quality_models(prefers_higher_quality);
-}
-
-void hub_view_download_url(View* view, Arguments::ViewDownloadUrl& arguments)
-{
-    auto& [url, prompt_for_path, image_mime_type] = arguments;
-    view->download_url(url, prompt_for_path ? WebView::ViewImplementation::PromptForPath::Yes : WebView::ViewImplementation::PromptForPath::No, image_mime_type);
 }
 
 void hub_view_click_extension_menu_item(View* view, u64 item_id, u32 modifiers)

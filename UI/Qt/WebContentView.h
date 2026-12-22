@@ -120,6 +120,10 @@ public:
     bool show_image_over_page(QImage const&, QPoint position);
     void hide_image_over_page();
 
+    // Tells the pages which widget gets a key, from when it is pressed until it is released.
+    static void did_press_key(QKeyEvent const&, QWidget& receiver);
+    static void did_release_key(QKeyEvent const&);
+
     virtual void paintEvent(QPaintEvent*) override;
     virtual void resizeEvent(QResizeEvent*) override;
     virtual void enterEvent(QEnterEvent*) override;
@@ -199,6 +203,7 @@ public:
         Dark,
     };
     void update_palette(PaletteMode = PaletteMode::Default);
+    bool has_frame_at_viewport_size() const;
     // Frames that the Compositor shows itself are only announced while something here wants to hear of them.
     void add_frame_notification_interest();
     void remove_frame_notification_interest();
@@ -216,6 +221,7 @@ public:
     void set_follows_mouse_while_inactive(bool follows) { m_follows_mouse_while_inactive = follows; }
 
 signals:
+    void frame_presented();
     void crash_overlay_changed();
     void image_overlay_needs_update();
     void urls_dropped(QList<QUrl> const&);
@@ -262,6 +268,7 @@ private:
     void finish_handling_drag_event(Web::DragEvent const&);
 
     void enqueue_native_event(Web::KeyEvent::Type, QKeyEvent const& event);
+    bool is_rest_of_key_press_in_other_widget(QKeyEvent const&) const;
     void finish_handling_key_event(Web::KeyEvent const&);
     FindInPageWidget* visible_find_bar() const;
 

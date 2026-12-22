@@ -77,10 +77,13 @@ mod flush;
 mod font_cascade;
 mod font_cascade_memo;
 pub(crate) use font_cascade_memo::ResolvedFor;
-pub(crate) mod font_computer;
-mod font_face_snapshot;
+pub mod font_computer;
+pub mod font_face_descriptors;
+pub mod font_face_snapshot;
+pub mod font_face_sources;
 mod font_resolution;
 pub(crate) use font_resolution::FontRequest;
+pub use font_resolution::PublishedFontFaces;
 pub(crate) mod hover_lane;
 pub mod identities;
 pub mod index;
@@ -110,6 +113,7 @@ pub(crate) mod rule_cache;
 pub(crate) mod rule_writes;
 pub mod scope_sheets;
 pub(crate) mod shared_sheets;
+pub mod sheet_fonts;
 pub mod sheet_input;
 pub(crate) mod sheet_owners;
 mod style_invalidation;
@@ -254,6 +258,7 @@ pub struct RetainedState {
     /// Latest document-wide scalar computation facts, copied at the transaction boundary. The host
     /// publishes them with every transaction, before it asks for any row.
     document_style_computation_inputs: bridge::FfiDocumentStyleComputationInputs,
+    document_fonts: pipeline::compute::DocumentFonts,
     /// The base URLs a `url()` resolves against, copied at the transaction boundary with the inputs.
     document_resource_contexts: resource_contexts::DocumentResourceContexts,
     /// The document's media features, copied from each transaction's inputs.
@@ -327,9 +332,9 @@ pub struct RetainedState {
     position_try_rules: crate::fork::ForkShared<position_try::PositionTryRules>,
     /// The animation effects the host holds for each element, described for sampling.
     animation_effect_descriptions: crate::fork::ForkShared<effect_descriptions::AnimationEffectDescriptions>,
-    /// The font metrics of the record the host holds for the document element, which a `rem` the
-    /// host resolves reads, once it holds one.
-    held_root_font_inputs: Option<pipeline::compute::RootFontInputs>,
+    /// The document element, once the host holds a record for it, and the font inputs of that record as the host took
+    /// it. A load that fills a face in moves the font of a held record.
+    held_root_font: Option<(StyleNodeID, pipeline::compute::RootFontInputs)>,
     /// The random base value each random caching key has been given, for the random functions the
     /// document's styles hold.
     random_base_values: random_bases::RandomBaseValues,

@@ -31,12 +31,13 @@ use ak::time::{Duration, MonotonicTime};
 use damage::{FrameDamage, PaintedFrame, StoreDamage};
 use layer_overlay::LayerOverlaySwitch;
 use layers::ContextLayers;
-use libcompositing_rust::display_list::commands::{CompositorContextId, VideoSinkHandle};
+use libcompositing_rust::display_list::commands::{CanvasId, CompositorContextId, VideoSinkHandle};
 use libcompositing_rust::display_list::layers::SpaceToFrame;
 use libcompositing_rust::display_list::raster_caches::RasterCaches;
 use libcompositing_rust::display_list::replay::{
-    CompositedContexts, CompositedInto, CompositingInsideEffects, NoCompositedContexts, OpaqueVideoFrame, ReplayCanvas,
-    ReplayFrame, ReplaySelection, ResolvedCompositedContext, composite_inside_effects, replay_display_list,
+    CompositedContexts, CompositedInto, CompositingInsideEffects, NoCompositedContexts, OpaqueSurface,
+    OpaqueVideoFrame, ReplayCanvas, ReplayFrame, ReplaySelection, ResolvedCompositedContext, composite_inside_effects,
+    replay_display_list,
 };
 use libcompositing_rust::host::{FfiRaster, FfiRasterPainter};
 use libcompositing_rust::ipc_types::Compositing_CompositorLayersDescription as CompositorLayersDescription;
@@ -54,20 +55,22 @@ use tile_keying::{PendingTileKeying, TileKeyingAttempt};
 
 const BACKING_STORE_SHRINK_DELAY: Duration = Duration::from_milliseconds(3000);
 const SURPLUS_STORE_RETIREMENT_DELAY: Duration = Duration::from_milliseconds(3000);
-// A tab the user left is likely to stay in the background for long, so once it was hidden for this long, its context
-// keeps only the store that holds its latest frame. The wait keeps a user who switches back and forth between tabs from
-// paying for new stores each time.
-const TIME_HIDDEN_BEFORE_RETIRING_STORES: Duration = Duration::from_milliseconds(10_000);
+// A tab the user left is likely to stay in the background for long, and the surfaces of many such tabs add up, so its
+// context soon keeps only the store that holds its latest frame.
+const TIME_HIDDEN_BEFORE_RETIRING_STORES: Duration = Duration::from_milliseconds(300);
 // A store that is still rendered into, shown or read when the hidden context retires its stores is retired this much
 // later.
 const HIDDEN_STORE_RETIREMENT_RETRY_DELAY: Duration = Duration::from_milliseconds(3000);
-// A tab left in the background for this long is unlikely to be the one the user comes back to next, so its context gives
-// up the store that holds its latest frame too. Until the frame it presents once it is shown again, whoever shows the
-// tab shows the background color of its page.
-const TIME_HIDDEN_BEFORE_RETIRING_LAST_STORE: Duration = Duration::from_milliseconds(5 * 60 * 1000);
-// The tiles go when the stores do. While the tab that is shown again rasters its tiles anew, the store that is kept
-// shows its latest frame, or the remote layer that shows it goes on showing the frame of the tab it showed before.
-const TIME_HIDDEN_BEFORE_DROPPING_TILES: Duration = TIME_HIDDEN_BEFORE_RETIRING_STORES;
+// The store that holds the latest frame stays a little longer for a user who comes right back. Until the frame that the
+// context presents once it is shown again after that, whoever shows the tab shows the background color of its page. A
+// remote layer goes on showing the frame of the tab it showed before instead, so the store goes with the others there.
+const TIME_HIDDEN_BEFORE_RETIRING_LAST_STORE: Duration = Duration::from_milliseconds(10_000);
+// The system may purge the tiles once the spare stores go. Tiles it cannot purge are dropped then.
+const TIME_HIDDEN_BEFORE_TILES_MAY_BE_PURGED: Duration = TIME_HIDDEN_BEFORE_RETIRING_STORES;
+// The system purges tiles only when it runs short of memory, so those it left alone are dropped after a while. While the
+// tab that is shown again rasters its tiles anew, the store that is kept shows its latest frame, or the remote layer that
+// shows it goes on showing the frame of the tab it showed before.
+const TIME_HIDDEN_BEFORE_DROPPING_TILES: Duration = Duration::from_milliseconds(10_000);
 
 pub trait NestedContexts: CompositedContexts {
     fn frame_generation_of(&self, child_context_id: CompositorContextId) -> Option<u64>;
@@ -100,6 +103,14 @@ impl PresentingEnvironment<'_> {
             .raster
             .current_video_frame(self.web_content_client_id, sink_handle)?;
         Some(frame)
+    }
+
+    fn current_canvas_surface(&self, canvas_id: CanvasId) -> Option<OpaqueSurface> {
+        let surface = self
+            .raster
+            .canvas_surfaces()
+            .shown(self.web_content_client_id, canvas_id)?;
+        Some(surface)
     }
 
     pub fn window_server_of_remote_layer(&self) -> Option<&dyn WindowServer> {
@@ -733,11 +744,12 @@ impl ContextPresenting {
     }
 
     pub fn schedule_hidden_last_store_retirement(&self, context_id: CompositorContextId, host: &Host) {
-        host.set_timer(
-            context_id,
-            ContextTimer::HiddenLastStoreRetirement,
-            TIME_HIDDEN_BEFORE_RETIRING_LAST_STORE,
-        );
+        let time_hidden = if self.belongs_to_remote_layer {
+            TIME_HIDDEN_BEFORE_RETIRING_STORES
+        } else {
+            TIME_HIDDEN_BEFORE_RETIRING_LAST_STORE
+        };
+        host.set_timer(context_id, ContextTimer::HiddenLastStoreRetirement, time_hidden);
     }
 
     pub fn retry_hidden_last_store_retirement(&self, context_id: CompositorContextId, host: &Host) {
@@ -749,16 +761,12 @@ impl ContextPresenting {
     }
 
     /// Retires every store, the one that holds the latest frame too, and answers false while one is rendered into.
-    /// Stores that the window server shows from a remote layer stay, as it goes on showing the latest one there.
     pub fn retire_every_store_of_hidden_context(
         &mut self,
         raster: &RasterHost,
         context_id: CompositorContextId,
         publishing_presentation: Option<u64>,
     ) -> bool {
-        if self.backing_stores.publication() == StorePublication::ShownInRemoteLayer {
-            return true;
-        }
         let Some(retired_bitmap_ids) = self.backing_stores.retire_every_store() else {
             return false;
         };
@@ -771,6 +779,11 @@ impl ContextPresenting {
     }
 
     pub fn schedule_hidden_tile_drop(&self, context_id: CompositorContextId, host: &Host) {
+        host.set_timer(
+            context_id,
+            ContextTimer::HiddenTilePurge,
+            TIME_HIDDEN_BEFORE_TILES_MAY_BE_PURGED,
+        );
         host.set_timer(
             context_id,
             ContextTimer::HiddenTileDrop,
@@ -786,6 +799,22 @@ impl ContextPresenting {
                 .painted_frame
                 .as_ref()
                 .is_some_and(|painted_frame| painted_frame.layers.shown_by_window_server())
+    }
+
+    /// Lets the system take the memory of the tiles when it runs short, until a frame or a snapshot uses them. Drops them
+    /// where it cannot.
+    pub fn let_system_purge_tiles_or_drop_them(&mut self) {
+        if !self.layers.tiles.let_system_purge_surfaces() {
+            self.drop_tiles_while_hidden();
+        }
+    }
+
+    pub(super) fn keep_system_from_purging_tiles(&mut self) {
+        if !self.layers.tiles.keep_system_from_purging_surfaces()
+            && let Some(painted_frame) = &mut self.painted_frame
+        {
+            painted_frame.tiles_were_dropped_while_hidden = true;
+        }
     }
 
     /// Drops the surfaces the context holds besides its stores: the tiles, those it precomposited effects and painted
@@ -1589,9 +1618,10 @@ impl ContextPresenting {
     /// The surface that holds the frame on screen as a whole, with what the window server shows above the store
     /// composited into it, and the size of the frame in it.
     pub fn presented_frame_for_snapshot(
-        &self,
+        &mut self,
         env: &PresentingEnvironment<'_>,
     ) -> Option<(Rc<PaintingSurface>, IntSize)> {
+        self.keep_system_from_purging_tiles();
         let source = self.surface_of_presented_frame_with_window_server_layers_composited_in(env)?;
         let source_size = source.size();
         let frame_size = IntSize {
@@ -1758,6 +1788,7 @@ pub(crate) fn replay_with_scroll_offsets(
                 time_ns: frame_inputs.painted_at.nanoseconds(),
                 composited_contexts: env.nested_contexts,
                 current_video_frame: &|sink_handle| env.current_video_frame(sink_handle),
+                current_canvas_surface: &|canvas_id| env.current_canvas_surface(canvas_id),
             };
             let storage = display_list.storage();
             let tree = &frame_inputs.visual_context_tree;
@@ -1791,6 +1822,7 @@ pub(crate) fn composite_inside_effects_of_frame(
             time_ns: frame_inputs.painted_at.nanoseconds(),
             composited_contexts: env.nested_contexts,
             current_video_frame: &|sink_handle| env.current_video_frame(sink_handle),
+            current_canvas_surface: &|canvas_id| env.current_canvas_surface(canvas_id),
         };
         let storage = display_list.storage();
         let tree = &frame_inputs.visual_context_tree;

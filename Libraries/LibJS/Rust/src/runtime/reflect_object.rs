@@ -27,6 +27,7 @@ use crate::runtime::native_function::raw_native;
 use crate::runtime::object::{
     MayInterfereWithIndexedPropertyAccess, ORDINARY_OBJECT_METHODS, PropertyLookupPhase, define_object_class,
 };
+use crate::runtime::object_constructor::{OwnPropertyKeyTypes, try_own_property_keys_without_running_code};
 use crate::runtime::primitive_string::PrimitiveString;
 use crate::runtime::property_attributes::{Attribute, PropertyAttributes};
 use crate::runtime::property_descriptor::{from_property_descriptor, to_property_descriptor};
@@ -50,6 +51,8 @@ pub(crate) static GET_PROTOTYPE_OF_FUNCTION: RawNativeFunctionPointer = raw_nati
 pub(crate) static HAS_FUNCTION: RawNativeFunctionPointer = raw_native!(ReflectObject::has);
 pub(crate) static GET_FUNCTION: RawNativeFunctionPointer = raw_native!(ReflectObject::get);
 pub(crate) static IS_EXTENSIBLE_FUNCTION: RawNativeFunctionPointer = raw_native!(ReflectObject::is_extensible);
+pub(crate) static DEFINE_PROPERTY_FUNCTION: RawNativeFunctionPointer = raw_native!(ReflectObject::define_property);
+pub(crate) static OWN_KEYS_FUNCTION: RawNativeFunctionPointer = raw_native!(ReflectObject::own_keys);
 
 impl ReflectObject {
     /// Whether the function is Reflect.apply (of any realm).
@@ -82,7 +85,7 @@ impl ReflectObject {
         };
         define_native_function(&names.apply, APPLY_FUNCTION, 3);
         define_native_function(&names.construct, CONSTRUCT_FUNCTION, 2);
-        define_native_function(&names.defineProperty, raw_native!(ReflectObject::define_property), 3);
+        define_native_function(&names.defineProperty, DEFINE_PROPERTY_FUNCTION, 3);
         define_native_function(&names.deleteProperty, raw_native!(ReflectObject::delete_property), 2);
         define_native_function(&names.get, GET_FUNCTION, 2);
         define_native_function(
@@ -93,7 +96,7 @@ impl ReflectObject {
         define_native_function(&names.getPrototypeOf, GET_PROTOTYPE_OF_FUNCTION, 1);
         define_native_function(&names.has, HAS_FUNCTION, 2);
         define_native_function(&names.isExtensible, IS_EXTENSIBLE_FUNCTION, 1);
-        define_native_function(&names.ownKeys, raw_native!(ReflectObject::own_keys), 1);
+        define_native_function(&names.ownKeys, OWN_KEYS_FUNCTION, 1);
         define_native_function(
             &names.preventExtensions,
             raw_native!(ReflectObject::prevent_extensions),
@@ -322,6 +325,14 @@ impl ReflectObject {
         }
 
         // 2. Let keys be ? target.[[OwnPropertyKeys]]().
+        if let Some(keys) = try_own_property_keys_without_running_code(
+            vm,
+            realm,
+            target.as_object(),
+            OwnPropertyKeyTypes::StringAndSymbol,
+        ) {
+            return Ok(keys);
+        }
         let keys = target.as_object().internal_own_property_keys(vm)?;
 
         // 3. Return CreateArrayFromList(keys).

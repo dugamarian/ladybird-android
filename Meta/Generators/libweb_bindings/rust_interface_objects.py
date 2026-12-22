@@ -24,7 +24,7 @@ from Generators.libweb_bindings.intrinsics import interface_prototype_has_immuta
 from Generators.libweb_bindings.intrinsics import lookup_legacy_constructor
 from Generators.libweb_bindings.intrinsics import should_have_interface_object
 from Generators.libweb_bindings.named_and_indexed_properties import interface_supports_named_properties
-from Generators.libweb_bindings.named_and_indexed_properties import legacy_platform_object_info_functions
+from Generators.libweb_bindings.named_and_indexed_properties import verify_cpp_special_operations
 from Generators.libweb_bindings.overload_resolution import parameter_list_length
 from Generators.libweb_bindings.rust_bindings import direct_getter_fields
 from Generators.libweb_bindings.rust_bindings import rust_host_class_flag
@@ -547,34 +547,53 @@ static {constant}: NamespaceDefinition = NamespaceDefinition {{
 """
         )
 
+    def write_interface_exposures(
+        self, interfaces: List[Interface], exposed_by_global: Dict[str, List[Interface]]
+    ) -> None:
+        """Writes the exposure set and the exposure conditions of every interface and namespace."""
+
+        def entry(globals: List[int], extended_attributes: dict, name: str) -> str:
+            secure_context = "true" if "SecureContext" in extended_attributes else "false"
+            experimental = f'Some("{name}")' if "Experimental" in extended_attributes else "None"
+            mode = "None"
+            if "NavigatorCompatibilityMode" in extended_attributes:
+                mode = f"Some(NavigatorCompatibilityMode::{extended_attributes['NavigatorCompatibilityMode']})"
+            return f"""    InterfaceExposure {{
+        globals: &[{", ".join(str(value) for value in globals)}],
+        conditions: ExposureConditions {{ secure_context: {secure_context}, experimental_name: {experimental}, navigator_compatibility_mode: {mode} }},
+    }},
+"""
+
+        exposed_names = {
+            global_name: {interface.name for interface in exposed} for global_name, exposed in exposed_by_global.items()
+        }
+        entries = [entry([], {}, "")]
+        for interface in interfaces:
+            globals = [self.value(name) for name, exposed in exposed_names.items() if interface.name in exposed]
+            entries.append(entry(globals, interface.extended_attributes, interface.name))
+        self.out.write(
+            f"""
+/// Where each interface and namespace is exposed, by the value of its Web::Bindings::InterfaceName.
+pub(crate) static INTERFACE_EXPOSURES: [InterfaceExposure; {len(entries)}] = [
+{"".join(entries)}];
+"""
+        )
+
     def write_exposed_interfaces(self, table: str, exposed_interfaces: List[Interface], is_window: bool) -> None:
         entries = []
 
         def entry(name: str, accessor: str, interface: Interface) -> str:
-            extended_attributes = interface.extended_attributes
-            secure_context = "true" if "SecureContext" in extended_attributes else "false"
-            experimental = f'Some("{interface.name}")' if "Experimental" in extended_attributes else "None"
-            mode = "None"
-            if "NavigatorCompatibilityMode" in extended_attributes:
-                mode = f"Some(NavigatorCompatibilityMode::{extended_attributes['NavigatorCompatibilityMode']})"
             return f"""    ExposedInterface {{
         name: "{name}",
         accessor: {accessor},
-        conditions: ExposureConditions {{ secure_context: {secure_context}, experimental_name: {experimental}, navigator_compatibility_mode: {mode} }},
+        conditions: &INTERFACE_EXPOSURES[{self.value(interface.name)}].conditions,
     }},
 """
 
         for interface in exposed_interfaces:
             id = self.value(interface.name)
             if interface.is_namespace:
-                entries.append(
-                    f"""    ExposedInterface {{
-        name: "{interface.name}",
-        accessor: namespace_object_accessor::<{id}>,
-        conditions: ExposureConditions {{ secure_context: false, experimental_name: None, navigator_compatibility_mode: None }},
-    }},
-"""
-                )
+                entries.append(entry(interface.name, f"namespace_object_accessor::<{id}>", interface))
                 continue
             if "LegacyNamespace" in interface.extended_attributes:
                 continue
@@ -614,9 +633,9 @@ IMPORTS = """    use core::ffi::c_void;
         set_interface_prototype_object_prototype,
     };
     use crate::bindings::intrinsics::{
-        ExposedInterface, ExposureConditions, InterfaceDefinition, InterfaceObjectMetadata, IntrinsicDefinition,
-        IteratorPrototypeDefinition, LegacyFactoryFunctionDefinition, NamespaceDefinition, define_exposed_interfaces,
-        define_unforgeable_attribute, interface_object_accessor, interface_object_host_class,
+        ExposedInterface, ExposureConditions, InterfaceDefinition, InterfaceExposure, InterfaceObjectMetadata,
+        IntrinsicDefinition, IteratorPrototypeDefinition, LegacyFactoryFunctionDefinition, NamespaceDefinition,
+        define_exposed_interfaces, define_unforgeable_attribute, interface_object_accessor, interface_object_host_class,
         interface_prototype_object_host_class, legacy_factory_function_accessor, named_properties_object,
         namespace_object_accessor,
     };
@@ -692,13 +711,15 @@ pub(crate) fn iterator_prototype_definition(interface_name: u16) -> &'static Ite
 """
     )
 
-    for global_name, exposed in (
-        ("Window", interface_sets.window_exposed),
-        ("DedicatedWorkerGlobalScope", interface_sets.dedicated_worker_exposed),
-        ("SharedWorkerGlobalScope", interface_sets.shared_worker_exposed),
-        ("ServiceWorkerGlobalScope", interface_sets.service_worker_exposed),
-        ("AudioWorkletGlobalScope", interface_sets.audio_worklet_exposed),
-    ):
+    exposed_by_global = {
+        "Window": interface_sets.window_exposed,
+        "DedicatedWorkerGlobalScope": interface_sets.dedicated_worker_exposed,
+        "SharedWorkerGlobalScope": interface_sets.shared_worker_exposed,
+        "ServiceWorkerGlobalScope": interface_sets.service_worker_exposed,
+        "AudioWorkletGlobalScope": interface_sets.audio_worklet_exposed,
+    }
+    writer.write_interface_exposures(intrinsics, exposed_by_global)
+    for global_name, exposed in exposed_by_global.items():
         writer.write_exposed_interfaces(GLOBAL_EXPOSURE_TABLES[global_name], exposed, global_name == "Window")
 
     arms = "".join(
@@ -734,7 +755,6 @@ WRAPPER_CLASSES_IMPORTS = """    use core::ffi::c_void;
         JS_HOST_CLASS_NOT_CACHEABLE_FOR_PROPERTY_ABSENCE, JS_HOST_CLASS_OBJECT,
         JS_HOST_CLASS_REQUIRES_SLOW_ADD_OWN_PROPERTY, JSHostClass,
     };
-    use libweb_rust::dom::bindings::HookException;
 
     use crate::bindings::intrinsics::{CppWrapperClass, WrapperCreation};
     use crate::bindings::platform_object::{
@@ -744,18 +764,6 @@ WRAPPER_CLASSES_IMPORTS = """    use core::ffi::c_void;
     };
     use crate::html::location_internal_methods::web_html_location_wrapper_hooks;
 """
-
-# The Rust signatures of the special operations of the interfaces implemented in C++, see
-# named_and_indexed_properties.legacy_platform_object_function_signature().
-CPP_SPECIAL_OPERATION_RUST_SIGNATURES = {
-    "wrappable_item": "(wrappable: *mut c_void, index: u32) -> *mut c_void",
-    "wrappable_set_value_of_new_indexed_property": (
-        "(wrappable: *mut c_void, index: u32, value: *mut c_void, exception: *mut HookException) -> bool"
-    ),
-    "wrappable_set_value_of_existing_indexed_property": (
-        "(wrappable: *mut c_void, index: u32, value: *mut c_void, exception: *mut HookException) -> bool"
-    ),
-}
 
 
 def cpp_wrapper_creation(context: GenerationContext, interface: Interface) -> str:
@@ -768,16 +776,11 @@ def cpp_wrapper_creation(context: GenerationContext, interface: Interface) -> st
 
 
 def write_cpp_wrapper_host_class(out: TextIO, context: GenerationContext, interface: Interface) -> None:
-    """The class of the wrappers of an interface implemented in C++, with the LegacyPlatformObjectInfo through which the
-    internal methods of a legacy platform object call the C++ functions of its special operations."""
+    """The class of the wrappers of an interface implemented in C++, with the LegacyPlatformObjectInfo of a legacy
+    platform object."""
+    verify_cpp_special_operations(interface)
     fields = legacy_platform_object_info_fields(context, interface)
-    functions = legacy_platform_object_info_functions(context, interface)
-    info_fields = None
-    if fields is not None:
-        info_fields = [(field, "true") for field in fields]
-        info_fields += [(function, f"Some({name})") for function, name in functions.items()]
-    elif functions:
-        raise RuntimeError(f"Interface '{interface.name}' has special operations but is not a legacy platform object")
+    info_fields = [(field, "true") for field in fields] if fields is not None else None
     parent = parent_interface(context, interface)
     write_rust_host_class(
         out,
@@ -813,23 +816,6 @@ pub(crate) mod wrapper_classes {{
         for interface in interfaces
         if interface_needs_wrapper(interface) and not is_implemented_in_rust(interface)
     ]
-
-    special_operations = sorted(
-        {
-            (function, name)
-            for interface in cpp_interfaces
-            for function, name in legacy_platform_object_info_functions(context, interface).items()
-        },
-        key=lambda entry: entry[1],
-    )
-    if special_operations:
-        out.write('\nunsafe extern "C" {\n')
-        out.write(
-            "    // The special operations of the interfaces implemented in C++, which the C++ bindings define.\n"
-        )
-        for function, name in special_operations:
-            out.write(f"    fn {name}{CPP_SPECIAL_OPERATION_RUST_SIGNATURES[function]};\n")
-        out.write("}\n\n")
 
     for interface in cpp_interfaces:
         write_cpp_wrapper_host_class(out, context, interface)

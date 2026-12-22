@@ -22,7 +22,7 @@ use libjs_jit::snapshot::{
     KeyedFeedbackSnapshot, LexicalEnvironmentTemplateSnapshot, List, ModuleBindingSnapshot, NamespaceExportSnapshot,
     NativeCallTarget, OrdinaryHasInstanceSnapshot, PrimitiveMethodSnapshot, PrimitiveReceiver, PrivateMethodSnapshot,
     PropertyCacheEntrySnapshot, PropertyCacheEntryType, PropertyCacheKind, PropertyCacheSnapshot, RegExpFlag, Row,
-    ShapeSnapshot, Snapshot, SnapshotWriter, StressOptions, SuperBaseSnapshot, SuperConstructTarget,
+    ShapeSnapshot, Snapshot, SnapshotWriter, StressOptions, SuperBaseSnapshot, SuperConstructTarget, TemporalField,
     TypedArraySnapshot,
 };
 
@@ -51,6 +51,8 @@ use crate::layout::property_lookup_cache::{GlobalVariableCache, PropertyLookupCa
 use crate::layout::shape::MAX_TRANSITIONS_BEFORE_CONVERTING_TO_DICTIONARY;
 use crate::layout::value::Value;
 use crate::layout_forward::RawNativeFunctionPointer;
+use crate::runtime::array_buffer_constructor;
+use crate::runtime::array_buffer_constructor::ArrayBufferConstructor;
 use crate::runtime::array_buffer_prototype;
 use crate::runtime::array_constructor;
 use crate::runtime::array_constructor::ArrayConstructor;
@@ -72,6 +74,7 @@ use crate::runtime::module_environment::ExportTarget;
 use crate::runtime::module_namespace_object::ModuleNamespaceObject;
 use crate::runtime::native_javascript_backed_function::NativeJavaScriptBackedFunction;
 use crate::runtime::number_constructor::NumberConstructor;
+use crate::runtime::number_prototype;
 use crate::runtime::object::attributes_for;
 use crate::runtime::object_constructor::{self, ObjectConstructor};
 use crate::runtime::object_prototype;
@@ -87,6 +90,8 @@ use crate::runtime::regexp_string_iterator_prototype;
 use crate::runtime::set_constructor::SetConstructor;
 use crate::runtime::set_prototype;
 use crate::runtime::shape::{Shape, ShapeKey};
+use crate::runtime::shared_array_buffer_constructor::SharedArrayBufferConstructor;
+use crate::runtime::shared_array_buffer_prototype;
 use crate::runtime::shared_function_instance_data::ClosureCount;
 use crate::runtime::shared_function_instance_data::ConstructorKind;
 use crate::runtime::shared_function_instance_data::FunctionKind;
@@ -96,6 +101,9 @@ use crate::runtime::string_constructor::StringConstructor;
 use crate::runtime::string_prototype;
 use crate::runtime::symbol_constructor::SymbolConstructor;
 use crate::runtime::symbol_prototype;
+use crate::runtime::temporal::{
+    duration_prototype, instant_prototype, plain_date_time_prototype, plain_time_prototype, zoned_date_time_prototype,
+};
 use crate::runtime::typed_array::typed_array_constructor_kind;
 use crate::runtime::typed_array_prototype;
 use crate::runtime::weak_map_constructor::WeakMapConstructor;
@@ -243,6 +251,12 @@ fn intrinsic_of(vm: &Vm, cell: Option<Gc<CellHeader>>) -> Option<Intrinsic> {
     {
         return Some(Intrinsic::TypedArrayConstructor);
     }
+    if cell.downcast::<ArrayBufferConstructor>().is_some() {
+        return Some(Intrinsic::ArrayBufferConstructor);
+    }
+    if cell.downcast::<SharedArrayBufferConstructor>().is_some() {
+        return Some(Intrinsic::SharedArrayBufferConstructor);
+    }
     if cell.downcast::<ProxyConstructor>().is_some() {
         return Some(Intrinsic::ProxyConstructor);
     }
@@ -330,6 +344,8 @@ static NATIVE_INTRINSICS: &[(&RawNativeFunctionPointer, Intrinsic)] = &[
     ),
     (&object_constructor::IS_FUNCTION, Intrinsic::ObjectIs),
     (&object_constructor::KEYS_FUNCTION, Intrinsic::ObjectKeys),
+    (&object_constructor::VALUES_FUNCTION, Intrinsic::ObjectValues),
+    (&object_constructor::ENTRIES_FUNCTION, Intrinsic::ObjectEntries),
     (
         &object_constructor::GET_PROTOTYPE_OF_FUNCTION,
         Intrinsic::GetPrototypeOf,
@@ -339,6 +355,35 @@ static NATIVE_INTRINSICS: &[(&RawNativeFunctionPointer, Intrinsic)] = &[
         Intrinsic::GetPrototypeOf,
     ),
     (&object_constructor::CREATE_FUNCTION, Intrinsic::ObjectCreate),
+    (&object_constructor::ASSIGN_FUNCTION, Intrinsic::ObjectAssign),
+    (
+        &crate::runtime::intrinsics::ARRAY_SPECIES_CREATE_FUNCTION,
+        Intrinsic::ArraySpeciesCreate,
+    ),
+    (
+        &object_constructor::DEFINE_PROPERTY_FUNCTION,
+        Intrinsic::ObjectDefineProperty,
+    ),
+    (
+        &crate::runtime::reflect_object::DEFINE_PROPERTY_FUNCTION,
+        Intrinsic::ReflectDefineProperty,
+    ),
+    (
+        &object_constructor::GET_OWN_PROPERTY_NAMES_FUNCTION,
+        Intrinsic::ObjectGetOwnPropertyNames,
+    ),
+    (
+        &object_constructor::GET_OWN_PROPERTY_SYMBOLS_FUNCTION,
+        Intrinsic::ObjectGetOwnPropertySymbols,
+    ),
+    (
+        &crate::runtime::reflect_object::OWN_KEYS_FUNCTION,
+        Intrinsic::ReflectOwnKeys,
+    ),
+    (
+        &object_constructor::GET_OWN_PROPERTY_DESCRIPTOR_FUNCTION,
+        Intrinsic::ObjectGetOwnPropertyDescriptor,
+    ),
     (
         &crate::runtime::iterator_prototype::SYMBOL_ITERATOR_FUNCTION,
         Intrinsic::ReturnsThisValue,
@@ -378,6 +423,14 @@ static NATIVE_INTRINSICS: &[(&RawNativeFunctionPointer, Intrinsic)] = &[
         Intrinsic::ObjectPrototypeToString,
     ),
     (&object_prototype::VALUE_OF_FUNCTION, Intrinsic::ObjectPrototypeValueOf),
+    (
+        &crate::runtime::number_prototype::VALUE_OF_FUNCTION,
+        Intrinsic::NumberPrototypeValueOf,
+    ),
+    (
+        &crate::runtime::boolean_prototype::VALUE_OF_FUNCTION,
+        Intrinsic::BooleanPrototypeValueOf,
+    ),
     (&array_constructor::IS_ARRAY_FUNCTION, Intrinsic::ArrayIsArray),
     (&array_constructor::OF_FUNCTION, Intrinsic::ArrayOf),
     (&big_int_constructor::AS_INT_N_FUNCTION, Intrinsic::BigIntAsIntN),
@@ -466,6 +519,15 @@ static NATIVE_INTRINSICS: &[(&RawNativeFunctionPointer, Intrinsic)] = &[
     (&string_prototype::VALUE_OF_FUNCTION, Intrinsic::StringPrototypeValueOf),
     (&string_prototype::TO_STRING_FUNCTION, Intrinsic::StringPrototypeValueOf),
     (&string_prototype::CONCAT_FUNCTION, Intrinsic::StringPrototypeConcat),
+    (&number_prototype::TO_FIXED_FUNCTION, Intrinsic::NumberPrototypeToFixed),
+    (
+        &number_prototype::TO_PRECISION_FUNCTION,
+        Intrinsic::NumberPrototypeToPrecision,
+    ),
+    (
+        &number_prototype::TO_EXPONENTIAL_FUNCTION,
+        Intrinsic::NumberPrototypeToExponential,
+    ),
     (
         &symbol_prototype::TO_STRING_FUNCTION,
         Intrinsic::SymbolPrototypeToString,
@@ -569,6 +631,102 @@ static NATIVE_INTRINSICS: &[(&RawNativeFunctionPointer, Intrinsic)] = &[
         &regexp_prototype::STICKY_GETTER,
         Intrinsic::RegExpPrototypeFlag(RegExpFlag::Sticky),
     ),
+    (
+        &duration_prototype::YEARS_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::DurationYears),
+    ),
+    (
+        &duration_prototype::MONTHS_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::DurationMonths),
+    ),
+    (
+        &duration_prototype::WEEKS_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::DurationWeeks),
+    ),
+    (
+        &duration_prototype::DAYS_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::DurationDays),
+    ),
+    (
+        &duration_prototype::HOURS_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::DurationHours),
+    ),
+    (
+        &duration_prototype::MINUTES_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::DurationMinutes),
+    ),
+    (
+        &duration_prototype::SECONDS_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::DurationSeconds),
+    ),
+    (
+        &duration_prototype::MILLISECONDS_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::DurationMilliseconds),
+    ),
+    (
+        &duration_prototype::MICROSECONDS_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::DurationMicroseconds),
+    ),
+    (
+        &duration_prototype::NANOSECONDS_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::DurationNanoseconds),
+    ),
+    (
+        &instant_prototype::EPOCH_MILLISECONDS_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::InstantEpochMilliseconds),
+    ),
+    (
+        &zoned_date_time_prototype::EPOCH_MILLISECONDS_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::ZonedDateTimeEpochMilliseconds),
+    ),
+    (
+        &plain_time_prototype::HOUR_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::PlainTimeHour),
+    ),
+    (
+        &plain_time_prototype::MINUTE_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::PlainTimeMinute),
+    ),
+    (
+        &plain_time_prototype::SECOND_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::PlainTimeSecond),
+    ),
+    (
+        &plain_time_prototype::MILLISECOND_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::PlainTimeMillisecond),
+    ),
+    (
+        &plain_time_prototype::MICROSECOND_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::PlainTimeMicrosecond),
+    ),
+    (
+        &plain_time_prototype::NANOSECOND_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::PlainTimeNanosecond),
+    ),
+    (
+        &plain_date_time_prototype::HOUR_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::PlainDateTimeHour),
+    ),
+    (
+        &plain_date_time_prototype::MINUTE_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::PlainDateTimeMinute),
+    ),
+    (
+        &plain_date_time_prototype::SECOND_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::PlainDateTimeSecond),
+    ),
+    (
+        &plain_date_time_prototype::MILLISECOND_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::PlainDateTimeMillisecond),
+    ),
+    (
+        &plain_date_time_prototype::MICROSECOND_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::PlainDateTimeMicrosecond),
+    ),
+    (
+        &plain_date_time_prototype::NANOSECOND_GETTER,
+        Intrinsic::TemporalGetter(TemporalField::PlainDateTimeNanosecond),
+    ),
     (&date_constructor::NOW_FUNCTION, Intrinsic::DateNow),
     (&date_prototype::GET_TIME_FUNCTION, Intrinsic::DatePrototypeGetTime),
     (&date_prototype::SET_TIME_FUNCTION, Intrinsic::DatePrototypeSetTime),
@@ -665,6 +823,31 @@ static NATIVE_INTRINSICS: &[(&RawNativeFunctionPointer, Intrinsic)] = &[
     (
         &array_buffer_prototype::BYTE_LENGTH_GETTER,
         Intrinsic::ArrayBufferPrototypeByteLength,
+    ),
+    (
+        &shared_array_buffer_prototype::BYTE_LENGTH_GETTER,
+        Intrinsic::SharedArrayBufferPrototypeByteLength,
+    ),
+    (
+        &typed_array_prototype::BUFFER_GETTER,
+        Intrinsic::TypedArrayPrototypeBuffer,
+    ),
+    (
+        &typed_array_prototype::TO_STRING_TAG_GETTER,
+        Intrinsic::TypedArrayPrototypeToStringTag,
+    ),
+    (&typed_array_prototype::SET_FUNCTION, Intrinsic::TypedArrayPrototypeSet),
+    (
+        &typed_array_prototype::FILL_FUNCTION,
+        Intrinsic::TypedArrayPrototypeFill,
+    ),
+    (
+        &typed_array_prototype::SUBARRAY_FUNCTION,
+        Intrinsic::TypedArrayPrototypeSubarray,
+    ),
+    (
+        &array_buffer_constructor::IS_VIEW_FUNCTION,
+        Intrinsic::ArrayBufferIsView,
     ),
 ];
 
@@ -1389,7 +1572,11 @@ impl SnapshotBuilder<'_> {
             bound_arguments_start: 0,
             bound_argument_count: 0,
             native_call: None,
+            direct_call: None,
         };
+        if forwarding == Forwarding::Callback {
+            self.describe_callback(&mut snapshot, call, target, caller);
+        }
         if forwarding == Forwarding::Call
             && let Some((function, entry)) = native_function_call_target(self.vm, target, caller.realm)
         {
@@ -1416,6 +1603,36 @@ impl SnapshotBuilder<'_> {
             }
         }
         Some(snapshot)
+    }
+
+    /// Describes the callback that the single callee of a call site, a builtin written in JavaScript, called back,
+    /// like `call_feedback()` describes the single callee of a call site: which intrinsic it is, if it is one of the
+    /// code's realm, and how JIT code can call it directly. The builtin's calls of its callback are built from this.
+    fn describe_callback(
+        &mut self,
+        snapshot: &mut ForwardedCallSnapshot,
+        call: CallSite<'_>,
+        target: Gc<CellHeader>,
+        caller: &Entry,
+    ) {
+        snapshot.target_intrinsic = intrinsic_in_realm(self.vm, Some(target), caller.realm);
+        let closures = call.flags.get() & call_feedback_flags::FORWARDED_CLOSURES != 0;
+        // NB: The template of a direct call's function environment is one of the executable whose call it is, and the
+        //     builtin calls its callback, not the executable this site is in. Like methods of prototypes, callbacks
+        //     that need a function environment get no direct call.
+        if let Some(function) = ecmascript_function(Some(target))
+            .filter(|function| function.can_inline_call() && !function.function_environment_needed())
+        {
+            snapshot.direct_call = Some(self.direct_call_target_snapshot(function, None, closures));
+        } else if !closures && let Some((function, entry)) = native_function_call_target(self.vm, target, caller.realm)
+        {
+            snapshot.native_call = Some(NativeCallTarget {
+                function: self.cell(function),
+                realm: self.cell(function.realm()),
+                entry,
+                direct_getter: None,
+            });
+        }
     }
 
     /// Describes the single constructor of a construct site if JIT code can inline its construct: a base constructor
@@ -1708,6 +1925,14 @@ impl SnapshotBuilder<'_> {
             target_builtin: target.and_then(|target| target.downcast::<RawNativeFunction>()?.builtin()),
             ..CallFeedbackSnapshot::default()
         };
+        // NB: The call cache keeps the last callee it was linked to, which the snapshot knows as an intrinsic like the
+        //     first one, and only if it is another function.
+        if !monomorphic
+            && let Some(last) = call.last_linked_callee().filter(|last| Some(*last) != target)
+            && let Some(intrinsic) = intrinsic_in_realm(self.vm, Some(last), entry.realm)
+        {
+            snapshot.last_intrinsic = Some((self.cell(last), intrinsic));
+        }
         let direct_target = direct_call_target(call);
         if monomorphic || direct_target.is_some() {
             snapshot.inline_executable = self.inline_executable_index(target, entry);

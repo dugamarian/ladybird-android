@@ -11,6 +11,7 @@ mod canvas_stillness;
 mod drag_images;
 mod input;
 pub mod messages;
+mod placeholder_canvases;
 pub mod presenting;
 mod remote_layers;
 mod testing;
@@ -33,11 +34,11 @@ use crate::remote_layers::RemoteLayers;
 use crate::surfaces::painting_surface::PaintingSurface;
 use crate::wheel_gesture_routing::WheelGestureIdAllocator;
 use ak::time::{Duration, MonotonicTime};
-use libcompositing_rust::display_list::commands::CanvasId;
 use libcompositing_rust::display_list::summary::DisplayListSummary;
 use libcompositing_rust::ipc_types::Compositing_ContextVisibility as ContextVisibility;
 use libcompositing_rust::scrolling::{CompositorContextId, KeyboardScrollState, ScrollStateSnapshot};
 use libgfx_rust::{FloatPoint, IntPoint, IntSize};
+use placeholder_canvases::PlaceholderCanvases;
 use presenting::{PendingAsyncPresent, PresentationCapabilities};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -67,6 +68,7 @@ pub struct CompositorCore {
     remote_layers: RefCell<RemoteLayers>,
     canvas_2d_contexts: RefCell<crate::canvas_2d_contexts::Canvas2DContexts>,
     webgl_contexts: RefCell<crate::webgl::WebGLContexts>,
+    placeholder_canvases: RefCell<PlaceholderCanvases>,
     canvas_activity: RefCell<crate::canvas_activity::CanvasActivity>,
     pub(crate) canvas_captures: RefCell<crate::canvas_capture::CanvasCaptures>,
     canvases_coming_to_rest_timer_is_set: Cell<bool>,
@@ -205,6 +207,7 @@ impl CompositorCore {
             remote_layers: RefCell::default(),
             canvas_2d_contexts: RefCell::default(),
             webgl_contexts: RefCell::default(),
+            placeholder_canvases: RefCell::default(),
             canvas_activity: RefCell::default(),
             canvas_captures: RefCell::default(),
             canvases_coming_to_rest_timer_is_set: Cell::new(false),
@@ -706,29 +709,6 @@ impl CompositorCore {
         self.finish_entry(now);
     }
 
-    // The contexts that drew the placeholder last show its new pixels next.
-    pub fn placeholder_canvas_was_committed(&self, client: WebContentClientId, canvas_id: u64, now: MonotonicTime) {
-        let _entered = self.enter();
-
-        self.note_canvas_changes(client, &[CanvasId(canvas_id)], now);
-        let context_ids: Vec<CompositorContextId> = self
-            .contexts_of_client(client)
-            .map(|(context_id, _)| context_id)
-            .filter(|&context_id| {
-                self.presenting_of(context_id)
-                    .is_some_and(|presenting| presenting.borrow().draws_canvas(canvas_id))
-            })
-            .collect();
-        for context_id in context_ids {
-            self.present_changed_live_content(context_id, now);
-        }
-        self.canvas_captures
-            .borrow_mut()
-            .placeholder_was_committed(client, CanvasId(canvas_id), now);
-        self.capture_due_canvas_frames(now);
-        self.finish_entry(now);
-    }
-
     pub fn paint_screenshot(
         &self,
         context_id: CompositorContextId,
@@ -874,6 +854,7 @@ impl CompositorCore {
             self.host.cancel_timer(context_id, ContextTimer::HiddenStoreRetirement);
             self.host
                 .cancel_timer(context_id, ContextTimer::HiddenLastStoreRetirement);
+            self.host.cancel_timer(context_id, ContextTimer::HiddenTilePurge);
             self.host.cancel_timer(context_id, ContextTimer::HiddenTileDrop);
             self.restore_backing_stores_retired_while_hidden(context_id, now);
             self.resume_presentation_after_becoming_visible(context_id, now);
@@ -914,7 +895,12 @@ impl CompositorCore {
             ContextTimer::SurplusStoreRetirement => self.retire_idle_surplus_backing_stores(context_id),
             ContextTimer::HiddenStoreRetirement => self.retire_backing_stores_of_hidden_context(context_id),
             ContextTimer::HiddenLastStoreRetirement => self.retire_every_backing_store_of_hidden_context(context_id),
-            ContextTimer::HiddenTileDrop => self.drop_tiles_and_images_of_hidden_context(context_id),
+            ContextTimer::HiddenTilePurge => self.let_go_of_tiles_and_images_of_hidden_context(
+                context_id,
+                ContextPresenting::let_system_purge_tiles_or_drop_them,
+            ),
+            ContextTimer::HiddenTileDrop => self
+                .let_go_of_tiles_and_images_of_hidden_context(context_id, ContextPresenting::drop_tiles_while_hidden),
             ContextTimer::SpareTileEviction => {
                 if let Some(presenting) = self.presenting_of(context_id) {
                     let environment = self.environment(

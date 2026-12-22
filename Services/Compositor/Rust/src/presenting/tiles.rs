@@ -340,6 +340,34 @@ pub(super) struct LayerTiles {
 }
 
 impl LayerTiles {
+    /// Lets the system take the memory of the surfaces when it runs short, and answers whether it may take that of all.
+    pub(super) fn let_system_purge_surfaces(&mut self) -> bool {
+        self.spare_surfaces = SpareSurfaces::default();
+        self.pool
+            .values()
+            .filter_map(PooledTile::surface)
+            .all(|surface| surface.let_system_purge_unless_in_use())
+    }
+
+    /// Keeps the system from purging the surfaces from now on. A tile whose surface it purged is rastered again by the
+    /// next frame that shows it. Answers whether every tile still holds its pixels.
+    pub(super) fn keep_system_from_purging_surfaces(&mut self) -> bool {
+        for (surface, _) in &self.spare_surfaces.least_recently_spared_first {
+            surface.keep_system_from_purging();
+        }
+        let mut every_tile_holds_its_pixels = true;
+        for tile in self.pool.values_mut() {
+            if tile
+                .surface()
+                .is_some_and(|surface| !surface.keep_system_from_purging())
+            {
+                tile.holds_current_pixels = false;
+                every_tile_holds_its_pixels = false;
+            }
+        }
+        every_tile_holds_its_pixels
+    }
+
     pub(super) fn surfaces_made(&self) -> u64 {
         self.surfaces_made
     }
@@ -1124,7 +1152,7 @@ fn create_tile_surface_on_backend_of(
     pixel_range: PixelRange,
 ) -> Option<Rc<PresentableSurface>> {
     let surface_window_server_can_show = window_server_shows_tiles
-        .then(|| raster.create_presentable_surface(size, like, pixel_range))
+        .then(|| raster.create_presentable_surface(size, Some(like), pixel_range))
         .flatten()
         .filter(|surface| {
             surface.can_be_shown_by_window_server() && surface.painting_surface().shares_backend_with(like)

@@ -16,7 +16,6 @@
 #include <LibWeb/Animations/RecordHandles.h>
 #include <LibWeb/Bindings/MainThreadVM.h>
 #include <LibWeb/CSS/FontComputer.h>
-#include <LibWeb/CSS/FontFaceSet.h>
 #include <LibWeb/CSS/StyleComputer.h>
 #include <LibWeb/CSS/StyleScope.h>
 #include <LibWeb/DOM/Document.h>
@@ -866,7 +865,11 @@ static HeldTasks tasks_rendering_update_holds(Vector<GC::Root<DOM::Document>> co
     return HeldTasks::None;
 }
 
-static void update_style_and_layout_for_rendering(DOM::Document&, u64 update_serial);
+enum class SkipsRowsEnrolledSinceLastRecord : bool {
+    No,
+    Yes,
+};
+static void update_style_and_layout_for_rendering(DOM::Document&, u64 update_serial, SkipsRowsEnrolledSinceLastRecord = SkipsRowsEnrolledSinceLastRecord::No);
 
 // https://html.spec.whatwg.org/multipage/webappapis.html#update-the-rendering
 // NB: The documents step 3 of update the rendering keeps.
@@ -1218,6 +1221,10 @@ void EventLoop::update_the_rendering()
                     flies = document.let_layout_fly(blocker);
                 }
                 if (flies) {
+                    // NB: Script runs beside the update from here on, and the rows its style changes enroll to
+                    //     remember their size wait for the next update to record it.
+                    if (auto* layout_node_arena = document.layout_node_arena_if_created())
+                        Layout::RustFFI::render_state_note_rendering_update_flies(layout_node_arena->host());
                     // The rendering task ends here: a rendering opportunity meanwhile queues the next one, which keeps
                     // its place in the queue until this update has finished.
                     m_running_rendering_task = false;
@@ -1247,15 +1254,16 @@ void EventLoop::update_whether_font_face_sets_are_pending_on_the_environment(Vec
         // - the document has pending stylesheet requests
         // - the document has pending layout operations which might cause the user agent to request a font, or which depend on recently-loaded fonts
         TemporaryExecutionContext context(document->relevant_settings_object(), TemporaryExecutionContext::CallbacksEnabled::Yes);
-        document->fonts()->set_is_pending_on_the_environment(document->readiness() == DocumentReadyState::Loading
-            || document->has_pending_style_sheet_requests()
-            || (taken_layout == TakenLayout::UpToDate && !document->layout_is_up_to_date()));
+        CSS::web_css_font_computer_set_fonts_are_pending_on_the_environment(document->font_computer(),
+            document->readiness() == DocumentReadyState::Loading
+                || document->has_pending_style_sheet_requests()
+                || (taken_layout == TakenLayout::UpToDate && !document->layout_is_up_to_date()));
     }
 }
 
 // Step 16 of updating the rendering, for one doc of docs: its style and layout, and the resize observations they
 // answer.
-static void update_style_and_layout_for_rendering(DOM::Document& document, u64 update_serial)
+static void update_style_and_layout_for_rendering(DOM::Document& document, u64 update_serial, SkipsRowsEnrolledSinceLastRecord skips_rows_enrolled_since_last_record)
 {
     // 1. Let resizeObserverDepth be 0.
     size_t resize_observer_depth = 0;
@@ -1345,6 +1353,14 @@ static void update_style_and_layout_for_rendering(DOM::Document& document, u64 u
 
         // 5. Gather active resize observations at depth resizeObserverDepth for doc.
         document.gather_active_resize_observations_at_depth(resize_observer_depth, update_serial);
+
+        // https://drafts.csswg.org/css-sizing-4/#last-remembered
+        // At the time that ResizeObserver events are determined and delivered, elements with auto in
+        // contain-intrinsic-size record their last remembered size.
+        // NB: The sizes are recorded before any ResizeObserver callback runs, which may already make an element skip
+        //     its contents.
+        if (auto* layout_node_arena = document.layout_node_arena_if_created())
+            Layout::RustFFI::render_state_record_last_remembered_sizes(layout_node_arena->host(), skips_rows_enrolled_since_last_record == SkipsRowsEnrolledSinceLastRecord::Yes);
 
         // 6. If doc has active resize observations:
         if (document.has_active_resize_observations()) {
@@ -1511,7 +1527,7 @@ void EventLoop::update_the_rendering_after_style_and_layout(Vector<GC::Root<DOM:
         if (!document->navigable() || document->navigable()->active_document().ptr() != document.ptr())
             continue;
         // AD-HOC: Nothing is painted for a document whose initial paint is deferred until its fonts load.
-        if (document->font_computer().should_defer_initial_paint())
+        if (CSS::web_css_font_computer_should_defer_initial_paint(document->font_computer()))
             continue;
         web_rust_paint_timing_mark_paint_timing(*document);
     }
@@ -1624,7 +1640,11 @@ void EventLoop::resume_rendering_update_in_flight()
     {
         TemporaryChange running { m_running_rendering_task, true };
         // The style and layout of the doc whose transaction flew take it in, waiting for it to land.
-        update_style_and_layout_for_rendering(update->document(), update->serial);
+        // NB: Script that ran beside the update ran after it, as far as the script can tell, so the elements its style
+        //     changes give auto in contain-intrinsic-size record their sizes in the next update, as resize observations
+        //     it makes are gathered there.
+        auto skips_rows_enrolled_since_last_record = update->ran_script_of_beside(update->document()) ? SkipsRowsEnrolledSinceLastRecord::Yes : SkipsRowsEnrolledSinceLastRecord::No;
+        update_style_and_layout_for_rendering(update->document(), update->serial, skips_rows_enrolled_since_last_record);
         update_the_rendering_after_style_and_layout(update->docs, update->frame_timestamp, update->serial, TakenLayout::UpToDate, update.ptr());
     }
     // What the steps asked for, an animation frame of a promise they resolved for one, asks for the next rendering
@@ -2046,7 +2066,7 @@ void EventLoop::add_stats(JsonObject& values) const
         available_images += DOM::RustFFI::rust_html_available_images_count(&document->list_of_available_images());
         shared_image_requests += document->shared_resource_requests().size();
         document->style_scope().for_each_css_style_sheet([&](auto&) { ++style_sheets; });
-        font_faces += document->fonts()->set_size();
+        font_faces += CSS::web_css_font_computer_font_face_count(document->font_computer());
     }
     values.set("dom.documents"sv, m_documents.size());
     values.set("dom.destroyed_documents"sv, destroyed_documents);

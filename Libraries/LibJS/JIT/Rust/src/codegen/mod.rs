@@ -29,6 +29,7 @@ mod call;
 mod call_stub;
 mod entry;
 pub mod lowering_info;
+pub use arrays::MAX_INPUT_VALUES;
 pub use call::DIRECT_CALL_MAX_INPUTS;
 pub use call::DIRECT_CALL_TEMPS;
 
@@ -43,6 +44,7 @@ pub use call_stub::generate_construct_stub;
 pub use entry::generate_entry_trampoline;
 mod array_iterators;
 mod arrays;
+mod atomics;
 mod concatenation;
 mod data_views;
 mod dates;
@@ -884,7 +886,9 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
                 lowering_info::Record::None => {}
                 lowering_info::Record::Bytes(bytes) => record_bytes = record_bytes.max(bytes),
                 lowering_info::Record::SlowPathOperands => {
-                    let (Op::Generic { opcode, executable, pc }
+                    let (Op::Generic {
+                        opcode, executable, pc, ..
+                    }
                     | Op::CallSlowPath {
                         opcode, executable, pc, ..
                     }) = node.op
@@ -1864,6 +1868,14 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
             Op::LoadElementAt { kind } => self.emit_load_element_at(node_id, *kind),
             Op::StoreElementAt { kind } => self.emit_store_element_at(node_id, *kind),
             Op::LoadDataViewValue { element } => self.emit_load_data_view_value(node_id, *element),
+            Op::LoadAtomicTypedArrayLength => self.emit_load_atomic_typed_array_length(node_id),
+            Op::LoadAtomicTypedArrayDataOffset => self.emit_load_atomic_typed_array_data_offset(node_id),
+            Op::LoadTypedArrayKind => {
+                let address = Address::new(self.input(node_id, 0), self.runtime.layout.typed_array_kind as i32);
+                self.masm.load8(self.output(node_id), &address);
+            }
+            Op::AtomicsAccess { op, element } => self.emit_atomics_access(node_id, *op, *element),
+            Op::SpinLoopHint => self.masm.spin_loop_hint(),
             Op::StoreDataViewValue { element } => self.emit_store_data_view_value(node_id, *element),
             Op::CheckNotHole => self.emit_check_not_hole(node_id),
             Op::SameValue => self.emit_same_value(node_id),
@@ -1894,11 +1906,26 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
                 if function == 0 {
                     return Err(CompileFailure::MissingRuntimeHelper { opcode: None });
                 }
+                let values = match node.op {
+                    Op::CallIntrinsic { intrinsic } => intrinsic.helper_call().and_then(|call| call.values_input()),
+                    _ => None,
+                };
+                // NB: The values of a last `HelperOperand::Values` go on the native stack, and their address and count
+                //     in the argument registers after those of the inputs before them.
+                let bytes = values.map_or(0, |first| self.push_input_values(node_id, first, first + 1));
                 self.masm.move64(M::ARGUMENT_GPRS[0], self.pinned.vm);
                 self.masm.call_absolute(function);
+                if bytes != 0 {
+                    self.masm.add64_imm(M::STACK_POINTER, M::STACK_POINTER, bytes);
+                }
             }
-            Op::Generic { opcode, executable, pc } => {
-                self.emit_generic(*opcode, *executable, *pc)?;
+            Op::Generic {
+                opcode,
+                executable,
+                pc,
+                call,
+            } => {
+                self.emit_generic(*opcode, *executable, *pc, *call)?;
             }
             Op::CallNativeAccessor {
                 executable,
@@ -2259,6 +2286,7 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
                 executable,
                 pc,
                 saves_registers: false,
+                ..
             } => self.emit_slow_path_call_on_values(node_id, *opcode, *executable, *pc)?,
         }
 
@@ -2871,6 +2899,16 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
                 self.masm
                     .branch64_imm(when(Condition::Equal), scratch, class as i64, target);
             }
+            BranchCondition::TypedArray => {
+                self.masm
+                    .load16(scratch, &Address::new(input, self.runtime.offsets.object_flags as i32));
+                self.masm.branch_test32(
+                    when(Condition::NonZero),
+                    scratch,
+                    u32::from(self.runtime.layout.object_flag_is_typed_array),
+                    target,
+                );
+            }
             BranchCondition::PlainArrayPrototypeChain => {
                 self.emit_branch_on_plain_array_prototype_chain(node, input, target, invert);
             }
@@ -3010,14 +3048,25 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
     /// its operands in their frame slots or, while `slow_path_values` is
     /// set, in the node's inputs. Returns where the first of the outputs
     /// that are SSA values is, in layout order.
+    /// What the generic call of the `Generic` or `CallSlowPath` node `node` may assume of its callee (see
+    /// `GenericCall`).
+    fn generic_call_of(&self, node: NodeId) -> Option<u32> {
+        match self.graph.node(node).op {
+            Op::Generic { call, .. } | Op::CallSlowPath { call, .. } => call,
+            _ => None,
+        }
+    }
+
     fn emit_generic(
         &mut self,
         opcode: crate::bytecode::OpCode,
         executable: u32,
         pc: u32,
+        call: Option<u32>,
     ) -> Result<Option<OutputSource>, CompileFailure> {
         if opcode == crate::bytecode::OpCode::Call && self.makes_dynamic_calls() {
-            self.emit_generic_js_call(executable, pc)?;
+            let call = call.and_then(|call| self.graph.generic_calls.get(call as usize).copied());
+            self.emit_generic_js_call(executable, pc, call)?;
             return Ok(None);
         }
         if opcode == crate::bytecode::OpCode::CallWithRestArguments
@@ -3179,7 +3228,7 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
         //     of calls from the frame, and calls leave their result there.
         if is_js_call {
             self.emit_store_operand_inputs(node, &operands, &registers)?;
-            self.emit_generic(opcode, executable, pc)?;
+            self.emit_generic(opcode, executable, pc, self.generic_call_of(node))?;
             if let (Some(destination), Some(Location::Register(output))) =
                 (ssa_outputs.first(), self.allocation.output(node))
             {
@@ -3193,7 +3242,7 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
         self.set_slow_path_values(node, &operands, registers);
         self.slow_path_ssa_outputs = ssa_outputs;
         self.spare_operands = operands;
-        let source = self.emit_generic(opcode, executable, pc);
+        let source = self.emit_generic(opcode, executable, pc, self.generic_call_of(node));
         self.slow_path_values = None;
         let source = source?;
         // NB: The value of a conditional jump is the control word, which is
@@ -3271,7 +3320,7 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
             //     result there.
             if slow_path_call(opcode) == Some(SlowPathCall::JitCall) {
                 self.emit_store_operand_inputs(node, &operands, registers)?;
-                self.emit_generic(opcode, executable, pc)?;
+                self.emit_generic(opcode, executable, pc, self.generic_call_of(node))?;
                 let destination = ssa_outputs.first().copied();
                 (self.spare_operands, self.slow_path_ssa_outputs) = (operands, ssa_outputs);
                 let Some(destination) = destination else {
@@ -3285,7 +3334,7 @@ impl<'a, M: PortableMacroAssembler> Codegen<'a, '_, M> {
             self.set_slow_path_values(node, &operands, *registers);
             self.slow_path_ssa_outputs = ssa_outputs;
             self.spare_operands = operands;
-            let source = self.emit_generic(opcode, executable, pc);
+            let source = self.emit_generic(opcode, executable, pc, self.generic_call_of(node));
             self.slow_path_values = None;
             return source;
         }

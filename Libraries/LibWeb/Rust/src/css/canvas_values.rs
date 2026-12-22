@@ -14,9 +14,8 @@ use libcompositing_rust::filter_bytes::{FfiFilterFunction, FfiFilterFunctionKind
 use libgfx_rust::font::FrozenFontList;
 use libgfx_rust::{Color, ColorFilterType};
 
-pub use crate::css::absolutize::FfiElementFacts;
 use crate::css::absolutize::{
-    AbsolutizationContext, Absolutized, absolutize, absolutize_with_element_facts, number_from_value,
+    AbsolutizationContext, Absolutized, ElementFacts, absolutize, absolutize_with_element_facts, number_from_value,
 };
 use crate::css::calc::{
     resolve_calculated_length_without_context, resolve_calculated_number_without_context,
@@ -41,12 +40,11 @@ use crate::css::style::bridge::{
     FONT_RESOLUTION_FEATURE_INPUT_COUNT, FfiHostHandle, FontResolutionFeatureInput, FontResolutionRequest,
     FontSizeAdjustKind,
 };
-use crate::css::style::font_computer::FontComputerState;
-use crate::css::style::{FontRequest, ResolvedFor};
-pub use crate::css::style_compute::FfiLengthResolutionContext;
+use crate::css::style::{FontRequest, PublishedFontFaces, ResolvedFor};
 use crate::css::style_compute::{
-    FfiComputedNumber, FfiFontMetrics, initial_value_handle, length_unit_is_absolute, px_length_unit,
-    rust_compute_font_size, rust_compute_font_style, rust_compute_font_weight, rust_compute_font_width,
+    FfiComputedNumber, FfiFontMetrics, FfiLengthResolutionContext, collect_external_value_dependencies,
+    compute_font_style, initial_value_handle, length_unit_is_absolute, px_length_unit, rust_compute_font_size,
+    rust_compute_font_weight, rust_compute_font_width,
 };
 use crate::css::style_value::{
     RetainedPropertyIdList, RetainedStyleValueData, RetainedStyleValueDataList, ShadowPayload, ShorthandPayload,
@@ -54,7 +52,10 @@ use crate::css::style_value::{
 };
 use crate::css::table_group_builder::{angle_degrees, length_px_unrounded};
 use crate::css::value_codes::{VALUE_TYPE_COLOR, VALUE_TYPE_LENGTH};
+use crate::dom::bindings;
+use crate::dom::node::NodeCell;
 use crate::platform::font_plugin::FontPlugin;
+use crate::stage::OnMainThread;
 
 /// A parsed CSS value of a canvas context, which it keeps to resolve again on every use.
 pub type CanvasStyleValue = RetainedStyleValueData;
@@ -197,25 +198,16 @@ impl<'a> CanvasColorStyle<'a> {
 
 impl CanvasEnvironment<'_> {
     fn length_resolution_context(&self) -> FfiLengthResolutionContext {
-        // NB: The metrics are CSSPixels in C++, so they are quantized as CSSPixels are.
-        let metrics = FfiFontMetrics {
-            font_size: self.font.font_size,
-            x_height: CssPixels::nearest_value_for_f32(self.font.x_height).to_double(),
-            cap_height: CssPixels::nearest_value_for_f32(self.font.cap_height).to_double(),
-            zero_advance: CssPixels::nearest_value_for_f32(self.font.zero_advance).to_double(),
-            // NB: This is CSS::InitialValues::line_height().
-            line_height: 0.0,
-        };
-        FfiLengthResolutionContext {
-            viewport_width: self.viewport_width,
-            viewport_height: self.viewport_height,
-            font_metrics: metrics,
-            root_font_metrics: metrics,
-            zoom: 1.0,
-            // NB: A canvas context has no writing mode, so its inline axis is the horizontal one.
-            subject_inline_axis_is_horizontal: true,
-            ..Default::default()
-        }
+        let font = self.font;
+        // NB: The initial value of line-height is `normal`, which counts as 0 here.
+        let metrics = FfiFontMetrics::new(font.font_size, [font.x_height, font.cap_height, font.zero_advance], 0.0);
+        // NB: A canvas context has no writing mode, so its inline axis is the horizontal one.
+        FfiLengthResolutionContext::new(
+            (self.viewport_width, self.viewport_height),
+            (metrics, false),
+            (metrics, false),
+            true,
+        )
     }
 
     /// The value with the lengths in it absolutized against the canvas and the font.
@@ -428,12 +420,9 @@ pub fn default_font_metrics() -> CanvasFontMetrics {
 
 /// What the font of a canvas context resolves against, which LibWeb finds for its canvas: `CanvasFontEnvironment` of
 /// Libraries/LibWeb/HTML/Canvas/Canvas2DContextBase.cpp.
+#[derive(Default)]
 #[repr(C)]
-pub struct CanvasFontEnvironment<'a> {
-    /// What the font computer of the font source of the canvas published last.
-    pub font_computer: &'a FontComputerState,
-    /// The generation of the fonts of the font source, which changes when a font loads.
-    pub environment_generation: u64,
+pub struct CanvasFontEnvironment {
     /// What the font inherits: from a canvas element that is connected and has a navigable, its computed style, and
     /// otherwise the initial values with a font size of 10px. The sizes are raw CSSPixels.
     pub inherited_font_size_raw: i32,
@@ -495,29 +484,6 @@ fn computed_number(
     Some(RetainedStyleValueData::from_owned(value_of(value)))
 }
 
-/// What the lengths of the font of a canvas element resolve against: the length resolution context of the element, and
-/// the element itself for tree counting functions and container query lengths.
-pub struct CanvasElementFontContext<'a> {
-    length: &'a FfiLengthResolutionContext,
-    element_facts: &'a FfiElementFacts,
-}
-
-impl<'a> CanvasElementFontContext<'a> {
-    /// The context of the length resolution context and the facts of an element that C++ hands over.
-    ///
-    /// # Safety
-    ///
-    /// For `'a`:
-    /// - the resolved viewport-relative length flag of `length` must be null, or point at a bool that nothing else
-    ///   reads or writes while the font resolves;
-    /// - the fill_container_bases and tree_counting callbacks of `element_facts` must be callable with its callback
-    ///   context, where fill_container_bases writes only the length resolution context it is handed;
-    /// - the document host and the read of `element_facts` must be null, or live.
-    pub unsafe fn new(length: &'a FfiLengthResolutionContext, element_facts: &'a FfiElementFacts) -> Self {
-        CanvasElementFontContext { length, element_facts }
-    }
-}
-
 /// A value of the font attribute, parsed as a CSS font.
 #[derive(Clone)]
 pub struct CanvasParsedFont {
@@ -529,6 +495,11 @@ impl CanvasParsedFont {
     /// Whether the font resolves to the same font whatever the style of the canvas and the size of the viewport are.
     pub fn is_context_independent(&self) -> bool {
         self.is_context_independent
+    }
+
+    /// Whether a length in the font is relative to the size of a query container.
+    pub fn uses_container_units(&self) -> bool {
+        collect_external_value_dependencies(self.value.data()).container_relative_length_unit_mask != 0
     }
 }
 
@@ -592,12 +563,13 @@ pub fn parse_font(text: &ak::Utf16String, is_on_screen: bool) -> Option<CanvasPa
 
 /// https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-font
 /// The font that a parsed value of the font attribute describes, resolved in the environment, unless a calculation in
-/// it does not resolve. A canvas element resolves its lengths against itself. An OffscreenCanvas resolves them against
+/// it does not resolve. A canvas element, whose style is up to date, resolves its lengths against itself. An OffscreenCanvas resolves them against
 /// the default font of a context.
 pub fn resolve_font(
     font: &CanvasParsedFont,
-    environment: &CanvasFontEnvironment<'_>,
-    element: Option<CanvasElementFontContext>,
+    environment: &CanvasFontEnvironment,
+    font_faces: &PublishedFontFaces,
+    element: Option<(impl OnMainThread, &NodeCell)>,
     font_selection: CanvasFontSelection,
 ) -> Option<CanvasFont> {
     // and the resulting font must be assigned to the context, with the 'line-height' component forced to 'normal',
@@ -608,21 +580,29 @@ pub fn resolve_font(
     // FIXME: We will need to absolutize this once we support ident() functions
     let font_family = longhand(property_id::FONT_FAMILY).clone_retained();
 
-    let no_style = || CanvasColorStyle::NONE;
-    let offscreen_length = CanvasEnvironment {
-        viewport_width: 0.0,
-        viewport_height: 0.0,
-        font: default_font_metrics(),
-        color_style: &no_style,
-    }
-    .length_resolution_context();
-    let (length, element_facts) = match &element {
-        Some(element) => (element.length, Some(element.element_facts)),
-        None => (&offscreen_length, None),
+    let is_connected = element
+        .as_ref()
+        .is_some_and(|&(cx, cell)| bindings::is_connected(cx, cell));
+    // NB: Tree counting functions are allowed in the font of a canvas element, connected or not, unlike in that of an
+    //     OffscreenCanvas.
+    let mut element_facts = element.map(|(cx, cell)| ElementFacts::of_script_call(cx, cell));
+    let viewport = element_facts.as_mut().and_then(ElementFacts::viewport_size);
+    let length = match &mut element_facts {
+        Some(facts) if is_connected && viewport.is_some() => facts.length_resolution_context_and_color_scheme().0,
+        _ => {
+            let viewport = viewport.unwrap_or_default();
+            CanvasEnvironment {
+                viewport_width: viewport.width,
+                viewport_height: viewport.height,
+                font: default_font_metrics(),
+                color_style: &|| CanvasColorStyle::NONE,
+            }
+            .length_resolution_context()
+        }
     };
     let absolutized = |property| {
         let value = longhand(property);
-        match absolutize_with_element_facts(value.data(), length, None, &[], element_facts) {
+        match absolutize_with_element_facts(value.data(), &length, None, &[], element_facts.as_ref()) {
             Some(Absolutized::Changed(value)) => value,
             Some(Absolutized::Unchanged) | None => value.clone_retained(),
         }
@@ -648,10 +628,9 @@ pub fn resolve_font(
     )?;
     let font_style = {
         let absolutized = absolutized(property_id::FONT_STYLE);
-        let computation = rust_compute_font_style(absolutized.data());
-        if computation.is_keyword {
+        if let Some(font_style) = compute_font_style(absolutized.data()) {
             RetainedStyleValueData::from_owned(StyleValueData::FontStyle {
-                font_style: computation.font_style_keyword,
+                font_style,
                 angle_value: RetainedStyleValueData::none(),
             })
         } else {
@@ -666,7 +645,7 @@ pub fn resolve_font(
     )?;
     let font_width = computed_number(
         absolutized(property_id::FONT_WIDTH),
-        |value| rust_compute_font_width(value),
+        rust_compute_font_width,
         resolve_calculated_percentage_without_context,
         |value| StyleValueData::Percentage { value },
     )?;
@@ -812,12 +791,9 @@ pub fn resolve_font(
         font_size_adjust_metric: 0,
         font_size_adjust_value: 0.0,
         font_feature_values_scope: 0,
-        font_environment_generation: environment.environment_generation,
+        font_environment_generation: font_faces.environment_generation(),
     });
-    let resolved = environment
-        .font_computer
-        .font_faces()
-        .resolve(&request, ResolvedFor::Fork);
+    let resolved = font_faces.resolve(&request, ResolvedFor::Fork);
 
     // On getting, the font attribute must return the serialized form of the current font of the context (with no
     // 'line-height' component).

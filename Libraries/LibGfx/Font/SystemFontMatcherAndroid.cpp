@@ -17,19 +17,13 @@
 // app registers, and the processes that match fonts here are not Java processes.
 namespace Gfx {
 
-// The functions through which Rust matches installed fonts on Android; see Rust/src/system_fonts/matcher_platform.rs.
+// The function through which Rust matches installed fonts on Android; see Rust/src/system_fonts/matcher_android.rs.
 // A match goes to the receiver of font files, with the result that it writes to.
 
 // Returns false if no typeface loads from the face of the file.
 using ReceiveFontFile = bool (*)(void* result, ReadonlyBytes path, u32 ttc_index);
-// NB: Only CoreText gives fonts by name.
-using ReceivePlatformFont = void (*)(void* result, ReadonlyBytes postscript_name);
 
-extern "C" {
-void ladybird_gfx_match_family_style(ReadonlyBytes family, FFI::FfiFaceStyle const*, void* result, ReceiveFontFile, ReceivePlatformFont);
-void ladybird_gfx_match_code_point(u32 code_point, ReadonlyBytes base_family, FFI::FfiFaceStyle const*, bool prefer_color_emoji, void* result, ReceiveFontFile, ReceivePlatformFont);
-size_t ladybird_gfx_resolve_family(ReadonlyBytes family, u16 weight, u8 slope);
-}
+extern "C" void ladybird_gfx_match_code_point(u32 code_point, FFI::FfiFaceStyle const*, bool prefer_color_emoji, void* result, ReceiveFontFile);
 
 namespace {
 
@@ -110,14 +104,8 @@ bool face_covers(Face const& face, u32 code_point)
 
 }
 
-void ladybird_gfx_match_family_style(ReadonlyBytes, FFI::FfiFaceStyle const*, void*, ReceiveFontFile, ReceivePlatformFont)
+void ladybird_gfx_match_code_point(u32 code_point, FFI::FfiFaceStyle const* style, bool prefer_color_emoji, void* result, ReceiveFontFile receive_file)
 {
-    // The font catalog holds every family in the font directories by its own name.
-}
-
-void ladybird_gfx_match_code_point(u32 code_point, ReadonlyBytes, FFI::FfiFaceStyle const* style, bool prefer_color_emoji, void* result, ReceiveFontFile receive_file, ReceivePlatformFont)
-{
-    // The fallback fonts are searched in the same order whatever the base family.
     auto const& fonts = system_fonts();
     Vector<Optional<bool>> coverage;
     coverage.resize(fonts.faces.size());
@@ -163,13 +151,6 @@ void ladybird_gfx_match_code_point(u32 code_point, ReadonlyBytes, FFI::FfiFaceSt
         if (covers(fonts.entries[i]) && receive_closest_face_in_family(i))
             return;
     }
-}
-
-size_t ladybird_gfx_resolve_family(ReadonlyBytes, u16, u8)
-{
-    // FIXME: fonts.xml names the families of 'sans-serif', 'serif' and 'monospace', but the NDK leaves the names out.
-    //        Until then, the font plugin picks them from its own list, in which Android's are.
-    return 0;
 }
 
 }

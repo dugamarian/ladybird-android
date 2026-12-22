@@ -248,19 +248,6 @@ Optional<CanonicalEnvironmentSettingsObject const&> WebContentClient::hosted_env
     return environment;
 }
 
-bool WebContentClient::hosts_a_document_of_origin(URL::Origin const& origin)
-{
-    bool hosts_one = false;
-    for_each_page([&](WebContentPage& page) {
-        page.for_each_hosted_document([&](CanonicalDocument& document) {
-            hosts_one = document.origin().is_same_origin(origin);
-            return hosts_one ? IterationDecision::Break : IterationDecision::Continue;
-        });
-        return hosts_one ? IterationDecision::Break : IterationDecision::Continue;
-    });
-    return hosts_one;
-}
-
 void WebContentClient::did_retain_blob_url_token(Web::HTML::CrossProcessId navigable_id, URL::BlobURLEntry::Token token)
 {
     if (auto navigable = hosted_navigable(navigable_id); navigable.has_value())
@@ -544,6 +531,33 @@ void WebContentClient::remember_compositor_context(Web::CompositorContextId cont
     m_compositor_contexts.set(context_id, page_id);
 }
 
+void WebContentClient::set_initialization_state(Badge<Application>, u64 cross_process_id_namespace, Web::HTML::RendererSeed const& renderer_seed)
+{
+    VERIFY(!m_cross_process_id_namespace.has_value());
+    m_cross_process_id_namespace = cross_process_id_namespace;
+    m_renderer_seed = renderer_seed;
+}
+
+bool WebContentClient::may_have_allocated(Web::HTML::CrossProcessId id) const
+{
+    return m_cross_process_id_namespace.has_value() && id.namespace_id == *m_cross_process_id_namespace && id.local_id != 0;
+}
+
+ErrorOr<void> WebContentClient::admit_introduced_ids(ReadonlySpan<Web::HTML::CrossProcessId> ids)
+{
+    // NB: A process introduces the IDs it allocates in order, so each is past every ID it introduced before.
+    auto highest_local_id = m_highest_introduced_local_id;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        if (!may_have_allocated(ids[i]))
+            return Error::from_string_literal("ID outside the process's namespace");
+        if (ids[i].local_id <= m_highest_introduced_local_id || ids.slice(0, i).contains_slow(ids[i]))
+            return Error::from_string_literal("ID introduced out of order or before");
+        highest_local_id = max(highest_local_id, ids[i].local_id);
+    }
+    m_highest_introduced_local_id = highest_local_id;
+    return {};
+}
+
 WebContentPage& WebContentClient::open_initial_page_for_new_top_level_traversable()
 {
     auto initial_page_id = m_unassigned_initial_page_id.release_value();
@@ -564,7 +578,7 @@ WebContentPage& WebContentClient::open_page_for_fresh_top_level_traversable()
     auto root_navigable_id = application.allocate_ui_process_cross_process_id();
     auto document_id = application.allocate_ui_process_cross_process_id();
     auto environment_id = Web::HTML::EnvironmentId::generate();
-    auto initial_history_entry = Web::HTML::create_initial_session_history_entry_descriptor(application.allocate_ui_process_cross_process_id(), {}, {});
+    auto initial_history_entry = Web::HTML::create_initial_session_history_entry_descriptor(application.allocate_ui_process_cross_process_id(), application.allocate_ui_process_cross_process_id(), {}, {});
     initial_history_entry.document_state.origin = URL::Origin::create_opaque();
     async_create_top_level_page(page_id, root_navigable_id, initial_history_entry, document_id, environment_id, Web::HTML::VisibilityState::Hidden);
 
@@ -1801,20 +1815,16 @@ void WebContentClient::add_permission_origin(URL::Origin const& origin)
         m_permission_origins.append(origin);
 }
 
-// A process may learn the permissions only of a site it shows; asking about any other is refused, and gets just the
-// defaults.
-Messages::WebContentClient::DidRequestPermissionSnapshotResponse WebContentClient::did_request_permission_snapshot(Web::PageId, URL::Origin top_level_origin)
+// A process learns the permissions only of the sites it shows, which are those of the environments its pages host.
+Messages::WebContentClient::DidRequestPermissionSnapshotResponse WebContentClient::did_request_permission_snapshot(Web::PageId page_id, Web::HTML::EnvironmentId environment_id)
 {
     auto& manager = *session().permission_manager;
-    auto shows_site = false;
-    for (auto const& it : m_pages) {
-        if (it.value->is_open() && it.value->hosts_a_document_with_top_level_origin(top_level_origin)) {
-            shows_site = true;
-            break;
+    if (auto* open_page = page(page_id)) {
+        if (auto environment = open_page->hosted_environment(environment_id); environment.has_value()) {
+            if (auto top_level_origin = environment->top_level_origin(); top_level_origin.has_value())
+                add_permission_origin(*top_level_origin);
         }
     }
-    if (shows_site)
-        add_permission_origin(top_level_origin);
     return manager.snapshot_for(m_permission_origins);
 }
 
