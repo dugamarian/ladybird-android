@@ -10,6 +10,8 @@ explains how releases are made.
 ### Changed
 - The page shown when a tab crashes has the app's icon on a plain background, rather than Ladybird's old mark on a
   violet glow, and buttons such as its Reload are a flat accent color rather than a gradient.
+- The bands of the new tab page and the incognito page are flat, in the toolbar's color, rather than gradients, and
+  the incognito page shows the app's icon rather than Ladybird's old mark.
 
 ## 0.4.1.8 (2026-12-22)
 
