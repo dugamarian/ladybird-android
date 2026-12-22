@@ -19,4 +19,14 @@
         <item quantity="many">%d di schede in incognito aperte</item>
         <item quantity="other">%d schede in incognito aperte</item>
     </plurals>
+    <plurals name="downloading_files">
+        <item quantity="one">Download di %d file</item>
+        <item quantity="many">Download di %d di file</item>
+        <item quantity="other">Download di %d file</item>
+    </plurals>
+    <plurals name="incognito_downloads_canceled">
+        <item quantity="one">%d download in incognito annullato</item>
+        <item quantity="many">%d di download in incognito annullati</item>
+        <item quantity="other">%d download in incognito annullati</item>
+    </plurals>
 </resources>

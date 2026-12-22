@@ -420,4 +420,34 @@
     <string name="invalid_site_address">Enter a web address</string>
     <string name="edit">Edit</string>
     <string name="add">Add</string>
+    <!-- The downloads page, and the notifications of downloads -->
+    <string name="downloads_search">Search downloads</string>
+    <string name="downloads_filter_all">All</string>
+    <string name="downloads_filter_videos">Videos</string>
+    <string name="downloads_filter_audio">Audio</string>
+    <string name="downloads_filter_images">Images</string>
+    <string name="downloads_filter_pages">Pages</string>
+    <string name="downloads_filter_documents">Documents</string>
+    <string name="downloads_filter_other">Other</string>
+    <string name="downloads_notify_title">Find out when downloads are ready</string>
+    <string name="downloads_notify_message">Get a notification when your downloads finish.</string>
+    <string name="downloads_notify_me">Notify me</string>
+    <string name="downloads_today">Today – %1$s</string>
+    <string name="downloads_yesterday">Yesterday – %1$s</string>
+    <string name="downloads_no_match">No downloads match</string>
+    <string name="download_settings">Download settings</string>
+    <string name="download_notifications">Notifications</string>
+    <string name="download_notifications_summary">How downloads go, and which are ready</string>
+    <string name="download_state_saving">Saving to Downloads…</string>
+    <string name="download_state_asking">Waiting for your answer</string>
+    <string name="download_state_canceled">Canceled</string>
+    <string name="download_state_paused_error">Paused: %1$s</string>
+    <string name="download_state_missing">File not found</string>
+    <string name="download_not_saved">Couldn\'t save to Downloads: %1$s</string>
+    <string name="download_failed_notification">Download failed</string>
+    <string name="download_time_left">%1$s left</string>
+    <string name="download_speed">%1$s/s</string>
+    <string name="retry">Retry</string>
+    <string name="remove_from_list">Remove from list</string>
+    <string name="download_again">Download again</string>
 </resources>

@@ -19,4 +19,14 @@
         <item quantity="many">%d de pestañas de incógnito abiertas</item>
         <item quantity="other">%d pestañas de incógnito abiertas</item>
     </plurals>
+    <plurals name="downloading_files">
+        <item quantity="one">Descargando %d archivo</item>
+        <item quantity="many">Descargando %d de archivos</item>
+        <item quantity="other">Descargando %d archivos</item>
+    </plurals>
+    <plurals name="incognito_downloads_canceled">
+        <item quantity="one">Se canceló %d descarga de incógnito</item>
+        <item quantity="many">Se cancelaron %d de descargas de incógnito</item>
+        <item quantity="other">Se cancelaron %d descargas de incógnito</item>
+    </plurals>
 </resources>

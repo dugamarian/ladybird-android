@@ -15,4 +15,12 @@
         <item quantity="one">%d καρτέλα ανώνυμης περιήγησης είναι ανοιχτή</item>
         <item quantity="other">%d καρτέλες ανώνυμης περιήγησης είναι ανοιχτές</item>
     </plurals>
+    <plurals name="downloading_files">
+        <item quantity="one">Λήψη %d αρχείου</item>
+        <item quantity="other">Λήψη %d αρχείων</item>
+    </plurals>
+    <plurals name="incognito_downloads_canceled">
+        <item quantity="one">Ακυρώθηκε %d λήψη ανώνυμης περιήγησης</item>
+        <item quantity="other">Ακυρώθηκαν %d λήψεις ανώνυμης περιήγησης</item>
+    </plurals>
 </resources>

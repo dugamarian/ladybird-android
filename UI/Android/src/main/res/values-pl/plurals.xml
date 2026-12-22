@@ -23,4 +23,16 @@
         <item quantity="many">Otwartych jest %d kart incognito</item>
         <item quantity="other">Otwarte są %d karty incognito</item>
     </plurals>
+    <plurals name="downloading_files">
+        <item quantity="one">Pobieranie %d pliku</item>
+        <item quantity="few">Pobieranie %d plików</item>
+        <item quantity="many">Pobieranie %d plików</item>
+        <item quantity="other">Pobieranie %d pliku</item>
+    </plurals>
+    <plurals name="incognito_downloads_canceled">
+        <item quantity="one">Anulowano %d pobieranie incognito</item>
+        <item quantity="few">Anulowano %d pobierania incognito</item>
+        <item quantity="many">Anulowano %d pobierań incognito</item>
+        <item quantity="other">Anulowano %d pobierania incognito</item>
+    </plurals>
 </resources>

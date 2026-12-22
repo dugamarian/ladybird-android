@@ -384,4 +384,34 @@
     <string name="invalid_site_address">Saisissez une adresse web</string>
     <string name="edit">Modifier</string>
     <string name="add">Ajouter</string>
+    <!-- The downloads page, and the notifications of downloads -->
+    <string name="downloads_search">Rechercher dans les téléchargements</string>
+    <string name="downloads_filter_all">Tout</string>
+    <string name="downloads_filter_videos">Vidéos</string>
+    <string name="downloads_filter_audio">Audio</string>
+    <string name="downloads_filter_images">Images</string>
+    <string name="downloads_filter_pages">Pages</string>
+    <string name="downloads_filter_documents">Documents</string>
+    <string name="downloads_filter_other">Autres</string>
+    <string name="downloads_notify_title">Sachez quand vos téléchargements sont prêts</string>
+    <string name="downloads_notify_message">Recevez une notification quand vos téléchargements se terminent.</string>
+    <string name="downloads_notify_me">M\'avertir</string>
+    <string name="downloads_today">Aujourd\'hui – %1$s</string>
+    <string name="downloads_yesterday">Hier – %1$s</string>
+    <string name="downloads_no_match">Aucun téléchargement ne correspond</string>
+    <string name="download_settings">Paramètres de téléchargement</string>
+    <string name="download_notifications">Notifications</string>
+    <string name="download_notifications_summary">La progression des téléchargements, et ceux qui sont prêts</string>
+    <string name="download_state_saving">Enregistrement dans Téléchargements…</string>
+    <string name="download_state_asking">En attente de votre réponse</string>
+    <string name="download_state_canceled">Annulé</string>
+    <string name="download_state_paused_error">En pause : %1$s</string>
+    <string name="download_state_missing">Fichier introuvable</string>
+    <string name="download_not_saved">Impossible d\'enregistrer dans Téléchargements : %1$s</string>
+    <string name="download_failed_notification">Échec du téléchargement</string>
+    <string name="download_time_left">Encore %1$s</string>
+    <string name="download_speed">%1$s/s</string>
+    <string name="retry">Réessayer</string>
+    <string name="remove_from_list">Retirer de la liste</string>
+    <string name="download_again">Télécharger à nouveau</string>
 </resources>

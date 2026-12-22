@@ -11,4 +11,10 @@
     <plurals name="incognito_tabs_open">
         <item quantity="other">%d 个无痕标签页已打开</item>
     </plurals>
+    <plurals name="downloading_files">
+        <item quantity="other">正在下载 %d 个文件</item>
+    </plurals>
+    <plurals name="incognito_downloads_canceled">
+        <item quantity="other">已取消 %d 个无痕下载</item>
+    </plurals>
 </resources>

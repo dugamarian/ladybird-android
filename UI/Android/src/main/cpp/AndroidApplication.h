@@ -21,7 +21,17 @@ struct AndroidApplication {
     static String clipboard_text();
     // A PNG of an image that the browser copied, which Kotlin copies or shares if the user asked for it.
     static void did_copy_image(ReadonlyBytes png);
-    static void download_changed(Hub::DownloadState const&);
+
+    // How the app hears of a download of the Hub, mirrored in DownloadCenter.kt: one that the Hub had when the app
+    // connected to it (such as one it took up again, paused, from before the app last ended), a new one, or a change.
+    enum class DownloadEvent : int {
+        Existing,
+        Added,
+        Updated,
+    };
+    static void download_changed(Hub::DownloadState const&, DownloadEvent);
+    // The Hub forgot a download that had ended, such as one the user removed from the list.
+    static void download_removed(u64 id);
     static void did_upgrade_to_https(String const& host, bool is_private);
     static void media_playing_changed(bool is_any_playing);
     // What plays now, for Android's media controls: that of the page that last started playing, or none.

@@ -384,4 +384,34 @@
     <string name="invalid_site_address">Wpisz adres internetowy</string>
     <string name="edit">Edytuj</string>
     <string name="add">Dodaj</string>
+    <!-- The downloads page, and the notifications of downloads -->
+    <string name="downloads_search">Szukaj w pobranych</string>
+    <string name="downloads_filter_all">Wszystkie</string>
+    <string name="downloads_filter_videos">Filmy</string>
+    <string name="downloads_filter_audio">Audio</string>
+    <string name="downloads_filter_images">Obrazy</string>
+    <string name="downloads_filter_pages">Strony</string>
+    <string name="downloads_filter_documents">Dokumenty</string>
+    <string name="downloads_filter_other">Inne</string>
+    <string name="downloads_notify_title">Dowiedz się, kiedy pobrane pliki są gotowe</string>
+    <string name="downloads_notify_message">Otrzymuj powiadomienie, gdy pobieranie się zakończy.</string>
+    <string name="downloads_notify_me">Powiadamiaj mnie</string>
+    <string name="downloads_today">Dzisiaj – %1$s</string>
+    <string name="downloads_yesterday">Wczoraj – %1$s</string>
+    <string name="downloads_no_match">Brak pasujących pobranych plików</string>
+    <string name="download_settings">Ustawienia pobierania</string>
+    <string name="download_notifications">Powiadomienia</string>
+    <string name="download_notifications_summary">Postęp pobierania i gotowe pliki</string>
+    <string name="download_state_saving">Zapisywanie w Pobranych…</string>
+    <string name="download_state_asking">Czeka na Twoją odpowiedź</string>
+    <string name="download_state_canceled">Anulowano</string>
+    <string name="download_state_paused_error">Wstrzymano: %1$s</string>
+    <string name="download_state_missing">Nie znaleziono pliku</string>
+    <string name="download_not_saved">Nie udało się zapisać w Pobranych: %1$s</string>
+    <string name="download_failed_notification">Pobieranie nie powiodło się</string>
+    <string name="download_time_left">Pozostało %1$s</string>
+    <string name="download_speed">%1$s/s</string>
+    <string name="retry">Ponów</string>
+    <string name="remove_from_list">Usuń z listy</string>
+    <string name="download_again">Pobierz ponownie</string>
 </resources>

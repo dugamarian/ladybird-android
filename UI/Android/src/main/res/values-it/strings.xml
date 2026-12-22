@@ -384,4 +384,34 @@
     <string name="invalid_site_address">Inserisci un indirizzo web</string>
     <string name="edit">Modifica</string>
     <string name="add">Aggiungi</string>
+    <!-- The downloads page, and the notifications of downloads -->
+    <string name="downloads_search">Cerca nei download</string>
+    <string name="downloads_filter_all">Tutti</string>
+    <string name="downloads_filter_videos">Video</string>
+    <string name="downloads_filter_audio">Audio</string>
+    <string name="downloads_filter_images">Immagini</string>
+    <string name="downloads_filter_pages">Pagine</string>
+    <string name="downloads_filter_documents">Documenti</string>
+    <string name="downloads_filter_other">Altro</string>
+    <string name="downloads_notify_title">Scopri quando i download sono pronti</string>
+    <string name="downloads_notify_message">Ricevi una notifica quando i download finiscono.</string>
+    <string name="downloads_notify_me">Avvisami</string>
+    <string name="downloads_today">Oggi – %1$s</string>
+    <string name="downloads_yesterday">Ieri – %1$s</string>
+    <string name="downloads_no_match">Nessun download corrisponde</string>
+    <string name="download_settings">Impostazioni download</string>
+    <string name="download_notifications">Notifiche</string>
+    <string name="download_notifications_summary">L\'avanzamento dei download e quelli pronti</string>
+    <string name="download_state_saving">Salvataggio in Download…</string>
+    <string name="download_state_asking">In attesa della tua risposta</string>
+    <string name="download_state_canceled">Annullato</string>
+    <string name="download_state_paused_error">In pausa: %1$s</string>
+    <string name="download_state_missing">File non trovato</string>
+    <string name="download_not_saved">Impossibile salvare in Download: %1$s</string>
+    <string name="download_failed_notification">Download non riuscito</string>
+    <string name="download_time_left">Ancora %1$s</string>
+    <string name="download_speed">%1$s/s</string>
+    <string name="retry">Riprova</string>
+    <string name="remove_from_list">Rimuovi dall\'elenco</string>
+    <string name="download_again">Scarica di nuovo</string>
 </resources>

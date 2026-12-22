@@ -384,4 +384,34 @@
     <string name="invalid_site_address">请输入网址</string>
     <string name="edit">编辑</string>
     <string name="add">添加</string>
+    <!-- The downloads page, and the notifications of downloads -->
+    <string name="downloads_search">搜索下载内容</string>
+    <string name="downloads_filter_all">全部</string>
+    <string name="downloads_filter_videos">视频</string>
+    <string name="downloads_filter_audio">音频</string>
+    <string name="downloads_filter_images">图片</string>
+    <string name="downloads_filter_pages">网页</string>
+    <string name="downloads_filter_documents">文档</string>
+    <string name="downloads_filter_other">其他</string>
+    <string name="downloads_notify_title">下载完成时通知您</string>
+    <string name="downloads_notify_message">下载完成后收到通知。</string>
+    <string name="downloads_notify_me">通知我</string>
+    <string name="downloads_today">今天 - %1$s</string>
+    <string name="downloads_yesterday">昨天 - %1$s</string>
+    <string name="downloads_no_match">没有匹配的下载内容</string>
+    <string name="download_settings">下载设置</string>
+    <string name="download_notifications">通知</string>
+    <string name="download_notifications_summary">下载进度以及已完成的下载</string>
+    <string name="download_state_saving">正在保存到“下载”…</string>
+    <string name="download_state_asking">正在等待您的回答</string>
+    <string name="download_state_canceled">已取消</string>
+    <string name="download_state_paused_error">已暂停：%1$s</string>
+    <string name="download_state_missing">找不到文件</string>
+    <string name="download_not_saved">无法保存到“下载”：%1$s</string>
+    <string name="download_failed_notification">下载失败</string>
+    <string name="download_time_left">剩余 %1$s</string>
+    <string name="download_speed">%1$s/秒</string>
+    <string name="retry">重试</string>
+    <string name="remove_from_list">从列表中移除</string>
+    <string name="download_again">重新下载</string>
 </resources>

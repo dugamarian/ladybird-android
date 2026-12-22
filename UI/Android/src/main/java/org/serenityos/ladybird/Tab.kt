@@ -40,7 +40,6 @@ interface TabHost {
     fun onTabDismissPasskeyPrompt(tab: Tab)
     fun onTabCrashed(tab: Tab)
     fun isTabActive(tab: Tab): Boolean
-    fun onTabDownload(tab: Tab, url: String, contentDisposition: String, mimeType: String)
     fun onTabFindResult(tab: Tab, currentIndex: Int, totalMatches: Int)
     fun onTabFullscreenWindow(tab: Tab, enter: Boolean)
     fun onTabFullScreenshot(tab: Tab, requestId: Long, path: String?)

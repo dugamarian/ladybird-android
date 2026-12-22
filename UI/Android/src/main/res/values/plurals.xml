@@ -15,4 +15,12 @@
         <item quantity="one">%d incognito tab is open</item>
         <item quantity="other">%d incognito tabs are open</item>
     </plurals>
+    <plurals name="downloading_files">
+        <item quantity="one">Downloading %d file</item>
+        <item quantity="other">Downloading %d files</item>
+    </plurals>
+    <plurals name="incognito_downloads_canceled">
+        <item quantity="one">%d incognito download was canceled</item>
+        <item quantity="other">%d incognito downloads were canceled</item>
+    </plurals>
 </resources>

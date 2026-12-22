@@ -13,17 +13,14 @@ import android.app.DatePickerDialog
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
 import android.app.Dialog
-import android.app.DownloadManager
 import android.app.TimePickerDialog
 import android.app.role.RoleManager
 import android.content.ActivityNotFoundException
-import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -38,7 +35,6 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
-import android.net.InetAddresses
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -87,7 +83,6 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
-import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
@@ -127,7 +122,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private lateinit var resourceDir: String
     private lateinit var store: BrowserStore
     private lateinit var webApps: WebApps
-    private lateinit var downloads: Downloads
+    private val downloads get() = DownloadCenter.downloads
 
     private val tabs = mutableListOf<Tab>()
     /** Hosts the user went on to without HTTPS, which the Hub also knows until its session ends. */
@@ -162,23 +157,6 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     // Whether onCreate() got as far as starting the native code, after which there is something to tear down.
     private var nativeStarted = false
 
-    private val downloadReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1)
-            val entry = downloads.entryFor(id) ?: return
-            val status = downloads.status(entry) ?: return
-            if (status.state == Downloads.State.Done) {
-                snackbar(getString(R.string.download_done, entry.fileName), Snackbar.LENGTH_LONG)
-                    .setAction(getString(R.string.action_open)) { openDownload(entry) }
-                    .show()
-            } else if (status.state == Downloads.State.Failed) {
-                snackbar(getString(R.string.download_failed, entry.fileName), Snackbar.LENGTH_LONG)
-                    .setAction(R.string.downloads) { showDownloads() }
-                    .show()
-            }
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         NavigationDiagnostics.init(cacheDir)
@@ -190,16 +168,19 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         store = BrowserStore(this)
         webApps = WebApps(this)
         setUpEngineEnvironment()
-        val hubDownloads = File(cacheDir, "downloads").apply { mkdirs() }
+        // The Hub tells of its downloads from the start, as of those it took up again from before the app last ended.
+        // They download among the app's files, which the system doesn't empty as it may the cache, until they're saved.
+        DownloadCenter.init(this)
         if (!initNativeCode(
                 applicationInfo.nativeLibraryDir, resourceDir, filesDir.absolutePath, cacheDir.absolutePath,
-                hubDownloads.absolutePath, File(filesDir, "cacert.pem").absolutePath, "Ladybird", timerService, isNight)) {
+                DownloadCenter.directory.absolutePath, File(filesDir, "cacert.pem").absolutePath, "Ladybird", timerService, isNight)) {
             Toast.makeText(this, getString(R.string.start_failed), Toast.LENGTH_LONG).show()
             finish()
             return
         }
         nativeStarted = true
         current = this
+        DownloadCenter.hubDidStart()
         // The pages and the image decoders run in isolated processes, of which the Hub waits for the first while the
         // first tab opens.
         if (store.sandbox && isolatedProcesses == null)
@@ -209,7 +190,6 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         // uses what this one finds.
         SystemCertificates.refreshInBackground(File(filesDir, "cacert.pem"))
 
-        downloads = Downloads(this)
         nativeSetUpgradesToHttps(store.httpsFirst)
         if (showsCompositorLayers)
             nativeSetShowsCompositorLayers(true)
@@ -231,8 +211,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         buildUi()
 
-        // DownloadManager runs in another process, so its completion broadcast has to be received from outside.
-        ContextCompat.registerReceiver(this, downloadReceiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), ContextCompat.RECEIVER_EXPORTED)
+        // What the downloads do while the activity is there, and what the user is to be asked about them.
+        DownloadCenter.attach(downloadHost)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = handleBack()
@@ -277,6 +257,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         NavigationDiagnostics.record("activity-new-intent", "intent=(${describeIntent(intent)}) lifecycle=${lifecycle.currentState} pending-authentication=${pendingAuthentication != null} active=(${describeTab(activeTab)})")
+        if (handleDownloadIntent(intent))
+            return
         val returning = pendingAuthentication
         pendingAuthentication = null
         if (sharedSiteNotifications?.handleClick(intent) == true)
@@ -317,6 +299,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
      * would show the browser's own files.
      */
     private fun openUrlFromIntent(intent: Intent?, returning: AuthenticationReturn? = null) {
+        if (handleDownloadIntent(intent))
+            return
         if (intent?.action in NEW_TAB_ACTIONS) {
             openEmptyTab(incognito = intent?.action == IncognitoTabs.ACTION_NEW_INCOGNITO_TAB)
             return
@@ -556,7 +540,12 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             super.onDestroy()
             return
         }
-        unregisterReceiver(downloadReceiver)
+        DownloadCenter.detach(downloadHost)
+        // The questions about downloads are asked again of the next activity.
+        leavingDownloadQuestions = true
+        for (dialog in downloadQuestions.toList())
+            dialog.dismiss()
+        downloadQuestions.clear()
         menuPopup?.dismiss()
         cancelToolbarAnimation()
         closeScreens()
@@ -623,9 +612,14 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     /** Forgets the cookies and storage of incognito tabs, after the last one is gone. */
     private fun forgetIncognito() {
+        // The Hub cancels the incognito downloads that haven't finished, as they would leave a trace. Those that did go on
+        // into the Downloads folder.
+        val canceledDownloads = DownloadCenter.activePrivateCount
         WebViewImplementation.clearPrivateBrowsingData()
         incognitoHostsWithoutHttps.clear()
         incognitoUpgradedHosts.clear()
+        if (canceledDownloads > 0 && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+            snackbar(resources.getQuantityString(R.plurals.incognito_downloads_canceled, canceledDownloads, canceledDownloads), Snackbar.LENGTH_LONG).show()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -2328,16 +2322,6 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     private fun allowedHostsWithoutHttps(tab: Tab) = if (tab.isIncognito) incognitoHostsWithoutHttps else hostsWithoutHttps
 
-    /** The address to download: Android's download manager doesn't know of the engine's upgrades to HTTPS. */
-    private fun downloadUrl(tab: Tab, url: String): String {
-        val uri = Uri.parse(url)
-        val host = uri.host?.lowercase()?.trimEnd('.') ?: return url
-        val isOnInternet = host.contains('.') && !InetAddresses.isNumericAddress(host) && LOCAL_SUFFIXES.none { host.endsWith(it) }
-        if (!store.httpsFirst || uri.scheme != "http" || !isOnInternet || host in allowedHostsWithoutHttps(tab))
-            return url
-        return uri.buildUpon().scheme("https").build().toString()
-    }
-
     /** A request to this host used HTTPS although it was asked for without. Pages can make many such requests. */
     private fun onUpgradedToHttps(host: String, isPrivate: Boolean) {
         val upgraded = if (isPrivate) incognitoUpgradedHosts else upgradedHosts
@@ -2416,7 +2400,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             }
         }
         item(R.drawable.ic_download, if (isImage) getString(R.string.ctx_download_image) else getString(R.string.ctx_download_link)) {
-            downloadFromTab(tab, url, "", "", byUser = true)
+            downloadFromTab(tab, url)
         }
         // The image's pixels, which the page reads when they're asked for: no download, and it works for images that
         // only the page could fetch.
@@ -3019,27 +3003,59 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     // --- Downloads ---
 
-    override fun onTabDownload(tab: Tab, url: String, contentDisposition: String, mimeType: String) {
-        downloadFromTab(tab, url, contentDisposition, mimeType, byUser = false)
-        // A tab opened only to fetch the file (a target=_blank link to it) has nothing to show; close it.
-        if (tab.hasNoPage && tab.openerId != null && tabs.any { it.id == tab.openerId })
-            binding.root.post { closeTab(tab) }
+    /** Downloads a link or an image of the page in [tab], which the user chose to. */
+    private fun downloadFromTab(tab: Tab, url: String) {
+        if (url.startsWith("data:", ignoreCase = true)) {
+            // The page has the file already: there's nothing to download.
+            askBeforeDownload(tab, Downloads.dataUrlFileName(url), "", byUser = true, refuse = {}) {
+                try {
+                    val entry = DownloadCenter.saveDataUrl(url, tab.isIncognito)
+                    snackbar(getString(R.string.download_done, entry.fileName), Snackbar.LENGTH_LONG)
+                        .setAction(getString(R.string.action_open)) { openDownload(entry) }
+                        .show()
+                } catch (e: Exception) {
+                    snackbar(getString(R.string.download_error, e.message ?: url), Snackbar.LENGTH_LONG).show()
+                }
+            }
+            return
+        }
+        val view = tab.view?.impl?.takeIf { it.isInitialized }
+        if (view == null) {
+            snackbar(getString(R.string.download_error, url), Snackbar.LENGTH_LONG).show()
+            return
+        }
+        // The Hub downloads it as it does a link that the user taps, with the site's cookies.
+        DownloadCenter.userRequested(url)
+        view.downloadUrl(url)
     }
 
-    /** Downloads a file of a page, [byUser] when the user chose to rather than the page. */
-    private fun downloadFromTab(tab: Tab, url: String, contentDisposition: String, mimeType: String, byUser: Boolean) {
-        val referrer = tab.url
-        askBeforeDownload(tab, Downloads.fileNameFor(url, contentDisposition, mimeType), mimeType, byUser) {
-            startDownload(tab, url, contentDisposition, mimeType, referrer)
+    /**
+     * Downloads [url] again from a page, for a download that the Hub can't repeat by itself or whose file is gone: from a
+     * tab of the same kind as the one it came from, incognito or not, if there's one, as its cookies may be needed.
+     */
+    private fun downloadAgain(url: String, isPrivate: Boolean) {
+        val views = tabs.filter { it.view?.impl?.isInitialized == true }
+        val tab = activeTab?.takeIf { it.isIncognito == isPrivate && it in views }
+            ?: views.filter { it.isIncognito == isPrivate }.maxByOrNull { it.lastActive }
+            ?: views.filter { !it.isIncognito }.maxByOrNull { it.lastActive }
+        if (tab == null) {
+            snackbar(getString(R.string.download_error, url), Snackbar.LENGTH_LONG).show()
+            return
         }
+        DownloadCenter.userRequested(url)
+        tab.view?.impl?.downloadUrl(url)
     }
+
+    /** The questions about downloads on screen, which go unanswered if the activity goes first. */
+    private val downloadQuestions = mutableSetOf<Dialog>()
+    private var leavingDownloadQuestions = false
 
     /**
      * Asks before a download goes into the Downloads folder: for each file after the first that the page in [tab]
      * downloads by itself, which could fill the folder or hide an app among the files, and for a file that can install
-     * an app. Then [keep] or [refuse] it.
+     * an app. Then [keep] or [refuse] it. Neither is called if the activity goes before the user answers.
      */
-    private fun askBeforeDownload(tab: Tab?, fileName: String, mimeType: String, byUser: Boolean, refuse: () -> Unit = {}, keep: () -> Unit) {
+    private fun askBeforeDownload(tab: Tab?, fileName: String, mimeType: String, byUser: Boolean, refuse: () -> Unit, keep: () -> Unit) {
         val site = tab?.let { BrowserStore.hostOf(it.url) }
         if (tab != null && !byUser && !tab.allowsPageDownloads && tab.pageDownloadCount > 0) {
             if (tab.blocksPageDownloads) {
@@ -3047,14 +3063,10 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 refuse()
                 return
             }
-            var allowed = false
-            val dialog = menuDialog()
+            val question = menuDialog()
                 .setTitle(getString(R.string.multiple_downloads_title, site))
                 .setMessage(getString(R.string.multiple_downloads_message, fileName))
-                .setPositiveButton(getString(R.string.allow)) { _, _ -> allowed = true }
-                .setNegativeButton(getString(R.string.block), null)
-                .create()
-            dialog.setOnDismissListener {
+            askAboutDownload(question, getString(R.string.allow), getString(R.string.block)) { allowed ->
                 if (allowed) {
                     tab.allowsPageDownloads = true
                     askBeforeDownload(tab, fileName, mimeType, byUser, refuse, keep)
@@ -3063,40 +3075,100 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                     refuse()
                 }
             }
-            dialog.show()
-            dialog.holdAllowingButtons()
             return
         }
         if (tab != null && !byUser)
             tab.pageDownloadCount++
         if (Downloads.installsApp(fileName, mimeType)) {
-            var accepted = false
-            val dialog = menuDialog()
+            val question = menuDialog()
                 .setTitle(getString(R.string.download_apk_title, fileName))
                 .setMessage(getString(R.string.download_apk_message))
-                .setPositiveButton(getString(R.string.download)) { _, _ -> accepted = true }
-                .setNegativeButton(android.R.string.cancel, null)
-                .create()
-            dialog.setOnDismissListener { if (accepted) keep() else refuse() }
-            dialog.show()
-            dialog.holdAllowingButtons()
+            askAboutDownload(question, getString(R.string.download), getString(android.R.string.cancel)) { accepted ->
+                if (accepted) keep() else refuse()
+            }
             return
         }
         keep()
     }
 
-    private fun startDownload(tab: Tab, url: String, contentDisposition: String, mimeType: String, referrer: String) {
-        // FIXME: Have the Hub download links too, so that it sends the page's cookies.
-        val cookies: String? = null
-        val userAgent = WebViewImplementation.userAgent(!store.desktopSiteByDefault)
-        try {
-            val entry = downloads.start(downloadUrl(tab, url), contentDisposition, mimeType, cookies, userAgent, referrer, tab.isIncognito)
-            snackbar(getString(R.string.downloading_file, entry.fileName), Snackbar.LENGTH_LONG)
-                .setAction(R.string.downloads) { showDownloads() }
-                .show()
-        } catch (e: Exception) {
-            snackbar(getString(R.string.download_error, e.message ?: url), Snackbar.LENGTH_LONG).show()
+    /**
+     * Shows a question about a download, which the user answers with its buttons, or no by going back. A tap beside it
+     * doesn't answer, as it could have been meant for the page.
+     */
+    private fun askAboutDownload(question: MaterialAlertDialogBuilder, yes: String, no: String, answer: (Boolean) -> Unit) {
+        var answered = false
+        val dialog = question
+            .setPositiveButton(yes) { _, _ -> answered = true }
+            .setNegativeButton(no, null)
+            .create()
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.setOnDismissListener {
+            downloadQuestions.remove(dialog)
+            if (!leavingDownloadQuestions)
+                answer(answered)
         }
+        downloadQuestions.add(dialog)
+        dialog.show()
+        dialog.holdAllowingButtons()
+    }
+
+    /** What the downloads do, which the activity shows while it's there. See [DownloadCenter]. */
+    private val downloadHost = object : DownloadCenter.Host {
+        override val isVisible get() = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+
+        override fun askToKeep(download: DownloadCenter.Download, answer: (Boolean) -> Unit) {
+            val tab = download.tabId?.let { id -> tabs.find { it.id == id } }
+            askBeforeDownload(tab, download.fileName, "", download.byUser, refuse = { answer(false) }) { answer(true) }
+        }
+
+        override fun tell(event: DownloadCenter.Event) {
+            when (event) {
+                is DownloadCenter.Event.Started -> {
+                    // The downloads page shows how it goes, unless it's open already.
+                    if (downloadsPage?.dialog?.isShowing != true)
+                        snackbar(getString(R.string.downloading_file_hub, event.download.fileName), Snackbar.LENGTH_LONG)
+                            .setAction(R.string.downloads) { showDownloads() }
+                            .show()
+                }
+                is DownloadCenter.Event.PausedByError -> {
+                    val download = event.download
+                    snackbar(getString(R.string.download_paused, download.fileName, download.state.error.orEmpty()), PAUSED_DOWNLOAD_MESSAGE_MS)
+                        .setAction(getString(R.string.resume)) { DownloadCenter.resume(download) }
+                        .apply { view.findViewById<TextView>(com.google.android.material.R.id.snackbar_text).maxLines = 4 }
+                        .show()
+                }
+                is DownloadCenter.Event.Failed -> snackbar(getString(R.string.download_failed_hub, event.download.fileName), Snackbar.LENGTH_LONG)
+                    .setAction(R.string.downloads) { showDownloads() }
+                    .show()
+                is DownloadCenter.Event.Saved -> snackbar(getString(R.string.download_done, event.entry.fileName), Snackbar.LENGTH_LONG)
+                    .setAction(getString(R.string.action_open)) { openDownload(event.entry) }
+                    .show()
+                is DownloadCenter.Event.NotSaved -> snackbar(getString(R.string.save_failed, event.download.fileName, event.download.saveError.orEmpty()), Snackbar.LENGTH_LONG)
+                    .setAction(R.string.downloads) { showDownloads() }
+                    .apply { view.findViewById<TextView>(com.google.android.material.R.id.snackbar_text).maxLines = 4 }
+                    .show()
+            }
+        }
+    }
+
+    /** Shows the downloads, or opens a file among them, for a notification of downloads. */
+    private fun handleDownloadIntent(intent: Intent?): Boolean {
+        if (intent == null)
+            return false
+        when (intent.action) {
+            ACTION_SHOW_DOWNLOADS -> showDownloads()
+            ACTION_OPEN_DOWNLOAD -> {
+                // Only one of the files that the browser downloaded: the activity is open to every app.
+                val uri = intent.getStringExtra(EXTRA_DOWNLOAD_URI)
+                val entry = downloads.entries.find { it.contentUri != null && it.contentUri == uri }
+                if (entry != null)
+                    openDownload(entry)
+                else
+                    showDownloads()
+            }
+            else -> return false
+        }
+        return true
     }
 
     private fun openDownload(entry: Downloads.Entry) {
@@ -3104,57 +3176,77 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             Toast.makeText(this, getString(R.string.no_app_opens_file, entry.fileName), Toast.LENGTH_SHORT).show()
     }
 
-    private fun showDownloads() {
-        downloads.prune()
-        showListScreen(getString(R.string.downloads), getString(R.string.delete_all), getString(R.string.downloads_empty), {
-            downloads.entries.map { entry ->
-                val status = downloads.status(entry)
-                val (subtitle, progress) = when (status?.state) {
-                    Downloads.State.Done, null -> {
-                        val size = if (status != null && status.totalBytes > 0) "${Downloads.formatBytes(status.totalBytes)} · " else ""
-                        Pair("$size${hostOrData(entry.url)} · ${DateUtils.getRelativeTimeSpanString(entry.started)}", null)
-                    }
-                    Downloads.State.Failed -> Pair(getString(R.string.download_state_failed, hostOrData(entry.url)), null)
-                    Downloads.State.Paused -> Pair(getString(R.string.download_state_paused, Downloads.formatBytes(status.bytesSoFar)), progressOf(status))
-                    Downloads.State.Pending -> Pair(getString(R.string.download_state_waiting), -1f)
-                    Downloads.State.Running -> Pair(
-                        if (status.totalBytes > 0) getString(R.string.download_progress, Downloads.formatBytes(status.bytesSoFar), Downloads.formatBytes(status.totalBytes))
-                        else Downloads.formatBytes(status.bytesSoFar),
-                        progressOf(status),
-                    )
+    private var downloadsPage: DownloadsPage? = null
+
+    private fun showDownloads(state: DownloadsPage.State = DownloadsPage.State()) {
+        downloadsPage?.let {
+            if (it.dialog.isShowing)
+                return
+        }
+        val page = DownloadsPage(this, isNight, downloadsPageHost, state)
+        downloadsPage = page
+        page.dialog.show()
+        keepScreenOpen(page.dialog, reopen = { showDownloads(page.state) }) {
+            page.closed()
+            if (downloadsPage === page)
+                downloadsPage = null
+        }
+    }
+
+    /** What the downloads page does through the activity. */
+    private val downloadsPageHost = object : DownloadsPage.Host {
+        override fun menuDialog() = this@LadybirdActivity.menuDialog()
+
+        override fun open(entry: Downloads.Entry) = openDownload(entry)
+
+        override fun share(entry: Downloads.Entry) {
+            val intent = downloads.shareIntent(entry)
+            if (intent == null || runCatching { startActivity(intent) }.isFailure)
+                Toast.makeText(this@LadybirdActivity, getString(R.string.no_app_opens_file, entry.fileName), Toast.LENGTH_SHORT).show()
+        }
+
+        override fun copyLink(url: String) = copyToClipboard(url)
+
+        override fun downloadAgain(url: String, isPrivate: Boolean) = this@LadybirdActivity.downloadAgain(url, isPrivate)
+
+        override fun askToNotify(then: () -> Unit) {
+            val askedAt = SystemClock.elapsedRealtime()
+            withAndroidPermission(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) { granted ->
+                // Android answers at once, without asking, once the user has turned the request down before. Its settings
+                // for the app's notifications still let them choose.
+                if (!granted && SystemClock.elapsedRealtime() - askedAt < ANSWERED_WITHOUT_ASKING_MILLIS)
+                    openNotificationSettings()
+                then()
+            }
+        }
+
+        override fun openNotificationSettings() {
+            val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, DownloadService.CHANNEL_ID)
+            DownloadService.createChannel(this@LadybirdActivity)
+            if (runCatching { startActivity(intent) }.isFailure)
+                runCatching { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) }
+        }
+
+        override fun showSettings() = showDownloadSettings()
+    }
+
+    /** What the downloads page links to: how many connections a download opens, and its notifications. */
+    private fun showDownloadSettings() {
+        openSettingsPage(getString(R.string.download_settings), reopen = { showDownloadSettings() }) {
+            val connections = engineSettings.connectionsPerDownload
+            link(R.drawable.ic_download, getString(R.string.connections_per_download),
+                getString(R.string.connections_per_download_summary, connections)) {
+                chooseSetting(getString(R.string.connections_per_download), arrayOf("1", "2", "4"), listOf(1, 2, 4), connections) {
+                    engineSettings.setConnectionsPerDownload(it)
                 }
-                ListEntry(
-                    title = entry.fileName,
-                    url = entry.url,
-                    subtitle = subtitle,
-                    icon = if (entry.mimeType.startsWith("image/")) R.drawable.ic_image else R.drawable.ic_file,
-                    progress = progress,
-                    onOpen = { if (status?.state == Downloads.State.Done || status == null) openDownload(entry) },
-                    removeConfirmation = getString(R.string.delete_file_title, entry.fileName),
-                ) { downloads.delete(entry) }
             }
-        }, { refresh -> confirmDeleteAllDownloads(refresh) }, liveRefresh = true)
-    }
-
-    /** Deletes every download in the list, files and all, once the user confirms. */
-    private fun confirmDeleteAllDownloads(onDeleted: () -> Unit) {
-        val count = downloads.entries.size
-        if (count == 0)
-            return
-        menuDialog()
-            .setTitle(if (count == 1) getString(R.string.delete_one_download) else getString(R.string.delete_all_downloads, count))
-            .setMessage(getString(R.string.delete_all_downloads_message))
-            .setPositiveButton(getString(R.string.delete_all)) { _, _ ->
-                downloads.deleteAll()
-                onDeleted()
+            link(R.drawable.ic_notifications, getString(R.string.download_notifications), getString(R.string.download_notifications_summary)) {
+                downloadsPageHost.openNotificationSettings()
             }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        }
     }
-
-    private fun progressOf(status: Downloads.Status) = if (status.totalBytes > 0) status.bytesSoFar.toFloat() / status.totalBytes else -1f
-
-    private fun hostOrData(url: String) = if (url.startsWith("data:")) getString(R.string.saved_from_page) else BrowserStore.hostOf(url)
 
     // --- Tab switcher ---
 
@@ -5220,52 +5312,21 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     /**
-     * status is a WebView::FileDownloader::DownloadStatus: 0 in progress, 1 paused, 2 completed, 3 canceled, 4 failed.
-     * error says why a download failed, or why the engine paused one by itself, such as when its connections stalled.
+     * A download of the Hub started ([DownloadCenter.EVENT_ADDED]), changed, or was there when the app connected to the
+     * Hub, before the activity is set up. See AndroidApplication::download_changed(). Sizes and speeds that aren't known
+     * are -1.
      */
-    private fun onDownloadChanged(id: Long, url: String, destination: String, status: Int, downloaded: Long, total: Long, isPrivate: Boolean, error: String?) {
-        if (status != 1)
-            hubDownloadsPausedByError.remove(id)
-        if (!hubDownloadsAnnounced.contains(id) && status == 0) {
-            hubDownloadsAnnounced.add(id)
-            // The Hub doesn't say which page started the download: take it for the one on screen.
-            activeTab?.let { hubDownloadTabs[id] = it }
-            snackbar(getString(R.string.downloading_file_hub, File(destination).name), Snackbar.LENGTH_SHORT).show()
-        }
-        when (status) {
-            2 -> {
-                hubDownloadsAnnounced.remove(id)
-                val file = File(destination)
-                val tab = hubDownloadTabs.remove(id) ?: activeTab
-                // The file stays among the app's own until it may go into the Downloads folder.
-                askBeforeDownload(tab, file.name, "", byUser = false, refuse = { file.delete() }) {
-                    try {
-                        val entry = downloads.importFile(file, url, isPrivate)
-                        snackbar(getString(R.string.download_done, entry.fileName), Snackbar.LENGTH_LONG)
-                            .setAction(getString(R.string.action_open)) { openDownload(entry) }
-                            .show()
-                    } catch (e: Exception) {
-                        snackbar(getString(R.string.save_failed, file.name, e.message), Snackbar.LENGTH_LONG).show()
-                    }
-                }
-            }
-            // A download the engine paused by itself has an error; one paused on request has none.
-            // Its file is incomplete until it resumes: even its size is the final one from the start, as the parts
-            // of a large download are written where they belong in it as they arrive.
-            1 -> if (error != null && hubDownloadsPausedByError.add(id)) {
-                Snackbar.make(binding.content, getString(R.string.download_paused, File(destination).name, error), PAUSED_DOWNLOAD_MESSAGE_MS)
-                    .setAction(getString(R.string.resume)) { nativeResumeDownload(id) }
-                    .apply { view.findViewById<TextView>(com.google.android.material.R.id.snackbar_text).maxLines = 4 }
-                    .show()
-            }
-            3, 4 -> {
-                hubDownloadsAnnounced.remove(id)
-                hubDownloadTabs.remove(id)
-                if (status == 4)
-                    snackbar(getString(R.string.download_failed_hub, File(destination).name), Snackbar.LENGTH_LONG).show()
-            }
-        }
+    private fun onDownloadChanged(event: Int, id: Long, url: String, destination: String, status: Int, downloaded: Long, total: Long,
+        isPrivate: Boolean, error: String?, canResume: Boolean, canRetry: Boolean, bytesPerSecond: Long, createdMillis: Long) {
+        val state = DownloadCenter.HubState(url, destination, status, downloaded, total, isPrivate, error, canResume, canRetry, bytesPerSecond, createdMillis)
+        // The Hub doesn't say which page started a download: take it for the one on screen. The Hub tells the activity it
+        // last connected to, which may have gone since.
+        val tabId = if (event == DownloadCenter.EVENT_ADDED) current?.activeTab?.id else null
+        DownloadCenter.hubDownloadChanged(event, id, state, tabId)
     }
+
+    /** The Hub no longer lists a download, such as an incognito one after the last incognito tab closed. */
+    private fun onDownloadRemoved(id: Long) = DownloadCenter.hubDownloadRemoved(id)
 
     /** Media started playing in the first tab or stopped playing in the last one. */
     private fun onMediaPlayingChanged(isAnyPlaying: Boolean) {
@@ -5289,12 +5350,6 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         playback.update(MediaPlayback.State(title.orEmpty(), artist.orEmpty(), album.orEmpty(), bitmap, playing, durationMs, positionMs, rate, actions))
         current?.updatePictureInPictureParams()
     }
-
-    private val hubDownloadsAnnounced = mutableSetOf<Long>()
-    /** The downloads that the engine paused by itself and that we told the user of, until they go on or end. */
-    private val hubDownloadsPausedByError = mutableSetOf<Long>()
-    /** The tab on screen when each download of the Hub started, whose page is taken for the one that started it. */
-    private val hubDownloadTabs = mutableMapOf<Long, Tab>()
 
     /** One of Geolocation's REQUEST_* kinds, with the ID of the request or watch. */
     private fun onGeolocationRequest(kind: Int, id: Long) {
@@ -5795,7 +5850,6 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private external fun nativeSetUpgradesToHttps(upgrades: Boolean)
     private external fun nativeSetShowsCompositorLayers(shows: Boolean)
     private external fun nativeResumePausedMedia()
-    private external fun nativeResumeDownload(id: Long)
     private external fun nativeGeolocationAuthorizationChanged(authorization: Int)
     private external fun nativeCaptureAuthorizationChanged(device: Int, authorization: Int)
     private external fun nativeDefaultBrowserStatusChanged(status: Int)
@@ -5820,6 +5874,12 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         private const val UNDO_CLOSE_DURATION_MS = 5000
         /** Long enough to read why a download paused and tap Resume. */
         private const val PAUSED_DOWNLOAD_MESSAGE_MS = 15000
+
+        /** Shows the downloads page, as for a notification of downloads. */
+        const val ACTION_SHOW_DOWNLOADS = "org.serenityos.ladybird.SHOW_DOWNLOADS"
+        /** Opens the file of [EXTRA_DOWNLOAD_URI], one of the files that the browser downloaded. */
+        const val ACTION_OPEN_DOWNLOAD = "org.serenityos.ladybird.OPEN_DOWNLOAD"
+        const val EXTRA_DOWNLOAD_URI = "org.serenityos.ladybird.DOWNLOAD_URI"
 
         // Used to load the 'ladybird' library on application startup.
         init {
@@ -5940,9 +6000,6 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         private const val MAXIMUM_UPGRADED_HOSTS = 500
         /** How long after a request to a host a page that fails to load is taken to have failed for its upgrade. */
         private const val UPGRADE_MILLIS = 120_000L
-
-        /** The ends of names that aren't on the internet, as in RequestServerManager::upgrades_to_https(). */
-        private val LOCAL_SUFFIXES = listOf(".localhost", ".local", ".internal", ".home.arpa", ".lan", ".test", ".onion")
 
         /** Public DNS resolvers that answer over TLS, by the addresses their certificates name. */
         private val DNS_PRESETS = listOf(

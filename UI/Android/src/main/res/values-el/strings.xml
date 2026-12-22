@@ -384,4 +384,34 @@
     <string name="invalid_site_address">Εισαγάγετε μια διεύθυνση ιστού</string>
     <string name="edit">Επεξεργασία</string>
     <string name="add">Προσθήκη</string>
+    <!-- The downloads page, and the notifications of downloads -->
+    <string name="downloads_search">Αναζήτηση στις λήψεις</string>
+    <string name="downloads_filter_all">Όλα</string>
+    <string name="downloads_filter_videos">Βίντεο</string>
+    <string name="downloads_filter_audio">Ήχος</string>
+    <string name="downloads_filter_images">Εικόνες</string>
+    <string name="downloads_filter_pages">Σελίδες</string>
+    <string name="downloads_filter_documents">Έγγραφα</string>
+    <string name="downloads_filter_other">Άλλα</string>
+    <string name="downloads_notify_title">Μάθετε πότε είναι έτοιμες οι λήψεις</string>
+    <string name="downloads_notify_message">Λάβετε ειδοποίηση όταν ολοκληρώνονται οι λήψεις σας.</string>
+    <string name="downloads_notify_me">Ειδοποίησέ με</string>
+    <string name="downloads_today">Σήμερα – %1$s</string>
+    <string name="downloads_yesterday">Χθες – %1$s</string>
+    <string name="downloads_no_match">Καμία λήψη δεν ταιριάζει</string>
+    <string name="download_settings">Ρυθμίσεις λήψεων</string>
+    <string name="download_notifications">Ειδοποιήσεις</string>
+    <string name="download_notifications_summary">Η πρόοδος των λήψεων και ποιες είναι έτοιμες</string>
+    <string name="download_state_saving">Αποθήκευση στις Λήψεις…</string>
+    <string name="download_state_asking">Αναμονή για την απάντησή σας</string>
+    <string name="download_state_canceled">Ακυρώθηκε</string>
+    <string name="download_state_paused_error">Σε παύση: %1$s</string>
+    <string name="download_state_missing">Το αρχείο δεν βρέθηκε</string>
+    <string name="download_not_saved">Δεν ήταν δυνατή η αποθήκευση στις Λήψεις: %1$s</string>
+    <string name="download_failed_notification">Η λήψη απέτυχε</string>
+    <string name="download_time_left">Απομένουν %1$s</string>
+    <string name="download_speed">%1$s/s</string>
+    <string name="retry">Επανάληψη</string>
+    <string name="remove_from_list">Κατάργηση από τη λίστα</string>
+    <string name="download_again">Λήψη ξανά</string>
 </resources>

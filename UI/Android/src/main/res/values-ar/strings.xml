@@ -384,4 +384,34 @@
     <string name="invalid_site_address">أدخل عنوان ويب</string>
     <string name="edit">تعديل</string>
     <string name="add">إضافة</string>
+    <!-- The downloads page, and the notifications of downloads -->
+    <string name="downloads_search">البحث في التنزيلات</string>
+    <string name="downloads_filter_all">الكل</string>
+    <string name="downloads_filter_videos">الفيديوهات</string>
+    <string name="downloads_filter_audio">الصوت</string>
+    <string name="downloads_filter_images">الصور</string>
+    <string name="downloads_filter_pages">الصفحات</string>
+    <string name="downloads_filter_documents">المستندات</string>
+    <string name="downloads_filter_other">أخرى</string>
+    <string name="downloads_notify_title">اعرف متى تصبح التنزيلات جاهزة</string>
+    <string name="downloads_notify_message">احصل على إشعار عند اكتمال تنزيلاتك.</string>
+    <string name="downloads_notify_me">أعلمني</string>
+    <string name="downloads_today">اليوم – %1$s</string>
+    <string name="downloads_yesterday">أمس – %1$s</string>
+    <string name="downloads_no_match">لا توجد تنزيلات مطابقة</string>
+    <string name="download_settings">إعدادات التنزيل</string>
+    <string name="download_notifications">الإشعارات</string>
+    <string name="download_notifications_summary">تقدّم التنزيلات وما اكتمل منها</string>
+    <string name="download_state_saving">جارٍ الحفظ في التنزيلات…</string>
+    <string name="download_state_asking">في انتظار إجابتك</string>
+    <string name="download_state_canceled">أُلغي</string>
+    <string name="download_state_paused_error">متوقف مؤقتًا: %1$s</string>
+    <string name="download_state_missing">لم يتم العثور على الملف</string>
+    <string name="download_not_saved">تعذّر الحفظ في التنزيلات: %1$s</string>
+    <string name="download_failed_notification">فشل التنزيل</string>
+    <string name="download_time_left">متبقٍ %1$s</string>
+    <string name="download_speed">%1$s/ث</string>
+    <string name="retry">إعادة المحاولة</string>
+    <string name="remove_from_list">إزالة من القائمة</string>
+    <string name="download_again">التنزيل مرة أخرى</string>
 </resources>

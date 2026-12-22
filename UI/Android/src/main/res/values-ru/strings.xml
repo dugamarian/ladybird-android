@@ -384,4 +384,34 @@
     <string name="invalid_site_address">Введите веб-адрес</string>
     <string name="edit">Изменить</string>
     <string name="add">Добавить</string>
+    <!-- The downloads page, and the notifications of downloads -->
+    <string name="downloads_search">Поиск в загрузках</string>
+    <string name="downloads_filter_all">Все</string>
+    <string name="downloads_filter_videos">Видео</string>
+    <string name="downloads_filter_audio">Аудио</string>
+    <string name="downloads_filter_images">Изображения</string>
+    <string name="downloads_filter_pages">Страницы</string>
+    <string name="downloads_filter_documents">Документы</string>
+    <string name="downloads_filter_other">Другое</string>
+    <string name="downloads_notify_title">Узнайте, когда загрузки будут готовы</string>
+    <string name="downloads_notify_message">Получайте уведомление, когда загрузки завершатся.</string>
+    <string name="downloads_notify_me">Уведомлять</string>
+    <string name="downloads_today">Сегодня – %1$s</string>
+    <string name="downloads_yesterday">Вчера – %1$s</string>
+    <string name="downloads_no_match">Нет подходящих загрузок</string>
+    <string name="download_settings">Настройки загрузок</string>
+    <string name="download_notifications">Уведомления</string>
+    <string name="download_notifications_summary">Ход загрузок и готовые файлы</string>
+    <string name="download_state_saving">Сохранение в «Загрузки»…</string>
+    <string name="download_state_asking">Ожидает вашего ответа</string>
+    <string name="download_state_canceled">Отменено</string>
+    <string name="download_state_paused_error">Приостановлено: %1$s</string>
+    <string name="download_state_missing">Файл не найден</string>
+    <string name="download_not_saved">Не удалось сохранить в «Загрузки»: %1$s</string>
+    <string name="download_failed_notification">Ошибка загрузки</string>
+    <string name="download_time_left">Осталось %1$s</string>
+    <string name="download_speed">%1$s/с</string>
+    <string name="retry">Повторить</string>
+    <string name="remove_from_list">Удалить из списка</string>
+    <string name="download_again">Скачать снова</string>
 </resources>

@@ -198,12 +198,17 @@ void HubConnection::app_insert_clipboard_item(Web::Clipboard::SystemClipboardIte
 
 void HubConnection::download_added(Hub::DownloadState download)
 {
-    AndroidApplication::download_changed(download);
+    AndroidApplication::download_changed(download, AndroidApplication::DownloadEvent::Added);
 }
 
 void HubConnection::download_updated(Hub::DownloadState download)
 {
-    AndroidApplication::download_changed(download);
+    AndroidApplication::download_changed(download, AndroidApplication::DownloadEvent::Updated);
+}
+
+void HubConnection::download_removed(u64 id, WebView::IsPrivate)
+{
+    AndroidApplication::download_removed(id);
 }
 
 void HubConnection::did_upgrade_to_https(String host, bool is_private)
