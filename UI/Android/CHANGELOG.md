@@ -7,6 +7,8 @@ explains how releases are made.
 
 ## Unreleased
 
+## 0.4.1.9 (2026-12-22)
+
 ### Added
 - Extensions, in a first version, for those made for Firefox. "Extensions" in the menu installs one from its `.xpi` file,
   lists the ones installed and opens their popups in a sheet over the page. Before one is installed, the app shows what it
