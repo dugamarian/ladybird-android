@@ -49,6 +49,9 @@
 
     <!-- The new tab page: the site's brand band at the top, then the page with subtle cards for the tiles -->
     <color name="ntp_bg">@color/page_bg</color>
+    <!-- The band at the top, the same in both themes: a deeper indigo and a violet light, after the dark theme's -->
+    <color name="ntp_hero_bottom">#FF0D0628</color>
+    <color name="ntp_hero_light">#338A64E5</color>
     <color name="ntp_search">@color/page_bg</color>
     <color name="ntp_search_border">@android:color/transparent</color>
     <color name="ntp_tagline">@color/brand_violet_10</color>
