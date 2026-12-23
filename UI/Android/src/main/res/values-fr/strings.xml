@@ -321,10 +321,11 @@
     <string name="sign_in_passkey">Se connecter à %1$s avec une clé d\'accès</string>
     <string name="type_instead">Saisir plutôt</string>
     <string name="translate_download_title">Télécharger %1$s ?</string>
-    <string name="translate_downloading">Android télécharge ce qu\'il faut pour traduire cette page. Réessayez une fois que c\'est fini.</string>
-    <string name="translate_needs_download">Android doit télécharger les langues pour traduire cette page sur le téléphone. Rien de ce que vous lisez n\'est envoyé ailleurs.</string>
-    <string name="open_settings">Ouvrir les paramètres</string>
-    <string name="translate_unsupported">Android ne peut pas traduire la langue de cette page</string>
+    <string name="translate_downloading">Téléchargement de %1$s. La page sera traduite ensuite.</string>
+    <string name="translate_needs_download">Pour traduire cette page sur le téléphone, Vedalia télécharge ce qu\'il faut, environ %1$d Mo. Rien de ce que vous lisez n\'est envoyé ailleurs.</string>
+    <string name="translate_unsupported">Vedalia ne peut pas traduire la langue de cette page</string>
+    <string name="translate_download_failed">Impossible de télécharger %1$s</string>
+    <string name="translate_failed">Impossible de traduire cette page</string>
     <string name="no_app_for_link">Aucune application de ce téléphone n\'ouvre ce lien</string>
     <string name="open_in_other_app_title">Ouvrir dans une autre application ?</string>
     <string name="open_in_app_title">Ouvrir dans %1$s ?</string>

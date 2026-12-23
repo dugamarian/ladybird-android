@@ -204,8 +204,8 @@ class Tab(
         }
     }
 
-    /** A language the page can be translated into, perhaps once Android downloads it. */
-    class TranslationTarget(val language: String, val needsDownload: Boolean, val downloading: Boolean)
+    /** A language the page can be translated into, once [languagesToDownload] are downloaded. */
+    class TranslationTarget(val language: String, val languagesToDownload: List<String>, val downloading: Boolean)
 
     /** Whether the page is offered translation, being in a language the user doesn't read, and whether it's translated. */
     class TranslationState(val offered: Boolean, val translated: Boolean, val targets: List<TranslationTarget>, val target: String?)

@@ -5829,16 +5829,24 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     /** Asked once, when the engine starts. The translator outlives the activity, as the engine does. */
     @Suppress("unused") // Called from native code.
     private fun hasTranslator(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !PageTranslator.isAvailable(applicationContext))
-            return false
         if (sharedTranslator == null) {
             sharedTranslator = PageTranslator(applicationContext, object : PageTranslator.Replies {
                 override fun languageDetected(requestId: Long, language: String?) = nativeTranslatorLanguageDetected(requestId, language)
-                override fun targetLanguagesReady(requestId: Long, languages: Array<String>, needsDownload: BooleanArray, downloading: BooleanArray) =
-                    nativeTranslatorTargetLanguagesReady(requestId, languages, needsDownload, downloading)
+                override fun targetLanguagesReady(requestId: Long, languages: Array<String>, languagesToDownload: Array<Array<String>>, downloading: BooleanArray) =
+                    nativeTranslatorTargetLanguagesReady(requestId, languages, languagesToDownload, downloading)
                 override fun translationFinished(requestId: Long, texts: Array<String>?, tokens: IntArray, keepAsIs: BooleanArray) =
                     nativeTranslatorTranslationFinished(requestId, texts, tokens, keepAsIs)
                 override fun languagesChanged() = nativeTranslatorLanguagesChanged()
+                override fun downloadFailed(languages: List<String>) {
+                    current?.run {
+                        snackbar(getString(R.string.translate_download_failed, languageNames(languages)), Snackbar.LENGTH_LONG)
+                            .setAction(R.string.retry) { sharedTranslator?.download(languages) }
+                            .show()
+                    }
+                }
+                override fun pageFailed() {
+                    current?.run { snackbar(getString(R.string.translate_failed), Snackbar.LENGTH_LONG).show() }
+                }
             })
         }
         return true
@@ -5852,55 +5860,54 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     @Suppress("unused") private fun onTranslatorDetectLanguage(requestId: Long, declared: String?, text: String) {
-        val translator = sharedTranslator ?: return nativeTranslatorLanguageDetected(requestId, declared)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-            translator.detectLanguage(requestId, declared, text)
+        sharedTranslator?.detectLanguage(requestId, declared, text)
     }
 
     @Suppress("unused") private fun onTranslatorTargetLanguages(requestId: Long, source: String, candidates: Array<String>) {
-        val translator = sharedTranslator ?: return nativeTranslatorTargetLanguagesReady(requestId, emptyArray(), BooleanArray(0), BooleanArray(0))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-            translator.targetLanguages(requestId, source, candidates)
+        sharedTranslator?.targetLanguages(requestId, source, candidates)
     }
 
     @Suppress("unused") private fun onTranslatorCreateSession(sessionId: Long, source: String, target: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-            sharedTranslator?.createSession(sessionId, source, target)
+        sharedTranslator?.createSession(sessionId, source, target)
     }
 
     @Suppress("unused") private fun onTranslatorCloseSession(sessionId: Long) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-            sharedTranslator?.closeSession(sessionId)
+        sharedTranslator?.closeSession(sessionId)
     }
 
     @Suppress("unused") private fun onTranslatorTranslate(requestId: Long, sessionId: Long, texts: Array<String>, tokens: IntArray, keepAsIs: BooleanArray) {
-        val translator = sharedTranslator ?: return nativeTranslatorTranslationFinished(requestId, null, IntArray(0), BooleanArray(0))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-            translator.translate(requestId, sessionId, texts, tokens, keepAsIs)
+        sharedTranslator?.translate(requestId, sessionId, texts, tokens, keepAsIs)
     }
 
-    @Suppress("unused") private fun onTranslatorOpenSettings() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-            sharedTranslator?.openLanguageSettings()
-    }
+    /** The app has no settings to open: translatePage() downloads the languages itself once the user agrees. */
+    @Suppress("unused") private fun onTranslatorOpenSettings() {}
 
     private fun languageName(tag: String) = java.util.Locale.forLanguageTag(tag).let { it.getDisplayName(it).replaceFirstChar { c -> c.titlecase(it) } }
+    private fun languageNames(tags: List<String>) = tags.joinToString(", ") { languageName(it) }
 
-    /** Translates the page into the language the user reads, after Android downloads it if it must. */
+    /** Translates the page into the language the user reads, once the languages it takes are downloaded. */
     private fun translatePage(tab: Tab) {
         val impl = tab.view?.impl?.takeIf { it.isInitialized } ?: return
         val targets = tab.translation.targets
+        // The engine translates the page as soon as it's told that the languages are there.
+        fun translateOnceDownloaded(target: Tab.TranslationTarget) {
+            snackbar(getString(R.string.translate_downloading, languageNames(target.languagesToDownload)), Snackbar.LENGTH_LONG).show()
+            impl.downloadTranslationLanguages(target.language)
+            sharedTranslator?.download(target.languagesToDownload)
+        }
         fun translate(target: Tab.TranslationTarget) {
-            if (!target.needsDownload) {
+            if (target.languagesToDownload.isEmpty()) {
                 impl.translateTo(target.language)
                 return
             }
+            if (target.downloading) {
+                translateOnceDownloaded(target)
+                return
+            }
             menuDialog()
-                .setTitle(getString(R.string.translate_download_title, languageName(target.language)))
-                .setMessage(if (target.downloading) getString(R.string.translate_downloading) else getString(R.string.translate_needs_download))
-                .setPositiveButton(if (target.downloading) getString(R.string.open_settings) else getString(R.string.download)) { _, _ ->
-                    if (target.downloading) onTranslatorOpenSettings() else impl.downloadTranslationLanguages(target.language)
-                }
+                .setTitle(getString(R.string.translate_download_title, languageNames(target.languagesToDownload)))
+                .setMessage(getString(R.string.translate_needs_download, target.languagesToDownload.size * PageTranslator.LANGUAGE_SIZE_MB))
+                .setPositiveButton(R.string.download) { _, _ -> translateOnceDownloaded(target) }
                 .setNegativeButton(android.R.string.cancel, null)
                 .show()
         }
@@ -6296,6 +6303,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         private const val MAX_SHARED_SEARCH_LENGTH = 1000
         private const val EXTRA_WEB_APP = "org.serenityos.ladybird.WEB_APP"
 
+        @SuppressLint("StaticFieldLeak") // It only holds the application's context.
         private var sharedTranslator: PageTranslator? = null
 
         /** The isolated processes kept ready for the Hub's helpers, which outlive the activity as the Hub does. */
@@ -6318,7 +6326,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         @JvmStatic private external fun nativePasskeyUserVerified(verificationId: Long, verified: Boolean)
 
         @JvmStatic private external fun nativeTranslatorLanguageDetected(requestId: Long, language: String?)
-        @JvmStatic private external fun nativeTranslatorTargetLanguagesReady(requestId: Long, languages: Array<String>, needsDownload: BooleanArray, downloading: BooleanArray)
+        @JvmStatic private external fun nativeTranslatorTargetLanguagesReady(requestId: Long, languages: Array<String>, languagesToDownload: Array<Array<String>>, downloading: BooleanArray)
         @JvmStatic private external fun nativeTranslatorTranslationFinished(requestId: Long, texts: Array<String>?, tokens: IntArray, keepAsIs: BooleanArray)
         @JvmStatic private external fun nativeTranslatorLanguagesChanged()
 

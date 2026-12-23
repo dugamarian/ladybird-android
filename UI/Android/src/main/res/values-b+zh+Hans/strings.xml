@@ -321,10 +321,11 @@
     <string name="sign_in_passkey">使用通行密钥登录 %1$s</string>
     <string name="type_instead">改为手动输入</string>
     <string name="translate_download_title">要下载 %1$s 吗？</string>
-    <string name="translate_downloading">Android 正在下载翻译此网页所需的内容。完成后请重试。</string>
-    <string name="translate_needs_download">Android 需要下载语言才能在手机上翻译此网页。您阅读的内容不会被发送到任何地方。</string>
-    <string name="open_settings">打开设置</string>
-    <string name="translate_unsupported">Android 无法翻译此网页的语言</string>
+    <string name="translate_downloading">正在下载 %1$s。完成后将翻译此网页。</string>
+    <string name="translate_needs_download">要在手机上翻译此网页，Vedalia 需要下载约 %1$d MB 的内容。您阅读的内容不会被发送到任何地方。</string>
+    <string name="translate_unsupported">Vedalia 无法翻译此网页的语言</string>
+    <string name="translate_download_failed">无法下载 %1$s</string>
+    <string name="translate_failed">无法翻译此网页</string>
     <string name="no_app_for_link">此手机上没有可以打开此链接的应用</string>
     <string name="open_in_other_app_title">要在其他应用中打开吗？</string>
     <string name="open_in_app_title">要在 %1$s 中打开吗？</string>

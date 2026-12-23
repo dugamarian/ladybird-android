@@ -326,10 +326,11 @@
     <string name="sign_in_passkey">Inloggen bij %1$s met een toegangssleutel</string>
     <string name="type_instead">In plaats daarvan typen</string>
     <string name="translate_download_title">%1$s downloaden?</string>
-    <string name="translate_downloading">Android downloadt wat nodig is om deze pagina te vertalen. Probeer het opnieuw als dat klaar is.</string>
-    <string name="translate_needs_download">Android moet de talen downloaden om deze pagina op de telefoon te vertalen. Niets wat je leest wordt ergens heen gestuurd.</string>
-    <string name="open_settings">Instellingen openen</string>
-    <string name="translate_unsupported">Android kan de taal van deze pagina niet vertalen</string>
+    <string name="translate_downloading">%1$s wordt gedownload. Daarna wordt de pagina vertaald.</string>
+    <string name="translate_needs_download">Om deze pagina op de telefoon te vertalen, downloadt Vedalia wat daarvoor nodig is, ongeveer %1$d MB. Niets wat je leest wordt ergens heen gestuurd.</string>
+    <string name="translate_unsupported">Vedalia kan de taal van deze pagina niet vertalen</string>
+    <string name="translate_download_failed">Kan %1$s niet downloaden</string>
+    <string name="translate_failed">Kan deze pagina niet vertalen</string>
     <string name="no_app_for_link">Geen app op deze telefoon opent deze link</string>
     <string name="open_in_other_app_title">Openen in een andere app?</string>
     <string name="open_in_app_title">Openen in %1$s?</string>

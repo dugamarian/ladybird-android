@@ -122,7 +122,7 @@ void RemoteViewAndroid::cache_java_methods(JNIEnv* env, jclass clazz)
     s_methods.on_fullscreen_window = get("onFullscreenWindow", "(Z)V");
     s_methods.on_full_screenshot = get("onFullScreenshot", "(JLjava/lang/String;)V");
     s_methods.on_selected_text = get("onSelectedText", "(JLjava/lang/String;)V");
-    s_methods.on_translation_state_change = get("onTranslationStateChange", "(ZZ[Ljava/lang/String;[Z[ZLjava/lang/String;)V");
+    s_methods.on_translation_state_change = get("onTranslationStateChange", "(ZZ[Ljava/lang/String;[[Ljava/lang/String;[ZLjava/lang/String;)V");
     s_methods.on_page_content = get("onPageContent", "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
     s_methods.on_compositor_layers_change = get("onCompositorLayersChange", "(Ljava/lang/String;)V");
 }
@@ -811,7 +811,7 @@ void RemoteViewAndroid::did_change_state(Hub::ViewState state)
     for (size_t i = 0; !targets_changed && i < m_state.translation_targets.size(); ++i) {
         auto const& a = previous.translation_targets[i];
         auto const& b = m_state.translation_targets[i];
-        targets_changed = a.language != b.language || a.needs_download != b.needs_download || a.downloading != b.downloading;
+        targets_changed = a.language != b.language || a.languages_to_download != b.languages_to_download || a.downloading != b.downloading;
     }
     if (targets_changed || previous.translation_offered != m_state.translation_offered || previous.is_translated != m_state.is_translated || previous.translation_target_language != m_state.translation_target_language)
         did_change_translation_state();
@@ -827,20 +827,28 @@ void RemoteViewAndroid::did_change_translation_state()
     auto count = static_cast<jsize>(targets.size());
     auto string_class = jni->FindClass("java/lang/String");
     auto languages = jni->NewObjectArray(count, string_class, nullptr);
-    auto needs_download = jni->NewBooleanArray(count);
+    auto string_array_class = jni->FindClass("[Ljava/lang/String;");
+    auto languages_to_download = jni->NewObjectArray(count, string_array_class, nullptr);
     auto downloading = jni->NewBooleanArray(count);
     for (jsize i = 0; i < count; ++i) {
         auto language = env.jstring_from_ak_string(targets[i].language);
         jni->SetObjectArrayElement(languages, i, language);
         jni->DeleteLocalRef(language);
-        jboolean needs = targets[i].needs_download;
+        auto const& missing = targets[i].languages_to_download;
+        auto to_download = jni->NewObjectArray(static_cast<jsize>(missing.size()), string_class, nullptr);
+        for (size_t j = 0; j < missing.size(); ++j) {
+            auto language_to_download = env.jstring_from_ak_string(missing[j]);
+            jni->SetObjectArrayElement(to_download, static_cast<jsize>(j), language_to_download);
+            jni->DeleteLocalRef(language_to_download);
+        }
+        jni->SetObjectArrayElement(languages_to_download, i, to_download);
+        jni->DeleteLocalRef(to_download);
         jboolean busy = targets[i].downloading;
-        jni->SetBooleanArrayRegion(needs_download, i, 1, &needs);
         jni->SetBooleanArrayRegion(downloading, i, 1, &busy);
     }
     auto target = m_state.translation_target_language.has_value() ? env.jstring_from_ak_string(*m_state.translation_target_language) : nullptr;
-    call_java(s_methods.on_translation_state_change, static_cast<jboolean>(m_state.translation_offered), static_cast<jboolean>(m_state.is_translated), languages, needs_download, downloading, target);
-    for (jobject ref : { static_cast<jobject>(string_class), static_cast<jobject>(languages), static_cast<jobject>(needs_download), static_cast<jobject>(downloading), static_cast<jobject>(target) }) {
+    call_java(s_methods.on_translation_state_change, static_cast<jboolean>(m_state.translation_offered), static_cast<jboolean>(m_state.is_translated), languages, languages_to_download, downloading, target);
+    for (jobject ref : { static_cast<jobject>(string_class), static_cast<jobject>(string_array_class), static_cast<jobject>(languages), static_cast<jobject>(languages_to_download), static_cast<jobject>(downloading), static_cast<jobject>(target) }) {
         if (ref)
             jni->DeleteLocalRef(ref);
     }

@@ -38,6 +38,11 @@ explains how releases are made.
   settings**, at the bottom of the downloads page, lead to these notifications and to the connections per download.
 
 ### Changed
+- **Translate page** works on every phone, with a translator that comes with the app (Google's ML Kit) instead of the one
+  that only some phones have. That one could keep asking to download a language it already had. The app downloads the
+  languages a page takes itself, about 30 MB each, and translates the page as soon as they're there. Pages are still
+  translated on the phone, and the text isn't sent anywhere. A sentence with links or bold words in it is translated as
+  a whole, rather than in pieces.
 - Pages from your browsing history appear as suggestions only once you start typing in the address bar.
 - The address bar is at the bottom of the screen, in reach of the thumb, as in Safari. The menu opens up from it, and
   the suggestions list up from it too, the best one nearest to it. The keyboard covers it while you type into the page.

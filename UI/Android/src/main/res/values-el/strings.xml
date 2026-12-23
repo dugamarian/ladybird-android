@@ -321,10 +321,11 @@
     <string name="sign_in_passkey">Σύνδεση στο %1$s με κλειδί πρόσβασης</string>
     <string name="type_instead">Πληκτρολόγηση</string>
     <string name="translate_download_title">Λήψη: %1$s;</string>
-    <string name="translate_downloading">Το Android κατεβάζει ό,τι χρειάζεται για να μεταφράσει αυτήν τη σελίδα. Δοκιμάστε ξανά μόλις τελειώσει.</string>
-    <string name="translate_needs_download">Το Android πρέπει να κατεβάσει τις γλώσσες για να μεταφράσει αυτήν τη σελίδα στο τηλέφωνο. Τίποτα από όσα διαβάζετε δεν αποστέλλεται πουθενά.</string>
-    <string name="open_settings">Άνοιγμα ρυθμίσεων</string>
-    <string name="translate_unsupported">Το Android δεν μπορεί να μεταφράσει τη γλώσσα αυτής της σελίδας</string>
+    <string name="translate_downloading">Λήψη: %1$s. Η σελίδα θα μεταφραστεί μόλις ολοκληρωθεί.</string>
+    <string name="translate_needs_download">Για να μεταφράσει αυτήν τη σελίδα στο τηλέφωνο, το Vedalia κατεβάζει ό,τι χρειάζεται, περίπου %1$d MB. Τίποτα από όσα διαβάζετε δεν αποστέλλεται πουθενά.</string>
+    <string name="translate_unsupported">Το Vedalia δεν μπορεί να μεταφράσει τη γλώσσα αυτής της σελίδας</string>
+    <string name="translate_download_failed">Δεν ήταν δυνατή η λήψη: %1$s</string>
+    <string name="translate_failed">Δεν ήταν δυνατή η μετάφραση αυτής της σελίδας</string>
     <string name="no_app_for_link">Καμία εφαρμογή σε αυτό το τηλέφωνο δεν ανοίγει αυτόν τον σύνδεσμο</string>
     <string name="open_in_other_app_title">Άνοιγμα σε άλλη εφαρμογή;</string>
     <string name="open_in_app_title">Άνοιγμα στο %1$s;</string>

@@ -362,8 +362,8 @@ class WebViewImplementation(private val view: WebView) {
     fun onSelectedText(requestId: Long, text: String?) = view.onSelectedText(requestId, text)
 
     // Called from native code.
-    fun onTranslationStateChange(offered: Boolean, translated: Boolean, languages: Array<String>, needsDownload: BooleanArray, downloading: BooleanArray, target: String?) {
-        val targets = languages.indices.map { Tab.TranslationTarget(languages[it], needsDownload[it], downloading[it]) }
+    fun onTranslationStateChange(offered: Boolean, translated: Boolean, languages: Array<String>, languagesToDownload: Array<Array<String>>, downloading: BooleanArray, target: String?) {
+        val targets = languages.indices.map { Tab.TranslationTarget(languages[it], languagesToDownload[it].toList(), downloading[it]) }
         view.client?.onTranslationStateChange(Tab.TranslationState(offered, translated, targets, target))
     }
 

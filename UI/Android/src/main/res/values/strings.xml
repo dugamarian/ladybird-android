@@ -342,10 +342,11 @@
     <string name="sign_in_passkey">Sign in to %1$s with a passkey</string>
     <string name="type_instead">Type instead</string>
     <string name="translate_download_title">Download %1$s?</string>
-    <string name="translate_downloading">Android is downloading what it needs to translate this page. Try again once it\'s done.</string>
-    <string name="translate_needs_download">Android needs to download the languages to translate this page on the phone. Nothing you read is sent anywhere.</string>
-    <string name="open_settings">Open settings</string>
-    <string name="translate_unsupported">Android can\'t translate this page\'s language</string>
+    <string name="translate_downloading">Downloading %1$s. The page is translated once it\'s done.</string>
+    <string name="translate_needs_download">To translate this page on the phone, Vedalia downloads what it needs for it, about %1$d MB. Nothing you read is sent anywhere.</string>
+    <string name="translate_unsupported">Vedalia can\'t translate this page\'s language</string>
+    <string name="translate_download_failed">Couldn\'t download %1$s</string>
+    <string name="translate_failed">Couldn\'t translate this page</string>
     <string name="no_app_for_link">No app on this phone opens this link</string>
     <string name="open_in_other_app_title">Open in another app?</string>
     <string name="open_in_app_title">Open in %1$s?</string>

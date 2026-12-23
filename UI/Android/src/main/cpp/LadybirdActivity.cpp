@@ -748,7 +748,7 @@ Java_org_serenityos_ladybird_LadybirdActivity_initNativeCode(JNIEnv* env, jobjec
     }
     if (s_ui_info.preferred_languages.is_empty())
         s_ui_info.preferred_languages.append("en"_string);
-    // Android's translator on the device, if it has one.
+    // The app's translator, which works on the device.
     s_ui_info.has_translator = env->CallBooleanMethod(s_java_instance, s_has_translator_method);
     // Android's location, which the app may ask the user for when a site has been allowed it.
     s_ui_info.has_location_source = true;
@@ -1076,7 +1076,7 @@ Java_org_serenityos_ladybird_LadybirdActivity_nativeExternalUrlLaunched(JNIEnv*,
 }
 
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeTranslatorLanguageDetected(JNIEnv*, jclass, jlong, jstring);
-extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeTranslatorTargetLanguagesReady(JNIEnv*, jclass, jlong, jobjectArray, jbooleanArray, jbooleanArray);
+extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeTranslatorTargetLanguagesReady(JNIEnv*, jclass, jlong, jobjectArray, jobjectArray, jbooleanArray);
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeTranslatorTranslationFinished(JNIEnv*, jclass, jlong, jobjectArray, jintArray, jbooleanArray);
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeTranslatorLanguagesChanged(JNIEnv*, jclass);
 
@@ -1092,24 +1092,29 @@ Java_org_serenityos_ladybird_LadybirdActivity_nativeTranslatorLanguageDetected(J
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_org_serenityos_ladybird_LadybirdActivity_nativeTranslatorTargetLanguagesReady(JNIEnv* env, jclass, jlong request_id, jobjectArray languages, jbooleanArray needs_download, jbooleanArray downloading)
+Java_org_serenityos_ladybird_LadybirdActivity_nativeTranslatorTargetLanguagesReady(JNIEnv* env, jclass, jlong request_id, jobjectArray languages, jobjectArray languages_to_download, jbooleanArray downloading)
 {
     if (!s_hub_connection)
         return;
     Vector<WebView::Translator::TargetLanguage> targets;
     auto count = env->GetArrayLength(languages);
-    auto* needs = env->GetBooleanArrayElements(needs_download, nullptr);
     auto* busy = env->GetBooleanArrayElements(downloading, nullptr);
     for (jsize i = 0; i < count; ++i) {
         auto language = static_cast<jstring>(env->GetObjectArrayElement(languages, i));
         WebView::Translator::TargetLanguage target;
         target.language = string_from_jstring(env, language);
-        target.needs_download = needs[i];
+        auto to_download = static_cast<jobjectArray>(env->GetObjectArrayElement(languages_to_download, i));
+        for (jsize j = 0; j < env->GetArrayLength(to_download); ++j) {
+            auto language_to_download = static_cast<jstring>(env->GetObjectArrayElement(to_download, j));
+            target.languages_to_download.append(string_from_jstring(env, language_to_download));
+            env->DeleteLocalRef(language_to_download);
+        }
+        target.needs_download = !target.languages_to_download.is_empty();
         target.downloading = busy[i];
         targets.append(move(target));
+        env->DeleteLocalRef(to_download);
         env->DeleteLocalRef(language);
     }
-    env->ReleaseBooleanArrayElements(needs_download, needs, JNI_ABORT);
     env->ReleaseBooleanArrayElements(downloading, busy, JNI_ABORT);
     s_hub_connection->async_translator_target_languages_ready(static_cast<u64>(request_id), move(targets));
 }

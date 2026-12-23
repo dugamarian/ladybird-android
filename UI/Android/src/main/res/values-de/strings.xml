@@ -321,10 +321,11 @@
     <string name="sign_in_passkey">Mit einem Passkey bei %1$s anmelden</string>
     <string name="type_instead">Stattdessen tippen</string>
     <string name="translate_download_title">%1$s herunterladen?</string>
-    <string name="translate_downloading">Android lädt herunter, was zum Übersetzen dieser Seite nötig ist. Versuche es erneut, wenn das fertig ist.</string>
-    <string name="translate_needs_download">Android muss die Sprachen herunterladen, um diese Seite auf dem Telefon zu übersetzen. Nichts, was du liest, wird irgendwohin gesendet.</string>
-    <string name="open_settings">Einstellungen öffnen</string>
-    <string name="translate_unsupported">Android kann die Sprache dieser Seite nicht übersetzen</string>
+    <string name="translate_downloading">%1$s wird heruntergeladen. Danach wird die Seite übersetzt.</string>
+    <string name="translate_needs_download">Um diese Seite auf dem Telefon zu übersetzen, lädt Vedalia herunter, was dafür nötig ist, etwa %1$d MB. Nichts, was du liest, wird irgendwohin gesendet.</string>
+    <string name="translate_unsupported">Vedalia kann die Sprache dieser Seite nicht übersetzen</string>
+    <string name="translate_download_failed">%1$s konnte nicht heruntergeladen werden</string>
+    <string name="translate_failed">Diese Seite konnte nicht übersetzt werden</string>
     <string name="no_app_for_link">Keine App auf diesem Telefon öffnet diesen Link</string>
     <string name="open_in_other_app_title">In einer anderen App öffnen?</string>
     <string name="open_in_app_title">In %1$s öffnen?</string>

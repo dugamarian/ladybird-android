@@ -321,10 +321,11 @@
     <string name="sign_in_passkey">Войти на %1$s с ключом доступа</string>
     <string name="type_instead">Ввести вручную</string>
     <string name="translate_download_title">Скачать %1$s?</string>
-    <string name="translate_downloading">Android скачивает то, что нужно для перевода этой страницы. Повторите попытку, когда закончится.</string>
-    <string name="translate_needs_download">Android нужно скачать языки, чтобы перевести эту страницу на телефоне. То, что вы читаете, никуда не отправляется.</string>
-    <string name="open_settings">Открыть настройки</string>
-    <string name="translate_unsupported">Android не может перевести язык этой страницы</string>
+    <string name="translate_downloading">Скачивается: %1$s. После этого страница будет переведена.</string>
+    <string name="translate_needs_download">Чтобы перевести эту страницу на телефоне, Vedalia скачивает всё необходимое, около %1$d МБ. То, что вы читаете, никуда не отправляется.</string>
+    <string name="translate_unsupported">Vedalia не может перевести язык этой страницы</string>
+    <string name="translate_download_failed">Не удалось скачать: %1$s</string>
+    <string name="translate_failed">Не удалось перевести эту страницу</string>
     <string name="no_app_for_link">На этом телефоне нет приложения для этой ссылки</string>
     <string name="open_in_other_app_title">Открыть в другом приложении?</string>
     <string name="open_in_app_title">Открыть в %1$s?</string>
