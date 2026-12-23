@@ -90,7 +90,7 @@ jobs:
       # when there's none, which would be another one on each runner, so that each build could only be installed after
       # removing the app with all its data. The secret has a keystore in Base64, with the alias and the passwords of
       # Android's debug keystores. See "Test builds" in Documentation/BuildInstructionsAndroid.md. This comes before the
-      # long build, so that a broken keystore shows at once.
+      # long build, and asks Gradle which key it signs with, so that a wrong one shows at once.
       - name: Take the key of test builds
         env:
           DEBUG_KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE }}
@@ -100,9 +100,19 @@ jobs:
             echo "::warning::There is no secret ANDROID_DEBUG_KEYSTORE, so this APK can't update another build of the app."
             exit 0
           fi
-          mkdir -p "$HOME/.android"
-          (umask 077 && printf %s "$DEBUG_KEYSTORE" | base64 --decode --ignore-garbage > "$HOME/.android/debug.keystore")
-          "$JAVA_HOME/bin/keytool" -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey
+          keystore=$RUNNER_TEMP/debug.keystore
+          (umask 077 && printf %s "$DEBUG_KEYSTORE" | base64 --decode --ignore-garbage > "$keystore")
+          export LADYBIRD_DEBUG_KEYSTORE=$keystore
+          echo "LADYBIRD_DEBUG_KEYSTORE=$keystore" >> "$GITHUB_ENV"
+          key=$("$JAVA_HOME/bin/keytool" -list -keystore "$keystore" -storepass android -alias androiddebugkey \
+            | sed -n 's/^Certificate fingerprint (SHA-256): //p')
+          cd UI/Android
+          report=$(./gradlew --no-daemon signingReport "-PladybirdNativeBuildDir=$GITHUB_WORKSPACE/Build/android-$ABI")
+          if [ -z "$key" ] || ! grep -F "$key" <<< "$report"; then
+            echo "::error::Gradle doesn't sign with the key in ANDROID_DEBUG_KEYSTORE."
+            echo "$report"
+            exit 1
+          fi
 
       # vcpkg's packages are built from source when they aren't in its binary cache, which takes most of an hour.
       - uses: actions/cache/restore@v6.1.0

@@ -22,6 +22,10 @@ val appVersionCode: Int = appVersion.split('.').let { parts ->
 // passwords in LADYBIRD_KEYSTORE_PASSWORD and LADYBIRD_KEY_PASSWORD. Without it, they're left unsigned.
 val releaseKeystore: String? = System.getenv("LADYBIRD_KEYSTORE")
 
+// Debug APKs are signed with the key in the keystore that LADYBIRD_DEBUG_KEYSTORE names, which has the alias and the
+// passwords of Android's debug keystores. Without it, they're signed with the debug key of this machine.
+val debugKeystore: String? = System.getenv("LADYBIRD_DEBUG_KEYSTORE")
+
 android {
     namespace = "org.serenityos.ladybird"
     compileSdk = 35
@@ -58,6 +62,14 @@ android {
         }
     }
 
+    if (debugKeystore != null) {
+        signingConfigs.getByName("debug") {
+            storeFile = file(debugKeystore)
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
     if (releaseKeystore != null) {
         signingConfigs {
             create("release") {
