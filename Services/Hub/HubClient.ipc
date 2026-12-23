@@ -337,6 +337,7 @@ struct WebView::ContextMenuRequest {
     Optional<URL::URL> link_url;
     Optional<URL::URL> resource_url;
     bool image_can_be_copied;
+    Optional<String> image_mime_type;
     Optional<Web::MediaContextMenu> media;
     Vector<WebView::ExtensionMenu> extension_menus;
 }

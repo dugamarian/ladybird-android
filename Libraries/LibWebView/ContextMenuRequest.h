@@ -63,6 +63,8 @@ struct ContextMenuRequest {
     Optional<URL::URL> resource_url;
     // The image has pixels, which the page copies when asked to.
     bool image_can_be_copied { false };
+    // Names the file of an image that the Android UI downloads by its URL, see ViewImplementation::download_url().
+    Optional<String> image_mime_type;
     Optional<Web::MediaContextMenu> media;
     Vector<ExtensionMenu> extension_menus;
 };

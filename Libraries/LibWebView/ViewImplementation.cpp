@@ -7274,6 +7274,7 @@ void ViewImplementation::did_request_image_context_menu(Badge<WebContentPage>, W
     ContextMenuRequest request;
     request.kind = ContextMenuKind::Image;
     request.image_can_be_copied = image_can_be_copied;
+    request.image_mime_type = m_pending_context_menu->resource->image_mime_type;
     send_context_menu_request(move(request), content_position);
 }
 
