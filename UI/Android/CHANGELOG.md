@@ -43,6 +43,8 @@ explains how releases are made.
   languages a page takes itself, about 30 MB each, and translates the page as soon as they're there. Pages are still
   translated on the phone, and the text isn't sent anywhere. A sentence with links or bold words in it is translated as
   a whole, rather than in pieces.
+- The message that offers to undo closing a tab goes after 2 seconds rather than 5. **Recently closed tabs** in the menu
+  still opens the tab again after that.
 - Pages from your browsing history appear as suggestions only once you start typing in the address bar.
 - The address bar is at the bottom of the screen, in reach of the thumb, as in Safari. The menu opens up from it, and
   the suggestions list up from it too, the best one nearest to it. The keyboard covers it while you type into the page.

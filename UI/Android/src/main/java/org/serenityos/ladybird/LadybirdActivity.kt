@@ -6230,8 +6230,11 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         /** The kinds of cards in the tab switcher. */
         private const val VIEW_TAB = 0
         private const val VIEW_GROUP = 1
-        /** How long closing tabs can be undone for, as in Chrome. */
-        private const val UNDO_CLOSE_DURATION_MS = 5000
+        /**
+         * How long the message offering to undo closing tabs shows. It's short, as it covers part of the page. Recently
+         * closed tabs has the tabs after it goes, except for incognito ones.
+         */
+        private const val UNDO_CLOSE_DURATION_MS = 2000
         private const val ZOOM_ANSWER_DELAY_MS = 150L
         /** Long enough to read why a download paused and tap Resume. */
         private const val PAUSED_DOWNLOAD_MESSAGE_MS = 15000
