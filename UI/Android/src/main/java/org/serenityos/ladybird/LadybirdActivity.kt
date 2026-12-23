@@ -5616,9 +5616,9 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         // Android reports the pair's state. It may be the source language that is missing.
         val pair = "${languageName(source)} → ${languageName(target.language)}"
         menuDialog()
-            .setTitle(if (target.downloading) pair else getString(R.string.translate_download_title, pair))
-            .setMessage(if (target.downloading) R.string.translate_downloading else R.string.translate_needs_download)
-            .setPositiveButton(if (target.downloading) R.string.open_settings else R.string.download) { _, _ -> onConfirm() }
+            .setTitle(pair)
+            .setMessage(if (target.downloading) R.string.translate_downloading else R.string.translate_pair_unavailable)
+            .setPositiveButton(R.string.open_settings) { _, _ -> onConfirm() }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
@@ -5635,7 +5635,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         fun stillCurrent() = !isFinishing && !isDestroyed && tab === activeTab && tab.view?.impl === impl && impl.isInitialized &&
             tab.url == url && tab.translation.source == source && !tab.translation.translated
 
-        fun translate(language: String, downloadConfirmed: Boolean = false) {
+        fun translate(language: String) {
             if (!stillCurrent())
                 return
             tab.translation.checkTarget(language, translator::checkTargetLanguage) { checked ->
@@ -5646,8 +5646,12 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 when {
                     !current.needsDownload || checked?.needsDownload == false -> impl.translateTo(language)
                     checked == null -> snackbar(getString(R.string.translate_unsupported), Snackbar.LENGTH_LONG).show()
-                    downloadConfirmed -> impl.downloadTranslationLanguages(language)
-                    else -> confirmTranslationDownload(source, checked) { translate(language, downloadConfirmed = true) }
+                    else -> confirmTranslationDownload(source, checked) {
+                        if (stillCurrent()) {
+                            val latest = tab.translation.targets.firstOrNull { it.language == language } ?: return@confirmTranslationDownload
+                            if (latest.needsDownload) impl.downloadTranslationLanguages(language) else impl.translateTo(language)
+                        }
+                    }
                 }
             }
         }

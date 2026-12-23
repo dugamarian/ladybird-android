@@ -328,6 +328,7 @@
     <string name="passkey_not_confirmed">Vedalia couldn\'t confirm it\'s you</string>
     <string name="sign_in_passkey">Sign in to %1$s with a passkey</string>
     <string name="type_instead">Type instead</string>
+    <string name="translate_pair_unavailable">Android could not translate a short test for this language pair. Check Live Translate settings or try again later.</string>
     <string name="translate_download_title">Download %1$s?</string>
     <string name="translate_downloading">Android is downloading what it needs to translate this page. Try again once it\'s done.</string>
     <string name="translate_needs_download">Android needs to download the languages to translate this page on the phone. Nothing you read is sent anywhere.</string>

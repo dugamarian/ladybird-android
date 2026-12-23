@@ -6,6 +6,10 @@
 
 package org.serenityos.ladybird
 
+import android.view.translation.TranslationResponse
+import android.view.translation.TranslationResponseValue
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Test
@@ -17,6 +21,19 @@ class PageTranslationTest {
 
     private fun page(target: Tab.TranslationTarget) = Tab.TranslationState(
         offered = true, translated = false, targets = listOf(target), source = "en-US", target = null)
+
+    @Test
+    fun onlyARealTranslationOverridesTheDownloadOffer() {
+        val sample = "lundi, jeudi"
+        val ok = TranslationResponse.TRANSLATION_STATUS_SUCCESS
+        val translated = TranslationResponseValue.STATUS_SUCCESS
+        assertTrue(PageTranslator.translatedSample(sample, ok, translated, "luni, joi"))
+        for (text in listOf(null, " ", " Lundi, jeudi "))
+            assertFalse(PageTranslator.translatedSample(sample, ok, translated, text))
+        assertFalse(PageTranslator.translatedSample(sample, ok, null, null))
+        assertFalse(PageTranslator.translatedSample(sample, ok, TranslationResponseValue.STATUS_ERROR, "error"))
+        assertFalse(PageTranslator.translatedSample(sample, TranslationResponse.TRANSLATION_STATUS_UNKNOWN_ERROR, translated, "error"))
+    }
 
     @Test
     fun usesTheInstalledPairWhenTheDownloadNotificationWasMissed() {

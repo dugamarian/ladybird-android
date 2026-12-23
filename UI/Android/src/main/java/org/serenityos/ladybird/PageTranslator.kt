@@ -21,10 +21,14 @@ import android.view.translation.TranslationContext
 import android.view.translation.TranslationManager
 import android.view.translation.TranslationRequest
 import android.view.translation.TranslationRequestValue
+import android.view.translation.TranslationResponse
 import android.view.translation.TranslationResponseValue
 import android.view.translation.TranslationSpec
 import android.view.translation.Translator
 import androidx.annotation.RequiresApi
+import java.time.DayOfWeek
+import java.time.format.TextStyle
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.function.Consumer
 
@@ -62,30 +66,38 @@ class PageTranslator(private val context: Context, private val replies: Replies)
             if (creating)
                 return
             creating = true
-            worker.execute { create() }
+            worker.execute {
+                runCatching { create() }.onFailure {
+                    Log.w(TAG, "Could not create translator: $it")
+                    main.post { created(null) }
+                }
+            }
         }
 
         /** Makes the translator, on the worker, for the languages as Android lists them (such as "en", not "en-US"). */
         private fun create() {
             val capability = bestCapability(capabilities(), source, target)
             val translationContext = TranslationContext.Builder(capability?.sourceSpec ?: spec(source), capability?.targetSpec ?: spec(target)).build()
-            manager.createOnDeviceTranslator(translationContext, worker) { created ->
-                main.post {
-                    if (closed) {
-                        created?.destroy()
-                        return@post
-                    }
-                    translator = created
-                    creating = false
-                    val pending = waiting.toList()
-                    waiting.clear()
-                    pending.forEach { it() }
-                }
+            manager.createOnDeviceTranslator(translationContext, worker) { translator ->
+                main.post { created(translator) }
             }
+        }
+
+        private fun created(result: Translator?) {
+            if (closed) {
+                result?.destroy()
+                return
+            }
+            translator = result
+            creating = false
+            val pending = waiting.toList()
+            waiting.clear()
+            pending.forEach { it() }
         }
 
         fun close() {
             closed = true
+            waiting.clear()
             cancellation.cancel()
             translator?.destroy()
             translator = null
@@ -160,7 +172,47 @@ class PageTranslator(private val context: Context, private val replies: Replies)
     fun checkTargetLanguage(source: String, target: String, onResult: (Tab.TranslationTarget?) -> Unit) {
         worker.execute {
             val result = targetLanguage(capabilities(), source, target)
-            main.post { onResult(result) }
+            main.post {
+                if (result != null && result.needsDownload && !result.downloading)
+                    tryTranslation(source, result, onResult)
+                else
+                    onResult(result)
+            }
+        }
+    }
+
+    // Live Translate can still advertise an enabled pair as downloadable. Creating a translator
+    // alone doesn't establish that it works. Try a short local sample, never the page's text.
+    private fun tryTranslation(source: String, target: Tab.TranslationTarget, onResult: (Tab.TranslationTarget?) -> Unit) {
+        val session = Session(source, target.language)
+        val locale = Locale.forLanguageTag(source)
+        val sample = listOf(DayOfWeek.MONDAY, DayOfWeek.THURSDAY).joinToString(", ") { it.getDisplayName(TextStyle.FULL, locale) }
+        val timeout = Runnable {
+            session.close()
+            onResult(target)
+        }
+        fun finish(success: Boolean) {
+            if (session.closed)
+                return
+            main.removeCallbacks(timeout)
+            session.close()
+            onResult(if (success) Tab.TranslationTarget(target.language, needsDownload = false, downloading = false) else target)
+        }
+
+        main.postDelayed(timeout, 8000)
+        session.withTranslator { translator ->
+            if (translator == null)
+                return@withTranslator finish(false)
+            val request = TranslationRequest.Builder()
+                .setTranslationRequestValues(listOf(TranslationRequestValue.forText(sample)))
+                .build()
+            runCatching {
+                translator.translate(request, session.cancellation, worker) { response ->
+                    val value = response.translationResponseValues.get(0)
+                    val success = translatedSample(sample, response.translationStatus, value?.statusCode, value?.text)
+                    main.post { finish(success) }
+                }
+            }.onFailure { finish(false) }
         }
     }
 
@@ -248,6 +300,12 @@ class PageTranslator(private val context: Context, private val replies: Replies)
     }
 
     companion object {
+        internal fun translatedSample(sample: String, status: Int, valueStatus: Int?, text: CharSequence?): Boolean {
+            val result = text?.toString()?.trim()
+            return status == TranslationResponse.TRANSLATION_STATUS_SUCCESS && valueStatus == TranslationResponseValue.STATUS_SUCCESS &&
+                !result.isNullOrEmpty() && !result.equals(sample, ignoreCase = true)
+        }
+
         private const val TAG = "LadybirdTranslate"
         private const val MINIMUM_SAMPLE_LENGTH = 25
         private const val MAXIMUM_SAMPLE_LENGTH = 2000
