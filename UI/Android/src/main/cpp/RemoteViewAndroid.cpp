@@ -119,7 +119,7 @@ void RemoteViewAndroid::cache_java_methods(JNIEnv* env, jclass clazz)
     s_methods.on_fullscreen_window = get("onFullscreenWindow", "(Z)V");
     s_methods.on_full_screenshot = get("onFullScreenshot", "(JLjava/lang/String;)V");
     s_methods.on_selected_text = get("onSelectedText", "(JLjava/lang/String;)V");
-    s_methods.on_translation_state_change = get("onTranslationStateChange", "(ZZ[Ljava/lang/String;[Z[ZLjava/lang/String;)V");
+    s_methods.on_translation_state_change = get("onTranslationStateChange", "(ZZ[Ljava/lang/String;[Z[ZLjava/lang/String;Ljava/lang/String;)V");
     s_methods.on_page_content = get("onPageContent", "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
     s_methods.on_compositor_layers_change = get("onCompositorLayersChange", "(Ljava/lang/String;)V");
 }
@@ -769,7 +769,8 @@ void RemoteViewAndroid::did_change_state(Hub::ViewState state)
         auto const& b = m_state.translation_targets[i];
         targets_changed = a.language != b.language || a.needs_download != b.needs_download || a.downloading != b.downloading;
     }
-    if (targets_changed || previous.translation_offered != m_state.translation_offered || previous.is_translated != m_state.is_translated || previous.translation_target_language != m_state.translation_target_language)
+    if (targets_changed || previous.translation_offered != m_state.translation_offered || previous.is_translated != m_state.is_translated
+        || previous.translation_source_language != m_state.translation_source_language || previous.translation_target_language != m_state.translation_target_language)
         did_change_translation_state();
     if (previous.page_background_color != m_state.page_background_color)
         call_java(s_methods.on_page_background_color_change, static_cast<jint>(m_state.page_background_color.value()));
@@ -794,9 +795,10 @@ void RemoteViewAndroid::did_change_translation_state()
         jni->SetBooleanArrayRegion(needs_download, i, 1, &needs);
         jni->SetBooleanArrayRegion(downloading, i, 1, &busy);
     }
+    auto source = m_state.translation_source_language.has_value() ? env.jstring_from_ak_string(*m_state.translation_source_language) : nullptr;
     auto target = m_state.translation_target_language.has_value() ? env.jstring_from_ak_string(*m_state.translation_target_language) : nullptr;
-    call_java(s_methods.on_translation_state_change, static_cast<jboolean>(m_state.translation_offered), static_cast<jboolean>(m_state.is_translated), languages, needs_download, downloading, target);
-    for (jobject ref : { static_cast<jobject>(string_class), static_cast<jobject>(languages), static_cast<jobject>(needs_download), static_cast<jobject>(downloading), static_cast<jobject>(target) }) {
+    call_java(s_methods.on_translation_state_change, static_cast<jboolean>(m_state.translation_offered), static_cast<jboolean>(m_state.is_translated), languages, needs_download, downloading, source, target);
+    for (jobject ref : { static_cast<jobject>(string_class), static_cast<jobject>(languages), static_cast<jobject>(needs_download), static_cast<jobject>(downloading), static_cast<jobject>(source), static_cast<jobject>(target) }) {
         if (ref)
             jni->DeleteLocalRef(ref);
     }

@@ -46,6 +46,7 @@ class PageTranslator(private val context: Context, private val replies: Replies)
     private val manager = context.getSystemService(TranslationManager::class.java)
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
+    private var openedLanguageSettings = false
 
     /** A session's source and target, and the system's translator for them once it's made. */
     private inner class Session(val source: String, val target: String) {
@@ -136,23 +137,30 @@ class PageTranslator(private val context: Context, private val replies: Replies)
         }
     }
 
+    private fun targetLanguage(available: Set<TranslationCapability>, source: String, target: String): Tab.TranslationTarget? =
+        when (bestCapability(available, source, target)?.state) {
+            TranslationCapability.STATE_ON_DEVICE -> Tab.TranslationTarget(target, needsDownload = false, downloading = false)
+            TranslationCapability.STATE_AVAILABLE_TO_DOWNLOAD -> Tab.TranslationTarget(target, needsDownload = true, downloading = false)
+            TranslationCapability.STATE_DOWNLOADING -> Tab.TranslationTarget(target, needsDownload = true, downloading = true)
+            else -> null
+        }
+
     fun targetLanguages(requestId: Long, source: String, candidates: Array<String>) {
         worker.execute {
             val available = capabilities()
-            val languages = mutableListOf<String>()
-            val needsDownload = mutableListOf<Boolean>()
-            val downloading = mutableListOf<Boolean>()
-            for (candidate in candidates) {
-                val capability = bestCapability(available, source, candidate) ?: continue
-                when (capability.state) {
-                    TranslationCapability.STATE_ON_DEVICE -> { needsDownload.add(false); downloading.add(false) }
-                    TranslationCapability.STATE_AVAILABLE_TO_DOWNLOAD -> { needsDownload.add(true); downloading.add(false) }
-                    TranslationCapability.STATE_DOWNLOADING -> { needsDownload.add(true); downloading.add(true) }
-                    else -> continue
-                }
-                languages.add(candidate)
+            val targets = candidates.mapNotNull { targetLanguage(available, source, it) }
+            main.post {
+                replies.targetLanguagesReady(requestId, Array(targets.size) { targets[it].language },
+                    BooleanArray(targets.size) { targets[it].needsDownload }, BooleanArray(targets.size) { targets[it].downloading })
             }
-            main.post { replies.targetLanguagesReady(requestId, languages.toTypedArray(), needsDownload.toBooleanArray(), downloading.toBooleanArray()) }
+        }
+    }
+
+    /** A download may have finished since the page loaded without Android notifying the listener. */
+    fun checkTargetLanguage(source: String, target: String, onResult: (Tab.TranslationTarget?) -> Unit) {
+        worker.execute {
+            val result = targetLanguage(capabilities(), source, target)
+            main.post { onResult(result) }
         }
     }
 
@@ -227,7 +235,16 @@ class PageTranslator(private val context: Context, private val replies: Replies)
             } else {
                 intent.send()
             }
+            openedLanguageSettings = true
         }.onFailure { Log.w(TAG, "Couldn't open the settings for translation: $it") }
+    }
+
+    /** Let the Hub resume any pending translation even if the system didn't announce the download. */
+    fun refreshAfterSettings() {
+        if (openedLanguageSettings) {
+            openedLanguageSettings = false
+            replies.languagesChanged()
+        }
     }
 
     companion object {

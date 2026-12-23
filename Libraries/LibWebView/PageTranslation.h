@@ -43,6 +43,8 @@ public:
     explicit PageTranslation(ViewImplementation&);
     ~PageTranslation();
 
+    // The detected language of the original page.
+    Optional<String> const& source_language() const { return m_page_language; }
     // The language the page is shown in, if it's translated.
     Optional<String> const& target_language() const { return m_target_language; }
     bool is_translated() const { return m_target_language.has_value(); }

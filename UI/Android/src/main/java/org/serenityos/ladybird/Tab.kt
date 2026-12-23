@@ -210,9 +210,24 @@ class Tab(
     class TranslationTarget(val language: String, val needsDownload: Boolean, val downloading: Boolean)
 
     /** Whether the page is offered translation, being in a language the user doesn't read, and whether it's translated. */
-    class TranslationState(val offered: Boolean, val translated: Boolean, val targets: List<TranslationTarget>, val target: String?)
+    class TranslationState(val offered: Boolean, val translated: Boolean, val targets: List<TranslationTarget>, val source: String?, val target: String?) {
+        /** A cached offer is enough to start translating, but check again before asking for a download. */
+        fun checkTarget(
+            language: String,
+            lookup: (String, String, (TranslationTarget?) -> Unit) -> Unit,
+            onResult: (TranslationTarget?) -> Unit,
+        ) {
+            if (!offered || translated || source == null)
+                return
+            val selected = targets.firstOrNull { it.language == language } ?: return
+            if (selected.needsDownload)
+                lookup(source, language, onResult)
+            else
+                onResult(selected)
+        }
+    }
 
-    var translation = TranslationState(false, false, emptyList(), null)
+    var translation = TranslationState(false, false, emptyList(), null, null)
 
     override fun onTranslationStateChange(state: TranslationState) {
         translation = state

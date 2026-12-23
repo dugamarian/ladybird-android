@@ -383,6 +383,7 @@ struct Hub::ViewState {
     bool is_translated;
     bool translation_offered;
     Vector<Hub::TranslationTarget> translation_targets;
+    Optional<String> translation_source_language;
     Optional<String> translation_target_language;
     bool translation_prefers_higher_quality;
     WebView::ContentBlockingSnapshot content_blocking_snapshot;

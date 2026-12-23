@@ -538,6 +538,7 @@ ViewState View::current_state() const
                 .languages_to_download = target.languages_to_download,
             });
         }
+        state.translation_source_language = translation.source_language();
         state.translation_target_language = translation.target_language();
         state.translation_prefers_higher_quality = Application::settings().translation_prefers_higher_quality();
     }

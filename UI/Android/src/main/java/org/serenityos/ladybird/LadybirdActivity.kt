@@ -521,6 +521,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         // The user may have changed whether the app can use the location or the microphone in Android's settings.
         sharedGeolocation?.refresh()
         if (nativeStarted) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                sharedTranslator?.refreshAfterSettings()
             // The user may have set or removed the screen lock, which passkeys need.
             givePasskeysToEngine()
             // The user may have chosen another default browser in Android's settings.
@@ -5610,30 +5612,51 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
     private fun languageName(tag: String) = java.util.Locale.forLanguageTag(tag).let { it.getDisplayName(it).replaceFirstChar { c -> c.titlecase(it) } }
 
+    private fun confirmTranslationDownload(source: String, target: Tab.TranslationTarget, onConfirm: () -> Unit) {
+        // Android reports the pair's state. It may be the source language that is missing.
+        val pair = "${languageName(source)} → ${languageName(target.language)}"
+        menuDialog()
+            .setTitle(if (target.downloading) pair else getString(R.string.translate_download_title, pair))
+            .setMessage(if (target.downloading) R.string.translate_downloading else R.string.translate_needs_download)
+            .setPositiveButton(if (target.downloading) R.string.open_settings else R.string.download) { _, _ -> onConfirm() }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
     /** Translates the page into the language the user reads, after Android downloads it if it must. */
     private fun translatePage(tab: Tab) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S)
+            return
+        val translator = sharedTranslator ?: return
         val impl = tab.view?.impl?.takeIf { it.isInitialized } ?: return
+        val source = tab.translation.source ?: return
+        val url = tab.url
         val targets = tab.translation.targets
-        fun translate(target: Tab.TranslationTarget) {
-            if (!target.needsDownload) {
-                impl.translateTo(target.language)
+        fun stillCurrent() = !isFinishing && !isDestroyed && tab === activeTab && tab.view?.impl === impl && impl.isInitialized &&
+            tab.url == url && tab.translation.source == source && !tab.translation.translated
+
+        fun translate(language: String, downloadConfirmed: Boolean = false) {
+            if (!stillCurrent())
                 return
-            }
-            menuDialog()
-                .setTitle(getString(R.string.translate_download_title, languageName(target.language)))
-                .setMessage(if (target.downloading) getString(R.string.translate_downloading) else getString(R.string.translate_needs_download))
-                .setPositiveButton(if (target.downloading) getString(R.string.open_settings) else getString(R.string.download)) { _, _ ->
-                    if (target.downloading) onTranslatorOpenSettings() else impl.downloadTranslationLanguages(target.language)
+            tab.translation.checkTarget(language, translator::checkTargetLanguage) { checked ->
+                if (!stillCurrent())
+                    return@checkTarget
+                // A capability update can also reach the tab while the check is running.
+                val current = tab.translation.targets.firstOrNull { it.language == language } ?: return@checkTarget
+                when {
+                    !current.needsDownload || checked?.needsDownload == false -> impl.translateTo(language)
+                    checked == null -> snackbar(getString(R.string.translate_unsupported), Snackbar.LENGTH_LONG).show()
+                    downloadConfirmed -> impl.downloadTranslationLanguages(language)
+                    else -> confirmTranslationDownload(source, checked) { translate(language, downloadConfirmed = true) }
                 }
-                .setNegativeButton(android.R.string.cancel, null)
-                .show()
+            }
         }
         when (targets.size) {
             0 -> snackbar(getString(R.string.translate_unsupported), Snackbar.LENGTH_LONG).show()
-            1 -> translate(targets[0])
+            1 -> translate(targets[0].language)
             else -> menuDialog()
                 .setTitle(R.string.translate_page)
-                .setItems(targets.map { languageName(it.language) }.toTypedArray()) { _, which -> translate(targets[which]) }
+                .setItems(targets.map { languageName(it.language) }.toTypedArray()) { _, which -> translate(targets[which].language) }
                 .show()
         }
     }
