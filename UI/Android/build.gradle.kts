@@ -149,6 +149,14 @@ android {
 // APK of other ABIs, such as one to try R8's shrinking on the emulator.
 val releaseAbis = providers.gradleProperty("ladybirdReleaseAbis").orNull?.split(',')?.map { it.trim() } ?: listOf("arm64-v8a")
 androidComponents {
+    // Android refuses to update an app to a lower version code. The builds of GitHub Actions are of branches with any
+    // version, so they are ordered by when they were made, above all versions, so that a newer one can always be
+    // installed over an older one.
+    onVariants(selector().withBuildType("debug")) { variant ->
+        val runNumber = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toIntOrNull()
+        if (runNumber != null)
+            variant.outputs.forEach { it.versionCode.set(1_000_000_000 + runNumber) }
+    }
     onVariants(selector().withBuildType("release")) { variant ->
         for (abi in listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64") - releaseAbis.toSet())
             variant.packaging.jniLibs.excludes.add("lib/$abi/**")

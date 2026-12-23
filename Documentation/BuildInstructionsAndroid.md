@@ -169,3 +169,22 @@ week, as the run's artifact. It only checks that the app builds, so the merge st
 The workflow needs the secret `UPSTREAM_MERGE_TOKEN`, a fine-grained personal access token for this repository with read
 and write access to contents, workflows, pull requests and issues. The token that Actions gives a workflow can't push
 commits that change workflows, which upstream's often do.
+
+### Test builds
+
+A debug APK from android-build.yml installs over an older one, keeping the app's data, when both are signed with the
+same key. The key comes from the repository's secret `ANDROID_DEBUG_KEYSTORE`: a keystore in Base64, with the alias and
+passwords of Android's debug keystores. Make it once, keep a copy, as GitHub never shows a secret again, and add it under
+Settings > Secrets and variables > Actions:
+
+```sh
+keytool -genkeypair -keystore debug.keystore -storetype PKCS12 -storepass android -keypass android \
+    -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 18250 -dname "CN=Test builds"
+base64 -w0 debug.keystore
+```
+
+Keep the keystore out of the repository: whoever has it can sign an APK that replaces the app and reads its data.
+Without the secret, each run signs with a new key, and Android only installs its APK once the app is removed.
+
+The version code of these builds is 1000000000 plus the run's number, so a newer build installs over an older one
+whatever versions their branches have. An older build doesn't install over a newer one.
