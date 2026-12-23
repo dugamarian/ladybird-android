@@ -607,6 +607,7 @@ mod tests {
             )),
             frozen_font_list_fill_generation: 0,
             splits_at_orientation_changes: false,
+            autospace: 0,
             shaping_language: libgfx_rust::text_layout::ShapingLanguage::from_tag(
                 &"tr".encode_utf16().collect::<Vec<_>>(),
             ),
@@ -925,7 +926,7 @@ mod tests {
             arena.write_shape(node).set_kind(NodeKind::TextNode);
             node
         });
-        arena.enroll_built_text_rows_for_content_sync([detached, read, removed].into_iter());
+        arena.enroll_built_text_rows_for_content_sync(&[detached, read, removed]);
         let mut rendered = content("123", 0, 3, Vec::new());
         rendered.rendering_key = Some(rendering_key_for_three_digits());
         arena.set_text_content(read, rendered);

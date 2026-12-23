@@ -104,6 +104,7 @@ public:
     void set_decoder_error(Utf16String error_message);
 
     Utf16String const& current_src() const { return m_media_core.current_src; }
+    Optional<URL::URL const&> fetched_url() const;
 
     MediaProvider src_object() const;
     WebIDL::ExceptionOr<void> set_src_object(MediaProvider);
@@ -117,7 +118,6 @@ public:
     NetworkState network_state() const { return static_cast<NetworkState>(m_media_core.network_state); }
 
     [[nodiscard]] GC::Ref<TimeRanges> buffered() const;
-    [[nodiscard]] GC::Ref<TimeRanges> played() const;
     [[nodiscard]] GC::Ref<TimeRanges> seekable() const;
 
     Bindings::CanPlayTypeResult can_play_type(Utf16View type) const;
@@ -360,8 +360,6 @@ private:
     void finish_seeking_element();
     void update_audio_play_state();
     void set_show_poster(bool);
-    void set_paused(bool);
-    void set_seeking(bool);
     void set_duration(double, Optional<double> playback_position_before_the_change = {});
     void update_ended_attribute();
 

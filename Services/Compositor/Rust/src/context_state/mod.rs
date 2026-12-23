@@ -915,6 +915,7 @@ impl ContextState {
             | ContextTimer::SurplusStoreRetirement
             | ContextTimer::HiddenStoreRetirement
             | ContextTimer::HiddenLastStoreRetirement
+            | ContextTimer::HiddenTilePurge
             | ContextTimer::HiddenTileDrop
             | ContextTimer::SpareTileEviction
             | ContextTimer::TileRasterScratchSurfaceRelease => {}
@@ -1030,13 +1031,13 @@ impl ContextState {
             || self.has_active_scroll_fling()
     }
 
-    pub fn dispatch_key_event_to_web_content(&self, event: &KeyEvent) {
-        assert!(self.page_id.is_some());
+    pub fn did_finish_keyboard_scroll(&self, dispatch_id: u64, accepted: bool, scroll_count: Option<u64>) {
         self.host.post_to_web_content(
             self.web_content_client_id,
-            compositor_web_content_client::messages::KeyEvent {
-                page_id: self.page_id.unwrap(),
-                event: event.clone(),
+            compositor_web_content_client::messages::DidFinishKeyboardScroll {
+                dispatch_id,
+                performed_default_action: accepted && scroll_count.is_none(),
+                user_input_scroll_count_with_nothing_to_scroll: scroll_count,
             },
         );
     }

@@ -42,6 +42,7 @@
 #include <LibWebView/RequestServerManager.h>
 #include <LibWebView/Settings.h>
 #include <LibWebView/TabPerformanceMonitor.h>
+#include <LibWebView/UIRequestSession.h>
 #include <LibWebView/URL.h>
 #include <LibWebView/UpdateCheck.h>
 #include <LibWebView/WebCompatReport.h>
@@ -185,12 +186,13 @@ void hub_initialize(void* reply)
     state.devtools_enabled = Application::the().devtools_enabled();
     state.sandbox_is_disabled = options.disable_sandbox == WebView::DisableSandbox::Yes;
     state.gpu_painting_enabled = Application::the().compositor_gpu_painting_enabled();
+    state.has_detached_downloads = Application::the().file_downloader().has_detached_downloads();
     state.downloads = ConnectionFromUI::downloads();
     state.urls = options.urls;
     state.raw_urls = options.raw_urls;
     state.new_window = options.new_window;
     state.crash_report_directory = WebView::CrashReportStore::the().directory();
-    state.devtools_port = options.devtools_port;
+    state.devtools_port = Application::the().devtools_enabled() ? Application::the().bound_devtools_port() : options.devtools_port;
     auto const& profile = Application::profile();
     state.config_directory = profile.paths().config;
     state.data_directory = profile.paths().data;
@@ -266,7 +268,8 @@ bool hub_web_ui_consume_user_activation(u64 web_ui_id)
 
 static Requests::Request* start_request(u64 id, RequestOptions options, URL::URL const& url, HTTP::HeaderList const& headers, ReadonlyBytes body, WebView::IsPrivate is_private)
 {
-    auto client = WebView::Application::request_server_client(is_private);
+    WebView::UIRequestSession session(is_private);
+    auto client = session.client();
     if (client.is_error())
         return nullptr;
     auto cache_mode = options.no_store ? HTTP::CacheMode::NoStore : HTTP::CacheMode::Default;
@@ -275,7 +278,7 @@ static Requests::Request* start_request(u64 id, RequestOptions options, URL::URL
     if (!request)
         return nullptr;
     request->set_buffered_request_finished_callback(
-        [id, request = request.ptr(), header = StringView(options.response_header)](u64, Requests::RequestTimingInfo const&, Optional<Requests::NetworkError> const& network_error,
+        [session = move(session), id, request = request.ptr(), header = StringView(options.response_header)](u64, Requests::RequestTimingInfo const&, Optional<Requests::NetworkError> const& network_error,
             HTTP::HeaderList const& headers, Optional<u32> code, Optional<String> const&, Requests::CacheState, Core::ImmutableBytes payload) {
             if (auto* ui = ConnectionFromUI::the()) {
                 auto value = headers.get(header);
@@ -432,10 +435,10 @@ void hub_forget_state_of_discarded_tab(u64 discarded_tab_state_id)
     WebView::ViewImplementation::forget_state_of_discarded_tab(discarded_tab_state_id);
 }
 
-void hub_release_held_source_of_navigation(Arguments::ReleaseHeldSourceOfNavigation& arguments)
+void hub_release_held_navigation(Arguments::ReleaseHeldNavigation& arguments)
 {
     auto& navigation_id = arguments.navigation_id;
-    WebView::WebContentPage::release_held_source_of_navigation(navigation_id);
+    (void)WebView::WebContentPage::take_held_navigation(navigation_id);
 }
 
 size_t hub_current_history_step_index(View const* view)
@@ -466,13 +469,12 @@ void hub_view_page_description(View* view, void* reply)
     return respond(reply, page.url, page.user_agent, page.viewport_size, page.device_pixel_ratio, page.zoom_level);
 }
 
-void hub_view_load_navigation(View* view, Arguments::ViewLoadNavigation& arguments)
+void hub_view_load_held_navigation(View* view, Arguments::ViewLoadHeldNavigation& arguments)
 {
-    auto& navigation = arguments.navigation;
-    if (view)
-        view->load(move(navigation));
-    else
-        WebView::WebContentPage::release_held_source_of_navigation(navigation.navigation_id);
+    auto& navigation_id = arguments.navigation_id;
+    auto navigation = WebView::WebContentPage::take_held_navigation(navigation_id);
+    if (view && navigation.has_value())
+        view->load(navigation.release_value());
 }
 
 void hub_view_translate_to(View* view, Arguments::ViewTranslateTo& arguments)
@@ -495,12 +497,6 @@ void hub_view_download_translation_languages(View* view, Arguments::ViewDownload
 void hub_view_prefer_higher_quality_translation(View* view, bool prefers_higher_quality)
 {
     view->page_translation().prefer_higher_quality_models(prefers_higher_quality);
-}
-
-void hub_view_download_url(View* view, Arguments::ViewDownloadUrl& arguments)
-{
-    auto& [url, prompt_for_path, image_mime_type] = arguments;
-    view->download_url(url, prompt_for_path ? WebView::ViewImplementation::PromptForPath::Yes : WebView::ViewImplementation::PromptForPath::No, image_mime_type);
 }
 
 void hub_view_click_extension_menu_item(View* view, u64 item_id, u32 modifiers)

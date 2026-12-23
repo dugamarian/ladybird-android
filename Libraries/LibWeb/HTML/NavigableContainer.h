@@ -30,9 +30,6 @@ public:
 
     DOM::Document const* content_document_without_origin_check() const;
 
-    // https://html.spec.whatwg.org/multipage/document-sequences.html#create-a-new-child-navigable
-    void create_new_child_navigable();
-
     void destroy_the_child_navigable();
     static void continue_destroying_the_child_navigable(Navigable&);
 
@@ -45,7 +42,6 @@ public:
     // All elements that extend NavigableContainer "potentially delay the load event".
     // (embed, frame, iframe, and object)
     // https://html.spec.whatwg.org/multipage/iframe-embed-object.html#potentially-delays-the-load-event
-    bool currently_delays_the_load_event() const;
 
     ReplicatedContainerState replicated_container_state();
     bool suppresses_viewport_scrolling() const;

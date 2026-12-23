@@ -48,13 +48,6 @@ extern "C" {
 #if defined(AK_OS_FREEBSD)
 #    include <sys/user.h>
 #endif
-#if defined(LADYBIRD_PGO_GENERATE)
-#    include <AK/Atomic.h>
-#    include <sched.h>
-
-extern "C" int __llvm_profile_write_file();
-extern "C" void __llvm_profile_set_dumped();
-#endif
 
 namespace Core {
 
@@ -156,6 +149,14 @@ Process::~Process()
 }
 
 #if defined(AK_OS_LINUX)
+// The child has descriptors of its own but shares our memory, where Android's fdsan keeps which object owns each number.
+// Another of our threads can own the number that the child closes, such as by opening a directory meanwhile, and fdsan
+// would abort a close() of it. The system call closes the child's descriptor without asking.
+static void close_in_child(int fd)
+{
+    (void)syscall(SYS_close, fd);
+}
+
 static Optional<int> run_file_actions_in_child(ReadonlySpan<ProcessSpawnOptions::FileActionType> file_actions)
 {
     for (auto const& file_action : file_actions) {
@@ -171,15 +172,15 @@ static Optional<int> run_file_actions_in_child(ReadonlySpan<ProcessSpawnOptions:
                 if (fd != action.fd) {
                     if (dup2(fd, action.fd) < 0) {
                         auto saved_errno = errno;
-                        close(fd);
+                        close_in_child(fd);
                         return Optional<int> { saved_errno };
                     }
-                    close(fd);
+                    close_in_child(fd);
                 }
                 return Optional<int> {};
             },
             [&](FileAction::CloseFile const& action) {
-                close(action.fd);
+                close_in_child(action.fd);
                 return Optional<int> {};
             },
             [&](FileAction::DupFd const& action) {
@@ -256,7 +257,7 @@ static Optional<int> close_undeclared_descriptors_one_by_one(ReadonlySpan<int> d
         auto bytes_read = syscall(SYS_getdents64, directory_fd, buffer, sizeof(buffer));
         if (bytes_read < 0) {
             auto saved_errno = errno;
-            close(directory_fd);
+            close_in_child(directory_fd);
             return saved_errno;
         }
         if (bytes_read == 0)
@@ -277,10 +278,10 @@ static Optional<int> close_undeclared_descriptors_one_by_one(ReadonlySpan<int> d
                 fd = fd * 10 + (*character - '0');
             }
             if (is_number && fd > STDERR_FILENO && fd != directory_fd && !is_declared(declared_descriptors, fd))
-                close(fd);
+                close_in_child(fd);
         }
     }
-    close(directory_fd);
+    close_in_child(directory_fd);
     return {};
 }
 
@@ -610,35 +611,6 @@ void Process::set_terminator_for_processes_started_elsewhere(TerminatorForProces
 }
 #endif
 
-#if defined(LADYBIRD_PGO_GENERATE)
-enum class ProfileCounterWrite : u8 {
-    Pending,
-    InProgress,
-    Finished,
-};
-static Atomic<ProfileCounterWrite> s_profile_counter_write { ProfileCounterWrite::Pending };
-
-void Process::write_profile_counters()
-{
-    // A second write would add the same counts to the file again.
-    auto expected = ProfileCounterWrite::Pending;
-    if (s_profile_counter_write.compare_exchange_strong(expected, ProfileCounterWrite::InProgress)) {
-        __llvm_profile_write_file();
-        s_profile_counter_write.store(ProfileCounterWrite::Finished);
-        return;
-    }
-    // Ending the process now would cut short the write of another thread.
-    while (s_profile_counter_write.load() == ProfileCounterWrite::InProgress)
-        sched_yield();
-}
-
-void Process::stop_writing_profile_counters()
-{
-    s_profile_counter_write.store(ProfileCounterWrite::Finished);
-    __llvm_profile_set_dumped();
-}
-#endif
-
 ErrorOr<void> Process::terminate_process(pid_t pid, TerminationMode mode)
 {
 #if defined(AK_OS_ANDROID)
@@ -807,10 +779,3 @@ ErrorOr<int> Process::wait_for_termination() const
 }
 
 }
-
-#if defined(LADYBIRD_PGO_GENERATE)
-extern "C" void ladybird_core_process_write_profile_counters()
-{
-    Core::Process::write_profile_counters();
-}
-#endif

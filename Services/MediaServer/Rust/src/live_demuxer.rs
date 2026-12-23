@@ -5,20 +5,15 @@
  */
 
 use crate::decoders::raw_yuv::RawYUVFormat;
-use crate::decoders::raw_yuv_video_decoder::VideoFramePool;
 use crate::sinks::live_audio_sink::LiveAudioSink;
 use ak::time::{Duration, MonotonicTime};
 use libaudio_rust::sample_specification::SampleSpecification;
-use libcore_rust::anonymous_buffer::SharedMemoryMapping;
 use libcore_rust::event_loop_handle::EventLoopHandle;
 use libipc_rust::wire::Utf16String;
 use libmedia_rust::codec_id::{CodecID, track_type_from_codec_id};
 use libmedia_rust::codec_parameters::{ParsedCodec, parsed_codec_of_annex_b_frame};
 use libmedia_rust::codecs::stream_format_tracker::StreamFormatTracker;
 use libmedia_rust::coded_frame::CodedFrame;
-use libmedia_rust::color::coding_independent_code_points::{
-    CodingIndependentCodePoints, ColorPrimaries, MatrixCoefficients, TransferCharacteristics, VideoFullRangeFlag,
-};
 use libmedia_rust::decoder_error::{DecoderError, DecoderErrorCategory, DecoderErrorOr};
 use libmedia_rust::demuxer;
 use libmedia_rust::demuxer::{
@@ -30,7 +25,6 @@ use libmedia_rust::gfx::IntSize;
 use libmedia_rust::media_stream::{ReadBlocked, ReadBlockedChangeHandler};
 use libmedia_rust::media_time::{MediaTimeReader, TimeState};
 use libmedia_rust::seek_mode::SeekMode;
-use libmedia_rust::subsampling::Subsampling;
 use libmedia_rust::time_ranges::{TimeRanges, TrackBufferedRanges};
 use libmedia_rust::track::{AudioData, Kind, Track, VideoData};
 use libmedia_rust::track_type::TrackType;
@@ -57,7 +51,7 @@ struct ClockAnchor {
 
 struct PendingAudio {
     captured_at: MonotonicTime,
-    samples: Vec<f32>,
+    samples: Arc<[f32]>,
     frames_taken: usize,
 }
 
@@ -88,6 +82,7 @@ struct State {
     next_audio_frame_index: Option<i64>,
 
     video_frames: VecDeque<PendingVideoFrame>,
+    live_pictures: Vec<Weak<VideoFrameStorage>>,
     waiting_for_keyframe: bool,
     // Like a file's headers, a video track's first keyframe tells what the track holds, and the track isn't reported
     // until one has arrived or the track has ended.
@@ -133,9 +128,6 @@ pub struct LiveDemuxer {
     data_changed: Condvar,
     aborted: AtomicBool,
 
-    // The slots that raw pictures are copied into, made with the first picture.
-    raw_picture_pool: Mutex<Option<VideoFramePool>>,
-
     // Called on the thread that created the demuxer, when the frames to come can't be decoded without a keyframe.
     on_keyframe_needed: Mutex<Option<Arc<KeyframeNeededHandler>>>,
 
@@ -154,9 +146,10 @@ impl LiveDemuxer {
     pub const AUDIO_CONTIGUITY_TOLERANCE: Duration = Duration::from_milliseconds(10);
     // Video that isn't being read piles up to this many frames, after which a new keyframe is needed.
     pub const MAXIMUM_QUEUED_VIDEO_FRAMES: usize = 120;
-    // A picture waits in its slot from when it arrives until it is shown, PLAYBACK_DELAY later, which is 9 pictures at
-    // 60 a second, and a few more are held after they are shown. The default of 8 would lose pictures at 60 a second.
-    const RAW_PICTURE_SLOT_COUNT: u32 = 16;
+    // A playback holds a picture from when it arrives until it is shown, PLAYBACK_DELAY later, which is 9 pictures at
+    // 60 a second, and a few more after they are shown. A playback that holds this many takes no more, so that one
+    // that is paused leaves room for the others.
+    const MAXIMUM_LIVE_PICTURES: usize = 16;
     // Media is held only this far past the live position, which is twice as far as media captured now is, so that a
     // source whose capture times run ahead can't make the demuxer hold media that would only play much later.
     pub const MAXIMUM_TIME_PAST_THE_LIVE_POSITION: Duration = Duration::from_nanoseconds(
@@ -235,6 +228,7 @@ impl LiveDemuxer {
                 pending_audio: VecDeque::new(),
                 next_audio_frame_index: None,
                 video_frames: VecDeque::new(),
+                live_pictures: Vec::new(),
                 waiting_for_keyframe: true,
                 video_track_is_known: false,
                 keyframe_request_is_pending: false,
@@ -254,7 +248,6 @@ impl LiveDemuxer {
             }),
             data_changed: Condvar::new(),
             aborted: AtomicBool::new(false),
-            raw_picture_pool: Mutex::new(None),
             on_keyframe_needed: Mutex::new(None),
             scan_state: Mutex::new(Arc::new(scan_state)),
             scan_state_change_handler: Mutex::new(None),
@@ -265,7 +258,7 @@ impl LiveDemuxer {
         self.mutex.lock().unwrap()
     }
 
-    fn audio_data(&self) -> &AudioData {
+    pub(crate) fn audio_data(&self) -> &AudioData {
         self.audio_data.as_ref().unwrap()
     }
 
@@ -363,13 +356,27 @@ impl LiveDemuxer {
     }
 
     // Takes whole frames of native-endian 32-bit float samples, the first of which was captured at the given time.
+    #[cfg(test)]
     pub fn push_audio(&self, interleaved_samples: &[u8], captured_at: MonotonicTime) {
-        assert!(self.track_type == TrackType::Audio);
-        let channel_count = usize::from(self.audio_data().sample_specification.channel_count());
-        let frame_count = interleaved_samples
+        let channels = usize::from(self.audio_data().sample_specification.channel_count());
+        if !interleaved_samples
             .len()
-            .checked_div(size_of::<f32>().wrapping_mul(channel_count))
-            .unwrap();
+            .is_multiple_of(channels.wrapping_mul(size_of::<f32>()))
+        {
+            return;
+        }
+        let samples = interleaved_samples
+            .as_chunks::<{ size_of::<f32>() }>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_ne_bytes(*bytes))
+            .collect();
+        self.push_audio_samples(samples, captured_at);
+    }
+
+    pub(crate) fn push_audio_samples(&self, samples: Arc<[f32]>, captured_at: MonotonicTime) {
+        let channel_count = usize::from(self.audio_data().sample_specification.channel_count());
+        let frame_count = samples.len().checked_div(channel_count).unwrap();
         if frame_count == 0 {
             return;
         }
@@ -389,13 +396,13 @@ impl LiveDemuxer {
         );
         let pending = PendingAudio {
             captured_at,
-            samples: interleaved_samples.as_chunks::<{ size_of::<f32>() }>().0
-                [..frame_count.wrapping_mul(channel_count)]
-                .iter()
-                .map(|bytes| f32::from_ne_bytes(*bytes))
-                .collect(),
+            samples,
             frames_taken: 0,
         };
+        // Capture times alone do not bound the queue if the renderer repeats a timestamp.
+        if state.pending_audio.len() >= 512 {
+            state.pending_audio.pop_front();
+        }
         state.pending_audio.push_back(pending);
         self.drop_media_before_the_live_position_while_locked(&mut state);
         Self::set_read_is_blocked_while_locked(&mut state, false);
@@ -509,36 +516,44 @@ impl LiveDemuxer {
         );
     }
 
-    // Takes a picture as it is, which stands alone as a keyframe does. The planes are copied out of the mapping before
-    // this returns, if they are kept at all.
     pub fn push_raw_video_picture(
         &self,
         format: RawYUVFormat,
         captured_at: MonotonicTime,
-        planes: &SharedMemoryMapping,
+        storage: Arc<VideoFrameStorage>,
     ) {
         assert!(self.track_type == TrackType::Video);
-        {
-            let mut state = self.lock();
-            if state.ended || Self::is_too_far_past_the_live_position(captured_at) {
-                return;
+        let mut state = self.lock();
+        if state.ended || Self::is_too_far_past_the_live_position(captured_at) {
+            return;
+        }
+        if !state.enabled {
+            Self::note_video_size_while_locked(&mut state, format.size);
+            if Some(format.size) != state.black_frame_size {
+                self.queue_black_frame_while_locked(&mut state, captured_at);
             }
-            if !state.enabled {
-                // A disabled track shows black, at the size of its pictures.
-                Self::note_video_size_while_locked(&mut state, format.size);
-                if Some(format.size) != state.black_frame_size {
-                    self.queue_black_frame_while_locked(&mut state, captured_at);
-                }
-                return;
-            }
+            return;
         }
 
-        // The decode thread waits on the lock, so the planes are copied without it.
-        let Some(picture_storage) = self.copy_raw_video_picture(planes) else {
+        state.live_pictures.retain(|picture| picture.strong_count() > 0);
+        if state.live_pictures.len() >= Self::MAXIMUM_LIVE_PICTURES {
+            let Some(index) = state
+                .video_frames
+                .iter()
+                .position(|frame| frame.picture_storage.is_some())
+            else {
+                return;
+            };
+            state.video_frames.remove(index);
+            state.live_pictures.retain(|picture| picture.strong_count() > 0);
+        }
+
+        // A separate handle lets this playback count its own holds even while another playback holds the same slot.
+        let Ok(pixels) = storage.pixels().duplicate() else {
             return;
         };
-
-        let mut state = self.lock();
+        let picture_storage = Arc::new(VideoFrameStorage::new(pixels, 0, Some(Box::new(move || drop(storage)))));
+        state.live_pictures.push(Arc::downgrade(&picture_storage));
         state.waiting_for_keyframe = false;
         state.last_keyframe_request_time = None;
         Self::note_video_size_while_locked(&mut state, format.size);
@@ -564,35 +579,6 @@ impl LiveDemuxer {
                 picture_storage: Some(picture_storage),
             },
         );
-    }
-
-    // Returns the storage that the planes were copied into, or nothing if no slot is free for them.
-    fn copy_raw_video_picture(&self, planes: &SharedMemoryMapping) -> Option<Arc<VideoFrameStorage>> {
-        let mut pool = self.raw_picture_pool.lock().unwrap();
-        if pool.is_none() {
-            *pool =
-                VideoFramePool::create_with_limits(VideoFramePool::DEFAULT_BYTE_BUDGET, Self::RAW_PICTURE_SLOT_COUNT)
-                    .ok();
-        }
-        let pool = pool.as_ref()?;
-        let mut slot = pool.try_acquire(planes.len());
-        if slot.is_none() {
-            // Only a picture that waits to be read has a slot to give up. The oldest one goes, which no frame after it
-            // needs.
-            let oldest_waiting_picture = {
-                let mut state = self.lock();
-                let index = state
-                    .video_frames
-                    .iter()
-                    .position(|frame| frame.picture_storage.is_some());
-                index.and_then(|index| state.video_frames.remove(index))
-            };
-            drop(oldest_waiting_picture);
-            slot = pool.try_acquire(planes.len());
-        }
-        let mut slot = slot?;
-        slot.copy_from_mapping(planes);
-        Some(slot.into_storage())
     }
 
     fn note_video_size_while_locked(state: &mut State, size: IntSize) {
@@ -647,19 +633,8 @@ impl LiveDemuxer {
         let Some(video_size) = state.video_size else {
             return;
         };
-        let format = RawYUVFormat {
-            size: video_size,
-            bit_depth: 8,
-            subsampling: Subsampling::yuv420(),
-            cicp: CodingIndependentCodePoints::new(
-                ColorPrimaries::BT709,
-                TransferCharacteristics::BT709,
-                MatrixCoefficients::BT709,
-                VideoFullRangeFlag::Studio,
-            ),
-        };
         state.black_frame_size = state.video_size;
-        let configuration: Arc<[u8]> = Arc::from(format.to_configuration());
+        let configuration: Arc<[u8]> = Arc::from(RawYUVFormat::of_black_picture(video_size).to_configuration());
         // A raw frame without data is black, which the decoder fills in. It lasts until another frame replaces it, so
         // that a seek or a display that has fallen behind can't pass it by while nothing comes after it. It isn't media
         // that the track gave, so the track's end doesn't wait for it.
@@ -677,23 +652,16 @@ impl LiveDemuxer {
         );
     }
 
-    // A disabled video track shows a black frame instead of the frames it is given, at the size their keyframes have,
-    // or the picture size given here, for a source that gives no frames while disabled.
-    pub fn set_enabled(&self, enabled: bool, picture_size: Option<IntSize>) {
+    // A disabled video track shows a black frame instead of the pictures it is given, at their size, from the first one
+    // that says it.
+    pub fn set_enabled(&self, enabled: bool) {
         let mut state = self.lock();
         // Disabled audio arrives as silence already.
         if self.track_type != TrackType::Video || state.ended {
             state.enabled = enabled;
             return;
         }
-        if let Some(picture_size) = picture_size {
-            Self::note_video_size_while_locked(&mut state, picture_size);
-            self.data_changed.notify_all();
-        }
         if state.enabled == enabled {
-            if !enabled && state.video_size != state.black_frame_size {
-                self.queue_black_frame_while_locked(&mut state, MonotonicTime::now() - Self::PLAYBACK_DELAY);
-            }
             return;
         }
         state.enabled = enabled;

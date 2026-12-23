@@ -29,14 +29,8 @@ public:
     // Fills in the header of a block that an allocator just took.
     static void initialize(void* block, Heap&, CellAllocator&);
 
-    size_t cell_size() const { return m_cell_size; }
-    size_t cell_count() const { return m_cell_count; }
-
-    // The offset of the link to the next cell in a free cell, and the bits of a link that count, for code that pops
-    // free lists itself, see gc_heap_allocator_local_free_list(). The allocator hands out runs of cells only, so the
-    // lists it hands out are empty.
-    static constexpr size_t freelist_next_offset();
-    static constexpr FlatPtr freelist_link_mask = BLOCK_SIZE - 1;
+    size_t cell_size() const;
+    size_t cell_count() const;
 
     // How far into a block its first cell is.
     static size_t cells_offset();
@@ -58,28 +52,9 @@ public:
 private:
     HeapBlock(Heap&, CellAllocator&);
 
-    struct FreelistEntry final : public Cell {
-        GC_CELL(FreelistEntry, Cell);
-
-        FlatPtr next { 0 };
-    };
-
     CellAllocator& m_cell_allocator;
-    u32 m_cell_size { 0 };
-    // NB: Computed once, since dividing by the cell size is slow.
-    u32 m_cell_count { 0 };
-    // NB: Pads the header to the size that sets how many cells of each size a block holds, see cells_offset().
-    [[maybe_unused]] u8 m_reserved[72];
     [[maybe_unused]] alignas(max_cell_alignment) u8 m_storage[];
-
-public:
-    static constexpr size_t min_possible_cell_size = sizeof(FreelistEntry);
 };
-
-constexpr size_t HeapBlock::freelist_next_offset()
-{
-    return __builtin_offsetof(FreelistEntry, next);
-}
 
 }
 

@@ -1,5 +1,6 @@
 #include <AK/NonnullRefPtr.h>
 #include <AK/Optional.h>
+#include <AK/Time.h>
 #include <LibCompositing/DisplayList/Canvas2DCommandStreamSegment.h>
 #include <LibCompositing/DisplayList/DisplayListResources.h>
 #include <LibCompositing/Forward.h>
@@ -19,11 +20,11 @@
 
 endpoint CompositorWebContentServer
 {
-    add_video_sink(Media::VideoSinkHandle video_sink_handle, NonnullRefPtr<Compositing::VideoFramePresentationPage> presentation_page) =|
-    remove_video_sink(Media::VideoSinkHandle video_sink_handle) =|
-    release_video_frame_hold(Media::VideoSinkHandle video_sink_handle, u64 generation) =|
+    [RustReceiver] add_video_sink(Media::VideoSinkHandle video_sink_handle, NonnullRefPtr<Compositing::VideoFramePresentationPage> presentation_page) =|
+    [RustReceiver] remove_video_sink(Media::VideoSinkHandle video_sink_handle) =|
+    [RustReceiver] release_video_frame_hold(Media::VideoSinkHandle video_sink_handle, u64 generation) =|
     // Answered with video_sink_is_up_to_date() once the sink's frame follows its clock, which waits for it to tick.
-    bring_video_sink_up_to_date(Media::VideoSinkHandle video_sink_handle, u64 token) =|
+    [RustReceiver] bring_video_sink_up_to_date(Media::VideoSinkHandle video_sink_handle, u64 token) =|
 
     // A channel to the image decoder of this WebContent, which the frames of its animated images come through.
     connect_to_image_decoder(IPC::TransportHandle handle) =|
@@ -70,10 +71,20 @@ endpoint CompositorWebContentServer
     // Unpremultiplied pixels are RGBA8888 and premultiplied ones BGRA8888, as rows of the size answered.
     [RustReceiver, RustSender] read_back_canvas_2d_pixels(Compositing::CanvasId canvas_id, Gfx::IntRect rect, Gfx::AlphaType alpha_type, Web::Bindings::PredefinedColorSpace color_space, Core::AnonymousBuffer pixels) => (Gfx::IntSize size)
 
-    allocate_placeholder_canvas() => (Compositing::CanvasId canvas_id, u64 secret)
-    release_placeholder_canvas(Compositing::CanvasId canvas_id) =|
-    commit_placeholder_canvas(Compositing::CanvasId canvas_id, u64 secret, Optional<Compositing::CanvasId> source_canvas_id, Gfx::IntSize size, bool origin_clean) =|
-    get_placeholder_canvas_pixels(Compositing::CanvasId canvas_id, Gfx::IntRect rect) => (Gfx::ShareableBitmap pixels, bool origin_clean)
+    // A requested frame is captured at once. Any other is captured once it is due at the rate and somebody reads the
+    // pictures, unless the canvas is drawn to before that. So are the frames committed later to a placeholder canvas.
+    [RustReceiver] capture_canvas(u64 capture_id, Compositing::CanvasId canvas_id, double maximum_frame_rate, bool is_requested) =|
+    // Captures the pixels of an image frame, as a bitmap renderer canvas shows it.
+    [RustReceiver] capture_image_frame(u64 capture_id, Compositing::ImageFrameResourceId image_frame_id, double maximum_frame_rate, bool is_requested) =|
+    [RustReceiver] attach_canvas_capture_reader(u64 capture_id, IPC::TransportHandle pictures) =|
+    [RustReceiver] stop_canvas_capture(u64 capture_id) =|
+
+    // A placeholder shows transparent black of the size until a frame is committed to it.
+    [RustReceiver, RustSender] allocate_placeholder_canvas(Gfx::IntSize size) => (Compositing::CanvasId canvas_id, u64 secret)
+    [RustReceiver, RustSender] release_placeholder_canvas(Compositing::CanvasId canvas_id) =|
+    [RustReceiver] commit_placeholder_canvas(Compositing::CanvasId canvas_id, u64 secret, Optional<Compositing::CanvasId> source_canvas_id, Gfx::IntSize size, bool origin_clean) =|
+    // The pixels come back as premultiplied BGRA8888 rows of the size answered, in sRGB.
+    [RustReceiver, RustSender] get_placeholder_canvas_pixels(Compositing::CanvasId canvas_id, Gfx::IntRect rect, Core::AnonymousBuffer pixels) => (Gfx::IntSize size, bool origin_clean)
 
     // A display list is rasterized with the fonts and the registered image frames staged for it under a token that the
     // next rasterize_display_list, rasterize_display_list_without_reply or create_snapshot names. The first two rasterize

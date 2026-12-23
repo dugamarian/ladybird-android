@@ -190,6 +190,7 @@ void Page::visit_edges(GC::Cell::Visitor& visitor)
     for (auto const& request : m_pending_geolocation_requests)
         visitor.visit(request.value.callback);
     visitor.visit(m_pending_permission_requests);
+    visitor.visit(m_pending_display_capture_requests);
     visitor.visit(m_pending_make_credential_requests);
     visitor.visit(m_pending_get_assertion_requests);
     visitor.visit(m_notifications_list);
@@ -693,7 +694,7 @@ static WebView::DictionaryLookupTextStyle dictionary_lookup_text_style_from_layo
     return {
         .font_family = MUST(font.family().view().to_utf8()),
         .ui_point_size = font.pixel_size() * static_cast<float>(scale),
-        .optical_size = font.variation_settings().axes.get(Gfx::FourCC("opsz")),
+        .optical_size = font.variation_settings().get(Gfx::FourCC("opsz")),
         .weight = font.weight(),
         .slope = font.slope(),
     };
@@ -2047,6 +2048,20 @@ void Page::permission_request_completed(u64 request_id, Web::Permissions::Effect
         callback.value()->function()(state);
 }
 
+void Page::request_display_capture(HTML::CrossProcessId requesting_document_id, ScreenCapture::SelectionOptions options, bool show_cursor, DisplayCaptureCallback callback)
+{
+    VERIFY(options.offer_monitors || options.offer_windows);
+    auto request_id = m_next_display_capture_request_id++;
+    m_pending_display_capture_requests.set(request_id, callback);
+    client().page_did_request_display_capture(request_id, requesting_document_id, options, show_cursor);
+}
+
+void Page::display_capture_request_completed(u64 request_id, DisplayCaptureOutcome outcome)
+{
+    if (auto callback = m_pending_display_capture_requests.take(request_id); callback.has_value())
+        callback.value()->function()(move(outcome));
+}
+
 void Page::add_unloading_canceled_check(Badge<HTML::CheckUnloadingCanceledState>, GC::Ref<HTML::CheckUnloadingCanceledState> check)
 {
     m_unloading_canceled_checks.set(check);
@@ -2491,10 +2506,10 @@ void Page::copy_context_menu_image()
     client().page_did_insert_clipboard_item({ move(representations) }, "unspecified"sv, {});
 }
 
-void Page::did_request_media_context_menu(UniqueNodeID media_id, HTML::CrossProcessId local_root_id, HTML::CrossProcessId navigable_id, CSSPixelPoint position, ByteString const& target, unsigned modifiers, MediaContextMenu const& menu, Optional<HTML::PreparedNavigationDescriptor> navigation)
+void Page::did_request_media_context_menu(UniqueNodeID media_id, HTML::CrossProcessId local_root_id, HTML::CrossProcessId navigable_id, CSSPixelPoint position, ByteString const& target, unsigned modifiers, MediaContextMenu const& menu, Optional<HTML::PreparedNavigationDescriptor> navigation, HTML::ResourceRequestSettings const& request_settings)
 {
     m_media_context_menu_element_id = media_id;
-    client().page_did_request_media_context_menu(local_root_id, navigable_id, position, target, modifiers, menu, move(navigation));
+    client().page_did_request_media_context_menu(local_root_id, navigable_id, position, target, modifiers, menu, move(navigation), request_settings);
 }
 
 void Page::toggle_media_play_state()
@@ -3636,7 +3651,7 @@ void Page::when_translation_settled(GC::Ref<GC::Function<void()>> callback)
     notify_translation_progress();
 }
 
-NonnullRefPtr<Camera::CaptureStream::CreatePromise> PageClient::create_camera_capture_stream(StringView, Camera::StreamRequest, Camera::CaptureStream::FrameCallback)
+NonnullRefPtr<Camera::CaptureStream::CreatePromise> PageClient::create_camera_capture_stream(StringView, Camera::StreamRequest)
 {
     return Camera::CaptureStream::CreatePromise::rejected(Error::from_errno(EIO));
 }

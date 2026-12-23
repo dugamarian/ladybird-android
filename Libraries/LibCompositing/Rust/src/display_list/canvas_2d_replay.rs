@@ -10,13 +10,16 @@ use super::commands::{
     Canvas2DClearCanvas, Canvas2DClearRect, Canvas2DClipPath, Canvas2DColorSpace, Canvas2DCompositing,
     Canvas2DDrawCanvas, Canvas2DDrawGlyphRuns, Canvas2DDrawImageFrame, Canvas2DDrawVideoFrame, Canvas2DFillPath,
     Canvas2DGlyphRun, Canvas2DPaint, Canvas2DPaintKind, Canvas2DPatternRepetition, Canvas2DPutImageFrame,
-    Canvas2DPutPixels, Canvas2DSetTransform, Canvas2DStrokePath, ClipMode, DisplayListCommandType, DisplayListDataSpan,
-    DisplayListGlyph, ImageFrameResourceId, OptionalColor, OptionalFloatRect, Repeat, ReplayClip, ReplayLayer,
-    VideoSinkHandle,
+    Canvas2DPutPixels, Canvas2DSetTransform, Canvas2DStrokePath, CanvasId, ClipMode, DisplayListCommandType,
+    DisplayListDataSpan, DisplayListGlyph, ImageFrameResourceId, OptionalColor, OptionalFloatRect, Repeat, ReplayClip,
+    ReplayLayer, VideoSinkHandle,
 };
 use super::nested_records::span_bytes;
 use super::placement::is_finite_rect;
-use super::replay::{ImageSource, Paint, PaintSource, ReplayPainter, Shape, ValueOfAnyBits, rotation_about};
+use super::replay::{
+    ImageSource, OpaqueSurface, OpaqueVideoFrame, Paint, PaintSource, ReplayPainter, Shape, ValueOfAnyBits,
+    rotation_about,
+};
 use crate::host::{GlyphRunDraw, Gradient, GradientKind, ImageDraw, ImageFrameSource, ImagePattern, Stroke};
 use ak::Span;
 use libgfx_rust::CompositingAndBlendingOperator as Operator;
@@ -99,14 +102,28 @@ fn draw_of_path<'a, P: ?Sized>(
 }
 
 impl Canvas2DState {
-    /// Plays a tape that passed `validate_canvas_2d_tape`.
+    /// Plays a tape that passed `validate_canvas_2d_tape`. Answers whether it drew, rather than only changed the state
+    /// that later commands draw with. `held_video_frame` answers the frame that WebContent holds of a sink under a
+    /// generation, and `canvas_surface` the surface that holds the content of another canvas, or of this one, as of the
+    /// commands played so far.
     pub fn play_tape<P: ReplayPainter + ?Sized>(
         &mut self,
         tape: &[u8],
         painter: &mut P,
+        held_video_frame: impl Fn(VideoSinkHandle, u64) -> Option<OpaqueVideoFrame>,
+        canvas_surface: impl Fn(CanvasId) -> Option<OpaqueSurface>,
         mut write_pixels: impl FnMut(Canvas2DPixelWrite<'_>),
-    ) {
+    ) -> bool {
+        let mut drew = false;
         for_each_canvas_2d_command(tape, |command_type, payload| {
+            drew |= !matches!(
+                command_type,
+                DisplayListCommandType::Canvas2DSetTransform
+                    | DisplayListCommandType::Canvas2DSave
+                    | DisplayListCommandType::Canvas2DRestore
+                    | DisplayListCommandType::Canvas2DClipPath
+                    | DisplayListCommandType::Canvas2DReset
+            );
             if self.saved_matrices.is_empty() {
                 painter.push();
                 self.saved_matrices.push(self.matrix);
@@ -157,18 +174,20 @@ impl Canvas2DState {
                 }
                 DisplayListCommandType::Canvas2DDrawCanvas => {
                     let command: Canvas2DDrawCanvas = read_command(payload);
-                    let source = ImageSource::Canvas(command.source_canvas_id);
-                    let draw = canvas_image_draw(command.dst_rect, command.src_rect, command.scaling_mode);
-                    self.draw_image(painter, payload, &source, draw, &command.compositing);
+                    if let Some(surface) = canvas_surface(command.source_canvas_id) {
+                        let source = ImageSource::Canvas(surface);
+                        let draw = canvas_image_draw(command.dst_rect, command.src_rect, command.scaling_mode);
+                        self.draw_image(painter, payload, &source, draw, &command.compositing);
+                    }
                 }
                 DisplayListCommandType::Canvas2DDrawVideoFrame => {
                     let command: Canvas2DDrawVideoFrame = read_command(payload);
-                    let source = ImageSource::HeldVideoFrame {
-                        sink_handle: VideoSinkHandle(command.video_sink_handle),
-                        generation: command.generation,
-                    };
-                    let draw = canvas_image_draw(command.dst_rect, command.src_rect, command.scaling_mode);
-                    self.draw_image(painter, payload, &source, draw, &command.compositing);
+                    let sink_handle = VideoSinkHandle(command.video_sink_handle);
+                    if let Some(frame) = held_video_frame(sink_handle, command.generation) {
+                        let source = ImageSource::VideoFrame { sink_handle, frame };
+                        let draw = canvas_image_draw(command.dst_rect, command.src_rect, command.scaling_mode);
+                        self.draw_image(painter, payload, &source, draw, &command.compositing);
+                    }
                 }
                 DisplayListCommandType::Canvas2DClearCanvas => write_pixels(Canvas2DPixelWrite::Clear(
                     read_command::<Canvas2DClearCanvas>(payload).color,
@@ -189,6 +208,7 @@ impl Canvas2DState {
                 _ => {}
             }
         });
+        drew
     }
 
     fn fill_path<P: ReplayPainter + ?Sized>(&self, painter: &mut P, command: Canvas2DFillPath, payload: &[u8]) {

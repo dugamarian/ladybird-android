@@ -33,6 +33,7 @@
 #include <LibWeb/UIEvents/EventNames.h>
 #include <LibWeb/UIEvents/KeyboardEvent.h>
 #include <LibWeb/UIEvents/MouseEvent.h>
+#include <LibWeb/UIEvents/PointerTypes.h>
 #include <LibWeb/WebIDL/CallbackType.h>
 #include <LibWebCommon/Clipboard/SystemClipboard.h>
 
@@ -304,9 +305,28 @@ void MediaControls::set_up_event_listeners()
         return true;
     });
 
+    // A touch shows the controls as the mouse does, but no movement keeps them shown, and a finger cannot see them before
+    // it presses. The controls note how each press began before the mouse events of a touch show them.
+    add_event_listener<DOM::Event>(settings_object, *m_dom->container, UIEvents::EventNames::pointerdown, ListenOnce::No, [](MediaControls& self, DOM::Event& event) {
+        self.m_input_is_touch = UIEvents::pointer_event_pointer_type(event) == UIEvents::PointerTypes::Touch;
+        self.m_touch_began_with_controls_hidden = self.m_input_is_touch && !self.m_control_bar_is_shown;
+        return false;
+    });
+    add_event_listener<DOM::Event>(settings_object, *m_dom->container, UIEvents::EventNames::pointermove, ListenOnce::No, [](MediaControls& self, DOM::Event& event) {
+        if (UIEvents::pointer_event_pointer_type(event) == UIEvents::PointerTypes::Mouse)
+            self.m_input_is_touch = false;
+        return false;
+    });
+
     // Video overlay click — toggle playback when clicking outside the controls
     if (m_dom->video_overlay) {
         add_event_listener(settings_object, *m_dom->video_overlay, UIEvents::EventNames::click, [](MediaControls& self) {
+            // A touch on a video whose controls are hidden brings them back, as the controls under the finger were out of
+            // sight. Otherwise the press meant for a hidden button would play or pause the video.
+            if (exchange(self.m_touch_began_with_controls_hidden, false)) {
+                self.show_controls();
+                return true;
+            }
             self.toggle_playback();
             return true;
         });
@@ -914,14 +934,17 @@ void MediaControls::show_controls()
         control_bar_visibility_did_change();
     }
 
+    // A finger does not move to keep the controls shown while it reaches for a button, so they stay longer after a touch.
+    constexpr int hover_timeout_ms = 1000;
+    constexpr int touch_timeout_ms = 3000;
+    auto timeout = AK::Duration::from_milliseconds(m_input_is_touch ? touch_timeout_ms : hover_timeout_ms);
     if (!m_hover_timer) {
-        constexpr int hover_timeout_ms = 1000;
-        m_hover_timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(hover_timeout_ms), [&] {
+        m_hover_timer = Core::Timer::create_single_shot(timeout, [&] {
             hide_controls();
         });
         m_hover_timer->start();
     } else {
-        m_hover_timer->restart();
+        m_hover_timer->restart(timeout);
     }
 }
 

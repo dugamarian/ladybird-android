@@ -165,6 +165,8 @@
     <string name="search_engine">Поисковая система</string>
     <string name="suggest_favorites">Предлагать избранное при вводе</string>
     <string name="theme">Тема</string>
+    <string name="page_zoom">Масштаб страниц</string>
+    <string name="page_zoom_summary">%1$s на всех сайтах, масштаб которых вы не меняли сами</string>
     <string name="autoplay">Автовоспроизведение</string>
     <string name="external_links_incognito">Открывать ссылки из других приложений в режиме инкогнито</string>
     <string name="close_tabs_on_exit">Закрывать вкладки при выходе</string>
@@ -292,7 +294,19 @@
     <string name="sandbox_off_title">Отключить песочницу?</string>
     <string name="clear_data">Очистить данные</string>
     <string name="history_empty">История пуста</string>
+    <string name="recently_closed_tabs">Недавно закрытые вкладки</string>
+    <string name="recently_closed_tabs_empty">Нет недавно закрытых вкладок</string>
     <string name="bookmarks_empty">Закладок нет. Нажмите ☆ в меню, чтобы добавить страницу в закладки.</string>
+    <string name="extensions">Расширения</string>
+    <string name="extensions_empty">Расширений нет. Откройте расширение на addons.mozilla.org, перейдите к списку всех версий и скачайте файл, а затем нажмите здесь «Установить».</string>
+    <string name="manage_extensions">Управление расширениями</string>
+    <string name="manage_extensions_summary">Выключение и удаление расширений, изменение их настроек</string>
+    <string name="extension_open_popup">Нажмите, чтобы открыть</string>
+    <string name="extension_needs_page">Сначала откройте страницу: расширение работает со страницей, открытой во вкладке.</string>
+    <string name="extension_off_in_incognito">Выключено во вкладках инкогнито</string>
+    <string name="extension_allow_in_incognito">Чтобы использовать это расширение здесь, откройте «Управление расширениями» и включите «Run in private windows».</string>
+    <string name="extension_add">Добавить</string>
+    <string name="extension_install_failed">Не удалось прочитать файл.</string>
     <string name="file_will_be_removed">Файл будет удалён с устройства.</string>
     <string name="delete">Удалить</string>
     <string name="downloading_file_hub">Загрузка %1$s</string>
@@ -350,6 +364,8 @@
     <string name="filter_annoyances">Раздражители (всплывающие окна, рассылки)</string>
     <string name="filter_social">Виджеты соцсетей</string>
     <string name="filter_adblock_warnings">Предупреждения о блокировщиках рекламы</string>
+    <string name="filter_adguard_cookie_notices">AdGuard Cookie Notices (баннеры о cookie)</string>
+    <string name="filter_adguard_annoyances">AdGuard Annoyances (всплывающие окна, баннеры о cookie, виджеты)</string>
     <string name="filter_lang_dutch">Нидерландские сайты</string>
     <string name="filter_lang_german">Немецкие сайты</string>
     <string name="filter_lang_french">Французские сайты</string>

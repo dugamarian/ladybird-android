@@ -9,31 +9,10 @@
 
 namespace Media {
 
-VideoFrameMetadata i420_frame_metadata(Gfx::IntSize size, CodingIndependentCodePoints const& cicp)
-{
-    VideoFrameMetadata metadata;
-    metadata.size = size;
-    metadata.bit_depth = 8;
-    metadata.subsampling = Subsampling::yuv420();
-    metadata.color_metadata.cicp = cicp;
-    return metadata;
-}
-
 static ErrorOr<void> require_i420(Gfx::YUVData const& destination)
 {
     if (destination.bit_depth() != 8 || destination.subsampling() != Subsampling::yuv420())
         return Error::from_string_literal("Picture is not 8-bit 4:2:0");
-    return {};
-}
-
-ErrorOr<void> fill_i420_with_black(Gfx::YUVData& destination)
-{
-    static constexpr u8 BLACK_LUMA = 16;
-    static constexpr u8 NEUTRAL_CHROMA = 128;
-    TRY(require_i420(destination));
-    destination.y_data().fill(BLACK_LUMA);
-    destination.u_data().fill(NEUTRAL_CHROMA);
-    destination.v_data().fill(NEUTRAL_CHROMA);
     return {};
 }
 
@@ -110,11 +89,6 @@ static ErrorOr<void> write_colors_as_i420(ReadonlyBytes pixels, size_t bytes_per
 ErrorOr<void> write_bgra_as_i420(ReadonlyBytes pixels, size_t bytes_per_row, Gfx::YUVData& destination)
 {
     return write_colors_as_i420(pixels, bytes_per_row, 2, 0, destination);
-}
-
-ErrorOr<void> write_rgba_as_i420(ReadonlyBytes pixels, size_t bytes_per_row, Gfx::YUVData& destination)
-{
-    return write_colors_as_i420(pixels, bytes_per_row, 0, 2, destination);
 }
 
 }

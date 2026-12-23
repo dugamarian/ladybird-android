@@ -1246,18 +1246,48 @@ impl<'a, 'm> MouseSelector<'a, 'm> {
         false
     }
 
+    /// Clears the document's selection for a tap outside of editable text. As with a click, one on a button or on what
+    /// can't be selected leaves it, so that the controls of a page can act on what is selected.
+    fn clear_selection_for_tap(&mut self, hit_node: Option<NodeRef>) {
+        let Some(selection) = get_selection(self.document) else {
+            return;
+        };
+        if selection.is_collapsed_steps(self.main_thread) {
+            return;
+        }
+        if let Some(hit_node) = hit_node {
+            if press_target_query(self.main_thread, hit_node, PressTargetQuery::IsInsideButton) {
+                return;
+            }
+            // https://drafts.csswg.org/css-ui/#valdef-user-select-none
+            // Attempting to start a selection in an element where user-select is none, such as by clicking in it or
+            // starting a drag in it, must not cause a pre-existing selection to become unselected or to be affected in
+            // any way.
+            if let Some(row) = self.bound_row(hit_node)
+                && self.user_select_of_row(row) == user_select::NONE
+            {
+                return;
+            }
+        }
+        selection.remove_all_ranges(self.main_thread);
+        self.request_repaint();
+    }
+
     /// A tap in a text control or in an editing host puts the caret where it lands, as a click does, also inside the
-    /// selection. A tap on the rest of a page selects nothing, as in other browsers on touch screens.
+    /// selection. A tap on the rest of a page selects nothing, but clears what was selected, as in other browsers on
+    /// touch screens.
     fn tap(&mut self, input: &MouseSelectionInput) -> bool {
         let point = CssPixelPoint::from(input.point);
         if !self.update_layout() {
             return self.is_active();
         }
         let Some(hit_node) = self.hit_node(point) else {
-            return true;
+            self.clear_selection_for_tap(None);
+            return self.is_active();
         };
         if !self.press_is_in_editable_text(hit_node) {
-            return true;
+            self.clear_selection_for_tap(Some(hit_node));
+            return self.is_active();
         }
         let editing_host = self.associated_descendant_editing_host(hit_node);
         self.move_caret_for_press(point, hit_node, editing_host, PressInSelection::MovesCaret);

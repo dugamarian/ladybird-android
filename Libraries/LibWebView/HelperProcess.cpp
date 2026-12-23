@@ -20,6 +20,7 @@
 #include <LibCore/File.h>
 #include <LibCore/Process.h>
 #include <LibCore/System.h>
+#include <LibGfx/Font/FontService.h>
 #include <LibSandbox/ConnectBroker.h>
 #include <LibSandbox/Sandbox.h>
 #include <LibURL/Parser.h>
@@ -29,16 +30,16 @@
 #include <LibWebView/CameraServerControlClient.h>
 #include <LibWebView/CompositorClient.h>
 #include <LibWebView/ExtensionWebRequests.h>
-#include <LibWebView/FontService.h>
-#include <LibWebView/FontServiceHost.h>
 #include <LibWebView/HelperProcess.h>
 #include <LibWebView/ImageDecoderControlClient.h>
 #include <LibWebView/RecentLossCounter.h>
 #include <LibWebView/RequestServerManager.h>
+#include <LibWebView/ScreenCaptureServerControlClient.h>
 #include <LibWebView/Utilities.h>
 #include <LibWebView/VideoDecoderServerControlClient.h>
 #include <MediaServer/SandboxPolicy.h>
 #include <RequestServer/SandboxPolicy.h>
+#include <ScreenCaptureServer/SandboxPolicy.h>
 #include <Services/RendererSandboxPolicy.h>
 #include <VideoDecoderServer/SandboxPolicy.h>
 #include <WebRTCClient/SandboxPolicy.h>
@@ -398,7 +399,7 @@ template<typename ClientType>
 static ErrorOr<void> connect_to_font_service(ClientType& client)
 {
     auto font_catalog = TRY(Application::font_service().clone_catalog());
-    client.async_set_font_service(TRY(Application::font_service_host().connect()), move(font_catalog.file), font_catalog.size, font_catalog.generation);
+    client.async_set_font_service(TRY(Application::font_service().connect()), move(font_catalog.file), font_catalog.size, font_catalog.generation);
     return {};
 }
 
@@ -521,6 +522,21 @@ static ErrorOr<NonnullRefPtr<CameraServerControlClient>> launch_camera_server_pr
         arguments.append("--headless"sv);
 
     return launch_server_process_for<CameraServerControlClient>(owner_child_id, is_private, "ladybird-camera"sv, arguments, CameraServer::sandbox_policy());
+}
+
+// NB: Tests script the synthetic sources, which a server that captures the screen would take for misbehaviour.
+bool screen_capture_server_uses_synthetic_sources()
+{
+    return WebView::Application::browser_options().headless_mode.has_value() || WebView::Application::web_content_options().is_test_mode == IsTestMode::Yes;
+}
+
+ErrorOr<NonnullRefPtr<ScreenCaptureServerControlClient>> launch_screen_capture_server_process(u64 owner_child_id, IsPrivate is_private)
+{
+    Vector<ByteString> arguments;
+    if (screen_capture_server_uses_synthetic_sources())
+        arguments.append("--headless"sv);
+
+    return launch_server_process_for<ScreenCaptureServerControlClient>(owner_child_id, is_private, "ladybird-screen"sv, arguments, ScreenCaptureServer::sandbox_policy());
 }
 
 ErrorOr<NonnullRefPtr<MediaClient::MediaServerControllerClient>> launch_media_server_process(u64 owner_child_id, IsPrivate is_private)
@@ -738,7 +754,7 @@ ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_pro
         client->async_set_top_level_site(*site);
     client->async_set_disk_cache_settings(Application::settings().disk_cache_settings());
     auto observed_events = ExtensionWebRequests::observed_events(is_private);
-    client->async_set_web_request_interception(observed_events.before_request, observed_events.before_send_headers, observed_events.headers_received, observed_events.finished, observed_events.request_body_url_patterns);
+    (void)send_sync_to_helper<Messages::RequestServerControl::SetWebRequestInterception>(*client, observed_events.before_request, observed_events.before_send_headers, observed_events.headers_received, observed_events.finished, observed_events.request_body_url_patterns, observed_events.observed_url_patterns);
     client->async_set_proxy_configuration(request_server_options.proxy_configuration);
     if (!Application::settings().dns_settings().has<SystemDNS>())
         apply_dns_settings(*client);

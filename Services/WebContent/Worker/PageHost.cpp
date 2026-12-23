@@ -90,10 +90,10 @@ Web::CSS::PreferredMotion PageHost::preferred_motion() const
     return Web::CSS::PreferredMotion::Auto;
 }
 
-// NB: A worker's connection stands for one environment, which the UI process knows to be the requesting one.
-Optional<Web::Permissions::PermissionSnapshot> PageHost::page_did_request_permission_snapshot(URL::Origin const& top_level_origin)
+// NB: A worker's connection stands for its one environment.
+Optional<Web::Permissions::PermissionSnapshot> PageHost::page_did_request_permission_snapshot(Web::HTML::EnvironmentId const&)
 {
-    auto response = m_client.send_sync_but_allow_failure<Messages::WebWorkerClient::DidRequestPermissionSnapshot>(top_level_origin);
+    auto response = m_client.send_sync_but_allow_failure<Messages::WebWorkerClient::DidRequestPermissionSnapshot>();
     if (!response)
         return {};
     return response->take_snapshot();
@@ -185,12 +185,12 @@ Web::FileSystem::Response PageHost::page_did_request_file_system_operation(Web::
     return response->take_response();
 }
 
-URL::BlobURLEntry::Token PageHost::page_did_add_blob_url_entry(Web::HTML::EnvironmentSettingsObject const& environment, Utf16String const& url, Web::FileAPI::SerializedBlobURLEntry const& entry)
+Optional<Web::FileAPI::AddedBlobURLEntry> PageHost::page_did_add_blob_url_entry(Web::HTML::EnvironmentSettingsObject const& environment, Web::FileAPI::SerializedBlobURLEntry const& entry)
 {
-    auto response = m_client.send_sync_but_allow_failure<Messages::WebWorkerClient::DidAddBlobUrlEntry>(environment.id, url, entry);
-    if (!response)
-        return 0;
-    return response->token();
+    auto response = m_client.send_sync_but_allow_failure<Messages::WebWorkerClient::DidAddBlobUrlEntry>(environment.id, entry);
+    if (!response || !response->url().has_value())
+        return {};
+    return Web::FileAPI::AddedBlobURLEntry { .url = response->take_url().release_value(), .token = response->token() };
 }
 
 void PageHost::page_did_remove_blob_url_entries(Web::HTML::EnvironmentSettingsObject const& environment, Vector<Utf16String> const& urls)
@@ -244,9 +244,14 @@ void PageHost::compositor_process_reconnected()
     page().notify_all_canvas_elements_of_lost_backing_storage();
 }
 
-void PageHost::did_finish_loading_worker_script(bool worker_is_secure_context, Optional<URL::URL> creation_url)
+void PageHost::did_set_execution_ready_flag(Optional<URL::URL> creation_url)
 {
-    m_client.async_did_finish_loading_worker_script(worker_is_secure_context, move(creation_url));
+    m_client.async_did_set_execution_ready_flag(move(creation_url));
+}
+
+void PageHost::did_finish_loading_worker_script()
+{
+    m_client.async_did_finish_loading_worker_script();
 }
 
 void PageHost::did_fail_loading_worker_script()

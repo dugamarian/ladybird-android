@@ -1,0 +1,49 @@
+--- a/libavcodec/mediacodecdec.c
++++ b/libavcodec/mediacodecdec.c
+@@ -453,7 +453,21 @@
+     s->ctx->delay_flush = s->delay_flush;
+     s->ctx->use_ndk_codec = s->use_ndk_codec;
+ 
+-    if ((ret = ff_mediacodec_dec_init(avctx, s->ctx, codec_mime, format)) < 0) {
++    ret = ff_mediacodec_dec_init(avctx, s->ctx, codec_mime, format);
++    if (ret < 0 && (avctx->codec_id == AV_CODEC_ID_H264 || avctx->codec_id == AV_CODEC_ID_HEVC) && s->use_ndk_codec) {
++        // The device's own decoder can't be used, so try Android's software decoder.
++        av_log(avctx, AV_LOG_WARNING, "Falling back to Android's software decoder\n");
++        s->ctx = av_mallocz(sizeof(*s->ctx));
++        if (!s->ctx) {
++            ret = AVERROR(ENOMEM);
++            goto done;
++        }
++        s->ctx->delay_flush = s->delay_flush;
++        s->ctx->use_ndk_codec = s->use_ndk_codec;
++        s->ctx->use_software_codec = 1;
++        ret = ff_mediacodec_dec_init(avctx, s->ctx, codec_mime, format);
++    }
++    if (ret < 0) {
+         s->ctx = NULL;
+         goto done;
+     }
+--- a/libavcodec/mediacodecdec_common.c
++++ b/libavcodec/mediacodecdec_common.c
+@@ -787,7 +787,10 @@
+         av_log(avctx, AV_LOG_WARNING, "Unsupported or unknown profile\n");
+     }
+ 
+-    s->codec_name = ff_AMediaCodecList_getCodecNameByType(mime, profile, 0, avctx);
++    if (s->use_software_codec)
++        s->codec_name = av_strdup(avctx->codec_id == AV_CODEC_ID_HEVC ? "c2.android.hevc.decoder" : "c2.android.avc.decoder");
++    else
++        s->codec_name = ff_AMediaCodecList_getCodecNameByType(mime, profile, 0, avctx);
+     if (!s->codec_name && (avctx->hwaccel_flags & AV_HWACCEL_FLAG_ALLOW_PROFILE_MISMATCH)) {
+         profile = -1;
+         s->codec_name = ff_AMediaCodecList_getCodecNameByType(mime, profile, 0, avctx);
+--- a/libavcodec/mediacodecdec_common.h
++++ b/libavcodec/mediacodecdec_common.h
+@@ -76,6 +76,7 @@
+     atomic_int serial;
+ 
+     bool use_ndk_codec;
++    bool use_software_codec;
+ } MediaCodecDecContext;
+ 
+ int ff_mediacodec_dec_init(AVCodecContext *avctx,

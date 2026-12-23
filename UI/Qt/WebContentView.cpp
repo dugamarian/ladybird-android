@@ -12,7 +12,9 @@
 #include <AK/ByteBuffer.h>
 #include <AK/Format.h>
 #include <AK/GenericShorthands.h>
+#include <AK/HashMap.h>
 #include <AK/LexicalPath.h>
+#include <AK/NeverDestroyed.h>
 #include <AK/NonnullOwnPtr.h>
 #include <AK/QuickSort.h>
 #include <AK/ScopeGuard.h>
@@ -23,7 +25,6 @@
 #include <LibCore/Resource.h>
 #include <LibCore/Timer.h>
 #include <LibGfx/Bitmap.h>
-#include <LibGfx/Font/FontDatabase.h>
 #include <LibGfx/ImageFormats/PNGWriter.h>
 #include <LibGfx/Palette.h>
 #include <LibGfx/Rect.h>
@@ -59,6 +60,7 @@
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/SystemAppearance.h>
 #include <UI/Qt/Theme.h>
+#include <UI/Qt/VerticalTextCursor.h>
 #include <UI/Qt/WaylandPointerLock.h>
 #include <UI/Qt/WebContentView.h>
 #include <UI/Qt/WheelInput.h>
@@ -79,6 +81,7 @@
 #include <QEvent>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QInputDevice>
 #include <QInputMethod>
 #include <QKeySequence>
@@ -380,6 +383,8 @@ WebContentView::WebContentView(QWidget* window, Optional<u64> hub_view_id, WebCo
         if (!is_page_covered_by_overlay()) {
             schedule_repaint();
         }
+        if (m_frame_notification_interest)
+            emit frame_presented();
     };
 
     on_cursor_change = [this](auto cursor) {
@@ -911,8 +916,59 @@ FindInPageWidget* WebContentView::visible_find_bar() const
     return nullptr;
 }
 
+// What a key types can change while it is held, such as when Shift is released before it, but its native code does not.
+static i64 held_key_id(QKeyEvent const& event)
+{
+    // An event that did not come from a keyboard has no native code. The ID is negative, to be unlike any native code.
+    if (event.nativeScanCode() == 0)
+        return -static_cast<i64>(event.key());
+#if defined(AK_OS_MACOS)
+    // Qt gives every key the same scan code on macOS, where the virtual key stands for the key itself.
+    return event.nativeVirtualKey();
+#else
+    return event.nativeScanCode();
+#endif
+}
+
+static HashMap<i64, QPointer<QWidget>>& widgets_that_got_held_keys()
+{
+    static NeverDestroyed<HashMap<i64, QPointer<QWidget>>> widgets;
+    return *widgets;
+}
+
+void WebContentView::did_press_key(QKeyEvent const& event, QWidget& receiver)
+{
+    widgets_that_got_held_keys().set(held_key_id(event), &receiver);
+}
+
+void WebContentView::did_release_key(QKeyEvent const& event)
+{
+    widgets_that_got_held_keys().remove(held_key_id(event));
+}
+
+// A key can close a dialog or a popup as it is pressed, which gives the focus back to the page while the key is still
+// held. The page then ignores the rest of that key press, as it would act on a key that was meant for the dialog.
+// A release without any known press still counts, since an input method can take just the press for itself. So does Tab,
+// which moves the focus into the page and goes on through it while it is held.
+bool WebContentView::is_rest_of_key_press_in_other_widget(QKeyEvent const& event) const
+{
+    if (event.type() == QEvent::KeyPress && !event.isAutoRepeat())
+        return false;
+    if (first_is_one_of(event.key(), Qt::Key_Tab, Qt::Key_Backtab))
+        return false;
+    auto widget = widgets_that_got_held_keys().get(held_key_id(event));
+    return widget.has_value() && *widget != this;
+}
+
 void WebContentView::keyPressEvent(QKeyEvent* event)
 {
+    if (is_rest_of_key_press_in_other_widget(*event)) {
+        event->accept();
+        return;
+    }
+    if (!event->isAutoRepeat())
+        did_press_key(*event, *this);
+
     // NB: Escape is the default unlock gesture of a locked pointer, which the view takes ahead of the shortcuts below.
     if (pointer_is_locked() && event->key() == Qt::Key_Escape) {
         enqueue_native_event(Web::KeyEvent::Type::KeyDown, *event);
@@ -950,6 +1006,11 @@ void WebContentView::keyPressEvent(QKeyEvent* event)
 
 void WebContentView::keyReleaseEvent(QKeyEvent* event)
 {
+    if (is_rest_of_key_press_in_other_widget(*event)) {
+        event->accept();
+        return;
+    }
+
     if (m_compositor_layer_picker.has_value() || is_node_picker_active()) {
         event->accept();
         return;
@@ -1672,6 +1733,15 @@ void WebContentView::take_visible_snapshot(Function<void(QImage)> on_snapshot)
     });
 }
 
+bool WebContentView::has_frame_at_viewport_size() const
+{
+    auto frame = backing_stores().displayed_frame();
+    if (!frame.has_value() || frame->size != m_viewport_size || frame->device_pixel_ratio != device_pixel_ratio())
+        return false;
+    // A remote layer has no local image. A local image without a bitmap ID is a backup from an earlier page.
+    return !frame->shared_image_buffer || frame->bitmap_id.has_value();
+}
+
 void WebContentView::add_frame_notification_interest()
 {
     if (m_frame_notification_interest++ == 0)
@@ -2312,8 +2382,11 @@ void WebContentView::push_viewport_size()
 
 void WebContentView::set_device_pixel_ratio(double device_pixel_ratio)
 {
+    auto scale_changed = device_pixel_ratio != this->device_pixel_ratio();
     set_device_pixel_ratio_and_viewport(device_pixel_ratio, viewport_size());
     update_viewport_size();
+    if (scale_changed && m_scale_dependent_cursor.has_value() && !m_cursor_requested_while_pointer_locked.has_value())
+        on_cursor_change(*m_scale_dependent_cursor);
 #ifdef LADYBIRD_QT_USE_IOSURFACE_LAYER
     schedule_repaint();
 #endif
@@ -2408,11 +2481,8 @@ void WebContentView::did_open_view()
 
 void WebContentView::update_viewport_size()
 {
-    auto scaled_width = int(width() * device_pixel_ratio());
-    auto scaled_height = int(height() * device_pixel_ratio());
-    Gfx::IntRect rect(0, 0, scaled_width, scaled_height);
-
-    set_viewport_rect(rect);
+    auto scaled_size = size() * device_pixel_ratio();
+    set_viewport_rect({ 0, 0, scaled_size.width(), scaled_size.height() });
 }
 
 void WebContentView::update_zoom()
@@ -2490,7 +2560,7 @@ static Core::AnonymousBuffer make_system_theme_from_qt_palette(QWidget& widget, 
 
     auto theme_file = mode == WebContentView::PaletteMode::Dark || dark ? "Dark"sv : "Default"sv;
     auto theme_ini = MUST(Core::Resource::load_from_uri(MUST(String::formatted("resource://themes/{}.ini", theme_file))));
-    auto theme = Gfx::load_system_theme(theme_ini->filesystem_path().to_byte_string()).release_value_but_fixme_should_propagate_errors();
+    auto theme = Gfx::load_system_theme(theme_ini->filesystem_path()).release_value_but_fixme_should_propagate_errors();
 
     auto palette_impl = Gfx::PaletteImpl::create_with_anonymous_buffer(theme);
     auto palette = Gfx::Palette(move(palette_impl));
@@ -3100,8 +3170,45 @@ static QCursor make_zoom_cursor(bool zoom_in, qreal device_pixel_ratio)
     return QCursor { pixmap, qRound(lens_center.x()), qRound(lens_center.y()) };
 }
 
+static QCursor make_vertical_text_cursor(qreal device_pixel_ratio)
+{
+    auto is_x11 = QGuiApplication::platformName() == "xcb";
+#ifdef AK_OS_MACOS
+    if (auto cursor = system_vertical_text_cursor(device_pixel_ratio); cursor.has_value())
+        return cursor.release_value();
+#elif defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)
+    if (auto cursor = system_vertical_text_cursor(device_pixel_ratio, is_x11, qEnvironmentVariableIntValue("XCURSOR_SIZE")); cursor.has_value())
+        return cursor.release_value();
+#endif
+    return draw_vertical_text_cursor(device_pixel_ratio, is_x11);
+}
+
+QCursor draw_vertical_text_cursor(qreal device_pixel_ratio, bool is_x11)
+{
+    static constexpr int size = 24;
+    QPixmap pixmap { qRound(size * device_pixel_ratio), qRound(size * device_pixel_ratio) };
+    pixmap.setDevicePixelRatio(device_pixel_ratio);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter { &pixmap };
+    painter.setRenderHint(QPainter::Antialiasing);
+    auto draw_beam = [&](QColor const& color, qreal width) {
+        painter.setPen(QPen { color, width });
+        painter.drawLine(QPointF { 4, 12 }, QPointF { 20, 12 });
+        painter.drawLine(QPointF { 4, 9 }, QPointF { 4, 15 });
+        painter.drawLine(QPointF { 20, 9 }, QPointF { 20, 15 });
+    };
+    draw_beam(Qt::white, 4);
+    draw_beam(Qt::black, 2);
+    painter.end();
+
+    auto hotspot = is_x11 ? pixmap.width() / 2 : size / 2;
+    return QCursor { pixmap, hotspot, hotspot };
+}
+
 void WebContentView::update_cursor(Gfx::Cursor cursor)
 {
+    m_scale_dependent_cursor.clear();
     cursor.visit([this](Gfx::StandardCursor standard_cursor) {
         switch (standard_cursor) {
         case Gfx::StandardCursor::Hidden:
@@ -3116,6 +3223,15 @@ void WebContentView::update_cursor(Gfx::Cursor cursor)
         case Gfx::StandardCursor::IBeam:
             setCursor(Qt::IBeamCursor);
             break;
+        case Gfx::StandardCursor::VerticalIBeam: {
+            m_scale_dependent_cursor = standard_cursor;
+            static QHash<qreal, QCursor> cursors;
+            auto scale = device_pixel_ratio();
+            if (!cursors.contains(scale))
+                cursors.insert(scale, make_vertical_text_cursor(scale));
+            setCursor(cursors.value(scale));
+            break;
+        }
         case Gfx::StandardCursor::ResizeHorizontal:
             setCursor(Qt::SizeHorCursor);
             break;
@@ -3170,10 +3286,9 @@ void WebContentView::update_cursor(Gfx::Cursor cursor)
             setCursor(Qt::ForbiddenCursor);
             break;
         case Gfx::StandardCursor::ZoomIn:
-            setCursor(make_zoom_cursor(true, devicePixelRatioF()));
-            break;
         case Gfx::StandardCursor::ZoomOut:
-            setCursor(make_zoom_cursor(false, devicePixelRatioF()));
+            m_scale_dependent_cursor = standard_cursor;
+            setCursor(make_zoom_cursor(standard_cursor == Gfx::StandardCursor::ZoomIn, device_pixel_ratio()));
             break;
         case Gfx::StandardCursor::Eyedropper:
             // FIXME: No corresponding Qt cursor, default to Arrow
@@ -3206,6 +3321,7 @@ void WebContentView::start_compositor_layer_picker(CompositorLayerPicker picker)
 {
     stop_compositor_layer_picker();
     m_compositor_layer_picker = AK::move(picker);
+    m_scale_dependent_cursor.clear();
     setCursor(Qt::CrossCursor);
     // The page takes the Escape key that cancels the picking.
     window()->activateWindow();

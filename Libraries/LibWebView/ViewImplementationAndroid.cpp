@@ -6,8 +6,12 @@
 
 // What the Android port added to a view. It's built on every platform.
 
+#include <LibWebView/Application.h>
+#include <LibWebView/BrowsingSession.h>
 #include <LibWebView/CanonicalDocument.h>
 #include <LibWebView/CanonicalNavigable.h>
+#include <LibWebView/FileDownloader.h>
+#include <LibWebView/URL.h>
 #include <LibWebView/ViewImplementation.h>
 #include <LibWebView/WebContentPage.h>
 
@@ -41,6 +45,21 @@ void ViewImplementation::autofill(Web::HTML::CrossProcessId document_id, Vector<
     });
     if (host && host->is_open())
         host->async_autofill(document_id, move(values));
+}
+
+void ViewImplementation::download_url(URL::URL const& url, Optional<String> const& image_mime_type)
+{
+    if (!session().may_start_download())
+        return;
+
+    // URLs with an opaque path, such as data: URLs, do not contain a usable filename, so the default filename is
+    // used instead.
+    auto suggested_filename = url.has_an_opaque_path() ? ByteString {} : url.basename();
+    if (image_mime_type.has_value())
+        suggested_filename = image_filename_with_extension(move(suggested_filename), *image_mime_type);
+
+    if (auto download_path = Application::the().default_path_for_downloaded_file(suggested_filename); !download_path.is_error())
+        Application::the().file_downloader().download_file(session(), url, download_path.release_value(), FileDownloader::MayReplaceDestination::No);
 }
 
 }

@@ -12,7 +12,7 @@
 
 use crate::css_pixels::CssPixelPoint;
 use crate::display_list::chunks::ChunkId;
-use crate::display_list::commands::{CanvasId, CompositorContextId, UniqueNodeId};
+use crate::display_list::commands::{CanvasId, CompositorContextId, ImageFrameResourceId, UniqueNodeId};
 use crate::display_list::storage::PackedChunkSize;
 use crate::visual_context::VisualContextTree;
 use libipc_rust::wire::{Decode, DecodeError, Decoder, Encode, EncodeError, Encoder};
@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 pub type Web_CompositorContextId = CompositorContextId;
 pub type Compositing_CanvasId = CanvasId;
+pub type Compositing_ImageFrameResourceId = ImageFrameResourceId;
 pub type Compositing_WebGL_ImageSource = crate::webgl::ImageSource;
 pub type Gfx_AlphaType = crate::display_list::canvas_2d_recorder::AlphaType;
 pub type Web_UniqueNodeID = UniqueNodeId;
@@ -35,6 +36,8 @@ pub type Compositing_VisualContextTree = Arc<VisualContextTree>;
 pub type Compositing_RasterInsideContext = crate::display_list::raster_inside_context::RasterInsideContext;
 pub type Compositing_ScrollStateSnapshot = crate::scrolling::ScrollStateSnapshot;
 pub type Compositing_DisplayList = SharedDisplayList;
+pub type Compositing_VideoFramePresentationPage = crate::video_frame_presentation_page::VideoFramePresentationPage;
+pub type Media_VideoSinkHandle = crate::display_list::commands::VideoSinkHandle;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct Web_DevicePixelPoint {
@@ -66,6 +69,7 @@ impl Web_InputRoutingDecision {
 }
 
 pub use libcore_rust::anonymous_buffer::AnonymousBuffer as Core_AnonymousBuffer;
+pub use libipc_rust::TransportHandle as IPC_TransportHandle;
 
 /// `Compositing::DisplayList`: a display list on its way to the compositor. It names its chunks in paint order, and
 /// carries the records and runs of those the compositor does not keep packed in shared memory, which the compositor

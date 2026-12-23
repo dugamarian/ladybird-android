@@ -6,9 +6,7 @@
 from typing import Optional
 from typing import TextIO
 
-from Generators.libweb_bindings import constructors
 from Generators.libweb_bindings import interface_declaration
-from Generators.libweb_bindings import named_and_indexed_properties
 from Generators.libweb_bindings.context import GenerationContext
 from Generators.libweb_bindings.cpp_types import fully_qualified_name_for_interface
 from Generators.libweb_bindings.cpp_types import idl_identifier_cpp_name
@@ -17,7 +15,6 @@ from Generators.libweb_bindings.cpp_types import implementation_header_for_inter
 from Generators.libweb_bindings.includes import GeneratedIncludes
 from Generators.libweb_bindings.rust_cpp_steps import write_cpp_steps_export
 from Generators.libweb_bindings.rust_interface_objects import direct_getter_offset_symbol
-from Generators.libweb_bindings.rust_types import cpp_constructors
 from Generators.libweb_bindings.rust_types import cpp_defines_rust_attribute
 from Generators.libweb_bindings.rust_types import cpp_getter_attributes
 from Generators.libweb_bindings.rust_types import cpp_getter_export
@@ -74,15 +71,6 @@ void* {export}(DOM::Node* node, u8 attribute)
     )
 
 
-def write_wrapper_implementation(
-    out: TextIO, context: GenerationContext, includes: GeneratedIncludes, interface: Interface
-) -> None:
-    if not interface_needs_wrapper(interface):
-        return
-
-    named_and_indexed_properties.write_legacy_platform_object_hook_implementations(out, context, includes, interface)
-
-
 def write_declaration(
     out: TextIO, includes: GeneratedIncludes, context: GenerationContext, interface: Optional[Interface]
 ) -> None:
@@ -118,8 +106,6 @@ def write_implementation(
         includes.add_binding(parent_interface.implemented_name if parent_interface else interface.parent_name)
     includes.add(implementation_header_for_interface(interface))
 
-    write_wrapper_implementation(out, context, includes, interface)
-
     if interface.name in GENERATED_GLOBAL_SCOPE_EXPOSURE_PREFIXES:
         implementation_namespace = fully_qualified_name_for_interface(interface).rsplit("::", 1)[0]
         out.write(
@@ -143,9 +129,6 @@ namespace Web::Bindings {{
 
 """
         )
-
-    if interface.constructors and not cpp_constructors(interface):
-        constructors.write_html_constructor(out, interface, interface.constructors[0], includes)
 
     for attribute in interface.regular_attributes:
         if "DirectGetter" in attribute.extended_attributes and cpp_defines_rust_attribute(attribute):

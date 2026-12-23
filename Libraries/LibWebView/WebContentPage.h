@@ -8,6 +8,7 @@
 
 #include <AK/HashMap.h>
 #include <AK/HashTable.h>
+#include <AK/LexicalPath.h>
 #include <AK/Noncopyable.h>
 #include <AK/Optional.h>
 #include <AK/RefCounted.h>
@@ -19,18 +20,24 @@
 #include <LibCompositing/Types.h>
 #include <LibCore/Forward.h>
 #include <LibFetch/Fetch/Infrastructure/ClientContextSnapshot.h>
+#include <LibFetch/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibGfx/Point.h>
 #include <LibIPC/File.h>
 #include <LibGfx/Rect.h>
 #include <LibGfx/SharedImage.h>
 #include <LibWebCommon/HTML/CrossProcessId.h>
+#include <LibWebCommon/HTML/SandboxingFlagSet.h>
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebCommon/Page/PageId.h>
 #include <LibWebCommon/PermissionsPolicy/PermissionsPolicy.h>
 #include <LibWebCommon/StorageAPI/StorageEndpoint.h>
 #include <LibWebView/AutofillFormOfSite.h>
 #include <LibWebView/AuthenticatorManager.h>
+#include <LibWebView/BlobURLStore.h>
+#include <LibWebView/CaptureAuthorizer.h>
 #include <LibWebView/Export.h>
+#include <LibWebView/Extension.h>
+#include <LibWebView/FileDownloader.h>
 #include <LibWebView/Forward.h>
 #include <LibWebView/OngoingNavigation.h>
 #include <WebContent/WebContentClientEndpoint.h>
@@ -40,6 +47,11 @@
 namespace WebView {
 
 class SharedSystemSleepInhibitor;
+
+enum class WebContentProcessLost : bool {
+    No,
+    Yes,
+};
 
 // A reply a page owes its traversable for a message the traversable sent it.
 struct OwedReply {
@@ -108,22 +120,51 @@ public:
     // A navigation's source document as the UI process found it when it admitted the navigation: the page hosting it,
     // and what the UI process records of it.
     struct SourceOfNavigation {
-        NonnullRefPtr<WebContentPage> page;
+        Web::PageId page_id;
         NonnullRefPtr<Web::Fetch::Infrastructure::ClientContextSnapshot const> client_context;
+        Optional<URL::URL> inherited_url;
         String content_script_precursor;
-        bool allows_downloading;
+        // https://html.spec.whatwg.org/multipage/browsers.html#active-sandboxing-flag-set
+        Web::HTML::SandboxingFlagSet active_sandboxing_flag_set;
         Web::HTML::EmbedderPolicy embedder_policy;
+        // The browsing session, local file access and extension of the process hosting the source.
+        WeakPtr<BrowsingSession> session;
+        MayReadLocalFile may_read_local_file;
+        RefPtr<Extension> hosted_extension;
+
+        // https://html.spec.whatwg.org/multipage/browsing-the-web.html#snapshotting-source-snapshot-params
+        // allows downloading: false if sourceDocument's active sandboxing flag set has the sandboxed downloads browsing
+        //                     context flag set; otherwise true
+        bool allows_downloading() const { return !has_flag(active_sandboxing_flag_set, Web::HTML::SandboxingFlagSet::SandboxedDownloads); }
+
+        // Reports a violation of the source's policies to its page, if the page still hosts it.
+        void report_violation(Web::ContentSecurityPolicy::RemoteViolationDirective, u64 policy_index, URL::URL const&) const;
+    };
+    // A navigation a page asked the browser's UI to start, with the source the UI process verified it against.
+    struct NavigationFromPage {
+        Web::HTML::PreparedNavigationDescriptor descriptor;
+        SourceOfNavigation source;
+        // Keeps the blob URL entry that the navigation's URL names, which the page may revoke before the URL is fetched.
+        BlobURLHandle blob_url;
     };
     // The source whose active document is the navigable's, if the page hosts it and the fetch client is its environment.
     static Optional<SourceOfNavigation> source_of_navigation(CanonicalNavigable const&, WebContentPage&, Web::HTML::SerializedEnvironmentSettingsObject const& fetch_client);
     // The source in the process whose active document's environment the fetch client is.
     static Optional<SourceOfNavigation> find_source_of_navigation(WebContentClient& process, Web::HTML::SerializedEnvironmentSettingsObject const& fetch_client);
-    // A navigation that the browser's UI may hold on to before it loads it, such as one for a link opened in a tab that
-    // waits to load in the background, keeps the source found for it now, as its source document may be gone by then.
-    static void hold_source_of_navigation(Web::HTML::PreparedNavigationDescriptor const&);
-    static Optional<SourceOfNavigation> take_held_source_of_navigation(Utf16String const& navigation_id, Web::HTML::SerializedEnvironmentSettingsObject const& fetch_client);
-    static void release_held_source_of_navigation(Utf16String const& navigation_id);
+    // Holds a navigation while the browser's UI opens a view to load it in, which names it by its navigation ID.
+    static void hold_navigation(NavigationFromPage);
+    static Optional<NavigationFromPage> take_held_navigation(Utf16String const& navigation_id);
     static RefPtr<WebContentPage> page_with_id(Web::PageId);
+
+    // Where the user chose to save a download the browser's UI started, before its response was fetched.
+    struct ChosenDownloadDestination {
+        LexicalPath path;
+        FileDownloader::MayReplaceDestination may_replace_destination { FileDownloader::MayReplaceDestination::No };
+    };
+    // Fetches a hyperlink's download in the context of its source document.
+    static void fetch_hyperlink_download(SourceOfNavigation, Web::HTML::SerializedEnvironmentSettingsObject const& fetch_client, URL::URL, Optional<ByteString> proposed_filename, Web::ReferrerPolicy::ReferrerPolicy, StartedInBrowserUI, Optional<ChosenDownloadDestination>);
+    // Fetches the request in the context of the source document, and handles its response as a download.
+    static void fetch_download(SourceOfNavigation, Web::HTML::SerializedEnvironmentSettingsObject const& fetch_client, NonnullRefPtr<Web::Fetch::Infrastructure::Request>, Optional<ByteString> proposed_filename, StartedInBrowserUI, Optional<ChosenDownloadDestination>);
 
     // Takes the text directive user activation of the active document of the navigable, which this page hosts. The
     // steps get false if the page closes first.
@@ -132,20 +173,14 @@ public:
     void handle_external_url_from_navigation(URL::URL const&, URL::Origin const& initiator_origin, bool has_transient_activation, bool is_top_level_navigation);
     // Starts creating the navigation params of a navigation of the navigable, from the source document that the request's
     // fetch client names. Returns null if the request names one and the source is not given.
-    NonnullRefPtr<NetworkLoader> create_network_loader(MayReadLocalFile);
-    // The loader of the requests of a navigation of the frame.
-    NonnullRefPtr<NetworkLoader> create_network_loader(MayReadLocalFile, NavigationFrame const&);
     // A traversal to an entry whose document state held a WebExtension's page names the extension, whose files it may
     // load all of again.
     RefPtr<NavigationParamsCreation> start_creating_navigation_params(CanonicalNavigable&, Web::HTML::NavigationPopulationRequest const&, OngoingNavigation expected_ongoing_navigation, Optional<SourceOfNavigation> const& source, AllowPOST, MayReadLocalFile, StartedInBrowserUI, Optional<String> const& held_extension_uuid, Function<void(NavigationPopulationResult)> completion_steps);
     Optional<CanonicalEnvironmentSettingsObject const&> hosted_environment(Web::HTML::EnvironmentId const& environment_id) const;
 
-    // Whether the document of an environment the page hosts has a cross-site ancestor, or nothing if the page hosts no
-    // such environment.
-    Optional<bool> hosted_environment_has_cross_site_ancestor(Web::HTML::EnvironmentId const& environment_id) const;
     Optional<bool> hosted_environment_is_cross_origin_isolated(Web::HTML::EnvironmentId const& environment_id) const;
     bool hosts_an_environment_with_storage_key(Web::StorageAPI::StorageKey const&) const;
-    void for_each_hosted_environment(Function<IterationDecision(CanonicalEnvironmentSettingsObject const&, bool has_cross_site_ancestor)> const&) const;
+    void for_each_hosted_environment(Function<IterationDecision(CanonicalEnvironmentSettingsObject const&)> const&) const;
     Optional<CanonicalNavigable const&> navigable_of_hosted_environment(Web::HTML::EnvironmentId const&) const;
     void spoof_document_origin_for_testing(Web::HTML::EnvironmentId const& environment_id, URL::Origin);
     // Clears the bottle an environment of this page names, the way the browser's own clearing does: through the jar.
@@ -163,12 +198,10 @@ public:
     // Whether the AudioServer has recently heard the page, muted or not.
     Audio::Audibility audibility() const { return m_audibility; }
     void set_audibility(Audio::Audibility);
-    // Whether the AudioServer holds a capture stream for the page.
-    bool is_capturing_audio() const { return m_capturing_audio; }
-    void set_capturing_audio(bool);
-    // Whether the CameraServer holds a capture stream for the page.
-    bool is_capturing_video() const { return m_capturing_video; }
-    void set_capturing_video(bool);
+    // Whether the helper that serves the device, such as the AudioServer for the microphone, holds a capture stream for
+    // the page.
+    bool is_capturing(CaptureDevice device) const { return m_capturing_devices.contains(device); }
+    void set_capturing(CaptureDevice, bool);
 
     // The channel to the WebUI this page shows, if it shows one. Each page has its own, so two WebUI pages in one
     // process each keep theirs.
@@ -204,7 +237,6 @@ public:
     static String hold_before_unload_prompts_for_testing(String origin);
     static void answer_before_unload_prompt_for_testing(String const& origin, Optional<bool> accepted, Function<void(String)> answer);
     RefPtr<CanonicalDocument> hosted_document_with_id(Web::HTML::CrossProcessId) const;
-    bool hosts_a_document_with_top_level_origin(URL::Origin const&) const;
     bool document_may_use(Web::HTML::CrossProcessId, Web::Permissions::PermissionName) const;
     // Whether a hosted document of a file: page may use the permission, which it was granted for as long as it lives.
     bool hosts_a_local_file_document_that_may_use(Web::Permissions::PermissionName) const;
@@ -220,7 +252,7 @@ public:
     String camera_state_for_testing() const;
     void release_held_permission_prompt_for_testing(u32 waiters);
     Web::Permissions::PermissionSnapshot advance_permission_clock_for_testing(u64 milliseconds);
-    void close();
+    void close(WebContentProcessLost = WebContentProcessLost::No);
     void did_close_browsing_context();
 
     void owe_reply(OwedReply);
@@ -269,7 +301,7 @@ public:
 
     Web::CompositorContextId compositor_context_id();
     // Returns whether the event was posted; a page without a compositor sends it to WebContent itself.
-    bool handle_and_dispatch_key_event_in_compositor(Web::KeyEvent const&, bool allow_keyboard_scroll);
+    bool handle_and_dispatch_key_event_in_compositor(u64 dispatch_id, Web::KeyEvent const&, bool allow_keyboard_scroll);
     bool handle_and_dispatch_pinch_event_in_compositor(Web::PinchEvent const&);
     // Returns whether the event was posted; a page without a compositor sends it to WebContent itself.
     bool handle_and_dispatch_mouse_event_in_compositor(Web::MouseEvent const&);
@@ -337,11 +369,11 @@ private:
     virtual void did_request_set_opener_of_navigable(Web::HTML::CrossProcessId navigable_id, Web::HTML::CrossProcessId opener_navigable_id) override;
     virtual void did_completely_finish_loading(Web::HTML::CrossProcessId navigable_id, Web::HTML::CrossProcessId document_id) override;
     virtual void did_dispatch_dom_content_loaded(Web::HTML::CrossProcessId navigable_id, Web::HTML::CrossProcessId document_id) override;
-    virtual void did_create_child_frame(Web::HTML::CrossProcessId parent_frame_id, Web::HTML::CrossProcessId container_document_id, Web::HTML::CrossProcessId frame_id, Web::HTML::ReplicatedContainerState container, Web::HTML::HostedNavigableState hosted_state, Web::HTML::PendingSessionHistoryEntryDescriptor initial_history_entry, URL::Origin origin, Web::HTML::EnvironmentId environment_id, Web::HTML::CrossProcessId document_id, Web::HTML::CrossProcessId operation_id) override;
+    virtual void did_create_child_frame(Web::HTML::CrossProcessId parent_frame_id, Web::HTML::CrossProcessId container_document_id, Web::HTML::CrossProcessId frame_id, Web::HTML::ReplicatedContainerState container, Web::HTML::HostedNavigableState hosted_state, Web::HTML::PendingSessionHistoryEntryDescriptor initial_history_entry, Web::HTML::CrossProcessId document_id, Web::HTML::CrossProcessId operation_id) override;
     virtual void did_set_browser_zoom(double factor) override;
     virtual void did_set_device_pixel_ratio_for_testing(double device_pixel_ratio) override;
     virtual void did_find_in_page(size_t current_match_index, Optional<size_t> total_match_count) override;
-    virtual void did_request_certificate_warning(URL::URL url, Web::HTML::CrossProcessId document_state_id) override;
+    virtual void did_request_certificate_warning(Web::HTML::CrossProcessId document_state_id) override;
     virtual void did_request_cursor_change(Gfx::Cursor cursor) override;
     virtual void did_update_editing_history_state(bool can_undo, bool can_redo) override;
     virtual void did_set_text_fragment_indication_visibility(bool visible) override;
@@ -394,7 +426,6 @@ private:
     virtual void did_save_session_history_entry_states() override;
     virtual void did_consume_user_activation(Web::HTML::UserActivationConsumption consumption) override;
     virtual void did_notify_about_user_activation(Web::HTML::CrossProcessId document_id) override;
-    virtual void did_set_document_domain(Web::HTML::CrossProcessId document_id, URL::Host domain) override;
     virtual void webdriver_user_prompt_handling_complete(u64 request_id, Web::WebDriver::Response response) override;
     virtual void webdriver_did_set_current_browsing_context(u64 command_id, Web::HTML::CrossProcessId navigable_id) override;
     virtual void webdriver_command_complete(u64 command_id, Web::WebDriver::Response response) override;
@@ -432,6 +463,8 @@ private:
     virtual void did_start_geolocation_position_watch(u64 request_id, Web::HTML::CrossProcessId document_id) override;
     virtual void did_stop_geolocation_position_watch(u64 request_id) override;
     virtual void did_request_permission(u64 request_id, Web::HTML::CrossProcessId document_id, Utf16String name, bool names_device) override;
+    virtual void did_request_display_capture(u64 request_id, Web::HTML::CrossProcessId document_id, ScreenCapture::SelectionOptions options, bool show_cursor) override;
+    virtual void did_fail_to_start_display_capture(u64 session_id) override;
     virtual void did_request_show_notification(u64 notification_id, Web::HTML::CrossProcessId document_id, Web::NotificationsAPI::NotificationData data, Optional<Gfx::ShareableBitmap> icon) override;
     virtual void did_request_close_notification(u64 notification_id) override;
     virtual void did_abandon_notification(u64 notification_id) override;
@@ -518,13 +551,13 @@ private:
     virtual void did_request_hyperlink_download(Web::HTML::SerializedEnvironmentSettingsObject fetch_client, URL::URL url, Optional<ByteString> proposed_filename, Web::ReferrerPolicy::ReferrerPolicy referrer_policy) override;
     virtual void did_finish_loading(Web::HTML::CrossProcessId navigable_id, Web::HTML::CrossProcessId document_id) override;
     virtual void did_change_title(Utf16String title) override;
-    virtual void did_change_preferred_size(Gfx::IntSize size) override;
+    virtual void did_change_preferred_size(Gfx::IntSize size, Web::DevicePixelSize viewport_size) override;
     virtual void did_first_paint(Web::HTML::CrossProcessId document_id, bool is_contentful) override;
     virtual void did_request_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Gfx::IntPoint content_position, Web::ContextMenuForInputEventsTarget for_input_events_target, Optional<Utf16String> misspelled_word, Optional<u64> text_fragment_generation_id) override;
-    virtual void did_request_link_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Gfx::IntPoint content_position, Web::HTML::PreparedNavigationDescriptor navigation, ByteString, unsigned, Optional<u64> text_fragment_generation_id) override;
+    virtual void did_request_link_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Gfx::IntPoint content_position, Web::HTML::PreparedNavigationDescriptor navigation, ByteString, unsigned, Optional<u64> text_fragment_generation_id, Optional<ByteString> download_filename) override;
     virtual void did_generate_text_fragment_url(u64 request_id, Optional<URL::URL> url) override;
-    virtual void did_request_image_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Gfx::IntPoint content_position, Web::HTML::PreparedNavigationDescriptor navigation, ByteString, unsigned, bool image_can_be_copied, Optional<Web::HTML::PreparedNavigationDescriptor> link_navigation, Optional<String> image_mime_type) override;
-    virtual void did_request_media_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Gfx::IntPoint content_position, ByteString, unsigned, Web::MediaContextMenu menu, Optional<Web::HTML::PreparedNavigationDescriptor> navigation) override;
+    virtual void did_request_image_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Gfx::IntPoint content_position, Web::HTML::PreparedNavigationDescriptor navigation, ByteString, unsigned, bool image_can_be_copied, Optional<Web::HTML::PreparedNavigationDescriptor> link_navigation, Optional<ByteString> link_download_filename, Optional<String> image_mime_type, Web::HTML::ResourceRequestSettings request_settings) override;
+    virtual void did_request_media_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Gfx::IntPoint content_position, ByteString, unsigned, Web::MediaContextMenu menu, Optional<Web::HTML::PreparedNavigationDescriptor> navigation, Web::HTML::ResourceRequestSettings request_settings) override;
     virtual void did_get_highlighted_source(String html) override;
     virtual void did_get_debugger_environments(u64 request_id, Optional<String> error, Vector<DebuggerEnvironment> environments) override;
     virtual void did_evaluate_javascript_in_debugger_frame(u64 request_id, Optional<String> error, DebuggerEvaluationResult result) override;
@@ -566,7 +599,7 @@ private:
     Messages::WebContentClient::DidRequestCookieResponse did_request_cookie(Optional<Web::HTML::EnvironmentId> const&, URL::URL, HTTP::Cookie::Source);
     Messages::WebContentClient::DidRequestAllCookiesCookiestoreResponse did_request_all_cookies_cookiestore(Web::HTML::EnvironmentId const&, URL::URL);
     Messages::WebContentClient::DidRequestFileSystemOperationResponse did_request_file_system_operation(Web::HTML::EnvironmentId environment_id, Web::FileSystem::Request);
-    Messages::WebContentClient::DidAddBlobUrlEntryResponse did_add_blob_url_entry(Web::HTML::EnvironmentId environment_id, Utf16String url, Web::FileAPI::SerializedBlobURLEntry);
+    Messages::WebContentClient::DidAddBlobUrlEntryResponse did_add_blob_url_entry(Web::HTML::EnvironmentId environment_id, Web::FileAPI::SerializedBlobURLEntry);
 
     // Test-only handlers, reached over the separate test transport (see WebContentTestClient).
     virtual void did_finish_test(String text) override;
@@ -637,8 +670,7 @@ private:
     RefPtr<WebUI> m_web_ui;
     Audio::Audibility m_audibility { Audio::Audibility::Inaudible };
     RefPtr<SharedSystemSleepInhibitor> m_system_sleep_inhibitor;
-    bool m_capturing_audio { false };
-    bool m_capturing_video { false };
+    HashTable<CaptureDevice> m_capturing_devices;
     Optional<PresentedBackingStores> m_presented_backing_stores;
     bool m_needs_beforeunload_check { true };
     bool m_has_reported_needs_beforeunload_check { false };

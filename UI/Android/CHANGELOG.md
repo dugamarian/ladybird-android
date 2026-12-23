@@ -79,6 +79,9 @@ explains how releases are made.
   starts, rather than once it is done.
 - **Download link** downloads with the site's cookies, as a download that the page starts does, so a link that needs
   you to be signed in to the site gets the file.
+- A drag on a page always scrolls it, without waiting for the page to say whether it takes the drag. Version 0.4.1.3
+  asked the page first, so dragging along a YouTube video's progress bar no longer moves through the video.
+- The Ladybird engine as of the evening of 22 December 2026, which frees the memory of hidden tabs sooner.
 
 ### Fixed
 - In dark mode, a light site that Ladybird darkens no longer shows a white strip behind the clock and battery as you
@@ -166,6 +169,100 @@ explains how releases are made.
   to resume, and a file that finished without being copied is copied then.
 - Copying a large download into Downloads no longer freezes the app.
 - Closing the last incognito tab says how many incognito downloads it canceled.
+- The app rarely closed itself right after it was opened, most likely on the first start after an update.
+
+## 0.4.1.9 (2026-12-22)
+
+### Added
+- Extensions, in a first version, for those made for Firefox. "Extensions" in the menu installs one from its `.xpi` file,
+  lists the ones installed and opens their popups in a sheet over the page. Before one is installed, the app shows what it
+  may do and whether Mozilla signed it. "Manage extensions" turns them off, removes them and lets them run in incognito
+  tabs, which they otherwise stay out of.
+  - Tried: uBlock Origin 1.78.0, which blocks requests and opens its popup and dashboard, and Dark Reader 4.9.138, which
+    darkens pages and can be switched off in its popup. Other extensions may not work.
+  - The `.xpi` file has to be downloaded first: Mozilla's add-ons site has no button that installs it in this app.
+  - An extension's popup needs a page: it doesn't open over the new tab page.
+  - Sidebars don't open, and an extension that asks for the history, the bookmarks or the recently closed tabs gets none.
+  - An extension can switch to another tab, but can't move or pin tabs, nor open or change windows.
+  - "Manage extensions" is the engine's page, which is only in English, as is the list of what an extension may do.
+  - Each extension with a background page keeps a process of its own running, which takes memory.
+
+### Changed
+- The page shown when a tab crashes has the app's icon on a plain background, rather than Ladybird's old mark on a
+  violet glow, and buttons such as its Reload are a flat accent color rather than a gradient.
+- The band of the new tab page deepens toward the bottom, with a violet light in its corner, in the light theme as in
+  the dark one.
+- The incognito page's band is flat, in the color of its toolbar, rather than a gradient, and the page shows the app's
+  icon rather than Ladybird's old mark.
+
+### Fixed
+- A link opened from another app shows its page also when a list, the settings, the menu or the tab switcher was open in
+  this one. Before, the page loaded behind it.
+- A tap elsewhere on a page clears the text selected on it, as in other mobile browsers. Before, it stayed selected until
+  the page was reloaded or other text was selected. A tap on a button leaves the selection, as pages may act on it.
+
+## 0.4.1.8 (2026-12-22)
+
+### Fixed
+- Selected text shows in a translucent blue in either theme. Before, pages in the app's own theme were selected in a
+  near black in the dark theme, so that a selection on such pages as GitHub's could not be seen, and in a dark red in
+  the light theme.
+
+## 0.4.1.7 (2026-12-22)
+
+### Changed
+- The app is called "Vedalia (Ladybird)" under its icon and in Android's settings, rather than "Vedalia · Ladybird for
+  Android", which was too long to show whole.
+- The Ladybird engine as of 22 December 2026.
+
+### Fixed
+- The app starts on phones whose Linux kernel is older than 5.9, rather than saying it couldn't start its browser
+  processes.
+- With the Light theme while the phone is in dark mode and Android's expanded dark theme is on, the app starts in its
+  light colors, rather than with them inverted.
+- Sites behind Cloudflare's check, such as printables.com, open rather than checking for bots over and over. The app
+  tells sites it's Ladybird, as Ladybird does on computers, rather than only Chrome, which Cloudflare saw it isn't.
+- A tap on a star rating, such as those of Microsoft Forms, chooses it, rather than only lighting the stars until the
+  next tap, which made the ratings of a form seem to cancel each other.
+
+## 0.4.1.6 (2026-12-21)
+
+### Added
+- Recently closed tabs, in the menu and the tab switcher's menu: the last 25 tabs you closed, to open again after the
+  message offering to undo it is gone. Incognito tabs aren't kept, and clearing your history clears them too.
+- Page zoom, in Settings › General: how big text and images show on every site you haven't zoomed yourself, from 75%
+  to 200%. Open tabs change at once.
+
+### Fixed
+- In dark mode, a page that opens in a new tab is dark while it loads, rather than white.
+- On a zoomed page, the page moves with your finger, rather than slower, and pulling down at its top refreshes it.
+- The menu's zoom shows the zoom a site keeps from before, rather than 100%.
+- With the Light theme while the phone is in dark mode, the app starts in light colors, rather than a mix of light and
+  dark ones.
+
+## 0.4.1.3 (2026-12-20)
+
+### Added
+- AdGuard's Cookie Notices and Annoyances lists, in Settings › Filter lists, to hide more cookie banners, pop-ups and
+  widgets. They're off until you turn them on.
+- Videos in H.265 (HEVC) play, decoded by the phone.
+
+### Changed
+- VP9 videos, which YouTube and many other sites use, are decoded by the phone where it can, as H.264 videos already
+  were, rather than by the app itself. That takes less battery.
+- Sites are told that the phone has a touchscreen, as Chrome tells them, rather than a mouse. They lay themselves out
+  for fingers, and no longer hide menus behind hovering.
+
+### Fixed
+- A download whose server stops sending on one of its connections goes on over fewer, rather than giving up once that
+  connection stalled a few times.
+- The buttons of a video, such as Full screen, work by touch. They stay shown for 3 seconds after a tap, rather than
+  hiding after a second, and a tap where they were while they're hidden shows them again rather than pausing the video.
+- A YouTube video in full screen goes on playing, rather than leaving full screen and pausing at once.
+- A page that follows a finger's drag gets it, rather than the drag scrolling the page. Dragging along a YouTube
+  video's progress bar moves through the video.
+- Pages are told the screen's orientation as it is. A phone held upright is in portrait, where pages were told it was in
+  landscape.
 
 ## 0.4.1 (2026-12-19)
 

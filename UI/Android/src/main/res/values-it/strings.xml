@@ -165,6 +165,8 @@
     <string name="search_engine">Motore di ricerca</string>
     <string name="suggest_favorites">Suggerisci i preferiti durante la digitazione</string>
     <string name="theme">Tema</string>
+    <string name="page_zoom">Zoom pagina</string>
+    <string name="page_zoom_summary">%1$s su ogni sito che non hai ingrandito tu</string>
     <string name="autoplay">Riproduzione automatica</string>
     <string name="external_links_incognito">Apri in incognito i link da altre app</string>
     <string name="close_tabs_on_exit">Chiudi le schede all\'uscita</string>
@@ -292,7 +294,19 @@
     <string name="sandbox_off_title">Disattivare la sandbox?</string>
     <string name="clear_data">Cancella dati</string>
     <string name="history_empty">La cronologia è vuota</string>
+    <string name="recently_closed_tabs">Schede chiuse di recente</string>
+    <string name="recently_closed_tabs_empty">Nessuna scheda chiusa di recente</string>
     <string name="bookmarks_empty">Nessun preferito. Tocca ☆ nel menu per aggiungere una pagina ai preferiti.</string>
+    <string name="extensions">Estensioni</string>
+    <string name="extensions_empty">Nessuna estensione. Su addons.mozilla.org apri un\'estensione, mostra tutte le versioni e scarica il file, poi tocca «Installa» qui.</string>
+    <string name="manage_extensions">Gestisci estensioni</string>
+    <string name="manage_extensions_summary">Disattiva o rimuovi le estensioni, o modificane le opzioni</string>
+    <string name="extension_open_popup">Tocca per aprire</string>
+    <string name="extension_needs_page">Apri prima una pagina: l\'estensione agisce sulla pagina della scheda.</string>
+    <string name="extension_off_in_incognito">Disattivata nelle schede in incognito</string>
+    <string name="extension_allow_in_incognito">Per usare questa estensione qui, apri «Gestisci estensioni» e attiva «Run in private windows».</string>
+    <string name="extension_add">Aggiungi</string>
+    <string name="extension_install_failed">Impossibile leggere il file.</string>
     <string name="file_will_be_removed">Il file verrà rimosso dal dispositivo.</string>
     <string name="delete">Elimina</string>
     <string name="downloading_file_hub">Download di %1$s</string>
@@ -350,6 +364,8 @@
     <string name="filter_annoyances">Fastidi (popup, newsletter)</string>
     <string name="filter_social">Widget dei social</string>
     <string name="filter_adblock_warnings">Avvisi anti-adblock</string>
+    <string name="filter_adguard_cookie_notices">AdGuard Cookie Notices (banner dei cookie)</string>
+    <string name="filter_adguard_annoyances">AdGuard Annoyances (popup, banner dei cookie, widget)</string>
     <string name="filter_lang_dutch">Siti in olandese</string>
     <string name="filter_lang_german">Siti in tedesco</string>
     <string name="filter_lang_french">Siti in francese</string>

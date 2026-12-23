@@ -92,7 +92,7 @@ private:
     GC::Ptr<Web::Page> m_page;
     RefPtr<Gfx::PaletteImpl> m_palette_impl;
     Queue<Web::QueuedInputEvent> m_input_event_queue;
-    Web::HTML::CrossProcessIdAllocator m_cross_process_id_allocator { .namespace_id = NumericLimits<u64>::max() };
+    Web::HTML::CrossProcessIdAllocator m_cross_process_id_allocator { .namespace_id = Web::HTML::CrossProcessId::in_process_namespace_id };
 };
 
 GC_DEFINE_ALLOCATOR(DumpHTMLTreePageClient);
@@ -346,7 +346,7 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
 
     [[maybe_unused]] auto& event_loop = Core::EventLoop::initialize_for_current_thread();
     Web::Platform::EventLoopPlugin::install(*new Web::Platform::EventLoopPlugin);
-    Web::Platform::FontPlugin::install(*new Web::Platform::FontPlugin(false));
+    Web::Platform::FontPlugin::install(false);
     Web::Bindings::initialize_agent(Web::HTML::AgentType::SimilarOriginWindow);
 
     auto page_client = DumpHTMLTreePageClient::create();

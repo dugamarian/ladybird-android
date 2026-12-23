@@ -4,19 +4,25 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-#include <LibCore/Timer.h>
+#include <AK/Atomic.h>
 #include <LibGC/WeakInlines.h>
-#include <LibGfx/DecodedImageFrame.h>
-#include <LibMediaCodecs/I420Conversion.h>
+#include <LibIPC/TransportHandle.h>
+#include <LibMediaCodecs/Limits.h>
+#include <LibWeb/Compositor/CompositorConnection.h>
+#include <LibWeb/DOM/Document.h>
+#include <LibWeb/HTML/EventLoop/EventLoop.h>
 #include <LibWeb/HTML/HTMLCanvasElement.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
 #include <LibWeb/MediaCapture/CanvasCaptureMediaStreamTrack.h>
+#include <LibWeb/MediaClient/RemoteLivePictureSource.h>
+#include <LibWeb/Page/Page.h>
 
 namespace Web::MediaCapture {
 
 // A canvas that is drawn to more often than this is captured this often, unless the page asked for less.
 static constexpr double MAXIMUM_FRAME_RATE = 60;
+static Atomic<u64> s_next_capture_id { 1 };
 
 NonnullRefPtr<CanvasCaptureSource> CanvasCaptureSource::create(HTML::HTMLCanvasElement& canvas, Optional<double> frame_request_rate)
 {
@@ -25,11 +31,110 @@ NonnullRefPtr<CanvasCaptureSource> CanvasCaptureSource::create(HTML::HTMLCanvasE
 
 CanvasCaptureSource::CanvasCaptureSource(HTML::HTMLCanvasElement& canvas, Optional<double> frame_request_rate)
     : m_canvas(canvas)
+    , m_capture_id(s_next_capture_id++)
     , m_frame_request_rate(frame_request_rate)
 {
 }
 
-CanvasCaptureSource::~CanvasCaptureSource() = default;
+CanvasCaptureSource::~CanvasCaptureSource()
+{
+    did_lose_last_track();
+}
+
+void CanvasCaptureSource::did_lose_last_track()
+{
+    if (auto compositor = move(m_compositor); compositor && compositor->can_send_message_to_compositor())
+        compositor->async_stop_canvas_capture(m_capture_id);
+    m_last_bitmap = {};
+}
+
+// A canvas without a context is transparent black, which a video shows as black.
+static bool has_no_bitmap(HTML::HTMLCanvasElement const& canvas)
+{
+    return canvas.context_mode() == HTML::HTMLCanvasElement::ContextMode::None;
+}
+
+Optional<Gfx::IntSize> CanvasCaptureSource::picture_size() const
+{
+    if (auto canvas = m_canvas.ptr())
+        return canvas->bitmap_size_for_canvas();
+    return {};
+}
+
+void CanvasCaptureSource::attach_reader(MediaClient::RemoteLivePictureSource& source)
+{
+    if (!m_compositor || !m_compositor->can_send_message_to_compositor())
+        return;
+    m_compositor_of_reader = m_compositor;
+    auto reader = source.create_feed();
+    if (reader.is_error())
+        dbgln("CanvasCaptureSource: Unable to connect the canvas to the media server: {}", reader.error());
+    else
+        m_compositor->async_attach_canvas_capture_reader(m_capture_id, reader.release_value());
+}
+
+void CanvasCaptureSource::did_create_backing_storage(Compositor::CompositorConnection& connection)
+{
+    if (!m_compositor || m_compositor == &connection)
+        return;
+    m_compositor = connection;
+    if (remote_source())
+        attach_reader(*remote_source());
+}
+
+void CanvasCaptureSource::did_create_remote_source(MediaClient::RemoteLivePictureSource& source)
+{
+    if (auto canvas = m_canvas.ptr(); canvas && has_no_bitmap(*canvas))
+        source.add_black_picture(canvas->bitmap_size_for_canvas());
+    attach_reader(source);
+}
+
+// A blank output bitmap is captured as the transparent bitmap of the canvas's size, through the Compositor as well, so
+// that it can't reach the media server ahead of a bitmap captured before it.
+bool CanvasCaptureSource::capture_bitmap_in_compositor(HTML::HTMLCanvasElement& canvas, bool requested)
+{
+    auto frame = canvas.get_frame_from_surface();
+    if (!frame.has_value() || Media::video_frame_exceeds_limits(frame->width(), frame->height()))
+        return false;
+    if (!canvas.document().page().has_compositor_host())
+        return false;
+    auto* compositor = canvas.document().page().compositor_host().compositor_connection();
+    Gfx::DecodedImageFrame const* image_frames[] { &frame.value() };
+    if (!compositor || !compositor->register_image_frames(image_frames))
+        return false;
+    compositor->async_capture_image_frame(m_capture_id, Compositing::ImageFrameResourceId { frame->id() }, maximum_frame_rate(), requested);
+    m_compositor = compositor;
+    m_last_bitmap = move(frame);
+    return true;
+}
+
+double CanvasCaptureSource::maximum_frame_rate() const
+{
+    return min(MAXIMUM_FRAME_RATE, m_frame_request_rate.value_or(MAXIMUM_FRAME_RATE));
+}
+
+bool CanvasCaptureSource::capture_in_compositor(HTML::HTMLCanvasElement& canvas, bool requested)
+{
+    if (canvas.context_mode() == HTML::HTMLCanvasElement::ContextMode::BitmapRenderer)
+        return capture_bitmap_in_compositor(canvas, requested);
+    if (!canvas.is_placeholder()) {
+        auto size = canvas.bitmap_size_for_canvas();
+        if (size.is_empty() || Media::video_frame_exceeds_limits(size.width(), size.height()))
+            return false;
+        canvas.ensure_backing_storage();
+    }
+    auto canvas_id = canvas.canvas_id();
+    auto* compositor = canvas.canvas_compositor();
+    if (!canvas_id.has_value() || !compositor)
+        return false;
+    if (!canvas.flush_webgl_commands())
+        canvas.document().page().compositor_host().flush_canvas_2d_stream();
+    if (!compositor->can_send_message_to_compositor())
+        return false;
+    compositor->async_capture_canvas(m_capture_id, *canvas_id, maximum_frame_rate(), requested);
+    m_compositor = compositor;
+    return true;
+}
 
 // https://w3c.github.io/mediacapture-fromelement/#dom-htmlcanvaselement-capturestream
 void CanvasCaptureSource::canvas_content_changed()
@@ -45,33 +150,23 @@ void CanvasCaptureSource::canvas_content_changed()
 void CanvasCaptureSource::request_frame()
 {
     // Explicit requests bypass the capture rate limit.
-    if (m_timer) {
-        m_timer->stop();
-        m_timer = nullptr;
-    }
-    m_last_capture_time = {};
+    m_frame_is_requested = true;
     schedule_capture();
 }
 
 void CanvasCaptureSource::schedule_capture()
 {
-    if (m_timer || !has_tracks())
+    if (m_capture_is_scheduled || !has_tracks())
         return;
 
-    // NB: Capture in a separate task to include all drawing from the current script.
-    auto frame_rate = MAXIMUM_FRAME_RATE;
-    if (m_frame_request_rate.has_value() && *m_frame_request_rate > 0)
-        frame_rate = min(frame_rate, *m_frame_request_rate);
-    auto interval = AK::Duration::from_microseconds(static_cast<i64>(1'000'000 / frame_rate));
-    auto delay = AK::Duration::zero();
-    if (m_last_capture_time.has_value())
-        delay = max(delay, interval - (MonotonicTime::now() - *m_last_capture_time));
-
-    m_timer = Core::Timer::create_single_shot(delay, [this] {
-        m_timer = nullptr;
-        capture();
-    });
-    m_timer->start();
+    // NB: The canvas shows all drawing of the current script once its task is over. The Compositor keeps to the frame
+    //     rate, so that a capture never waits for the tasks after this one.
+    m_capture_is_scheduled = true;
+    auto& event_loop = HTML::main_thread_event_loop();
+    event_loop.run_upon_reaching_step_1(GC::create_function(GC::Heap::the(), GC::captures(NonnullRefPtr { *this }), [](auto& source) {
+        source->capture();
+    }));
+    event_loop.schedule();
 }
 
 void CanvasCaptureSource::set_tracks_muted(HTML::HTMLCanvasElement& canvas, bool muted)
@@ -86,6 +181,9 @@ void CanvasCaptureSource::set_tracks_muted(HTML::HTMLCanvasElement& canvas, bool
 
 void CanvasCaptureSource::capture()
 {
+    m_capture_is_scheduled = false;
+    auto requested = exchange(m_frame_is_requested, false);
+
     auto canvas = m_canvas.ptr();
     if (!canvas || !has_tracks())
         return;
@@ -98,61 +196,22 @@ void CanvasCaptureSource::capture()
         return;
     }
 
-    auto captured_at = MonotonicTime::now();
-    m_last_capture_time = captured_at;
-
+    // NB: The size of a placeholder follows its frames a task later, so only the Compositor knows the size it has now.
     auto size = canvas->bitmap_size_for_canvas();
-    if (size.is_empty())
+    if (size.is_empty() && !canvas->is_placeholder())
         return;
 
-    auto srgb_frame = canvas->get_srgb_frame_from_surface();
-    if (srgb_frame.has_value() && !canvas->is_origin_clean()) {
-        set_tracks_muted(*canvas, true);
-        return;
-    }
-
-    if (!m_frame_pool) {
-        auto pool = Media::VideoFramePool::create();
-        if (pool.is_error())
-            return;
-        m_frame_pool = pool.release_value();
-    }
-    auto picture_size = srgb_frame.has_value() ? Gfx::IntSize { srgb_frame->width(), srgb_frame->height() } : size;
-    auto to_fill = Media::acquire_video_frame_to_fill(*m_frame_pool, Media::i420_frame_metadata(picture_size, Media::SRGB_AS_BT601_LIMITED_RANGE));
-    if (to_fill.is_error()) {
-        dbgln("CanvasCaptureSource: Dropping a capture: {}", to_fill.error());
+    if (has_no_bitmap(*canvas)) {
+        if (remote_source())
+            remote_source()->add_black_picture(size);
         return;
     }
 
-    auto& planes = to_fill.value().planes;
-    ErrorOr<void> written = Error::from_string_literal("Canvas has no bitmap");
-    if (srgb_frame.has_value()) {
-        switch (srgb_frame->format()) {
-        case Gfx::BitmapFormat::BGRx8888:
-        case Gfx::BitmapFormat::BGRA8888:
-            written = Media::write_bgra_as_i420(srgb_frame->pixels(), srgb_frame->pitch(), planes);
-            break;
-        case Gfx::BitmapFormat::RGBx8888:
-        case Gfx::BitmapFormat::RGBA8888:
-            written = Media::write_rgba_as_i420(srgb_frame->pixels(), srgb_frame->pitch(), planes);
-            break;
-        case Gfx::BitmapFormat::Invalid:
-            break;
-        }
-    } else {
-        // A canvas that has had nothing drawn to it is transparent black, which a video shows as black.
-        written = Media::fill_i420_with_black(planes);
-    }
-    if (written.is_error())
+    if (!capture_in_compositor(*canvas, requested))
         return;
-
-    // Delivering the picture can stop the last of the tracks that keep this source going.
-    NonnullRefPtr protector { *this };
-    // NB: Content that is origin-clean again is captured again, and its tracks are unmuted, whose handlers may stop them.
+    if (remote_source() && m_compositor_of_reader != m_compositor)
+        attach_reader(*remote_source());
     set_tracks_muted(*canvas, false);
-    if (!has_tracks())
-        return;
-    deliver(move(to_fill.value().frame), captured_at);
 }
 
 extern "C" {

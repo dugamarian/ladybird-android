@@ -12,6 +12,7 @@
 #include <LibGfx/SharedImage.h>
 #include <LibIPC/File.h>
 #include <LibGfx/Size.h>
+#include <LibScreenCapture/ScreenCaptureTypes.h>
 #include <LibURL/Origin.h>
 #include <LibWebCommon/NotificationsAPI/NotificationData.h>
 #include <LibURL/URL.h>
@@ -291,6 +292,7 @@ struct Hub::InitialState {
     bool devtools_enabled;
     bool sandbox_is_disabled;
     bool gpu_painting_enabled;
+    bool has_detached_downloads;
     Vector<Hub::DownloadState> downloads;
     Vector<URL::URL> urls;
     Vector<ByteString> raw_urls;
@@ -321,6 +323,7 @@ struct WebView::ExtensionMenu {
 
 [ExistingCpp]
 struct WebView::ContextMenuRequest {
+    u64 id;
     WebView::ContextMenuKind kind;
     Gfx::IntPoint widget_position;
     bool is_editable;
@@ -331,10 +334,9 @@ struct WebView::ContextMenuRequest {
     Vector<Utf16String> spelling_guesses;
     bool makes_link_to_highlight;
     bool can_inspect_element;
-    Optional<Web::HTML::PreparedNavigationDescriptor> link_navigation;
-    Optional<Web::HTML::PreparedNavigationDescriptor> navigation;
+    Optional<URL::URL> link_url;
+    Optional<URL::URL> resource_url;
     bool image_can_be_copied;
-    Optional<String> image_mime_type;
     Optional<Web::MediaContextMenu> media;
     Vector<WebView::ExtensionMenu> extension_menus;
 }
@@ -388,10 +390,9 @@ struct Hub::ViewState {
     WebView::ContentBlockingSnapshot content_blocking_snapshot;
     WebView::ViewImplementation::InputMethodState input_method_state;
     Web::HTML::MuteState page_mute_state;
-    bool plays_audio_indicator_visible;
-    bool uses_location_indicator_visible;
-    bool uses_microphone_indicator_visible;
-    bool uses_camera_indicator_visible;
+    Vector<WebView::TabIndicator> visible_tab_indicators;
+    // What the tab shares, which the UI names in the indicator for it, and goes on naming while the indicator lingers.
+    Vector<ScreenCapture::SourceDescription> shared_display_sources;
     Gfx::Color page_background_color;
     Optional<URL::Origin> permission_origin;
     Vector<WebView::SitePermissionRow> site_permission_rows;
@@ -459,6 +460,7 @@ endpoint HubClient
     external_url_resolve_handler(u64 request_id, URL::URL url) =|
     external_url_launch(u64 handler_id, u64 request_id, URL::URL url) =|
     external_url_release_handler(u64 handler_id) =|
+    detached_downloads_changed(bool active) =|
     download_added(Hub::DownloadState download) =|
     download_updated(Hub::DownloadState download) =|
     download_removed(u64 id, WebView::IsPrivate is_private) =|
@@ -493,6 +495,7 @@ endpoint HubClient
     app_read_clipboard_text(u64 request_id, WebView::Application::ClipboardType type) =|
     app_read_clipboard_item(u64 request_id) =|
     app_ask_user_for_download_path(u64 request_id, ByteString file) =|
+    app_did_handle_download_path() =|
     settings_changed(ByteString settings_json, u64 last_applied_change_id) =|
     private_host_settings_forgotten() =|
     web_ui_opened(u64 web_ui_id, String host, WebView::IsPrivate is_private) =|
@@ -587,6 +590,11 @@ endpoint HubClient
     view_pointer_lock_change(u64 view_id, bool locked, String host) =|
     view_request_color_picker(u64 view_id, Color current_color) =|
     view_cancel_permission_prompt(u64 view_id, WebView::PermissionPromptRequest request) =|
+    // Asks the user of the tab to choose a monitor or a window of a kind that the options offer, in the browser's own
+    // picker, which the UI answers with view_answer_display_capture_choice() unless Hub withdraws the choice first. The
+    // origin is that of the document that asks, as Hub knows it, which the tab's own document may embed.
+    view_request_display_capture_choice(u64 view_id, u64 choice_id, ScreenCapture::SelectionOptions options, URL::Origin origin_of_asking_document) =|
+    view_withdraw_display_capture_choice(u64 view_id, u64 choice_id) =|
     view_request_paste_confirmation(u64 view_id, u64 answer_id) =|
     view_cancel_paste_confirmation(u64 view_id) =|
     view_tab_indicator_change(u64 view_id, WebView::TabIndicator indicator, bool visible) =|

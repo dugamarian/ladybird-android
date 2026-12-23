@@ -1091,6 +1091,7 @@ mod tests {
         _: unsafe extern "C" fn(*mut c_void, *const FfiOverlayLabel<'_>),
     ) {
     }
+    unsafe extern "C" fn video_sinks_may_have_caught_up(_: *mut c_void) {}
 
     #[derive(Default)]
     struct RecordedAsyncScrollUpdates {
@@ -1119,6 +1120,7 @@ mod tests {
                     cancel_timer,
                     destroy_timer,
                     shape_overlay_label,
+                    video_sinks_may_have_caught_up,
                 })
             };
             let mut context = ContextState::new(

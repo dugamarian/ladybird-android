@@ -10,6 +10,28 @@
 use crate::css::css_enums::keyword;
 use crate::css::parser::query_parser::ResolvedFeatureValue;
 use crate::css::parser::query_parser::media_feature_id;
+use crate::dom::node_ref::NodeRef;
+use crate::layout::paint_timing::viewport_size_of_document;
+use crate::stage::MainThread;
+
+/// The size of the viewport of a document, in CSS pixels, which is empty where it has no navigable.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct FfiViewportSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+impl FfiViewportSize {
+    /// The viewport of the navigable of `document`, or none where it has no navigable.
+    pub(crate) fn of_document(main_thread: &mut MainThread<'_>, document: NodeRef) -> Option<Self> {
+        let (width, height) = viewport_size_of_document(main_thread, document)?;
+        Some(Self {
+            width: width.to_double(),
+            height: height.to_double(),
+        })
+    }
+}
 
 /// What the media features of a window read from it and from its page, which C++ gathers.
 #[derive(Clone, Copy)]
@@ -19,6 +41,8 @@ pub struct MediaFeatureEnvironment {
     /// The window's innerWidth and innerHeight.
     pub inner_width: i32,
     pub inner_height: i32,
+    /// The viewport that the lengths of a media query resolve against.
+    pub viewport: FfiViewportSize,
     /// The width and height of the screen, in device pixels.
     pub screen_width: i32,
     pub screen_height: i32,
@@ -57,6 +81,11 @@ fn length_from_integer(pixels: i32) -> ResolvedFeatureValue {
     ResolvedFeatureValue::Length(length)
 }
 
+/// Whether the primary pointer is a touchscreen, which is coarse and cannot hover, as on a phone. Sites lay themselves
+/// out for touch and take taps rather than hovering when it is.
+// FIXME: Ask the platform, as a phone may have a mouse attached and a computer may have a touchscreen.
+const PRIMARY_POINTER_IS_TOUCHSCREEN: bool = cfg!(target_os = "android");
+
 /// The value of the media feature whose ID is `id` in `environment`.
 pub(super) fn query_media_feature(environment: &MediaFeatureEnvironment, id: usize) -> Option<ResolvedFeatureValue> {
     let high_or_standard = if environment.screen_shows_high_dynamic_range {
@@ -67,10 +96,21 @@ pub(super) fn query_media_feature(environment: &MediaFeatureEnvironment, id: usi
 
     // FIXME: Many of these should be dependent on the hardware
 
+    let hover = if PRIMARY_POINTER_IS_TOUCHSCREEN {
+        keyword::NONE
+    } else {
+        keyword::HOVER
+    };
+    let pointer = if PRIMARY_POINTER_IS_TOUCHSCREEN {
+        keyword::COARSE
+    } else {
+        keyword::FINE
+    };
+
     // https://www.w3.org/TR/mediaqueries-5/#media-descriptor-table
     Some(match id {
-        media_feature_id::ANY_HOVER => ResolvedFeatureValue::Ident(keyword::HOVER),
-        media_feature_id::ANY_POINTER => ResolvedFeatureValue::Ident(keyword::FINE),
+        media_feature_id::ANY_HOVER => ResolvedFeatureValue::Ident(hover),
+        media_feature_id::ANY_POINTER => ResolvedFeatureValue::Ident(pointer),
         media_feature_id::ASPECT_RATIO => ResolvedFeatureValue::Ratio {
             numerator: f64::from(environment.inner_width),
             denominator: f64::from(environment.inner_height),
@@ -92,7 +132,7 @@ pub(super) fn query_media_feature(environment: &MediaFeatureEnvironment, id: usi
         media_feature_id::GRID => ResolvedFeatureValue::Integer(0),
         media_feature_id::HEIGHT => length_from_integer(environment.inner_height),
         media_feature_id::HORIZONTAL_VIEWPORT_SEGMENTS => ResolvedFeatureValue::Integer(1),
-        media_feature_id::HOVER => ResolvedFeatureValue::Ident(keyword::HOVER),
+        media_feature_id::HOVER => ResolvedFeatureValue::Ident(hover),
         media_feature_id::INVERTED_COLORS => ResolvedFeatureValue::Ident(keyword::NONE),
         media_feature_id::MONOCHROME => ResolvedFeatureValue::Integer(0),
         media_feature_id::NAV_CONTROLS => ResolvedFeatureValue::Ident(keyword::BACK),
@@ -105,7 +145,7 @@ pub(super) fn query_media_feature(environment: &MediaFeatureEnvironment, id: usi
         }
         media_feature_id::OVERFLOW_BLOCK => ResolvedFeatureValue::Ident(keyword::SCROLL),
         media_feature_id::OVERFLOW_INLINE => ResolvedFeatureValue::Ident(keyword::SCROLL),
-        media_feature_id::POINTER => ResolvedFeatureValue::Ident(keyword::FINE),
+        media_feature_id::POINTER => ResolvedFeatureValue::Ident(pointer),
         // https://github.com/w3c/csswg-drafts/issues/7213
         // An SVG used as an image answers with the used `color-scheme` of the element referencing
         // it rather than with the page's preference, and the same image can be referenced twice on

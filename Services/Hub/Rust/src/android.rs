@@ -37,6 +37,7 @@ macro_rules! android_commands {
             view_allow_host_without_https => ViewAllowHostWithoutHttps,
             view_did_return_from_authentication_app => ViewDidReturnFromAuthenticationApp,
             view_autofill => ViewAutofill,
+            view_download_url => ViewDownloadUrl,
         }}
 
         fn view_set_shown_above_viewport(

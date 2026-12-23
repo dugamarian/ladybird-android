@@ -23,6 +23,7 @@ impl CompositorCore {
         if canvases.is_empty() {
             return;
         }
+        let _trace = crate::trace::section(c"Compositor: canvas content changed");
         let _entered = self.enter();
 
         self.note_canvas_changes(client, canvases, now);

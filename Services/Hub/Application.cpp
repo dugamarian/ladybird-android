@@ -427,23 +427,23 @@ void Application::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate
         ui->send<Messages::HubClient::AppOpenUrlInNewWindow>(url, is_private);
 }
 
-void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, WebView::ViewImplementation const* source_view) const
+void Application::open_navigation_in_new_tab(WebView::WebContentPage::NavigationFromPage navigation, Web::HTML::ActivateTab activate_tab, WebView::ViewImplementation const* source_view) const
 {
     if (auto* ui = ConnectionFromUI::the()) {
-        // NB: The UI may wait to load a navigation that opens in the background.
-        if (activate_tab == Web::HTML::ActivateTab::No)
-            WebView::WebContentPage::hold_source_of_navigation(navigation);
         auto source = new_tab_source(source_view);
-        ui->send<Messages::HubClient::AppOpenNavigationInNewTab>(move(navigation), activate_tab, source.view_id, source.is_private);
+        ui->send<Messages::HubClient::AppOpenNavigationInNewTab>(navigation.descriptor, activate_tab, source.view_id, source.is_private);
+        WebView::WebContentPage::hold_navigation(move(navigation));
     } else {
         WebView::Application::open_navigation_in_new_tab(move(navigation), activate_tab, source_view);
     }
 }
 
-void Application::open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate is_private)
+void Application::open_navigation_in_new_window(WebView::WebContentPage::NavigationFromPage navigation, WebView::IsPrivate is_private)
 {
-    if (auto* ui = ConnectionFromUI::the())
-        ui->send<Messages::HubClient::AppOpenNavigationInNewWindow>(move(navigation), is_private);
+    if (auto* ui = ConnectionFromUI::the()) {
+        ui->send<Messages::HubClient::AppOpenNavigationInNewWindow>(navigation.descriptor, is_private);
+        WebView::WebContentPage::hold_navigation(move(navigation));
+    }
 }
 
 NonnullRefPtr<Core::Promise<ByteString>> Application::ask_user_for_download_path(ByteString const& file) const
@@ -458,6 +458,10 @@ NonnullRefPtr<Core::Promise<ByteString>> Application::ask_user_for_download_path
             promise->resolve(path.release_value());
         else
             promise->reject(Error::from_errno(ECANCELED));
+
+        // Any dialog requested by the promise's handlers must reach the UI before it can quit.
+        if (auto* ui = ConnectionFromUI::the())
+            ui->send<Messages::HubClient::AppDidHandleDownloadPath>();
     });
     ui->send<Messages::HubClient::AppAskUserForDownloadPath>(request_id, file);
     return promise;
@@ -612,7 +616,7 @@ void Application::on_devtools_enabled() const
 {
     WebView::Application::on_devtools_enabled();
     if (auto* ui = ConnectionFromUI::the())
-        ui->send<Messages::HubClient::AppDidEnableDevtools>(*browser_options().devtools_port);
+        ui->send<Messages::HubClient::AppDidEnableDevtools>(*bound_devtools_port());
 }
 
 void Application::on_devtools_disabled() const
@@ -734,7 +738,7 @@ OwnPtr<WebView::ExtensionPopup> Application::create_extension_popup(WebView::Vie
     initial_state.is_tab = false;
     initial_state.is_extension_popup = true;
     auto device_pixel_ratio = initial_state.device_pixel_ratio;
-    auto* view = create_view_for_new_tab(move(initial_state));
+    auto* view = create_view(move(initial_state), create_traversable_for_extension_popup(owner_view, extension_id).ptr());
     if (!view)
         return {};
     // NB: The page is laid out at the popup's size until the UI shows it.

@@ -48,6 +48,7 @@ const VISITS_BETWEEN_WAKE_CHECKS: u32 = 64;
 #[derive(Clone, Copy)]
 pub struct MarkerLayout {
     pub heap_region_base: usize,
+    pub block_cells_offset: u32,
     /// The state of a cell, a u8 that is cell_state_live while the cell is live.
     pub cell_state_offset: u32,
     pub cell_state_live: u8,
@@ -152,6 +153,9 @@ unsafe impl Sync for Job<'_> {}
 ///
 /// Marking reenters the marker: a cell's visit_edges() hands the cells it finds back to the marker that visits it. So
 /// a marker is only ever used through shared references.
+// Each marker writes its own fields for every cell it visits. The markers of a job sit next to each other, so start
+// each on cache lines of its own.
+#[repr(align(128))]
 pub struct Marker {
     job: Cell<*const Job<'static>>,
     is_owner: bool,
@@ -159,18 +163,25 @@ pub struct Marker {
     shared: Cell<bool>,
     /// Verification must visit every slot immediately, even those on clean cards.
     verifying: Cell<bool>,
+    /// Keep the next cell on this marker. Publish the rest for other markers to steal.
+    next_cell: Cell<Option<u32>>,
     queue: Worker<u32>,
     /// The owner's cells that only it may visit, which no other marker can steal. Once helpers mark too, the owner
     /// visits these first: they are what only it can do, while the other markers take the rest.
     owner_only_queue: Worker<u32>,
     visitor: Cell<*mut c_void>,
-    marked_cell_bytes: Box<[Cell<usize>]>,
-    marked_external_bytes: Box<[Cell<usize>]>,
+    marked_cell_bytes: Box<[Count]>,
+    marked_external_bytes: Box<[Count]>,
     /// Ephemerons whose key was not marked yet when they were visited.
     pending_ephemerons: UnsafeCell<Vec<PendingEphemeron>>,
     /// The slots that point into evacuated blocks, which a collection that moves cells rewrites.
     recorded_slots: UnsafeCell<RecordedSlots>,
 }
+
+/// A count that one marker updates for every cell it marks. The owner allocates every marker's counts together, so
+/// each one needs cache lines of its own, or the markers would keep taking the same line from each other.
+#[repr(align(128))]
+struct Count(Cell<usize>);
 
 /// An ephemeron whose key was not marked yet when it was visited, with compressed addresses.
 #[derive(Clone, Copy)]
@@ -328,8 +339,8 @@ impl Marker {
                 } else {
                     job.owner_queue.push(compressed);
                 }
-            } else {
-                self.queue.push(compressed);
+            } else if let Some(previous) = self.next_cell.replace(Some(compressed)) {
+                self.queue.push(previous);
             }
         }
         newly_marked
@@ -362,9 +373,26 @@ impl Marker {
                     if self.shared.get() {
                         self.wake_parked_markers();
                     }
-                    return self.visit_values_of::<false>(first);
+                    return self.visit_value_range(first);
                 }
+                return self.visit_value_range(values);
             }
+        }
+        self.visit_values_of::<false>(values);
+    }
+
+    /// Skip numbers at the start of a large array or one of its ranges. Once we find a cell, trace the rest as usual.
+    fn visit_value_range(&self, mut values: &[u64]) {
+        let pattern = self.job().layout.value_is_cell_pattern;
+        while let Some((group, tail)) = values.split_first_chunk::<32>() {
+            // OPTIMIZATION: Testing all the tags without short-circuiting lets the compiler vectorize the loop.
+            if group
+                .iter()
+                .fold(false, |found, bits| found | (bits & pattern == pattern))
+            {
+                break;
+            }
+            values = tail;
         }
         self.visit_values_of::<false>(values);
     }
@@ -473,23 +501,24 @@ impl Marker {
         self.mark_in(descriptor, value)
     }
 
-    fn find_work(&self) -> Option<u32> {
+    fn find_work<const SHARED: bool>(&self) -> Option<u32> {
+        debug_assert_eq!(SHARED, self.shared.get());
         let job = self.job();
-        if self.is_owner
-            && let Some(cell) = self.owner_only_queue.pop()
-        {
+        // Owner-only cells go to the regular queue until helpers join the collection.
+        let check_owner_queue = SHARED && self.is_owner;
+        if check_owner_queue && let Some(cell) = self.owner_only_queue.pop() {
             return Some(cell);
         }
         loop {
             let mut retry = false;
-            if self.is_owner {
+            if check_owner_queue {
                 match job.owner_queue.steal_batch_and_pop(&self.owner_only_queue) {
                     Steal::Success(cell) => return Some(cell),
                     Steal::Retry => retry = true,
                     Steal::Empty => {}
                 }
             }
-            if let Some(cell) = self.queue.pop() {
+            if let Some(cell) = self.pop_cell() {
                 return Some(cell);
             }
             match job.value_ranges.steal() {
@@ -497,13 +526,13 @@ impl Marker {
                     // SAFETY: Only visit_values() publishes these ranges, and only from a large storage
                     //         cell that stays alive and unchanged through the end of marking.
                     let start = core::ptr::with_exposed_provenance::<u64>(range.start);
-                    self.visit_values_of::<false>(unsafe { ak::slice_from_raw_parts(start, range.count) });
+                    self.visit_value_range(unsafe { ak::slice_from_raw_parts(start, range.count) });
                     continue;
                 }
                 Steal::Retry => retry = true,
                 Steal::Empty => {}
             }
-            if self.shared.get() {
+            if SHARED {
                 for stealer in &job.stealers {
                     match stealer.steal_batch_and_pop(&self.queue) {
                         Steal::Success(cell) => return Some(cell),
@@ -516,6 +545,11 @@ impl Marker {
                 return None;
             }
         }
+    }
+
+    #[inline(always)]
+    fn pop_cell(&self) -> Option<u32> {
+        self.next_cell.take().or_else(|| self.queue.pop())
     }
 
     fn has_visible_work(&self) -> bool {
@@ -560,8 +594,9 @@ impl Marker {
                 return;
             }
         }
-        let marked_cell_bytes = &self.marked_cell_bytes[heap_index];
-        marked_cell_bytes.set(marked_cell_bytes.get() + descriptor.cell_size as usize);
+        let marked_cell_bytes = &self.marked_cell_bytes[heap_index].0;
+        marked_cell_bytes
+            .set(marked_cell_bytes.get() + descriptor.accounted_cell_size(layout.block_cells_offset as usize));
         // SAFETY: The type info of a block outlives it, and the layout says where its functions are.
         let (external_memory_size, visit_edges) = unsafe {
             (
@@ -589,7 +624,7 @@ impl Marker {
                         Some(old.saturating_add(size))
                     });
             }
-            let marked_external_bytes = &self.marked_external_bytes[heap_index];
+            let marked_external_bytes = &self.marked_external_bytes[heap_index].0;
             marked_external_bytes.set(marked_external_bytes.get().saturating_add(size));
         }
         // SAFETY: The cell is a live cell of the type whose function this is, which may be visited on this thread, and
@@ -615,13 +650,14 @@ impl Marker {
     /// Visits the edges of at most `limit` cells, on this thread alone, and returns whether no cell was left.
     fn drain_alone(&self, mut limit: usize) -> bool {
         while limit != 0 {
-            let Some(cell) = self.find_work() else {
+            let Some(cell) = self.find_work::<false>() else {
                 return true;
             };
             self.visit_edges_of(cell);
             limit -= 1;
         }
-        self.queue.is_empty()
+        self.next_cell.get().is_none()
+            && self.queue.is_empty()
             && self.owner_only_queue.is_empty()
             && self.job().owner_queue.is_empty()
             && self.job().value_ranges.is_empty()
@@ -632,7 +668,7 @@ impl Marker {
         let job = self.job();
         loop {
             let mut visits = 0u32;
-            while let Some(cell) = self.find_work() {
+            while let Some(cell) = self.find_work::<true>() {
                 self.visit_edges_of(cell);
                 visits += 1;
                 if visits == VISITS_BETWEEN_WAKE_CHECKS {
@@ -726,7 +762,8 @@ impl Marker {
         let job = self.job();
         fence(Ordering::SeqCst);
         let owner_parked = job.owner_parked.load(Ordering::Relaxed);
-        let has_work_to_spare = self.queue.len() > 1 || !job.value_ranges.is_empty();
+        let queued_cells = self.queue.len() + usize::from(self.next_cell.get().is_some());
+        let has_work_to_spare = queued_cells > 1 || !job.value_ranges.is_empty();
         let wake_helper = has_work_to_spare && job.parked_helpers.load(Ordering::Relaxed) != 0;
         let wake_owner = owner_parked && ((has_work_to_spare && !wake_helper) || !job.owner_queue.is_empty());
         if !wake_helper && !wake_owner {
@@ -1035,11 +1072,12 @@ fn mark(request: &mut MarkRequest, heaps: &[*const c_void], roots: &[*const c_vo
             is_owner: index == 0,
             verifying: Cell::new(false),
             shared: Cell::new(false),
+            next_cell: Cell::new(None),
             queue,
             owner_only_queue: Worker::new_lifo(),
             visitor: Cell::new(core::ptr::null_mut()),
-            marked_cell_bytes: (0..heaps.len()).map(|_| Cell::new(0)).collect(),
-            marked_external_bytes: (0..heaps.len()).map(|_| Cell::new(0)).collect(),
+            marked_cell_bytes: (0..heaps.len()).map(|_| Count(Cell::new(0))).collect(),
+            marked_external_bytes: (0..heaps.len()).map(|_| Count(Cell::new(0))).collect(),
             pending_ephemerons: UnsafeCell::new(Vec::new()),
             recorded_slots: UnsafeCell::new(RecordedSlots::default()),
         });
@@ -1105,8 +1143,8 @@ fn mark(request: &mut MarkRequest, heaps: &[*const c_void], roots: &[*const c_vo
         debug_assert!(heaps.len() == 1 || cached_external_bytes == 0);
         let mut external_bytes = cached_external_bytes;
         for marker in &job.markers {
-            cell_bytes += marker.marked_cell_bytes[heap_index].get();
-            external_bytes = external_bytes.saturating_add(marker.marked_external_bytes[heap_index].get());
+            cell_bytes += marker.marked_cell_bytes[heap_index].0.get();
+            external_bytes = external_bytes.saturating_add(marker.marked_external_bytes[heap_index].0.get());
         }
         // SAFETY: The caller passes arrays of heap_count entries.
         unsafe {
@@ -1128,7 +1166,7 @@ fn mark(request: &mut MarkRequest, heaps: &[*const c_void], roots: &[*const c_vo
             allocator.remember_cells::<true>(|cells| {
                 cells.visit(|address| {
                     owner.visit_edges_of(job.compress(address));
-                    if let Some(target) = owner.queue.pop() {
+                    if let Some(target) = owner.pop_cell() {
                         // SAFETY: Both cells are still allocated, as sweeping has not started yet.
                         unsafe { report(address as *const c_void, job.decompress(target) as *const c_void) };
                     }

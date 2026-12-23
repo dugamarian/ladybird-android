@@ -645,8 +645,10 @@ impl Navigator {
 
 /// The maximum number of simultaneous touch contacts that the device supports.
 pub(crate) fn maximum_touch_points() -> i32 {
-    // FIXME: Implement this for touch-capable devices.
-    0
+    // NB: An Android device has a touchscreen, and reports the five contacts that Blink reports on Android.
+    // FIXME: Ask the platform how many contacts its touchscreen supports, and implement this for other touch-capable
+    //        devices.
+    if cfg!(target_os = "android") { 5 } else { 0 }
 }
 
 /// Makes the two strings that a script reads to tell engines apart, and that no navigator attribute covers, follow the

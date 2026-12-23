@@ -83,7 +83,7 @@ unsafe extern "C" {
     fn web_bindings_wrappable_relevant_global_impl(wrappable: *mut c_void) -> *mut c_void;
 
     /// The Web::Bindings::InterfaceName of the interface of the Bindings::Wrappable.
-    fn web_bindings_wrappable_interface_name(wrappable: *mut c_void) -> u16;
+    pub(crate) fn web_bindings_wrappable_interface_name(wrappable: *mut c_void) -> u16;
 
     /// The cell of the object of an interface implemented in Rust that owns the wrappable, with the
     /// Web::Bindings::InterfaceName of the interface, or null if none owns it.
@@ -99,7 +99,7 @@ unsafe extern "C" {
 
     /// The Web::Bindings::InterfaceName of the nodes of each class, by class id, or 0 for a class whose nodes do not
     /// implement an interface of their own. The generated WrapperFactory.cpp defines the table.
-    safe static web_bindings_node_interface_names: [u16; NODE_CLASS_ID_COUNT];
+    pub(crate) safe static web_bindings_node_interface_names: [u16; NODE_CLASS_ID_COUNT];
 }
 
 /// The wrapper of the Bindings::Wrappable whose cell starts at `wrappable` in the wrapper world of `realm`, which the

@@ -165,6 +165,8 @@
     <string name="search_engine">Suchmaschine</string>
     <string name="suggest_favorites">Beim Tippen Favoriten vorschlagen</string>
     <string name="theme">Design</string>
+    <string name="page_zoom">Seitenzoom</string>
+    <string name="page_zoom_summary">%1$s auf jeder Website, die du nicht selbst gezoomt hast</string>
     <string name="autoplay">Automatische Wiedergabe</string>
     <string name="external_links_incognito">Links aus anderen Apps inkognito öffnen</string>
     <string name="close_tabs_on_exit">Tabs beim Beenden schließen</string>
@@ -292,7 +294,19 @@
     <string name="sandbox_off_title">Sandbox deaktivieren?</string>
     <string name="clear_data">Daten löschen</string>
     <string name="history_empty">Dein Verlauf ist leer</string>
+    <string name="recently_closed_tabs">Kürzlich geschlossene Tabs</string>
+    <string name="recently_closed_tabs_empty">Keine kürzlich geschlossenen Tabs</string>
     <string name="bookmarks_empty">Noch keine Lesezeichen. Tippe im Menü auf ☆, um eine Seite als Lesezeichen zu speichern.</string>
+    <string name="extensions">Erweiterungen</string>
+    <string name="extensions_empty">Noch keine Erweiterungen. Öffne auf addons.mozilla.org eine Erweiterung, zeige alle Versionen an, lade die Datei herunter und tippe dann hier auf „Installieren“.</string>
+    <string name="manage_extensions">Erweiterungen verwalten</string>
+    <string name="manage_extensions_summary">Erweiterungen deaktivieren, entfernen oder ihre Optionen ändern</string>
+    <string name="extension_open_popup">Zum Öffnen tippen</string>
+    <string name="extension_needs_page">Öffne zuerst eine Seite: Die Erweiterung wird auf die Seite im Tab angewendet.</string>
+    <string name="extension_off_in_incognito">In Inkognito-Tabs deaktiviert</string>
+    <string name="extension_allow_in_incognito">Um diese Erweiterung hier zu verwenden, öffne „Erweiterungen verwalten“ und aktiviere „Run in private windows“.</string>
+    <string name="extension_add">Hinzufügen</string>
+    <string name="extension_install_failed">Die Datei konnte nicht gelesen werden.</string>
     <string name="file_will_be_removed">Die Datei wird von deinem Gerät entfernt.</string>
     <string name="delete">Löschen</string>
     <string name="downloading_file_hub">%1$s wird heruntergeladen</string>
@@ -350,6 +364,8 @@
     <string name="filter_annoyances">Störendes (Pop-ups, Newsletter)</string>
     <string name="filter_social">Social-Media-Widgets</string>
     <string name="filter_adblock_warnings">Adblocker-Warnungen</string>
+    <string name="filter_adguard_cookie_notices">AdGuard Cookie Notices (Cookie-Banner)</string>
+    <string name="filter_adguard_annoyances">AdGuard Annoyances (Pop-ups, Cookie-Banner, Widgets)</string>
     <string name="filter_lang_dutch">Niederländische Websites</string>
     <string name="filter_lang_german">Deutsche Websites</string>
     <string name="filter_lang_french">Französische Websites</string>

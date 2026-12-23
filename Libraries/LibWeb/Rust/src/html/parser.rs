@@ -107,7 +107,6 @@ use crate::html::fragment_fast_path::newline_then_spaces_string;
 use crate::html::html_element::the_html_element;
 use crate::html::presentational_hints::attribute;
 use crate::html::presentational_hints::attribute_in_no_namespace;
-use crate::html::presentational_hints::equals_ignoring_case;
 use crate::html::presentational_hints::has_attribute;
 use crate::html::sanitizer_configuration::SanitizerAction;
 use crate::html::sanitizer_configuration::SanitizerConfiguration;
@@ -981,9 +980,9 @@ unsafe extern "C" fn declarative_shadow_root_attributes(element: usize) -> u32 {
         .expect("a template is an element");
     let mut result = 0;
     if let Some(mode) = attribute(template, ak::fly_string_raw!("shadowrootmode")) {
-        if equals_ignoring_case(mode.units(), "open") {
+        if mode.units().eq_ignore_ascii_case("open") {
             result |= 1;
-        } else if equals_ignoring_case(mode.units(), "closed") {
+        } else if mode.units().eq_ignore_ascii_case("closed") {
             result |= 2;
         }
     }
@@ -994,7 +993,7 @@ unsafe extern "C" fn declarative_shadow_root_attributes(element: usize) -> u32 {
         result |= 1 << 3;
     }
     if attribute(template, ak::fly_string_raw!("shadowrootslotassignment"))
-        .is_some_and(|slot_assignment| equals_ignoring_case(slot_assignment.units(), "manual"))
+        .is_some_and(|slot_assignment| slot_assignment.units().eq_ignore_ascii_case("manual"))
     {
         result |= 1 << 4;
     }
@@ -1388,6 +1387,10 @@ fn label_bytes(units: Utf16StringUnits<'_>) -> Vec<u8> {
 }
 
 impl HtmlParser {
+    pub(crate) fn streaming_body_is_exhausted(&self) -> bool {
+        self.streaming_body_is_exhausted.get()
+    }
+
     /// A new parser of `document`, as `kind` says, whose input stream holds `input_stream`, and whose document has
     /// `source` as its source. Associates it with the document, unless it parses a fragment.
     fn create(
@@ -2100,7 +2103,7 @@ impl HtmlParser {
             //    confidence is currently tentative, then change the encoding to the extracted encoding.
             charset_encoding.or_else(|| {
                 let http_equiv = attribute_in_no_namespace(element, ak::fly_string_raw!("http-equiv"))?;
-                if !equals_ignoring_case(http_equiv.units(), "content-type") {
+                if !http_equiv.units().eq_ignore_ascii_case("content-type") {
                     return None;
                 }
                 let content = attribute(element, ak::fly_string_raw!("content"))?;
@@ -2751,7 +2754,6 @@ pub extern "C" fn rust_html_parser_abort(parser: &HtmlParser, update_readiness: 
 pub enum HtmlParserFlag {
     Aborted,
     Stopped,
-    StreamingBodyIsExhausted,
 }
 
 /// Whether the parser holds `flag`.
@@ -2760,7 +2762,6 @@ pub extern "C" fn rust_html_parser_flag(parser: &HtmlParser, flag: HtmlParserFla
     match flag {
         HtmlParserFlag::Aborted => parser.aborted.get(),
         HtmlParserFlag::Stopped => parser.stop_parsing.get(),
-        HtmlParserFlag::StreamingBodyIsExhausted => parser.streaming_body_is_exhausted.get(),
     }
 }
 

@@ -26,13 +26,24 @@ pub struct CellTypeInfo {
     pub traced_on_owner_thread: Option<unsafe extern "C" fn(cell: *const c_void) -> bool>,
 }
 
-/// LibGC's heap, which Rust only ever refers to. It has no size and is not Unpin, so a reference to it claims nothing
-/// about the memory LibGC changes behind it.
+/// LibGC's heap, which Rust only ever refers to. It has no size, holds an UnsafeCell and is not Unpin, so a reference
+/// to it claims nothing about the memory LibGC changes behind it.
 #[repr(C)]
 pub struct GCHeap {
-    _private: [u8; 0],
+    _private: core::cell::UnsafeCell<[u8; 0]>,
     _marker: core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>,
 }
+
+// A struct that holds an UnsafeCell does not implement RefUnwindSafe, so this stops compiling if the heap loses it.
+const _: fn() = || {
+    trait AmbiguousIfRefUnwindSafe<Marker> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousIfRefUnwindSafe<()> for T {}
+    struct RefUnwindSafe;
+    impl<T: ?Sized + core::panic::RefUnwindSafe> AmbiguousIfRefUnwindSafe<RefUnwindSafe> for T {}
+    let _ = <GCHeap as AmbiguousIfRefUnwindSafe<_>>::check;
+};
 
 #[repr(C)]
 pub struct GCVisitor {
@@ -76,11 +87,9 @@ pub struct GCLayout {
     pub max_cell_alignment: u32,
     pub cell_type_info_size: u32,
     pub weak_impl_pointer_offset: u32,
-    pub free_cell_next_offset: u32,
-    pub free_cell_link_mask: u32,
     pub local_cursor_offset: u32,
     pub local_end_offset: u32,
-    pub local_cell_size_offset: u32,
+    pub local_stride_offset: u32,
     pub heap_allocated_bytes_since_last_gc_offset: u32,
     pub heap_gc_bytes_threshold_offset: u32,
     pub heap_total_allocated_bytes_offset: u32,
@@ -141,6 +150,11 @@ unsafe extern "C" {
     pub fn gc_heap_enqueue_post_gc_task(heap: *mut GCHeap, callback: GCCallback, context: *mut c_void);
     pub fn gc_heap_enqueue_post_move_task(heap: *mut GCHeap, callback: GCCallback, context: *mut c_void);
     pub fn gc_heap_register_sweep_callback(heap: *mut GCHeap, callback: GCCallback, context: *mut c_void);
+    pub fn gc_heap_register_before_timer_collection_callback(
+        heap: *mut GCHeap,
+        callback: GCCallback,
+        context: *mut c_void,
+    );
     pub safe fn gc_heap_did_allocate_external_memory(heap: &GCHeap, size: usize);
     pub safe fn gc_heap_did_free_external_memory(heap: &GCHeap, size: usize);
 
@@ -161,9 +175,10 @@ unsafe extern "C" {
         allocator: *mut GCAllocator,
         size: usize,
     ) -> *mut c_void;
+    pub fn gc_heap_try_resize_large_storage_cell(heap: *mut GCHeap, cell: *mut c_void, new_size: usize) -> bool;
     pub fn gc_heap_allocate_cell(heap: *mut GCHeap, allocator: *mut GCAllocator) -> *mut c_void;
     pub fn gc_heap_allocate_storage_cell(heap: *mut GCHeap, allocator: *mut GCAllocator) -> *mut c_void;
-    pub fn gc_heap_allocator_local_free_list(heap: *mut GCHeap, allocator: *mut GCAllocator) -> *mut *mut c_void;
+    pub fn gc_heap_allocator_local_free_list(heap: *mut GCHeap, allocator: *mut GCAllocator) -> *mut c_void;
     pub fn gc_cell_heap(cell: *const c_void) -> *mut GCHeap;
     pub fn gc_cell_heap_context(cell: *const c_void) -> *mut c_void;
     pub fn gc_cell_type_info(cell: *const c_void) -> *const CellTypeInfo;

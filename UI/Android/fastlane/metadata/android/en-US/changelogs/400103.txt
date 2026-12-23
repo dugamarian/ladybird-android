@@ -1,0 +1,11 @@
+- Drag a YouTube video's progress bar to seek: pages that follow a finger get its drag.
+
+- YouTube videos go on playing in full screen, and video buttons work by touch.
+
+- VP9 and H.265 videos are decoded by the phone.
+
+- Sites are told the phone has a touchscreen, and how it's held.
+
+- Optional AdGuard cookie notice and annoyance lists.
+
+- Stalled downloads go on over fewer connections.

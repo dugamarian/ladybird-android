@@ -97,16 +97,14 @@ struct CAPI {
         layout = {
             .cell_state_offset = offsetof(Cell, m_state),
             .cell_kind_offset = offsetof(Cell, m_cell_kind),
-            .min_cell_size = HeapBlock::min_possible_cell_size,
+            .min_cell_size = min_cell_size,
             .max_cell_size = HeapBlock::BLOCK_SIZE - sizeof(HeapBlock),
             .max_cell_alignment = max_cell_alignment,
             .cell_type_info_size = sizeof(CellTypeInfo),
             .weak_impl_pointer_offset = WeakImpl::value_offset(),
-            .free_cell_next_offset = HeapBlock::freelist_next_offset(),
-            .free_cell_link_mask = HeapBlock::freelist_link_mask,
             .local_cursor_offset = offsetof(CellAllocator::LocalFreeCells, cursor),
             .local_end_offset = offsetof(CellAllocator::LocalFreeCells, end),
-            .local_cell_size_offset = offsetof(CellAllocator::LocalFreeCells, cell_size),
+            .local_stride_offset = offsetof(CellAllocator::LocalFreeCells, stride),
             .heap_allocated_bytes_since_last_gc_offset = offsetof(Heap, m_allocated_bytes_since_last_gc),
             .heap_gc_bytes_threshold_offset = offsetof(Heap, m_gc_bytes_threshold),
             .heap_total_allocated_bytes_offset = offsetof(Heap, m_total_allocated_bytes),
@@ -131,19 +129,22 @@ struct CAPI {
         return heap.allocate_cell(descriptor, Heap::TriggersCollection::No);
     }
 
-    // NB: A large cell has blocks of its own, which the incremental sweep never has pending, so it needs no marking.
     static Cell* allocate_large_storage_cell(Heap& heap, CellAllocatorDescriptorBase& descriptor, size_t size)
     {
         return heap.allocate_large_cell(descriptor, size, Heap::TriggersCollection::No);
+    }
+
+    static bool try_resize_large_storage_cell(Heap& heap, Cell& cell, size_t new_size)
+    {
+        return heap.try_resize_large_storage_cell(cell, new_size);
     }
 
     static_assert(sizeof(Heap::m_allocated_bytes_since_last_gc) == sizeof(size_t));
     static_assert(sizeof(Heap::m_gc_bytes_threshold) == sizeof(size_t));
     static_assert(sizeof(Heap::m_total_allocated_bytes) == sizeof(size_t));
 
-    // Foreign code reads and writes the head of the list, the cursor and the end as plain pointers.
-    static_assert(sizeof(Ptr<Cell>) == sizeof(Cell*));
-    static_assert(offsetof(CellAllocator::LocalFreeCells, free_list) == 0);
+    // Foreign code reads the local allocation cursor, end and stride as pointer-sized words.
+    static_assert(min_cell_size > sizeof(FlatPtr));
     static_assert(sizeof(FlatPtr) == sizeof(void*));
     static CellAllocator::LocalFreeCells* local_free_cells(Heap& heap, CellAllocatorDescriptorBase& descriptor) { return heap.cell_allocator_for(descriptor).local_free_cells({}); }
     static void set_foreign_context(Heap& heap, void* context) { heap.m_foreign_context = context; }
@@ -357,6 +358,11 @@ void gc_heap_register_sweep_callback(GCHeap* heap, GCCallback callback, void* co
     as_heap(heap).register_sweep_callback([callback, context] { callback(context); });
 }
 
+void gc_heap_register_before_timer_collection_callback(GCHeap* heap, GCCallback callback, void* context)
+{
+    as_heap(heap).register_before_timer_collection_callback([callback, context] { callback(context); });
+}
+
 void gc_heap_did_allocate_external_memory(GCHeap* heap, size_t size)
 {
     as_heap(heap).did_allocate_external_memory(size);
@@ -370,7 +376,7 @@ void gc_heap_did_free_external_memory(GCHeap* heap, size_t size)
 GCAllocator* gc_allocator_create(GCCellTypeInfo const* type_info, char const* name, size_t name_length, void const* foreign_type)
 {
     VERIFY(type_info->visit_edges);
-    VERIFY(type_info->cell_size >= HeapBlock::min_possible_cell_size);
+    VERIFY(type_info->cell_size >= min_cell_size);
     VERIFY(type_info->cell_size <= HeapBlock::BLOCK_SIZE - sizeof(HeapBlock));
     VERIFY(type_info->alignment <= max_cell_alignment);
     VERIFY(type_info->cell_size % type_info->alignment == 0);
@@ -407,6 +413,8 @@ void gc_allocator_set_large(GCAllocator* allocator)
 
 size_t gc_large_cell_capacity(size_t size)
 {
+    if (size < NumericLimits<u32>::max())
+        return size;
     VERIFY(size <= NumericLimits<size_t>::max() - HeapBlock::cells_offset() - HeapBlock::BLOCK_SIZE);
     return round_up_to_power_of_two(HeapBlock::cells_offset() + size, HeapBlock::BLOCK_SIZE) - HeapBlock::cells_offset();
 }
@@ -429,7 +437,12 @@ GCCell* gc_heap_allocate_large_storage_cell(GCHeap* heap, GCAllocator* allocator
     return as_gc_cell(CAPI::allocate_large_storage_cell(as_heap(heap), descriptor, size));
 }
 
-GCCell** gc_heap_allocator_local_free_list(GCHeap* heap, GCAllocator* allocator)
+bool gc_heap_try_resize_large_storage_cell(GCHeap* heap, GCCell* cell, size_t new_size)
+{
+    return CAPI::try_resize_large_storage_cell(as_heap(heap), *from_gc_cell(cell), new_size);
+}
+
+void* gc_heap_allocator_local_free_list(GCHeap* heap, GCAllocator* allocator)
 {
 #ifdef HAS_ADDRESS_SANITIZER
     (void)heap;
@@ -440,7 +453,7 @@ GCCell** gc_heap_allocator_local_free_list(GCHeap* heap, GCAllocator* allocator)
     // NB: Large cells only come from gc_heap_allocate_large_storage_cell().
     if (descriptor.is_large())
         return nullptr;
-    return reinterpret_cast<GCCell**>(CAPI::local_free_cells(as_heap(heap), descriptor));
+    return CAPI::local_free_cells(as_heap(heap), descriptor);
 #endif
 }
 

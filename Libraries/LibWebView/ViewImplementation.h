@@ -42,6 +42,7 @@
 #include <LibRequests/CacheState.h>
 #include <LibRequests/Forward.h>
 #include <LibRequests/NetworkError.h>
+#include <LibScreenCapture/ScreenCaptureTypes.h>
 #include <LibURL/Origin.h>
 #include <LibWebCommon/Bindings/Navigation.h>
 #include <LibWebCommon/Fetch/Engine/NetworkActivity.h>
@@ -57,6 +58,7 @@
 #include <LibWebCommon/HTML/MuteState.h>
 #include <LibWebCommon/HTML/NavigationParamsDescriptor.h>
 #include <LibWebCommon/HTML/PreparedNavigationDescriptor.h>
+#include <LibWebCommon/HTML/ResourceRequestSettings.h>
 #include <LibWebCommon/HTML/Scripting/ScriptRegistryTypes.h>
 #include <LibWebCommon/HTML/SelectItem.h>
 #include <LibWebCommon/Page/DragEvent.h>
@@ -307,6 +309,9 @@ public:
     void set_shown_above_viewport(int height);
     int shown_above_viewport() const { return m_shown_above_viewport; }
 
+    String const& echo_server_hostname() const { return m_echo_server_hostname; }
+    void set_echo_server_hostname(String hostname) { m_echo_server_hostname = move(hostname); }
+
     // Whether a test turned on the disk cache for the navigations the UI process fetches for this view.
     bool disk_cache_enabled_for_navigations_for_testing() const { return m_disk_cache_enabled_for_navigations_for_testing; }
     void set_disk_cache_enabled_for_navigations_for_testing(bool enabled) { m_disk_cache_enabled_for_navigations_for_testing = enabled; }
@@ -341,7 +346,7 @@ public:
         // A form another site submitted isn't sent again: the browser's UI would send it as the user's own.
         bool form_is_not_resent { false };
     };
-    void did_request_certificate_warning(Badge<WebContentPage>, URL::URL const&, Web::HTML::CrossProcessId document_state_id);
+    void did_request_certificate_warning(Badge<WebContentPage>, Web::HTML::CrossProcessId document_state_id);
     Optional<CertificateWarning> const& certificate_warning() const { return m_certificate_warning; }
     void answer_certificate_warning(Badge<CertificateUI>, URL::URL const& url, StringView fingerprint, bool trust);
     void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab);
@@ -350,8 +355,9 @@ public:
     // own if the application has none, as in a headless browser.
     Optional<ViewImplementation&> open_blank_new_tab_for_extension(Web::HTML::ActivateTab, IsPrivate);
     void load(Web::HTML::PreparedNavigationDescriptor);
-    void open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor, Web::HTML::ActivateTab);
-    void open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor, IsPrivate);
+    void load(WebContentPage::NavigationFromPage);
+    void open_navigation_in_new_tab(WebContentPage::NavigationFromPage, Web::HTML::ActivateTab);
+    void open_navigation_in_new_window(WebContentPage::NavigationFromPage, IsPrivate);
     void set_next_history_visit_transition(HistoryVisitTransition transition) { m_history_visit_transition_for_next_load = transition; }
     void load_html(StringView);
 
@@ -442,7 +448,7 @@ public:
     void consume_user_activation_of_input_handled_by(Badge<WebContentPage>, WebContentPage const&);
     // Opening a link in a new tab takes one key or mouse press the view delivered.
     bool take_input_to_open_link_in_new_tab(Badge<WebContentPage>, WebContentPage const&);
-    void did_lose_input_event_endpoint(Badge<WebContentPage>, WebContentPage&);
+    void did_lose_input_event_endpoint(Badge<WebContentPage>, WebContentPage&, WebContentProcessLost);
     void did_consume_input_event_in_compositor(Badge<WebContentPage>, u64 event_id);
     void did_update_compositor_layers(Badge<WebContentPage>, Compositing::CompositorLayersDescription const&);
     void did_describe_owners_of_visual_context_nodes(Badge<WebContentPage>, u64 structural_epoch, Vector<u32> const& spatial_node_indices, Vector<u32> const& effect_node_indices, Vector<String> const& owners);
@@ -689,14 +695,35 @@ public:
     void did_release_page(Badge<CanonicalTraversable>);
     bool is_playing_audio() const { return m_tab_indicators.is_active(TabIndicator::PlayingAudio); }
 
-    // The tab captures while the AudioServer holds a capture stream for any page of it.
-    void update_microphone_capture(Badge<WebContentPage>) { update_microphone_capture(); }
-    bool is_capturing_audio() const { return m_tab_indicators.is_active(TabIndicator::UsingMicrophone); }
-    // The tab captures video while the CameraServer holds a capture stream for any page of it.
-    void update_camera_capture(Badge<WebContentPage>) { update_camera_capture(); }
-    bool is_capturing_video() const { return m_tab_indicators.is_active(TabIndicator::UsingCamera); }
+    // The tab captures from a device while the helper that serves it holds a capture stream for any page of it.
+    void update_capture(Badge<WebContentPage>, CaptureDevice device) { update_capture(device); }
+    bool is_capturing(CaptureDevice device) const { return m_tab_indicators.is_active(tab_indicator_of(device)); }
+
+    // The tab shares a display while a display capture session of its documents is live.
+    void update_display_sharing(Badge<DisplayCaptureManager>);
+    bool is_sharing_display() const { return m_tab_indicators.is_active(TabIndicator::SharingDisplay); }
+    // What the tab shares, which its indicator goes on showing while it lingers.
+    Vector<ScreenCapture::SourceDescription> const& shared_display_sources() const { return m_shared_display_sources; }
+    // Stops what the tab shares, and the selection it waits for, as the user does in the UI.
+    void stop_sharing_display();
+    // Has the user of the tab choose a monitor or a window to share with the document of the origin, in the browser's
+    // own picker, which the UI answers with nothing when the user cancels it, unless the choice is withdrawn first.
+    void request_display_capture_choice(u64 choice_id, ScreenCapture::SelectionOptions, URL::Origin const& origin_of_asking_document);
+    void answer_display_capture_choice(u64 choice_id, Optional<DisplayCaptureChoice> const&);
+    void withdraw_display_capture_choice(u64 choice_id);
+    // In tests, the next display capture request of the tab chooses its source in the browser's picker, which answers it
+    // this way rather than asking.
+    void set_next_display_capture_choice_for_testing(ScreenCapture::BrowserPickerAnswerForTesting answer) { m_next_display_capture_choice_for_testing = answer; }
+    bool has_next_display_capture_choice_for_testing() const { return m_next_display_capture_choice_for_testing.has_value(); }
+    bool display_capture_choice_is_open_for_testing() const { return m_open_display_capture_choice_for_testing.has_value(); }
+    void reset_display_capture_choice_for_testing();
+
+    // What the tab does that the user would notice stopping, which keeps it from being discarded unless the user unloads
+    // it.
+    DiscardBlockers discard_blockers_of_activity(MonotonicTime now) const;
 
     bool tab_indicator_visible(TabIndicator indicator) const { return m_tab_indicators.is_visible(indicator); }
+    Vector<TabIndicator> visible_tab_indicators() const { return m_tab_indicators.visible_indicators(); }
     Vector<bool> const& playing_audio_indicator_transitions() const { return m_playing_audio_indicator_transitions; }
     void did_change_screen_wake_lock_state(Badge<WebContentPage>, Web::ScreenWakeLockState);
 
@@ -715,12 +742,14 @@ public:
     void run_webdriver_bidi_content_command(u64 command_id, Web::HTML::CrossProcessId navigable_id, String const& method, JsonValue params);
     void run_webdriver_commands_waiting_for_a_document(Badge<CanonicalTraversable>);
     void did_complete_webdriver_content_command(WebContentPage&, u64 command_id, Web::WebDriver::Response);
-    void did_set_webdriver_current_browsing_context(Badge<WebContentPage>, u64 command_id, Web::HTML::CrossProcessId navigable_id);
+    void did_set_webdriver_current_browsing_context(Badge<WebContentPage>, WebContentPage const&, u64 command_id, Web::HTML::CrossProcessId navigable_id);
     void enqueue_webdriver_mouse_event(Badge<WebContentPage>, Web::MouseEvent, Function<void()> on_handled);
     void enqueue_pinch_event_for_testing(Badge<WebContentPage>, Web::PinchEvent);
     void did_lose_page(Badge<CanonicalTraversable>, WebContentPage&, WebContentProcessLost);
     void move_pending_webdriver_commands_to_new_host(Badge<CanonicalNavigable>, Web::HTML::CrossProcessId navigable_id, WebContentPage& old_host, WebContentPage& new_host);
     void set_webdriver_current_browsing_context_to_top_level();
+    // NB: None is the top-level traversable.
+    Optional<Web::HTML::CrossProcessId> const& webdriver_current_navigable_id() const { return m_webdriver_current_navigable_id; }
     void switch_webdriver_to_parent_frame(Function<void(Web::WebDriver::Response)> on_complete);
     void did_close_browsing_context(Badge<WebContentPage>);
     void run_webdriver_user_prompt_handling(Function<void(Web::WebDriver::Response)> on_complete);
@@ -783,7 +812,7 @@ public:
     Function<void()> on_activate_tab_and_window;
     Function<void()> on_close;
     // The size in CSS pixels that the content of an extension's popup asks for, which nothing has checked.
-    Function<void(Gfx::IntSize)> on_preferred_size_change;
+    Function<void(Gfx::IntSize, Web::DevicePixelSize viewport_size)> on_preferred_size_change;
     // A document in an extension's popup paints something, or content, for the first time.
     Function<void(Web::HTML::CrossProcessId document_id, bool is_contentful)> on_first_paint;
     Function<void(URL::URL const&)> on_link_hover;
@@ -870,6 +899,9 @@ public:
     Function<void(ReadonlySpan<PermissionPromptRequest>)> on_cancel_permission_prompts;
     Function<void(Function<void(bool)>)> on_request_paste_confirmation;
     Function<void()> on_cancel_paste_confirmation;
+    // See request_display_capture_choice() and withdraw_display_capture_choice().
+    Function<void(u64 choice_id, ScreenCapture::SelectionOptions, URL::Origin const& origin_of_asking_document)> on_request_display_capture_choice;
+    Function<void(u64 choice_id)> on_withdraw_display_capture_choice;
     // Asks the user to choose among the options of a WebAuthn ceremony for the Relying Party: the accounts of the
     // passkeys to sign in with, or the authenticators to create a passkey on. The answer is the index of one, or
     // nothing when the user chooses none. With no accounts, there is no passkey for the Relying Party, which the
@@ -921,10 +953,10 @@ public:
     void did_request_writing_suggestion(Badge<WebContentPage>, WebContentPage& requesting_page, u64 request_id, Utf16String text, u32 caret_offset);
     void did_request_text_replacement(Badge<WebContentPage>, WebContentPage& requesting_page, u64 request_id, Utf16String text);
     void reset_spell_checking();
-    void did_request_link_context_menu(Badge<WebContentPage>, WebContentPage& requesting_page, Gfx::IntPoint content_position, Web::HTML::PreparedNavigationDescriptor, Optional<u64> text_fragment_generation_id);
+    void did_request_link_context_menu(Badge<WebContentPage>, WebContentPage& requesting_page, Gfx::IntPoint content_position, WebContentPage::NavigationFromPage, Optional<ByteString> download_filename, Optional<u64> text_fragment_generation_id);
     void did_generate_text_fragment_url(u64 request_id, Optional<URL::URL>);
-    void did_request_image_context_menu(Badge<WebContentPage>, WebContentPage& requesting_page, Gfx::IntPoint content_position, Web::HTML::PreparedNavigationDescriptor, bool image_can_be_copied, Optional<Web::HTML::PreparedNavigationDescriptor> link_navigation, Optional<String> image_mime_type);
-    void did_request_media_context_menu(Badge<WebContentPage>, WebContentPage& requesting_page, Gfx::IntPoint content_position, Web::MediaContextMenu, Optional<Web::HTML::PreparedNavigationDescriptor>);
+    void did_request_image_context_menu(Badge<WebContentPage>, WebContentPage& requesting_page, Gfx::IntPoint content_position, WebContentPage::NavigationFromPage, bool image_can_be_copied, Optional<WebContentPage::NavigationFromPage> link_navigation, Optional<ByteString> link_download_filename, Optional<String> image_mime_type, Web::HTML::ResourceRequestSettings const&);
+    void did_request_media_context_menu(Badge<WebContentPage>, WebContentPage& requesting_page, Gfx::IntPoint content_position, Web::MediaContextMenu, Optional<WebContentPage::NavigationFromPage>, Web::HTML::ResourceRequestSettings const&);
 
     void did_request_color_picker(Badge<WebContentPage>, WebContentPage& requesting_page, Color current_color);
     void did_request_date_picker(Badge<WebContentPage>, WebContentPage& requesting_page, Utf16String input_type, Utf16String value, Utf16String minimum, Utf16String maximum);
@@ -956,14 +988,10 @@ public:
     void replace_context_menu_misspelling(Utf16String const&);
     void ignore_misspelling(Utf16String const&);
     void learn_misspelling(Utf16String const&);
+    void do_context_menu_navigation_action(u64 context_menu_id, ContextMenuNavigationTarget, ContextMenuNavigationAction);
     void do_context_menu_media_action(ContextMenuMediaAction);
     void copy_context_menu_image();
     void set_context_menu_media_playback_rate(double);
-    enum class PromptForPath : u8 {
-        No,
-        Yes,
-    };
-    void download_url(URL::URL const&, PromptForPath, Optional<String> const& image_mime_type = {});
 
     PageTranslation& page_translation() { return *m_page_translation; }
 
@@ -974,6 +1002,8 @@ public:
     void request_page_content(u64 request_id, bool rendered_text);
     // Fills fields of a document, which nothing happens to if it is no longer there.
     void autofill(Web::HTML::CrossProcessId document_id, Vector<Web::HTML::AutofillValue>);
+    // Downloads a URL that the user chose, which need not be of the context menu that a page last asked for.
+    void download_url(URL::URL const&, Optional<String> const& image_mime_type);
     // The frame that comes next in the backing store is shown once the fence signals, at the refresh of the display that
     // the frame timeline names, if it isn't -1. Views that show frames once the GPU is done painting them have no use for
     // either.
@@ -1001,6 +1031,7 @@ protected:
     virtual void did_request_context_menu(ContextMenuRequest) { }
     virtual void did_make_link_to_highlight(Optional<URL::URL>) { }
 
+    void traverse_the_history_by_delta_impl(int delta, Function<void()> on_ready);
     void will_apply_history_traversal_step(Web::HTML::CrossProcessId operation_id);
     void did_apply_top_level_history_traversal_step(Web::HTML::CrossProcessId operation_id);
     void did_finish_history_traversal(Web::HTML::CrossProcessId operation_id);
@@ -1112,8 +1143,7 @@ protected:
     WebContentPage& focused_navigable_host() const;
     void reset_page_media_state();
     void update_audibility();
-    void update_microphone_capture();
-    void update_camera_capture();
+    void update_capture(CaptureDevice);
 
     // A navigation to make again on reload: one the user stopped before its document was activated, or one a crash cut
     // short. It's made again from the source it was first made from, when it has one (a javascript: URL has none).
@@ -1123,12 +1153,14 @@ protected:
         // Whether the user started the navigation to retry in the browser's UI, which the retry is then too.
         StartedInBrowserUI started_in_browser_ui { StartedInBrowserUI::No };
     };
-    void load(Web::HTML::PreparedNavigationDescriptor, StartedInBrowserUI);
+    void load(Web::HTML::PreparedNavigationDescriptor, Optional<WebContentPage::SourceOfNavigation>, StartedInBrowserUI);
     Optional<NavigationToRetry> navigation_to_retry_for_ongoing_navigation() const;
     void retry_navigation(NavigationToRetry, Web::Bindings::NavigationHistoryBehavior);
 
     struct CrashState;
-    void handle_web_content_process_crash(WebContentCrashReason);
+    void discard_input_for_web_content_process_crash();
+    CrashState crash_state_for_web_content_process_crash() const;
+    void handle_web_content_process_crash(WebContentCrashReason, CrashState);
     void did_save_crash_report(ByteString report_name);
     [[nodiscard]] bool respawn_web_content_process_after_crash();
     void prepare_for_navigation_after_crash(Optional<NavigationToRetry> navigation_to_retry = {});
@@ -1142,6 +1174,7 @@ protected:
     virtual void global_privacy_control_changed() override;
     virtual void config_variable_changed(ConfigVariableID) override;
 
+    struct PendingContextMenu;
     void send_context_menu_request(ContextMenuRequest, Gfx::IntPoint content_position, Optional<String> const& selected_text = {}, Optional<Web::PageId> selection_page = {});
     void handle_external_url(URL::URL, URL::Origin, bool has_transient_activation, bool is_top_level_navigation = false);
     void offer_refused_external_url(URL::URL const&, bool is_top_level_navigation);
@@ -1177,6 +1210,7 @@ protected:
     Optional<BrowserUILoad> m_browser_ui_load;
     URL::URL m_displayed_url { URL::about_blank() };
     bool m_text_fragment_indication_is_visible { false };
+    String m_echo_server_hostname;
     bool m_disk_cache_enabled_for_navigations_for_testing { false };
     // RequestServer request ids count up from 0 for each client, and DevTools sends ids as i64, so the requests the UI
     // process reports to DevTools take ids from 2^62 up.
@@ -1204,9 +1238,17 @@ protected:
     bool m_frame_rate_capped { false };
     bool m_scales_frames_to_fit { false };
 
+    enum class PromptForPath : u8 {
+        No,
+        Yes,
+    };
+    void download_hyperlink(WebContentPage::NavigationFromPage, Optional<ByteString> proposed_filename, PromptForPath);
+    void save_resource(WebContentPage::NavigationFromPage, Web::Fetch::Infrastructure::Request::Destination, Web::HTML::ResourceRequestSettings const&, Optional<String> const& image_mime_type, PromptForPath);
+
     u64 m_context_menu_request_id { 0 };
     RefPtr<WebContentPage> m_media_context_menu_page;
     RefPtr<WebContentPage> m_image_context_menu_page;
+    OwnPtr<PendingContextMenu> m_pending_context_menu;
 
     SpellChecker::DocumentTag spell_document_tag();
     Optional<SpellChecker::DocumentTag> m_spell_document_tag;
@@ -1259,9 +1301,12 @@ protected:
 
         // Set once a key event a page dropped went on to the page the focus had moved to meanwhile.
         bool redirected_after_focus_moved { false };
+        i8 history_delta { 0 };
 
-        // A key event stays routed through the compositor until it forwards the event or hands it back. Later input
-        // waits until then.
+        // The key's own ID, or the preceding key for input handed back by the compositor.
+        u64 keyboard_dispatch_id { 0 };
+
+        // Later input waits for the compositor's scrolling decision.
         bool awaits_compositor_dispatch() const { return routed_through_compositor && event.has<Web::KeyEvent>(); }
 
         // When the view delivered an event that gives user activation, until something consumes that activation.
@@ -1269,6 +1314,7 @@ protected:
 
         // When the view delivered a paste shortcut, until the page reads the clipboard for it.
         Optional<MonotonicTime> paste_shortcut_time {};
+        WeakPtr<CanonicalDocument> shortcut_document {};
     };
     Vector<PendingInputEvent> m_pending_input_events;
 
@@ -1285,6 +1331,7 @@ protected:
         Web::Clipboard::SystemClipboardItem item;
     };
     Optional<ClipboardWrite> m_last_clipboard_write_by_a_page;
+    void finish_input_event(PendingInputEvent const&, Web::EventResult);
     void send_queued_input_events();
     void send_input_event(size_t index);
     bool may_scroll_for_key_event_in_compositor(size_t index) const;
@@ -1297,6 +1344,8 @@ protected:
     };
     Vector<InputToOpenLinkInNewTab> m_inputs_to_open_links_in_new_tabs;
     u64 m_next_input_event_id { 1 };
+    u64 m_first_history_input_id { 1 };
+    size_t m_history_input_step_index { 0 };
     bool m_debugger_is_attached { false };
     bool m_debugger_paused { false };
     Compositing::OverlayPointerState<Compositing::PausedDebuggerOverlayAction> m_debugger_overlay_pointer_state;
@@ -1461,6 +1510,9 @@ protected:
 
     TabIndicators m_tab_indicators;
     Vector<bool> m_playing_audio_indicator_transitions;
+    Vector<ScreenCapture::SourceDescription> m_shared_display_sources;
+    Optional<ScreenCapture::BrowserPickerAnswerForTesting> m_next_display_capture_choice_for_testing;
+    Optional<u64> m_open_display_capture_choice_for_testing;
     Web::ScreenWakeLockState m_screen_wake_lock_state { Web::ScreenWakeLockState::Released };
 
     Web::HTML::MuteState m_mute_state { Web::HTML::MuteState::Unmuted };

@@ -1,0 +1,11 @@
+- The app is called "Vedalia (Ladybird)" under its icon.
+
+- Starts on phones with a Linux kernel older than 5.9.
+
+- The Light theme isn't inverted by Android's expanded dark theme.
+
+- Sites behind Cloudflare's check, such as printables.com, open again.
+
+- A tap on a star rating, as in Microsoft Forms, chooses it.
+
+- The Ladybird engine as of 22 December 2026.

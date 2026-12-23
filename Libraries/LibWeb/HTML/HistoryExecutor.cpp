@@ -229,6 +229,11 @@ void HistoryExecutor::finalize_same_document_navigation(GC::Ref<LocalNavigable> 
     if (entry_to_replace)
         entry_to_replace_identity = session_history_entry_identity(*entry_to_replace);
 
+    // NB: Script can run between a directive state's creation and this, and the Hub requires a process to introduce
+    //     the IDs it allocates in order.
+    if (auto& directive_state = *target_entry->directive_state(); !directive_state.optional_cross_process_id().has_value())
+        directive_state.set_cross_process_id(m_page->client().allocate_cross_process_id());
+
     auto parameters = FinalizeSameDocumentNavigationHistoryOperationParameters {
         .navigable_id = target_navigable->id(),
         .document_id = target_navigable->active_document()->id(),
@@ -280,6 +285,8 @@ void HistoryExecutor::run_ui_beforeunload_check(CrossProcessId check_id, Vector<
         }
         auto& navigable = *navigables.first();
         on_complete = GC::create_function(navigable.heap(), GC::captures(navigable, *navigable.active_document(), navigation_id.release_value(), on_complete), [](auto& navigable, auto& document, auto& navigation_id, auto& on_complete, Result result, UnloadPromptShown shown) {
+            bool is_handed_off_to_external_software = navigable.take_navigation_handed_off_to_external_software(navigation_id);
+
             // 25.2. If unloadPromptCanceled is not "continue", or navigable's ongoing navigation is no longer navigationId:
             if (result != Result::Continue) {
                 on_complete->function()(result, shown);
@@ -293,7 +300,7 @@ void HistoryExecutor::run_ui_beforeunload_check(CrossProcessId check_id, Vector<
             // 25.3. Queue a global task on the navigation and traversal task source given navigable's active
             //       window to abort a document and its descendants given navigable's active document.
             // INTEROP: See LocalNavigable::take_navigation_handed_off_to_external_software().
-            if (navigable.take_navigation_handed_off_to_external_software(navigation_id)) {
+            if (is_handed_off_to_external_software) {
                 on_complete->function()(result, shown);
                 return;
             }

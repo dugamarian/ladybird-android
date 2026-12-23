@@ -286,7 +286,7 @@ class WPTContext:
                 for labels in itertools.product(subdomains, repeat=length)
             }
 
-        subdomains = make_subdomains_product({"www", "www1", "www2"})
+        subdomains = make_subdomains_product({"www", "www1", "www2", "élève"})
         not_subdomains = make_subdomains_product({"nonexistent"})
         logger = logging.getLogger("test-web-wptserve")
         with self.config_builder_class(
@@ -506,6 +506,28 @@ class TestHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    iframe_connections: Dict[str, int] = {}
+    iframe_connections_lock = threading.Lock()
+
+    def _serve_iframe_connection_count(self):
+        host = self.headers["Host"]
+        with self.iframe_connections_lock:
+            count = self.iframe_connections.get(host, 0) + 1
+            self.iframe_connections[host] = count
+        try:
+            time.sleep(0.25)
+            body = str(count).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        finally:
+            with self.iframe_connections_lock:
+                self.iframe_connections[host] -= 1
+                if not self.iframe_connections[host]:
+                    del self.iframe_connections[host]
+
     def do_GET(self):
         if self.headers.get("Upgrade", "").lower() == "websocket":
             self._serve_websocket_echo()
@@ -513,7 +535,9 @@ class TestHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
         request_path = self.path.partition("?")[0]
 
-        if request_path.startswith("/unblock/"):
+        if request_path == "/iframe-connection-count":
+            self._serve_iframe_connection_count()
+        elif request_path.startswith("/unblock/"):
             self._serve_unblock()
         elif request_path.startswith("/lock/"):
             self._serve_lock(urllib.parse.unquote(request_path[len("/lock/") :]))
@@ -1343,7 +1367,8 @@ def _setup_tls_test_servers(http_port, ca_cert_output):
         config[name] = server.socket.getsockname()[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
-    # Tests reach HTTPS origins on unique *.localhost hosts, which no wildcard can cover, so each host gets a leaf.
+    # Tests reach HTTPS origins on unique *.localhost and *.test hosts, which no wildcard can cover, so each host gets a
+    # leaf.
     @lru_cache(maxsize=128)
     def context_for_host(host):
         leaf = make_wpt_leaf([x509.DNSName(host)])
@@ -1356,7 +1381,7 @@ def _setup_tls_test_servers(http_port, ca_cert_output):
         return context
 
     def use_host_certificate(socket, server_name, _context):
-        if server_name and server_name.endswith(".localhost"):
+        if server_name and server_name.endswith((".localhost", ".test")):
             socket.context = context_for_host(server_name)
 
     assert wpt_ssl_context is not None

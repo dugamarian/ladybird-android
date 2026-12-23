@@ -85,7 +85,6 @@ class Tab(
     var isCrashed = false
     /** The page failed to load and Ladybird shows its error page (whose own URL is about:error). */
     var isErrorPage = false
-    var zoomLevel = 1f
     /** The page whose article the tab shows in reader view, while it's on the reader page. */
     var readerOf: String? = null
     val isReaderView get() = readerOf != null && url == ABOUT_SRCDOC
@@ -142,7 +141,6 @@ class Tab(
         newView.isIncognito = isIncognito
         view = newView
         isCrashed = false
-        zoomLevel = 1f
         host.configureNewView(this, newView)
         return newView
     }
@@ -405,10 +403,6 @@ class Tab(
     override fun onFullscreenWindow(enter: Boolean) = host.onTabFullscreenWindow(this, enter)
     override fun onFullScreenshot(requestId: Long, path: String?) = host.onTabFullScreenshot(this, requestId, path)
     override fun onSearchText(text: String) = host.onTabSearchText(this, text)
-
-    override fun onZoomChanged(level: Float) {
-        zoomLevel = level
-    }
 
     /** True for a tab that was opened only to start a download (a link to a file with target=_blank). */
     val hasNoPage get() = committedUrl == null || committedUrl == "about:blank"

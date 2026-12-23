@@ -22,12 +22,10 @@
 #include <LibWeb/CSS/EasingFunction.h>
 #include <LibWeb/CSS/Enums.h>
 #include <LibWeb/CSS/InstalledStyle.h>
-#include <LibWeb/CSS/PercentageOr.h>
 #include <LibWeb/CSS/PropertyID.h>
 #include <LibWeb/CSS/PseudoElement.h>
 #include <LibWeb/CSS/StyleRecordID.h>
 #include <LibWeb/CSS/StyleStructRef.h>
-#include <LibWeb/CSS/StyleValues/CalculatedStyleValue.h>
 #include <LibWeb/CSS/StyleValues/CursorStyleValue.h>
 #include <LibWeb/CSS/StyleValues/RustStyleValueHandle.h>
 #include <LibWeb/CSS/StyleValues/StyleValueList.h>
@@ -370,9 +368,7 @@ public:
 
     Gfx::FontCascadeList const& font_list() const { return m_inherited.font->font_list_value(); }
     CSSPixels font_size() const { return m_inherited.font->font_size; }
-    double font_size_for_lengths() const { return m_inherited.font->font_size_for_lengths(); }
     double font_weight() const { return m_inherited.font->font_weight; }
-    CSSPixels line_height() const { return m_inherited.font->line_height_used_value(); }
 
     int math_depth() const { return m_inherited.font->math_depth; }
 
@@ -459,8 +455,6 @@ public:
 
         WEB_API Gfx::FontCascadeList const& font_list_value() const;
         FontStyleKeyword font_style_keyword() const;
-        CSSPixels line_height_used_value() const { return CSSPixels::from_raw(ComputedValuesFFI::rust_font_values_line_height_used_raw(this)); }
-        double font_size_for_lengths() const { return ComputedValuesFFI::rust_font_values_font_size_for_lengths(this); }
     };
 
 private:

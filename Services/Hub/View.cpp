@@ -9,6 +9,7 @@
 #include <Hub/HubReplies.h>
 #include <Hub/HubRustFFI.h>
 #include <Hub/View.h>
+#include <LibWebView/DisplayCaptureManager.h>
 #include <LibWebView/PageHost.h>
 #include <LibWebView/PageTranslation.h>
 
@@ -288,6 +289,21 @@ void View::forward_callbacks_to_ui(bool is_tab)
                 ui->send<Messages::HubClient::ViewCancelPermissionPrompt>(view_id(), request);
         };
 
+        on_request_display_capture_choice = [this](u64 choice_id, ScreenCapture::SelectionOptions options, URL::Origin const& origin_of_asking_document) {
+            auto* ui = ConnectionFromUI::the();
+            if (!ui) {
+                answer_display_capture_choice(choice_id, {});
+                return;
+            }
+            push_state_to_ui();
+            ui->send<Messages::HubClient::ViewRequestDisplayCaptureChoice>(view_id(), choice_id, options, origin_of_asking_document);
+        };
+
+        on_withdraw_display_capture_choice = [this](u64 choice_id) {
+            if (auto* ui = ConnectionFromUI::the())
+                ui->send<Messages::HubClient::ViewWithdrawDisplayCaptureChoice>(view_id(), choice_id);
+        };
+
         on_request_security_key_prompt = [this](WebView::SecurityKeyPromptKind kind, String const& rp_id, ReadonlyBytes qr_code, Function<void()> on_cancel) {
             auto* ui = ConnectionFromUI::the();
             if (!ui) {
@@ -544,10 +560,8 @@ ViewState View::current_state() const
     state.shows_error_page = has_traversable() && traversable().active_document().creation_url() == URL::about_error();
     state.input_method_state = input_method_state();
     state.page_mute_state = page_mute_state();
-    state.plays_audio_indicator_visible = tab_indicator_visible(WebView::TabIndicator::PlayingAudio);
-    state.uses_location_indicator_visible = tab_indicator_visible(WebView::TabIndicator::UsingLocation);
-    state.uses_microphone_indicator_visible = tab_indicator_visible(WebView::TabIndicator::UsingMicrophone);
-    state.uses_camera_indicator_visible = tab_indicator_visible(WebView::TabIndicator::UsingCamera);
+    state.visible_tab_indicators = visible_tab_indicators();
+    state.shared_display_sources = shared_display_sources();
     state.page_background_color = page_background_color();
     state.crash_overlay_active = crash_overlay_active();
     state.crash_report_name = crash_report_name();

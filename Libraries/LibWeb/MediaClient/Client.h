@@ -56,7 +56,8 @@ public:
     Optional<Vector<DemuxedVideoFrame>> demux_video_frames(ReadonlyBytes media);
 
 private:
-    friend class RemoteVideoEncoder;
+    friend class RemoteLiveAudioSource;
+    friend class RemoteLivePictureSource;
     explicit Client(RustFFI::Client const*);
 
     RustFFI::Client const* m_client { nullptr };

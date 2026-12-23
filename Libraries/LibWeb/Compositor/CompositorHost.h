@@ -60,11 +60,6 @@ struct PlaceholderCanvasLink {
     u64 secret { 0 };
 };
 
-struct PlaceholderCanvasPixels {
-    RefPtr<Gfx::Bitmap> bitmap;
-    bool origin_clean { true };
-};
-
 // What the compositor needs to animate an image: it asks the decoder's session for the frames.
 struct AnimatedImageRegistration {
     i64 session_id { 0 };
@@ -138,6 +133,8 @@ public:
 
     OwnPtr<CompositorContextHandle> create_context(Web::CompositorContextId);
 
+    virtual CompositorConnection* compositor_connection() const = 0;
+
     struct Canvas2DTransport {
         void* stream { nullptr };
         CompositorConnection* connection { nullptr };
@@ -146,10 +143,7 @@ public:
     void flush_canvas_2d_stream();
     void discard_canvas_2d_stream();
 
-    Optional<PlaceholderCanvasLink> allocate_placeholder_canvas();
-    void release_placeholder_canvas(Compositing::CanvasId);
     void commit_placeholder_canvas(PlaceholderCanvasLink, Optional<Compositing::CanvasId> source_canvas_id, Gfx::IntSize, bool origin_clean);
-    PlaceholderCanvasPixels read_placeholder_canvas_pixels(Compositing::CanvasId, Gfx::IntRect);
 
     // Has the compositor draw an image into the target, which must be a shareable BGRA8888 bitmap with premultiplied
     // alpha. Returns false if nothing was drawn.
@@ -205,8 +199,6 @@ public:
 protected:
     CompositorHost();
 
-    // The connection to the compositor process, while there is one.
-    virtual CompositorConnection* compositor_connection() const = 0;
     // The first connection to the compositor process, waited for while there's never been one, or none if it's late.
     virtual CompositorConnection* wait_for_first_compositor_connection() { return nullptr; }
     virtual void context_was_destroyed(Web::CompositorContextId) { }

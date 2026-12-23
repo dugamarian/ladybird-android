@@ -120,7 +120,6 @@ fn style_rule_mutation_forks_current_selectors_and_declarations() {
 #[test]
 fn counter_style_mutation_preserves_names_and_descriptor_snapshots() {
     use crate::css::counter_style::*;
-    use crate::css::descriptor_block::rust_descriptor_block_set;
     let sheet = parse_shared_on_worker("@counter-style 初 { prefix: 'A'; } @counter-style 別 { prefix: 'B'; }");
     let rule = FfiCounterStyle::new(sheet.root(0).counter_style().cloned().unwrap());
     let other = FfiCounterStyle::new(sheet.root(1).counter_style().cloned().unwrap());
@@ -135,11 +134,10 @@ fn counter_style_mutation_preserves_names_and_descriptor_snapshots() {
         };
         let shared = snapshot(&rule);
         let retained = &rule;
-        let mut descriptors = Box::from_raw(rust_counter_style_descriptors(&rule));
+        let descriptors = Box::from_raw(rust_counter_style_descriptors(&rule));
         let other_descriptors = Box::from_raw(rust_counter_style_descriptors(&other));
         let data = other_descriptors.data();
-        let replacement = data.descriptors[0].view();
-        assert!(rust_descriptor_block_set(&mut descriptors, &replacement));
+        assert!(descriptors.set(data.descriptors[0].clone()));
         assert!(counter_style_set_name(&rule, view(&utf16("UPPER-ROMAN"))));
         assert_eq!(retained.name().units(), utf16("upper-roman"));
         assert_eq!(shared.name().units(), utf16("初"));
@@ -155,7 +153,7 @@ fn counter_style_mutation_preserves_names_and_descriptor_snapshots() {
             serialize_style_value_to_utf16(&shared.descriptors().descriptors[0].value),
             utf16("\"A\"")
         );
-        assert!(descriptors.remove(replacement.id, &replacement.name.to_utf16().unwrap()));
+        assert!(descriptors.remove(data.descriptors[0].id, data.descriptors[0].name.units()));
         assert!(retained.descriptors().descriptors.is_empty());
         assert_eq!(changed.descriptors().descriptors.len(), 1);
         assert!(counter_style_set_name(&rule, view(&utf16("名前 空白"))));
@@ -666,16 +664,18 @@ fn cached_sheets_share_across_urls_without_capturing_image_resource_contexts() {
 }
 
 #[test]
-fn cached_calculated_descriptors_keep_their_length_resolution_context() {
+fn cached_calculated_descriptors_keep_their_viewport() {
     let source =
-        utf16("@counter-style contextual { system: numeric; symbols: 'a' 'b'; pad: calc(sign(1em - 1px) + 1) '0'; }");
+        utf16("@counter-style contextual { system: numeric; symbols: 'a' 'b'; pad: calc(sign(1vw - 1px) + 1) '0'; }");
     let mut context = super::tests::parse_context();
-    let lengths = crate::css::style_compute::FfiLengthResolutionContext::default();
-    context.length_resolution_context = Some(&lengths);
+    let viewport = crate::css::media_features::FfiViewportSize::default();
+    context.viewport_size = Some(&viewport);
     let first = parse(&source, &context);
-    let mut larger_lengths = lengths;
-    larger_lengths.font_metrics.font_size = 16.0;
-    context.length_resolution_context = Some(&larger_lengths);
+    let larger_viewport = crate::css::media_features::FfiViewportSize {
+        width: 800.0,
+        ..viewport
+    };
+    context.viewport_size = Some(&larger_viewport);
     let second = parse(&source, &context);
     assert!(!Arc::ptr_eq(&first, &second));
     let repeated = parse(&source, &context);
@@ -699,23 +699,18 @@ fn cache_keys_include_parsing_context_and_replay_side_effects() {
     assert!(Arc::ptr_eq(&first, &with_base_url));
     context.document_base_url = ak::Span::default();
 
-    let lengths = crate::css::style_compute::FfiLengthResolutionContext::default();
-    context.length_resolution_context = Some(&lengths);
-    let with_lengths = parse(&source, &context);
-    let mut resized_lengths = lengths;
-    resized_lengths.viewport_width = 800.0;
-    context.length_resolution_context = Some(&resized_lengths);
+    let viewport = crate::css::media_features::FfiViewportSize::default();
+    context.viewport_size = Some(&viewport);
+    let with_viewport = parse(&source, &context);
+    let resized_viewport = crate::css::media_features::FfiViewportSize {
+        width: 800.0,
+        ..viewport
+    };
+    context.viewport_size = Some(&resized_viewport);
     let resized = parse(&source, &context);
-    assert!(Arc::ptr_eq(&first, &with_lengths));
-    assert!(Arc::ptr_eq(&with_lengths, &resized));
-    let mut resolved_viewport_length = false;
-    let mut tracking_lengths = resized_lengths;
-    tracking_lengths.resolved_viewport_relative_length = &raw mut resolved_viewport_length;
-    context.length_resolution_context = Some(&tracking_lengths);
-    let tracked = parse(&source, &context);
-    let tracked_again = parse(&source, &context);
-    assert!(!Arc::ptr_eq(&tracked, &tracked_again));
-    context.length_resolution_context = None;
+    assert!(Arc::ptr_eq(&first, &with_viewport));
+    assert!(Arc::ptr_eq(&with_viewport, &resized));
+    context.viewport_size = None;
 
     let random_index = crate::css::parser::value_parser::RandomFunctionIndex::new(7);
     context.random_function_index = Some(&random_index);
@@ -1119,15 +1114,15 @@ fn media_mutation_preserves_live_owners_and_shared_snapshots() {
         let shared = Box::from_raw(rust_media_list_share(&media));
         assert!(rust_media_list_evaluate(
             &media,
-            crate::css::parser::query_parser::FfiMediaEnvironment::new(None, None)
+            crate::css::parser::query_parser::FfiMediaEnvironment::new(None)
         ));
-        assert!(rust_media_list_matches(&retained));
-        assert!(!rust_media_list_matches(&shared));
+        assert!(retained.matches());
+        assert!(!shared.matches());
         assert!(matches!(
             media.delete_medium(ak::Utf16StringUnits::Utf16(&utf16("all"))),
             MediaListDeleteResult::Removed
         ));
-        assert!(!rust_media_list_matches(&media));
+        assert!(!media.matches());
         assert_eq!(text(&retained), utf16("print"));
         assert_eq!(text(&shared), utf16("all, print"));
         assert!(!media.append_medium(ak::Utf16StringUnits::Utf16(&utf16("PRINT"))));
@@ -1146,7 +1141,7 @@ fn media_mutation_preserves_live_owners_and_shared_snapshots() {
             MediaListDeleteResult::Removed
         ));
         assert_eq!(rust_media_list_length(&retained), 0);
-        assert!(rust_media_list_matches(&retained));
+        assert!(retained.matches());
         let mut item = Vec::<u16>::new();
         assert!(!rust_media_list_item(
             &retained,
@@ -1207,13 +1202,13 @@ fn function_descriptor_blocks_retain_worker_parsed_values() {
 
 #[test]
 fn descriptor_mutation_forks_worker_parsed_data() {
-    use crate::css::descriptor_block::{FfiDescriptorBlock, rust_descriptor_block_set};
+    use crate::css::descriptor_block::{DescriptorData, FfiDescriptorBlock};
     use crate::css::descriptor_metadata::descriptor_metadata;
     let sheet = parse_shared_on_worker(
         "@page { margin-top: 13px; margin-left: 29px; margin-top: 17px } @font-face { font-family: 色; src: local(色) }",
     );
     assert_eq!(sheet.roots.len(), 2);
-    let mut page = FfiDescriptorBlock::new(sheet.root(0).descriptor_block().cloned().unwrap());
+    let page = FfiDescriptorBlock::new(sheet.root(0).descriptor_block().cloned().unwrap());
     let shared = FfiDescriptorBlock::new(sheet.root(0).descriptor_block().cloned().unwrap());
     let font = sheet.root(1).descriptor_block().cloned().unwrap();
     drop(sheet);
@@ -1228,15 +1223,10 @@ fn descriptor_mutation_forks_worker_parsed_data() {
         descriptor_metadata(1, &utf16("margin-top")).unwrap().id
     );
     let original = data.descriptors[1].value.clone();
-    unsafe {
-        let original = data.descriptors[1].view();
-        let replacement = crate::css::descriptor_block::FfiDescriptor {
-            name: original.name,
-            id: original.id,
-            value: StyleValueArc::as_ptr(&data.descriptors[0].value).cast(),
-        };
-        assert!(rust_descriptor_block_set(&mut page, &replacement));
-    }
+    assert!(page.set(DescriptorData {
+        value: data.descriptors[0].value.clone(),
+        ..data.descriptors[1].clone()
+    }));
     assert!(StyleValueArc::ptr_eq(&shared.data().descriptors[1].value, &original));
     assert!(StyleValueArc::ptr_eq(
         &page.data().descriptors[1].value,

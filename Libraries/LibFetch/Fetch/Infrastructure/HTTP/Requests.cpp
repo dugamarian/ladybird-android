@@ -151,7 +151,7 @@ HTTP::Cookie::SameSiteContext Request::same_site_context() const
         && (m_destination == Destination::Document || (!m_destination.has_value() && m_original_destination == Destination::Document));
     return {
         .status = same_site_status(),
-        .is_top_level_navigation = is_top_level_navigation,
+        .is_top_level_navigation = is_top_level_navigation || m_uses_top_level_navigation_state,
         .is_safe_method = m_method.is_one_of("GET"sv, "HEAD"sv, "OPTIONS"sv, "TRACE"sv),
     };
 }
@@ -338,6 +338,7 @@ NonnullRefPtr<Request> Request::clone() const
     new_request->set_parser_metadata(m_parser_metadata);
     new_request->set_reload_navigation(m_reload_navigation);
     new_request->m_reloaded_document_same_site_status = m_reloaded_document_same_site_status;
+    new_request->m_uses_top_level_navigation_state = m_uses_top_level_navigation_state;
     new_request->set_history_navigation(m_history_navigation);
     new_request->set_user_activation(m_user_activation);
     new_request->set_text_directive_user_activation(m_text_directive_user_activation);
@@ -347,6 +348,7 @@ NonnullRefPtr<Request> Request::clone() const
     new_request->set_render_blocking(m_render_blocking);
     new_request->set_url_list(m_url_list);
     new_request->set_redirect_count(m_redirect_count);
+    new_request->set_redirected_by_extension(m_redirected_by_extension);
     new_request->set_response_tainting(m_response_tainting);
     new_request->set_prevent_no_cache_cache_control_header_modification(m_prevent_no_cache_cache_control_header_modification);
     new_request->set_done(m_done);

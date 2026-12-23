@@ -21,7 +21,6 @@ use liburl_rust::FfiOrigin;
 use super::broadcast_channel::{BROADCAST_CHANNEL_MESSAGE_CLASS, BroadcastChannel, BroadcastChannelMessage};
 use super::event_source::EventSource;
 use super::image_bitmap::ImageBitmap;
-use super::image_bitmap_rendering_context::ImageBitmapRenderingContext;
 use super::message_event::{MessageEvent, MessageEventInit, MessageEventSource};
 use super::message_port::MessagePort;
 use super::storage::{Storage, StorageType};
@@ -117,12 +116,6 @@ pub extern "C" fn web_rust_message_port_entangle(port: &InterfaceCell, remote_po
     MessagePort::entangle(vm, port, remote_port);
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn web_rust_message_port_entangled_port(port: &InterfaceCell) -> *mut c_void {
-    let port = port.object::<MessagePort>();
-    port.entangled_port().map_or(core::ptr::null_mut(), cell_into_abi)
-}
-
 /// Sets the port's message event target, https://html.spec.whatwg.org/multipage/web-messaging.html#message-event-target
 #[unsafe(no_mangle)]
 pub extern "C" fn web_rust_message_port_set_message_event_target(
@@ -144,11 +137,6 @@ pub extern "C" fn web_rust_message_port_enable(port: &InterfaceCell) {
 #[unsafe(no_mangle)]
 pub extern "C" fn web_rust_message_port_pending_outgoing_message_count(port: &InterfaceCell) -> usize {
     port.object::<MessagePort>().pending_outgoing_message_count()
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn web_rust_message_port_fail_next_transfer_for_testing(port: &InterfaceCell) {
-    port.object::<MessagePort>().fail_next_transfer_for_testing();
 }
 
 /// The transfer steps of the MessagePort of a new channel to a worker, which C++ runs outside
@@ -181,27 +169,6 @@ pub extern "C" fn web_rust_message_port_transfer_steps(
 #[unsafe(no_mangle)]
 pub extern "C" fn web_rust_message_port_give_up_on_parked_end(token: u64) {
     give_up_on_parked_end(token);
-}
-
-/// How the port reaches the port it is entangled with, as an ASCII string that lives forever, for tests.
-///
-/// # Safety
-///
-/// `port` must be a live cell of a MessagePort, and `out_kind` must be valid for a write.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn web_rust_message_port_entanglement_kind(
-    port: &InterfaceCell,
-    out_kind: *mut ak::Span<'static, u8>,
-) {
-    let kind = port.object::<MessagePort>().entanglement_kind();
-    // SAFETY: The caller passes a pointer that is valid for a write.
-    unsafe { out_kind.write(ak::Span::new(kind.as_bytes())) };
-}
-
-/// Whether the transport of the port closed, for tests.
-#[unsafe(no_mangle)]
-pub extern "C" fn web_rust_message_port_transport_is_closed_for_testing(port: &InterfaceCell) -> bool {
-    port.object::<MessagePort>().transport_is_closed_for_testing()
 }
 
 /// The transfer-receiving steps of a MessagePort that C++ runs outside StructuredDeserializeWithTransfer, which wrap the
@@ -455,26 +422,6 @@ pub unsafe extern "C" fn web_window_queue_posted_message(
 
 /// The Gfx::DecodedImageFrame of the output bitmap of the context, which stays valid until the output bitmap changes,
 /// or null for none.
-#[unsafe(no_mangle)]
-pub extern "C" fn web_image_bitmap_rendering_context_frame(context: &InterfaceCell) -> *const c_void {
-    context.object::<ImageBitmapRenderingContext>().raw_frame()
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn web_image_bitmap_rendering_context_is_blank(context: &InterfaceCell) -> bool {
-    context.object::<ImageBitmapRenderingContext>().is_blank()
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn web_image_bitmap_rendering_context_origin_clean(context: &InterfaceCell) -> bool {
-    context.object::<ImageBitmapRenderingContext>().origin_clean()
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn web_image_bitmap_rendering_context_alpha(context: &InterfaceCell) -> bool {
-    context.object::<ImageBitmapRenderingContext>().alpha()
-}
-
 /// https://html.spec.whatwg.org/multipage/server-sent-events.html#dom-eventsource
 #[unsafe(no_mangle)]
 pub extern "C" fn web_rust_event_source_process_response(

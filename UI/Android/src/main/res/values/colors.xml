@@ -4,14 +4,12 @@
     Brand colors are the same in both themes.
 -->
 <resources>
-    <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
 
     <!-- Brand -->
     <color name="brand_indigo">#FF2A1373</color>
     <color name="brand_indigo_900">#FF190C4A</color>
     <color name="brand_slate">#FF6D98CC</color>
-    <color name="brand_violet">#FF8A64E5</color>
     <color name="brand_violet_100">#FFCAB5FF</color>
     <color name="brand_violet_10">#FFE0D4FF</color>
 
@@ -24,9 +22,7 @@
     <color name="text_secondary">#FF5A5A63</color>
     <color name="text_strong">#FF2E2E33</color>
     <color name="accent">#FF6A39DB</color>
-    <color name="accent_hover">#FF3C28A1</color>
     <color name="on_accent">#FFFFFFFF</color>
-    <color name="hero_glow">#248A64E5</color>
     <color name="accent_tint">#146A39DB</color>
 
     <!-- Browser chrome: Ladybird's indigo around the page, with white icons and a violet loading bar and focus ring -->
@@ -43,7 +39,6 @@
     <color name="switcher_bg">@color/subtle_bg</color>
     <color name="card_bg">@color/page_bg</color>
     <color name="card_selected">@color/accent</color>
-    <color name="tile_bg">@color/subtle_bg</color>
 
     <!-- The menu: like ladybird.org's cards, a plain surface with a hairline border, and neutral icons -->
     <color name="menu_bg">@color/page_bg</color>
@@ -53,9 +48,10 @@
     <color name="menu_divider">@color/border_light</color>
 
     <!-- The new tab page: the site's brand band at the top, then the page with subtle cards for the tiles -->
-    <color name="ntp_hero_bottom">@color/brand_indigo_900</color>
-    <color name="ntp_hero_light">#4D8A64E5</color>
     <color name="ntp_bg">@color/page_bg</color>
+    <!-- The band at the top, the same in both themes: a deeper indigo and a violet light, after the dark theme's -->
+    <color name="ntp_hero_bottom">#FF0D0628</color>
+    <color name="ntp_hero_light">#338A64E5</color>
     <color name="ntp_search">@color/page_bg</color>
     <color name="ntp_search_border">@android:color/transparent</color>
     <color name="ntp_tagline">@color/brand_violet_10</color>
@@ -76,9 +72,6 @@
     <color name="incognito_border">#FF403C4C</color>
     <color name="incognito_text">#FFFFFFFF</color>
     <color name="incognito_text_secondary">#FFD2CDDC</color>
-    <!-- The site's download button: color-mix(accent, white 14%) to color-mix(accent, indigo 22%) -->
-    <color name="cta_top">#FF7F55E0</color>
-    <color name="cta_bottom">#FF5C31C4</color>
 
     <!-- Tab groups: Chrome's group colors (the dark theme's are in values-night) -->
     <color name="group_grey">#FF5F6368</color>

@@ -25,8 +25,6 @@
 #include <AK/ScopeGuard.h>
 #include <AK/Utf8View.h>
 #include <LibGC/Heap.h>
-#include <LibGfx/Font/FontDatabase.h>
-#include <LibGfx/Font/FontStyleMapping.h>
 #include <LibWeb/Animations/AnimationEffect.h>
 #include <LibWeb/Animations/RecordHandles.h>
 #include <LibWeb/Bindings/PrincipalHostDefined.h>
@@ -37,13 +35,9 @@
 #include <LibWeb/CSS/ComputedStyleWorkingSet.h>
 #include <LibWeb/CSS/CustomPropertyData.h>
 #include <LibWeb/CSS/CustomPropertyRegistration.h>
-#include <LibWeb/CSS/FontComputer.h>
-#include <LibWeb/CSS/FontFace.h>
-#include <LibWeb/CSS/FontFaceState.h>
 #include <LibWeb/CSS/Parser/Parser.h>
 #include <LibWeb/CSS/Parser/SyntaxParsing.h>
 #include <LibWeb/CSS/PropertyNameAndID.h>
-#include <LibWeb/CSS/StyleComputeFFI.h>
 #include <LibWeb/CSS/StyleComputer.h>
 #include <LibWeb/CSS/StyleEngineInput.h>
 #include <LibWeb/CSS/StyleProperty.h>
@@ -57,6 +51,7 @@
 #include <LibWeb/CSS/StyleValues/PercentageStyleValue.h>
 #include <LibWeb/CSS/StyleValues/StyleValueList.h>
 #include <LibWeb/CSS/Zoom.h>
+#include <LibWeb/ComputedValuesRustFFI.h>
 #include <LibWeb/DOM/Attr.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/Element.h>
@@ -80,7 +75,6 @@
 #include <LibWeb/Namespace.h>
 #include <LibWeb/Page/Page.h>
 #include <LibWeb/Page/RenderingStats.h>
-#include <LibWeb/Platform/FontPlugin.h>
 #include <LibWeb/SVG/SVGElement.h>
 #include <LibWeb/StyleValueRustFFI.h>
 #include <LibWeb/ValueParserRustFFI.h>
@@ -104,7 +98,6 @@ GC_DEFINE_ALLOCATOR(StyleComputer);
 
 StyleComputer::StyleComputer(DOM::Document& document)
     : m_document(document)
-    , m_root_element_font_metrics(16, Platform::FontPlugin::the().default_font(16)->pixel_metrics(), normal_line_height(Platform::FontPlugin::the().default_font(16)->pixel_metrics()))
     , m_style_engine(this)
 {
     m_style_change_generation = next_style_change_generation();
@@ -478,7 +471,7 @@ NonnullOwnPtr<StyleComputer::AnimationSample> StyleComputer::begin_animation_sam
         .device_pixels_per_css_pixel = m_document->page().client().device_pixels_per_css_pixel(),
         .initial_font_size_raw = InitialValues::font_size().raw_value(),
         .default_font_size_raw = default_user_font_size().raw_value(),
-        .root_effective_zoom = root_element_effective_zoom(),
+        .root_effective_zoom = 0,
     };
 
     sample->input = {
@@ -1061,9 +1054,8 @@ Vector<PresentationalHint> StyleComputer::collect_presentational_hint_properties
     // Which properties a hint decides is a fact about the element, and this is the one place that
     // knows it: mapping the attributes needs the element fully built, and for a table cell it needs
     // the table's computed style, so it cannot be done when the element arrives.
-    if (element.presentational_hint_properties_need_publication(properties)
-        && record_element_presentational_hint_properties(element, properties))
-        element.did_publish_presentational_hint_properties(properties);
+    // NB: The style engine ignores hints that are the ones it has.
+    record_element_presentational_hint_properties(element, properties);
     return properties;
 }
 
@@ -1156,13 +1148,6 @@ void StyleComputer::sweep_custom_property_environments() const
     m_inheritable_custom_property_environments.remove_all_matching([](auto&, InheritableCustomPropertyEnvironment const& entry) { return entry.environment->ref_count() == 1; });
 }
 
-void StyleComputer::update_root_element_font_metrics(ComputedValues const& values)
-{
-    m_root_element_font_metrics = Length::FontMetrics { values.font_size_for_lengths(), values.font_list().first_available_font().pixel_metrics(), values.line_height() };
-    m_root_element_font_metrics_depend_on_viewport_metrics = values.font_metrics_depend_on_viewport_metrics();
-    m_root_element_effective_zoom = values.effective_zoom();
-}
-
 CSSPixels StyleComputer::default_user_font_size()
 {
     // FIXME: This value should be configurable by the user.
@@ -1178,8 +1163,6 @@ StyleRecordID StyleComputer::intern_document_style(Layout::BegunRead const& read
         for (auto const& scheme : *document_supported_color_schemes)
             document_supported_color_scheme_codes.unchecked_append(to_underlying(preferred_color_scheme_from_string(scheme)));
     }
-    auto length_resolution_context = CSS::Length::ResolutionContext::for_document(document());
-    auto viewport_rect = m_viewport_rect;
     ComputedValuesFFI::FfiDocumentLonghandInput const input {
         .color_scheme_input = {
             .preferred_color_scheme = static_cast<u8>(to_underlying(document().page().preferred_color_scheme())),
@@ -1187,17 +1170,16 @@ StyleRecordID StyleComputer::intern_document_style(Layout::BegunRead const& read
             .document_supported_scheme_codes = document_supported_color_scheme_codes.data(),
             .document_supported_scheme_count = document_supported_color_scheme_codes.size(),
         },
-        .length_resolution_context = to_ffi_length_resolution_context(length_resolution_context),
         .device_pixels_per_css_pixel = m_document->page().client().device_pixels_per_css_pixel(),
         .initial_font_size_raw = InitialValues::font_size().raw_value(),
         .default_font_size_raw = default_user_font_size().raw_value(),
-        .viewport_width = viewport_rect.width().to_double(),
-        .viewport_height = viewport_rect.height().to_double(),
+        .viewport_width = m_viewport_rect.width().to_double(),
+        .viewport_height = m_viewport_rect.height().to_double(),
     };
     if (auto record = ComputedValuesFFI::rust_intern_document_style(m_style_engine.host(), &read, &input, document().style_node_id().value()))
         return StyleRecordID { record };
     // The engine resolves the document style's font, so a document never styled gives it its fonts first.
-    m_style_engine.publish_font_faces(document().font_computer());
+    m_style_engine.publish_font_faces(document());
     return StyleRecordID { ComputedValuesFFI::rust_intern_document_style(m_style_engine.host(), &read, &input, document().style_node_id().value()) };
 }
 
@@ -1298,70 +1280,5 @@ static_assert(to_underlying(FontStyleKeyword::Italic) == 1);
 static_assert(to_underlying(FontStyleKeyword::Left) == 2);
 static_assert(to_underlying(FontStyleKeyword::Right) == 3);
 static_assert(to_underlying(FontStyleKeyword::Oblique) == 4);
-
-NonnullRefPtr<StyleValue const> StyleComputer::compute_font_style(NonnullRefPtr<StyleValue const> const& absolutized_value)
-{
-    // https://drafts.csswg.org/css-fonts-4/#font-style-prop
-    // the keyword specified, plus angle in degrees if specified
-
-    // The keyword-to-font-style-keyword mapping lives in the Rust style computation core.
-    // NB: We always parse as a font-style value, but StylePropertyMap is able to set a keyword value directly.
-    auto computation = ComputedValuesFFI::rust_compute_font_style(absolutized_value->rust_style_value_data());
-    if (computation.is_keyword)
-        return StyleValue::adopt_rust_style_value_data(StyleValueFFI::rust_style_value_create_font_style(computation.font_style_keyword, nullptr));
-
-    return absolutized_value;
-}
-
-int StyleComputer::font_slope(StyleValue const& computed_font_style)
-{
-    // FIXME: Implement `left`, `right`, and `oblique <angle>`
-    switch (static_cast<FontStyleKeyword>(computed_font_style.rust_style_value_data()->font_style.font_style)) {
-    case FontStyleKeyword::Italic:
-        static int italic_slope = Gfx::name_to_slope("Italic"sv);
-        return italic_slope;
-    case FontStyleKeyword::Oblique:
-        static int oblique_slope = Gfx::name_to_slope("Oblique"sv);
-        return oblique_slope;
-    case FontStyleKeyword::Normal:
-    default:
-        static int normal_slope = Gfx::name_to_slope("Normal"sv);
-        return normal_slope;
-    }
-}
-
-NonnullRefPtr<StyleValue const> StyleComputer::compute_font_weight(NonnullRefPtr<StyleValue const> const& absolutized_value, Optional<DOM::AbstractElement> const& inheritance_parent)
-{
-    auto inherited_font_weight = inheritance_parent.has_value() && inheritance_parent->has_style()
-        ? inheritance_parent->computed_style()->font_weight()
-        : InitialValues::font_weight();
-
-    // The weight chart lives in the Rust style computation core.
-    auto result = ComputedValuesFFI::rust_compute_font_weight(absolutized_value->rust_style_value_data(), inherited_font_weight);
-    if (result.handled) {
-        if (result.unchanged)
-            return absolutized_value;
-        return NumberStyleValue::create(result.value);
-    }
-
-    // AD-HOC: Anywhere we support a numbers we should also support calcs
-    VERIFY(absolutized_value->is_calculated());
-    return NumberStyleValue::create(absolutized_value->as_calculated().resolve_number({}).value());
-}
-
-NonnullRefPtr<StyleValue const> StyleComputer::compute_font_width(NonnullRefPtr<StyleValue const> const& absolutized_value)
-{
-    // The width keyword percentage table lives in the Rust style computation core.
-    auto result = ComputedValuesFFI::rust_compute_font_width(absolutized_value->rust_style_value_data());
-    if (result.handled) {
-        if (result.unchanged)
-            return absolutized_value;
-        return PercentageStyleValue::create(Percentage(result.value));
-    }
-
-    // AD-HOC: We support calculated percentages as well
-    VERIFY(absolutized_value->is_calculated());
-    return PercentageStyleValue::create(absolutized_value->as_calculated().resolve_percentage({}).value());
-}
 
 }

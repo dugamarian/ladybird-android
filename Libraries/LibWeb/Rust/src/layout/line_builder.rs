@@ -193,6 +193,8 @@ pub(crate) struct LineBuilder<'builder, 'context> {
     current_line_committed_pending_margin: bool,
     pending_margin_follows_block_level_box: bool,
     containing_style: StyleValues<'context>,
+    /// Whether the lines are those of a horizontal-in-vertical composition.
+    holds_composition: bool,
     fragment_facts_cache: Cell<Option<(Node, line_box_fragment::FragmentBuildFacts)>>,
     style_cache: Cell<Option<(Node, StyleValues<'context>)>>,
     /// The lookups behind the facts last asked for. Keeping the facts themselves copied the pass they
@@ -294,6 +296,11 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             current_line_committed_pending_margin: false,
             pending_margin_follows_block_level_box: false,
             containing_style: style,
+            holds_composition: context.facts(context.containing_block).is_anonymous()
+                && node_facts::anonymous_box_holds_composition(
+                    *style,
+                    *context.style(context.parent_node(context.containing_block)),
+                ),
             fragment_facts_cache: Cell::new(None),
             style_cache: Cell::new(None),
             facts_cache: Cell::new(None),
@@ -358,6 +365,21 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         line.fragments.last().is_none_or(|fragment| {
             fragment.ends_in_whitespace() && self.style(fragment.style_source).text_wrap_mode() == text_wrap_mode::WRAP
         })
+    }
+
+    fn text_layout_bounds(
+        &self,
+        style: StyleValues<'_>,
+        font: Option<&libgfx_rust::font::FontHandle>,
+    ) -> TextLayoutBounds {
+        let bounds = TextLayoutBounds::new(style, font);
+        // NB: A horizontal-in-vertical composition is marked as one character of the vertical line it's in, whose own
+        //     bounds have the room for that.
+        if self.holds_composition {
+            bounds
+        } else {
+            bounds.with_emphasis_marks(style)
+        }
     }
 
     fn containing_style(&self) -> StyleValues<'_> {
@@ -918,7 +940,9 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         self.prepare_to_append_inline_content();
         let line_index = self.ensure_last_line_index();
         let facts = self.fragment_facts(node);
-        let block_size = TextLayoutBounds::new(self.style(facts.style_source), None).block_size();
+        let block_size = self
+            .text_layout_bounds(self.style(facts.style_source), None)
+            .block_size();
         let bidi = self.bidi_for_position(bidi_position);
         self.line_mut(line_index).add_fragment(
             node,
@@ -1021,6 +1045,9 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         style: StyleValues,
     ) {
         self.prepare_to_append_inline_content();
+        if self.current_line_is_empty() {
+            item.take_autospace_gap_at_line_start(prepared);
+        }
         let line_index = self.ensure_last_line_index();
         let mut line = self.line_mut(line_index);
         let glyphs = item.take_glyph_run(prepared);
@@ -1047,14 +1074,21 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         &mut self,
         prepared: &prepared_inline_content::PreparedInlineContent,
         style: StyleValues,
+        glyph_count: usize,
     ) {
         self.prepare_to_append_inline_content();
         let line_index = self.ensure_last_line_index();
         let mut line = self.line_mut(line_index);
         debug_assert!(prepared.bidi.is_none());
         debug_assert!(!self.may_justify_lines);
-        for text in &prepared.items {
-            let glyphs = prepared.glyph_run(text);
+        for (index, text) in prepared.items.iter().enumerate() {
+            let mut glyphs = prepared.glyph_run(text);
+            // Words and spaces from one text node in one font usually end up in the same fragment.
+            // Leave room for them on the first append. A lone item can keep sharing its shape.
+            if index == 0 && prepared.fonts.len() == 1 && prepared.items.len() > 1 {
+                let additional = glyph_count - glyphs.glyphs.len();
+                glyphs.glyphs.to_mut().reserve(additional);
+            }
             let font = glyphs.font;
             let inline_size = CssPixels::nearest_value_for_f32(glyphs.width);
             line.add_fragment(
@@ -1063,7 +1097,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
                 text.length_in_node(),
                 FragmentEdges::default(),
                 inline_size,
-                || TextLayoutBounds::new(style, Some(font)).block_size(),
+                || self.text_layout_bounds(style, Some(font)).block_size(),
                 CssPixels::default(),
                 CssPixels::default(),
                 Some(glyphs),
@@ -1078,18 +1112,17 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         self.max_block_size_on_current_line = self.max_block_size_on_current_line.max(line_block_length);
     }
 
-    /// The preceding word already started this line. Borrow both items from the queue,
-    /// since neither needs splitting or tracking for a clamp.
-    pub(super) fn append_fitting_pair(
+    /// The preceding word started this line. Borrow all the following spaces
+    /// and words that fit, and update the line's block size once.
+    pub(super) fn append_fitting_text(
         &mut self,
-        space: &inline_level_iterator::Item,
-        word: &inline_level_iterator::Item,
+        items: &[inline_level_iterator::Item],
         prepared: &prepared_inline_content::PreparedInlineContent,
         style: StyleValues,
     ) {
         debug_assert!(!self.context().parent.has_line_clamp());
         let mut line = self.line_mut(self.line_count() - 1);
-        for item in [space, word] {
+        for item in items {
             let glyphs = item.glyph_run(prepared).expect("a text item has a glyph run");
             self.add_text_fragment(
                 &mut line,
@@ -1122,7 +1155,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             item.length_in_node,
             FragmentEdges::from_item(item, edges),
             item.inline_size,
-            || TextLayoutBounds::new(style, Some(font)).block_size(),
+            || self.text_layout_bounds(style, Some(font)).block_size(),
             CssPixels::default(),
             CssPixels::default(),
             Some(glyphs),
@@ -1519,7 +1552,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         style: StyleValues,
     ) -> TextLayoutBounds {
         let fragment = &self.line(line_index).fragments[fragment_index];
-        TextLayoutBounds::new(style, fragment.glyphs.as_ref().map(|glyphs| &glyphs.font))
+        self.text_layout_bounds(style, fragment.glyphs.as_ref().map(|glyphs| &glyphs.font))
     }
 
     /// How far the box that `metrics` describe reaches above the baseline of the line box, where `style` aligns it
@@ -1735,7 +1768,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
                     if self.line_relative_aligned_subtree_root(ancestor).is_none()
                         && self.inline_box_has_strut_on_line(text, ancestor)
                     {
-                        let ascent = TextLayoutBounds::new(self.style(ancestor), None).ascent - ancestor_shift;
+                        let ascent = self.text_layout_bounds(self.style(ancestor), None).ascent - ancestor_shift;
                         line_box_baseline = line_box_baseline.max(ascent);
                     }
                     ancestor_shift -= shift;
@@ -1766,7 +1799,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             let mut ancestor_shift = enclosing_shift;
             for (ancestor, shift) in enclosing_shifts {
                 if self.inline_box_has_strut_on_line(text, ancestor) {
-                    let ascent = TextLayoutBounds::new(self.style(ancestor), None).ascent - ancestor_shift;
+                    let ascent = self.text_layout_bounds(self.style(ancestor), None).ascent - ancestor_shift;
                     line_box_baseline = line_box_baseline.max(ascent);
                 }
                 ancestor_shift -= shift;
@@ -1785,14 +1818,13 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         line_box_baseline
     }
 
-    fn line_text_facts(&self, line_index: usize, strut_fragment_start: usize) -> Option<LineTextFacts> {
+    fn line_text_facts(&self, line: &line_box::LineBoxData, strut_fragment_start: usize) -> Option<LineTextFacts> {
         if !self
             .facts(self.context().containing_block)
             .document_in_line_height_quirks_mode()
         {
             return None;
         }
-        let line = self.line(line_index);
         let fragments = &line.fragments[..strut_fragment_start];
         let is_content = |fragment: &line_box_fragment::LineBoxFragmentData| {
             fragment.takes_part_in_line_alignment() && !Self::is_collapsible_whitespace(fragment)
@@ -2061,33 +2093,38 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             return;
         }
         self.last_line_needs_update = false;
-        if self.line_count() == 0 {
+        let lines = self.context.line_data();
+        let Some(line) = lines.line_boxes.last() else {
             return;
-        }
-        let line_index = self.line_count() - 1;
-        if self.line(line_index).has_block_level_box {
+        };
+        let line_index = lines.line_boxes.len() - 1;
+        if line.has_block_level_box {
             self.should_advance_to_last_line_box_block_end = false;
             return;
         }
-        let has_fragments = !self.line(line_index).fragments.is_empty();
+        let has_fragments = !line.fragments.is_empty();
+        let has_content = has_fragments || line.has_forced_break;
+        drop(lines);
         // NB: A line that holds nothing but a forced break is a line box all the same, so the margins before it end
         //     there as they do before any other.
-        if has_fragments || self.line(line_index).has_forced_break {
+        if has_content {
             self.prepare_to_append_inline_content();
         }
-        let text = self.line_text_facts(line_index, self.line(line_index).fragments.len());
+        let lines = self.context.line_data();
+        let line = &lines.line_boxes[line_index];
+        let text = self.line_text_facts(line, line.fragments.len());
         let text = text.as_ref();
-        if self.line(line_index).takes_inline_box_struts() {
-            let strut_count = self.line(line_index).inline_box_struts.len();
-            for strut_index in 0..strut_count {
-                let box_ = self.line(line_index).inline_box_struts[strut_index].box_;
+        if line.takes_inline_box_struts() {
+            for strut in &line.inline_box_struts {
+                let box_ = strut.box_;
                 if !self.strut_brings_line_height(line_index, text, box_) {
                     continue;
                 }
-                let block_size = TextLayoutBounds::new(self.style(box_), None).block_size();
+                let block_size = self.text_layout_bounds(self.style(box_), None).block_size();
                 self.max_block_size_on_current_line = self.max_block_size_on_current_line.max(block_size);
             }
         }
+        drop(lines);
         let containing_style = self.containing_style;
         // NB: Under the line-height quirk, a line without the strut of the block container is as tall as its content.
         let strut_block_size = if self.line_has_strut_of_block_container(line_index, text) {
@@ -2096,7 +2133,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             CssPixels::default()
         };
         let unclamped_line_block_size = self.max_block_size_on_current_line.max(strut_block_size);
-        if !self.only_finds_line_breaks && (has_fragments || self.line(line_index).has_forced_break) {
+        if !self.only_finds_line_breaks && has_content {
             self.context().prepare_line_for_line_clamp(
                 line_index,
                 has_immediate_continuation,
@@ -2108,15 +2145,25 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         // "A sequence of collapsible spaces at the end of a line is removed"
         // NB: That happens before the line is aligned, so that its alignment doesn't count the spaces, and mirroring
         //     uses the retained line width, so that discarded trailing spaces don't become leading gaps.
-        if self.line(line_index).inline_length_before_block_ellipsis.is_none() {
-            self.line_mut(line_index).trim_trailing_whitespace();
+        let composition_inline_size = (self
+            .context()
+            .pass
+            .arena()
+            .text_wrapper_kind(self.context().containing_block)
+            == Some(super::tree_plan::TextWrapperKind::TextCombine))
+        .then_some(self.available_inline_size_for_current_line.to_px_or_zero());
+        let mut line = self.line_mut(line_index);
+        if line.inline_length_before_block_ellipsis.is_none() {
+            line.trim_trailing_whitespace();
         }
-        self.line_mut(line_index).reorder_bidi_fragments(self.context());
-        self.line_mut(line_index).measure_hanging_spaces();
+        line.reorder_bidi_fragments(self.context());
+        line.measure_hanging_spaces();
+        if let Some(inline_size) = composition_inline_size {
+            line.compress_to_inline_size(inline_size);
+        }
 
-        let current_line_block_size = if self.line(line_index).inline_length_before_block_ellipsis.is_some() {
-            self.line(line_index)
-                .visible_fragments()
+        let current_line_block_size = if line.inline_length_before_block_ellipsis.is_some() {
+            line.visible_fragments()
                 .map(|fragment| {
                     if fragment.is_atomic_inline {
                         fragment.box_cells().margin_box_block_size(false)
@@ -2130,6 +2177,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
         } else {
             unclamped_line_block_size
         };
+        drop(line);
         let fitted_height = current_line_block_size.max(self.float_fit_height());
         if self.float_fit_trial && has_fragments {
             let line_before_alignment = self.line(line_index).clone();
@@ -2358,11 +2406,19 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
                 previous
                     .visible_fragments()
                     .fold(previous.block_length, |space, fragment| {
-                        let inset = if !has_atomic_reading && fragment.glyphs.is_some() {
-                            ruby::text_insets(self.style(fragment.style_source)).1
-                        } else {
-                            CssPixels::default()
-                        };
+                        let mut inset = CssPixels::default();
+                        if fragment.glyphs.is_some() {
+                            let style = self.style(fragment.style_source);
+                            if !has_atomic_reading {
+                                inset = ruby::text_insets(style).1;
+                            }
+                            // NB: The emphasis marks under the text of the line before take the space they are in.
+                            if let Some(mark) =
+                                super::text_emphasis::EmphasisMark::of(*style).filter(|mark| !mark.is_over)
+                            {
+                                inset -= mark.block_size();
+                            }
+                        }
                         space.min(self.current_block_offset - fragment.block_offset - fragment.block_length + inset)
                     })
             };
@@ -2441,7 +2497,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             strut.inline_offset,
             CssPixels::default(),
             CssPixels::default(),
-            TextLayoutBounds::new(style, None).block_size(),
+            self.text_layout_bounds(style, None).block_size(),
             CssPixels::default(),
             line.direction,
             line.writing_mode,
@@ -2467,12 +2523,14 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
     ) -> LineAlignment {
         let containing_style = self.containing_style();
         let strut_baseline = Self::baseline_for_style(containing_style, containing_style.line_height());
-        let fragment_count = self.line(line_index).fragments.len();
-        let has_line_relative_aligned_subtree = self.line(line_index).fragments.iter().any(|fragment| {
+        let line = self.line(line_index);
+        let fragment_count = line.fragments.len();
+        let has_line_relative_aligned_subtree = line.fragments.iter().any(|fragment| {
             fragment.is_placed_by_line_alignment()
                 && self.line_relative_aligned_subtree_root(fragment.style_source).is_some()
         });
-        let text = self.line_text_facts(line_index, strut_fragment_start);
+        let text = self.line_text_facts(&line, strut_fragment_start);
+        drop(line);
         let text = text.as_ref();
         let line_box_baseline = self.line_box_baseline(line_index, text, has_line_relative_aligned_subtree);
 
@@ -2608,7 +2666,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
                         self.line_mut(line_index)
                             .set_inline_box_baseline(ancestor, ancestor_baseline, ancestor_shift);
                     if inserted && self.inline_box_has_strut_on_line(text, ancestor) {
-                        let bounds = TextLayoutBounds::new(self.style(ancestor), None);
+                        let bounds = self.text_layout_bounds(self.style(ancestor), None);
                         let (box_start, box_end) =
                             (ancestor_baseline - bounds.ascent, ancestor_baseline + bounds.descent);
                         // NB: An inline box inside an aligned subtree of its own extends that subtree.
@@ -2731,7 +2789,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
                     // NB: An inline box without direct text contributes its layout bounds around its own baseline,
                     //     independently of the size and vertical alignment of its descendants.
                     if self.inline_box_has_strut_on_line(text, alignment.box_) {
-                        let bounds = TextLayoutBounds::new(self.style(alignment.box_), None);
+                        let bounds = self.text_layout_bounds(self.style(alignment.box_), None);
                         let (box_start, box_end) = (
                             inline_box_baseline - bounds.ascent,
                             inline_box_baseline + bounds.descent,
@@ -2793,9 +2851,8 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
 
     pub(crate) fn recalculate_available_space(&mut self) {
         self.available_inline_size_for_current_line = self.available_space_for_line();
-        if self.line_count() != 0 {
-            let line_index = self.line_count() - 1;
-            self.line_mut(line_index).original_available_inline_size = self.available_inline_size_for_current_line;
+        if let Some(line) = self.context().line_data_mut().line_boxes.last_mut() {
+            line.original_available_inline_size = self.available_inline_size_for_current_line;
         }
     }
 
@@ -2970,14 +3027,31 @@ impl TextLayoutBounds {
                 .is_none_or(|first_available| font.as_raw() != first_available.as_raw())
         {
             let facts = font.facts();
-            let normal_line_height = font_metric_in_whole_pixels(facts.ascent)
-                + font_metric_in_whole_pixels(facts.descent)
-                + font_metric_in_whole_pixels(facts.line_gap);
-            let font_bounds = Self::with_leading(facts.ascent, facts.descent, normal_line_height);
+            let normal_line_height = font_metric_in_whole_pixels(facts.metrics.ascent)
+                + font_metric_in_whole_pixels(facts.metrics.descent)
+                + font_metric_in_whole_pixels(facts.metrics.line_gap);
+            let font_bounds = Self::with_leading(facts.metrics.ascent, facts.metrics.descent, normal_line_height);
             bounds.ascent = bounds.ascent.max(font_bounds.ascent);
             bounds.descent = bounds.descent.max(font_bounds.descent);
         }
         bounds
+    }
+
+    /// The bounds, with room for the emphasis marks of text in `style`.
+    fn with_emphasis_marks(mut self, style: StyleValues) -> Self {
+        // https://drafts.csswg.org/css-text-decor-4/#text-emphasis-position-property
+        // "The effect of emphasis marks on the line height is the same as for ruby text."
+        // NB: So the marks take up the leading on their side, and only what doesn't fit there makes the line taller.
+        if let Some(mark) = super::text_emphasis::EmphasisMark::of(*style) {
+            if mark.is_over {
+                let ascent = font_metric_in_whole_pixels(style.font_ascent());
+                self.ascent = self.ascent.max(ascent + mark.block_size());
+            } else {
+                let descent = font_metric_in_whole_pixels(style.font_descent());
+                self.descent = self.descent.max(descent + mark.block_size());
+            }
+        }
+        self
     }
 
     pub(crate) fn block_size(self) -> CssPixels {
@@ -3004,7 +3078,7 @@ fn text_box_edge_metrics(style: StyleValues) -> (CssPixels, CssPixels) {
     };
     let under = match style.text_box_edge_under() {
         text_box_edge_under::ALPHABETIC => {
-            -CssPixels::nearest_value_for_f32(style.first_available_font().facts().alphabetic_baseline)
+            -CssPixels::nearest_value_for_f32(style.first_available_font().facts().metrics.alphabetic_baseline)
         }
         _ => font_metric_in_whole_pixels(style.font_descent()),
     };

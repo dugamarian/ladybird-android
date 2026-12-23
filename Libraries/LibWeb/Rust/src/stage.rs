@@ -177,13 +177,11 @@ macro_rules! ffi_entry {
 }
 
 ffi_entry!(crate::layout::ArenaMainThreadFfiEntry);
-ffi_entry!(crate::svg::filter::MainThreadFfiEntry);
 ffi_entry!(crate::svg::focus::MainThreadFfiEntry);
 ffi_entry!(crate::svg::geometry::MainThreadFfiEntry);
 ffi_entry!(crate::svg::animation::MainThreadFfiEntry);
 ffi_entry!(crate::dom::svg_graphics_element::MainThreadFfiEntry);
 ffi_entry!(crate::svg::style_references::MainThreadFfiEntry);
-ffi_entry!(crate::svg::svg_fe_image_element::MainThreadFfiEntry);
 ffi_entry!(crate::svg::svg_image_element::MainThreadFfiEntry);
 ffi_entry!(crate::svg::use_element::MainThreadFfiEntry);
 ffi_entry!(crate::svg::referrers::MainThreadFfiEntry);
@@ -250,6 +248,7 @@ ffi_entry!(crate::mathml::MainThreadFfiEntry);
 ffi_entry!(crate::html::custom_element_reactions::MainThreadFfiEntry);
 ffi_entry!(crate::html::custom_element_registry::MainThreadFfiEntry);
 ffi_entry!(crate::html::button::MainThreadFfiEntry);
+ffi_entry!(crate::html::canvas::MainThreadFfiEntry);
 ffi_entry!(crate::html::close_watcher::MainThreadFfiEntry);
 ffi_entry!(crate::html::color_well::MainThreadFfiEntry);
 ffi_entry!(crate::html::constraint_validation::MainThreadFfiEntry);
@@ -294,6 +293,7 @@ ffi_entry!(crate::html::script::MainThreadFfiEntry);
 ffi_entry!(crate::html::style_element::MainThreadFfiEntry);
 ffi_entry!(crate::html::fragment_fast_path::MainThreadFfiEntry);
 ffi_entry!(crate::html::parser::MainThreadFfiEntry);
+ffi_entry!(crate::dom::document_load_event_delayer::MainThreadFfiEntry);
 #[cfg(not(test))]
 ffi_entry!(crate::dom::document_loading::MainThreadFfiEntry);
 #[cfg(not(test))]
@@ -308,8 +308,10 @@ ffi_entry!(crate::html::hyperlink::MainThreadFfiEntry);
 ffi_entry!(crate::html::accessibility_tree::MainThreadFfiEntry);
 ffi_entry!(crate::html::accessible_name::MainThreadFfiEntry);
 ffi_entry!(crate::html::named_properties::MainThreadFfiEntry);
+ffi_entry!(crate::html::navigable::MainThreadFfiEntry);
 ffi_entry!(crate::html::navigable_container::MainThreadFfiEntry);
 ffi_entry!(crate::html::embed::MainThreadFfiEntry);
+ffi_entry!(crate::html::event_loop::task::MainThreadFfiEntry);
 ffi_entry!(crate::html::object::MainThreadFfiEntry);
 ffi_entry!(crate::html::iframe::MainThreadFfiEntry);
 ffi_entry!(crate::html::aria_role::MainThreadFfiEntry);

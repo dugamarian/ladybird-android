@@ -166,6 +166,8 @@
     <string name="search_engine">Zoekmachine</string>
     <string name="suggest_favorites">Favorieten voorstellen tijdens het typen</string>
     <string name="theme">Thema</string>
+    <string name="page_zoom">Paginazoom</string>
+    <string name="page_zoom_summary">%1$s op elke site waarop je zelf niet hebt gezoomd</string>
     <string name="autoplay">Automatisch afspelen</string>
     <string name="external_links_incognito">Links uit andere apps incognito openen</string>
     <string name="close_tabs_on_exit">Tabbladen sluiten bij afsluiten</string>
@@ -297,7 +299,19 @@
     <string name="sandbox_off_title">Sandbox uitzetten?</string>
     <string name="clear_data">Gegevens wissen</string>
     <string name="history_empty">Je geschiedenis is leeg</string>
+    <string name="recently_closed_tabs">Recent gesloten tabbladen</string>
+    <string name="recently_closed_tabs_empty">Geen recent gesloten tabbladen</string>
     <string name="bookmarks_empty">Nog geen bladwijzers. Tik op ☆ in het menu om een pagina als bladwijzer op te slaan.</string>
+    <string name="extensions">Extensies</string>
+    <string name="extensions_empty">Nog geen extensies. Open een extensie op addons.mozilla.org, bekijk alle versies en download het bestand. Tik daarna hier op \"Installeren\".</string>
+    <string name="manage_extensions">Extensies beheren</string>
+    <string name="manage_extensions_summary">Extensies uitzetten, verwijderen of de opties ervan wijzigen</string>
+    <string name="extension_open_popup">Tik om te openen</string>
+    <string name="extension_needs_page">Open eerst een pagina: de extensie werkt op de pagina in het tabblad.</string>
+    <string name="extension_off_in_incognito">Uit in incognitotabbladen</string>
+    <string name="extension_allow_in_incognito">Open \"Extensies beheren\" en zet \"Run in private windows\" aan om deze extensie hier te gebruiken.</string>
+    <string name="extension_add">Toevoegen</string>
+    <string name="extension_install_failed">Het bestand kon niet worden gelezen.</string>
     <string name="file_will_be_removed">Het bestand wordt van je apparaat verwijderd.</string>
     <string name="delete">Verwijderen</string>
     <string name="downloading_file_hub">%1$s wordt gedownload</string>
@@ -356,6 +370,8 @@
     <string name="filter_annoyances">Ergernissen (pop-ups, nieuwsbrieven)</string>
     <string name="filter_social">Widgets van sociale media</string>
     <string name="filter_adblock_warnings">Waarschuwingen over adblockers</string>
+    <string name="filter_adguard_cookie_notices">AdGuard Cookie Notices (cookiebanners)</string>
+    <string name="filter_adguard_annoyances">AdGuard Annoyances (pop-ups, cookiebanners, widgets)</string>
     <string name="filter_lang_dutch">het Nederlands</string>
     <string name="filter_lang_german">het Duits</string>
     <string name="filter_lang_french">het Frans</string>

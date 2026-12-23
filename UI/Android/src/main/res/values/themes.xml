@@ -5,6 +5,9 @@
         bundled; the system sans in light and medium weights stands in for its 300 and 520 weights.
     -->
     <style name="Theme.Ladybird" parent="Theme.Material3.DayNight.NoActionBar">
+        <!-- Android's expanded dark theme inverts the colors of an app whose theme says it's light. The app has a dark
+             theme of its own, and shows the light one only when the user chose it, also while the phone is dark. -->
+        <item name="android:isLightTheme">false</item>
         <item name="colorPrimary">@color/accent</item>
         <item name="colorOnPrimary">@color/on_accent</item>
         <item name="colorPrimaryContainer">@color/accent_tint</item>
@@ -44,7 +47,14 @@
         <item name="android:windowBackground">@color/page_bg</item>
     </style>
 
-    <!-- Primary button: the ladybird.org download button (accent gradient pill). -->
+    <!-- The app's icon, as on the launcher, where a screen of the app shows it: the new tab page, incognito and a crashed
+         tab. -->
+    <style name="Widget.Ladybird.AppIcon" parent="">
+        <item name="android:src">@mipmap/ic_launcher</item>
+        <item name="android:importantForAccessibility">no</item>
+    </style>
+
+    <!-- Primary button: a flat accent pill. -->
     <style name="Widget.Ladybird.Button" parent="Widget.Material3.Button">
         <item name="android:background">@drawable/bg_cta</item>
         <item name="backgroundTint">@null</item>

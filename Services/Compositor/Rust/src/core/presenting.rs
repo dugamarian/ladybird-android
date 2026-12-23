@@ -122,8 +122,10 @@ impl CompositorCore {
         now: MonotonicTime,
         nested_contexts: &'a dyn NestedContexts,
     ) -> PresentingEnvironment<'a> {
+        let context = self.context_if_present(context_id).expect("context exists");
         PresentingEnvironment {
             context_id,
+            web_content_client_id: context.borrow().web_content_client_id(),
             remote_layer: self
                 .remote_layers
                 .borrow()
@@ -1174,6 +1176,11 @@ impl CompositorCore {
         if context.borrow().visibility() == ContextVisibility::Visible {
             return;
         }
+        // A remote layer that shows the context goes on showing the store. Once it shows another of its contexts, it
+        // holds nothing of this one.
+        if self.remote_layers.borrow().layer_showing(context_id).is_some() {
+            return;
+        }
         let bound_presentation = context.borrow().bound_presentation();
         let mut presenting = presenting.borrow_mut();
         if !presenting.presents_to_client {
@@ -1189,9 +1196,13 @@ impl CompositorCore {
         }
     }
 
-    /// Drops the tiles of a hidden context and of the contexts nested in it, and the textures of the images they draw.
-    /// Their frames make both again once the context is shown.
-    pub(super) fn drop_tiles_and_images_of_hidden_context(&self, context_id: CompositorContextId) {
+    /// Lets go of the tiles of a hidden context and of the contexts nested in it, and drops the textures of the images
+    /// they draw. Their frames make what is gone again once the context is shown.
+    pub(super) fn let_go_of_tiles_and_images_of_hidden_context(
+        &self,
+        context_id: CompositorContextId,
+        let_go_of_tiles: impl Fn(&mut ContextPresenting),
+    ) {
         let (Some(context), Some(presenting)) = (self.context_if_present(context_id), self.presenting_of(context_id))
         else {
             return;
@@ -1211,22 +1222,24 @@ impl CompositorCore {
             }
             self.raster.forget_images_of_image_frames(*id);
             if !window_server_shows_tiles && let Some(presenting) = self.presenting_of(*id) {
-                presenting.borrow_mut().drop_tiles_while_hidden();
+                let_go_of_tiles(&mut presenting.borrow_mut());
             }
         }
         // Skia keeps the surfaces of the tiles for the surfaces made next, and only lets go of them after a flush.
         self.raster.purge_unused_gpu_resources_once_idle();
     }
 
-    /// A hidden context kept its tiles for as long as the layer showed them, so it drops them once it has stayed hidden
-    /// for as long again as a context is before it drops its tiles.
+    /// A hidden context kept its tiles and its last store for as long as the layer showed them, so it drops each once it
+    /// has stayed hidden for as long again as a context is before it drops them.
     pub(super) fn remote_layer_stopped_showing_context(&self, context_id: CompositorContextId) {
         let (Some(context), Some(presenting)) = (self.context_if_present(context_id), self.presenting_of(context_id))
         else {
             return;
         };
         if context.borrow().visibility() == ContextVisibility::Hidden {
-            presenting.borrow().schedule_hidden_tile_drop(context_id, &self.host);
+            let presenting = presenting.borrow();
+            presenting.schedule_hidden_last_store_retirement(context_id, &self.host);
+            presenting.schedule_hidden_tile_drop(context_id, &self.host);
         }
     }
 
@@ -1558,9 +1571,7 @@ impl CompositorCore {
             .note_tick(frame_time);
         {
             let _trace = crate::trace::section(c"Compositor: update video sinks");
-            for context_id in self.raster.update_video_sinks() {
-                self.present_changed_live_content(context_id, now);
-            }
+            self.update_video_sinks(now);
         }
         let context_ids = self.context_ids_nested_before_their_parents();
 
@@ -1570,7 +1581,7 @@ impl CompositorCore {
             if context_display_id != display_id || !self.context_is_effectively_visible_inner(context_id) {
                 continue;
             }
-            if self.raster.context_video_sinks_require_updates(context_id) {
+            if self.video_sinks_of_context_require_updates(context_id) {
                 self.raster.request_vsync(display_id, display_refresh_rate);
             }
         }

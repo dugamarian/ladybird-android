@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/AllocationTrace.h>
 #include <AK/AnyOf.h>
 #include <AK/Array.h>
 #include <AK/NeverDestroyed.h>
@@ -242,6 +243,8 @@ Vector<ByteString> Process::helper_process_environment(ProcessType type)
             is_allowed |= is_one_of(entry.name, audio_names);
         if (type == ProcessType::CameraServer)
             is_allowed |= is_one_of(entry.name, camera_names);
+        if (first_is_one_of(type, ProcessType::WebContent, ProcessType::Compositor))
+            is_allowed |= entry.name == "XDG_CURRENT_DESKTOP"sv;
         if (uses_gpu_driver) {
             is_allowed |= starts_with_one_of(entry.name, gpu_prefixes);
             is_allowed &= !starts_with_one_of(entry.name, driver_shader_cache_prefixes);
@@ -352,12 +355,7 @@ static bool is_isolated_on_android(ProcessType type)
 // The lifetime, environment and input that every helper is spawned with, whether or not it is connected to over IPC.
 static void apply_helper_spawn_options([[maybe_unused]] ProcessType type, Core::ProcessSpawnOptions& spawn_options)
 {
-#if defined(LADYBIRD_PGO_GENERATE)
-    // Dying with its parent would keep an instrumented helper from writing its profile at exit.
-    spawn_options.die_with_parent = false;
-#else
     spawn_options.die_with_parent = true;
-#endif
     // Ctrl+C in the terminal that the Browser was started from must reach only the Browser, which ends its helpers once
     // it has quit. A helper that died of it first would look like a crash to a Browser that is still running.
     spawn_options.new_process_group = true;
@@ -412,6 +410,10 @@ static Optional<Core::Process> fork_from_zygote(ProcessType type, Core::ProcessS
     static bool s_tried_to_start_zygote = false;
 
     if (type != ProcessType::WebContent || Application::browser_options().disable_zygote == DisableZygote::Yes)
+        return {};
+    // A trace must start before the renderer's first allocation. Forking
+    // would inherit both the zygote's live objects and its open trace file.
+    if (AK::AllocationTrace::is_requested())
         return {};
     // NB: A renderer that runs under another program, such as a profiler, is not a copy of anything.
     if (options.search_for_executable_in_path)
@@ -551,11 +553,12 @@ ErrorOr<Process::ProcessAndIPCTransport> Process::spawn_and_connect_to_process(P
         }
         process = isolated.release_value();
     }
-    if (!process.has_value())
-#    elif defined(AK_OS_LINUX)
-    process = fork_from_zygote(type, spawn_options);
-    if (!process.has_value())
 #    endif
+#    if defined(AK_OS_LINUX) && !defined(AK_OS_ANDROID)
+    if (!process.has_value())
+        process = fork_from_zygote(type, spawn_options);
+#    endif
+    if (!process.has_value())
         process = TRY(Core::Process::spawn(spawn_options));
 
 #    if defined(AK_OS_ANDROID)

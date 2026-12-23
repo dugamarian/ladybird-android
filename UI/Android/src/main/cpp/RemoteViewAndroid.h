@@ -164,6 +164,7 @@ public:
 
 private:
     void present();
+    void tell_page_its_window_size();
     void copy_frame_into_window();
     // Gives the backing store back to the Compositor to paint into, once the system's compositor no longer reads it.
     void release_backing_store_once_not_shown(u64 page_id, i32 bitmap_id);
@@ -195,6 +196,8 @@ private:
     Gfx::IntSize m_viewport_size;
     int m_shown_above_viewport { 0 };
     Gfx::IntSize m_screen_size;
+    // What the page reads as outerWidth and outerHeight, in CSS pixels.
+    Gfx::IntSize m_window_size_for_page;
     double m_device_pixel_ratio { 1.0 };
     bool m_presentation_paused { false };
     bool m_input_method_enabled { false };

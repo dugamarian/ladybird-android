@@ -165,6 +165,8 @@
     <string name="search_engine">محرك البحث</string>
     <string name="suggest_favorites">اقتراح المفضلة أثناء الكتابة</string>
     <string name="theme">المظهر</string>
+    <string name="page_zoom">تكبير الصفحة</string>
+    <string name="page_zoom_summary">%1$s في كل موقع لم تغيّر تكبيره بنفسك</string>
     <string name="autoplay">التشغيل التلقائي</string>
     <string name="external_links_incognito">فتح الروابط من التطبيقات الأخرى في وضع التصفح المتخفي</string>
     <string name="close_tabs_on_exit">إغلاق علامات التبويب عند الخروج</string>
@@ -292,7 +294,19 @@
     <string name="sandbox_off_title">هل تريد إيقاف وضع الحماية؟</string>
     <string name="clear_data">محو البيانات</string>
     <string name="history_empty">سجلّك فارغ</string>
+    <string name="recently_closed_tabs">علامات التبويب المغلقة مؤخرًا</string>
+    <string name="recently_closed_tabs_empty">لم تُغلق أي علامة تبويب مؤخرًا</string>
     <string name="bookmarks_empty">لا توجد إشارات مرجعية. انقر على ☆ في القائمة لإضافة صفحة.</string>
+    <string name="extensions">الإضافات</string>
+    <string name="extensions_empty">لا توجد إضافات. افتح إضافة على addons.mozilla.org، واعرض جميع الإصدارات ونزّل الملف، ثم انقر على \"تثبيت\" هنا.</string>
+    <string name="manage_extensions">إدارة الإضافات</string>
+    <string name="manage_extensions_summary">إيقاف الإضافات أو إزالتها أو تغيير خياراتها</string>
+    <string name="extension_open_popup">انقر للفتح</string>
+    <string name="extension_needs_page">افتح صفحة أولًا: تعمل الإضافة على الصفحة المفتوحة في علامة التبويب.</string>
+    <string name="extension_off_in_incognito">متوقفة في علامات تبويب التصفح المتخفي</string>
+    <string name="extension_allow_in_incognito">لاستخدام هذه الإضافة هنا، افتح \"إدارة الإضافات\" وفعّل \"Run in private windows\".</string>
+    <string name="extension_add">إضافة</string>
+    <string name="extension_install_failed">تعذّرت قراءة الملف.</string>
     <string name="file_will_be_removed">ستتم إزالة الملف من جهازك.</string>
     <string name="delete">حذف</string>
     <string name="downloading_file_hub">جارٍ تنزيل %1$s</string>
@@ -350,6 +364,8 @@
     <string name="filter_annoyances">المزعجات (النوافذ المنبثقة، النشرات البريدية)</string>
     <string name="filter_social">أدوات وسائل التواصل الاجتماعي</string>
     <string name="filter_adblock_warnings">تحذيرات مانع الإعلانات</string>
+    <string name="filter_adguard_cookie_notices">AdGuard Cookie Notices (لافتات ملفات تعريف الارتباط)</string>
+    <string name="filter_adguard_annoyances">AdGuard Annoyances (النوافذ المنبثقة، لافتات ملفات تعريف الارتباط، الأدوات)</string>
     <string name="filter_lang_dutch">المواقع الهولندية</string>
     <string name="filter_lang_german">المواقع الألمانية</string>
     <string name="filter_lang_french">المواقع الفرنسية</string>

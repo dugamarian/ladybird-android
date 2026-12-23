@@ -35,8 +35,8 @@
 #include <LibWeb/MixedContent/SettingsObject.h>
 #include <LibWeb/Page/Page.h>
 #include <LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h>
+#include <LibWebCommon/HTML/BrowsingContext.h>
 #include <LibWebCommon/HTML/PolicyContainers.h>
-#include <LibWebCommon/SecureContexts/AbstractOperations.h>
 
 namespace Web::HTML {
 
@@ -383,7 +383,7 @@ EnvironmentSettingsObject& entry_settings_object()
     return *static_cast<EnvironmentSettingsObject*>(web_html_entry_settings_object());
 }
 
-// https://html.spec.whatwg.org/multipage/webappapis.html#secure-context
+// https://whatpr.org/html/13110/webappapis.html#secure-context
 bool is_secure_context(Environment const& environment)
 {
     // 1. If environment is an environment settings object, then:
@@ -413,16 +413,8 @@ bool is_secure_context(Environment const& environment)
             return true;
     }
 
-    // 2. If environment's top-level creation URL's scheme is "data", then return false.
-    if (environment.top_level_creation_url.value().scheme() == "data"sv)
-        return false;
-
-    // 3. If the result of Is url potentially trustworthy? given environment's top-level creation URL is "Potentially Trustworthy", then return true.
-    if (SecureContexts::is_url_potentially_trustworthy(environment.top_level_creation_url.value()) == SecureContexts::Trustworthiness::PotentiallyTrustworthy)
-        return true;
-
-    // 4. Return false.
-    return false;
+    // NB: LibWebCommon runs the remaining steps, which the UI process also needs.
+    return is_secure_context(environment.top_level_creation_url.value(), environment.top_level_origin);
 }
 
 // https://html.spec.whatwg.org/multipage/webappapis.html#non-secure-context
@@ -485,6 +477,29 @@ SerializedEnvironmentSettingsObject EnvironmentSettingsObject::serialize()
         .agent_cluster_cross_origin_isolation_mode = agent_cluster_cross_origin_isolation_mode(),
         .time_origin = this->time_origin(),
         .global = move(serialized_global),
+    };
+}
+
+HostedEnvironmentSettings EnvironmentSettingsObject::settings_for_the_hub()
+{
+    auto global = [this]() -> Variant<HostedEnvironmentSettings::Window, HostedEnvironmentSettings::Worker> {
+        if (auto const* window = as_if<Window>(global_object_impl()))
+            return HostedEnvironmentSettings::Window { .document_url = window->associated_document().url() };
+        auto const* dedicated_worker_global_scope = as_if<DedicatedWorkerGlobalScope>(global_object_impl());
+        return HostedEnvironmentSettings::Worker {
+            .agent_cluster_cross_origin_isolation_mode = agent_cluster_cross_origin_isolation_mode(),
+            .is_supported_animation_frame_provider = dedicated_worker_global_scope && dedicated_worker_global_scope->is_supported(),
+        };
+    }();
+
+    return HostedEnvironmentSettings {
+        .id = this->id,
+        .api_base_url = api_base_url(),
+        .policy_container = policy_container()->serialize(),
+        .cross_origin_isolated_capability = cross_origin_isolated_capability(),
+        .agent_cluster_id = agent_cluster_id(),
+        .time_origin = this->time_origin(),
+        .global = move(global),
     };
 }
 

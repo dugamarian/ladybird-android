@@ -91,6 +91,8 @@ pub struct FFmpegDecoderOptions<'a> {
     // The size of the frames, where the configuration tells it, or 0. Android's decoders are configured with it.
     pub coded_width: u32,
     pub coded_height: u32,
+    // Decode with one of Android's decoders, through FFmpeg's, rather than with the one FFmpeg prefers for the codec.
+    pub prefers_android_decoder: bool,
 }
 
 #[repr(C)]
@@ -200,7 +202,8 @@ impl FFmpegAudioFrame {
 const _: () = assert!(size_of::<FFmpegResult>() == 24);
 const _: () = assert!(offset_of!(FFmpegResult, error_code) == 4);
 const _: () = assert!(offset_of!(FFmpegResult, message) == 8);
-const _: () = assert!(size_of::<FFmpegDecoderOptions>() == 40);
+const _: () = assert!(size_of::<FFmpegDecoderOptions>() == 48);
+const _: () = assert!(offset_of!(FFmpegDecoderOptions, prefers_android_decoder) == 40);
 const _: () = assert!(offset_of!(FFmpegDecoderOptions, max_pixel_count) == 8);
 const _: () = assert!(offset_of!(FFmpegDecoderOptions, sample_rate) == 20);
 const _: () = assert!(offset_of!(FFmpegDecoderOptions, channel_map) == 24);

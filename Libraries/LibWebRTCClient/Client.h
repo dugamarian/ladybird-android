@@ -8,6 +8,7 @@
 
 #include <AK/Function.h>
 #include <LibIPC/ConnectionToServer.h>
+#include <LibIPC/ThreadSafeMessagePoster.h>
 #include <WebRTCClient/WebRTCClientClientEndpoint.h>
 #include <WebRTCClient/WebRTCClientServerEndpoint.h>
 
@@ -22,6 +23,10 @@ public:
     using InitTransport = Messages::WebRTCClientServer::InitTransport;
 
     Client(NonnullOwnPtr<IPC::Transport>);
+    virtual ~Client() override;
+
+    // Posts to the helper from any thread, in order with what this thread posts.
+    NonnullRefPtr<IPC::ThreadSafeMessagePoster> message_poster() const { return m_message_poster; }
 
     Function<void()> on_death;
     Function<void(u64, u64, String, String)> on_stats_result;
@@ -35,7 +40,6 @@ public:
     Function<void(u64 pc_id)> on_negotiation_needed_event;
     Function<void(u64 pc_id, u64 receiver_id, u64 transceiver_id, String kind, Vector<String> stream_ids)> on_track_event;
     Function<void(u64 pc_id, u64 receiver_id)> on_track_ended_event;
-    Function<void(u64 pc_id, u64 receiver_id, u32 ssrc, Vector<u32> csrcs, Optional<u8> audio_level, Vector<u8> csrc_levels, u32 rtp_timestamp, u16 sequence_number, u8 payload_type, ByteBuffer payload)> on_encoded_audio_frame_event;
     Function<void(u64 pc_id, u64 receiver_id, u32 ssrc, Vector<u32> csrcs, u32 rtp_timestamp, u8 payload_type, String codec, bool is_key_frame, ByteBuffer payload)> on_encoded_video_frame_event;
     Function<void(u64 pc_id, u64 sender_id, u32 ssrc)> on_audio_track_added_event;
     Function<void(u64 pc_id, u64 sender_id, u32 ssrc)> on_video_track_added_event;
@@ -71,7 +75,6 @@ private:
     virtual void on_negotiation_needed(u64 pc_id) override;
     virtual void on_track(u64 pc_id, u64 receiver_id, u64 transceiver_id, String kind, Vector<String> stream_ids) override;
     virtual void on_track_ended(u64 pc_id, u64 receiver_id) override;
-    virtual void on_encoded_audio_frame(u64 pc_id, u64 receiver_id, u32 ssrc, Vector<u32> csrcs, Optional<u8> audio_level, Vector<u8> csrc_levels, u32 rtp_timestamp, u16 sequence_number, u8 payload_type, ByteBuffer payload) override;
     virtual void on_encoded_video_frame(u64 pc_id, u64 receiver_id, u32 ssrc, Vector<u32> csrcs, u32 rtp_timestamp, u8 payload_type, String codec, bool is_key_frame, ByteBuffer payload) override;
     virtual void on_audio_track_added(u64 pc_id, u64 sender_id, u32 ssrc) override;
     virtual void on_video_track_added(u64 pc_id, u64 sender_id, u32 ssrc) override;
@@ -93,6 +96,8 @@ private:
     virtual void on_data_channel_error(u64 channel_id, String error) override;
     virtual void on_data_channel_buffered_amount_low(u64 channel_id) override;
     virtual void resolve_host(u64 request_id, String host) override;
+
+    NonnullRefPtr<IPC::ThreadSafeMessagePoster> m_message_poster;
 };
 
 }

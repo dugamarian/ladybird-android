@@ -13,14 +13,19 @@ use core::ptr::NonNull;
 use ak::Utf16String;
 use libjs_rust::api::{Gc, Realm, Trace, Vm};
 
+use crate::bindings::cpp_cell::CppCell;
 use crate::bindings::event_target::{CppEventTarget, GetTheParent};
 use crate::bindings::interface::{Ref, Wrappable, allocate};
 use crate::bindings::world::{self, BrandedCallContext};
 use crate::bindings::{Exception, WebIdlResult};
+use crate::css::screen::web_exposed_screen_area;
 
 /// The enumeration OrientationType of CSS/ScreenOrientation.idl.
 #[derive(Clone, Copy, Eq, PartialEq)]
-#[expect(dead_code, reason = "the type attribute is a stub that reports one orientation")]
+#[expect(
+    dead_code,
+    reason = "a screen's shape tells its orientation, but not whether it is upside down"
+)]
 pub(crate) enum OrientationType {
     PortraitPrimary,
     PortraitSecondary,
@@ -46,6 +51,7 @@ pub(crate) enum OrientationLockType {
 pub(crate) struct ScreenOrientation {
     event_target: CppEventTarget,
     realm: Gc<Realm>,
+    window: CppCell,
 }
 
 impl Wrappable for ScreenOrientation {
@@ -65,10 +71,11 @@ impl GetTheParent for ScreenOrientation {
 }
 
 impl ScreenOrientation {
-    pub(crate) fn create(vm: &Vm, realm: Gc<Realm>) -> Ref<Self> {
+    pub(crate) fn create(vm: &Vm, realm: Gc<Realm>, window: CppCell) -> Ref<Self> {
         let object = allocate(vm, |_| ScreenOrientation {
             event_target: CppEventTarget::new(),
             realm,
+            window,
         });
         object.event_target.set_owner(object);
         object
@@ -92,15 +99,31 @@ impl ScreenOrientation {
         Ok(())
     }
 
+    /// Whether the screen is wider than it is tall.
+    fn is_landscape(&self) -> bool {
+        let screen = web_exposed_screen_area(&self.window, false);
+        screen.width > screen.height
+    }
+
     // https://w3c.github.io/screen-orientation/#type-attribute
     pub(crate) fn r#type(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<OrientationType> {
-        // FIXME: Implement this.
-        Ok(OrientationType::LandscapePrimary)
+        // FIXME: Ask the platform which way up the screen is, for the secondary orientations.
+        Ok(if self.is_landscape() {
+            OrientationType::LandscapePrimary
+        } else {
+            OrientationType::PortraitPrimary
+        })
     }
 
     // https://w3c.github.io/screen-orientation/#angle-attribute
     pub(crate) fn angle(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<u16> {
-        // FIXME: Implement this.
-        Ok(0)
+        // NB: A phone's natural orientation is portrait, so its landscape-primary orientation is a quarter turn from it,
+        //     as Blink reports on Android. A computer's natural orientation is landscape.
+        // FIXME: Ask the platform for the screen's rotation from its natural orientation.
+        Ok(if cfg!(target_os = "android") && self.is_landscape() {
+            90
+        } else {
+            0
+        })
     }
 }

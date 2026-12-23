@@ -10,14 +10,17 @@
 #include "JNIHelpers.h"
 #include <AK/HashMap.h>
 #include <AK/InsertionSort.h>
+#include <AK/Math.h>
 #include <AK/StringBuilder.h>
 #include <AK/Utf8View.h>
 #include <LibCore/AndroidTrace.h>
 #include <LibCore/Resource.h>
 #include <LibGfx/Bitmap.h>
+#include <LibGfx/Palette.h>
 #include <LibGfx/SharedImageBuffer.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibURL/Parser.h>
+#include <LibWebCommon/CSS/SystemColor.h>
 #include <LibWebView/URL.h>
 #include <android/native_window.h>
 #include <string.h>
@@ -139,11 +142,23 @@ static Core::AnonymousBuffer load_system_theme()
         warnln("Unable to load the system theme: {}", theme_ini.error());
         return {};
     }
-    auto theme = Gfx::load_system_theme(theme_ini.value()->filesystem_path().to_byte_string());
+    auto theme = Gfx::load_system_theme(theme_ini.value()->filesystem_path());
     if (theme.is_error()) {
         warnln("Unable to load the system theme: {}", theme.error());
         return {};
     }
+
+    // NB: The theme files leave the selection colors to the desktop's UI, which takes the system's highlight; as they
+    //     are, content in the palette's own color scheme is selected in a near black on dark pages and in a dark red on
+    //     light ones. Selections here take the translucent blue of the Highlight system color in either scheme, which
+    //     reads under both dark and light text, and a neutral gray while the page does not have focus.
+    auto palette = Gfx::Palette(Gfx::PaletteImpl::create_with_anonymous_buffer(theme.value()));
+    auto palette_color_scheme = s_websites_prefer_dark ? Web::CSS::PreferredColorScheme::Dark : Web::CSS::PreferredColorScheme::Light;
+    auto selection = Gfx::Color(61, 174, 233, 128);
+    palette.set_color(Gfx::ColorRole::Selection, selection);
+    palette.set_color(Gfx::ColorRole::LightSelection, selection);
+    palette.set_color(Gfx::ColorRole::DarkSelection, selection);
+    palette.set_color(Gfx::ColorRole::InactiveSelection, Web::CSS::SystemColor::inactive_highlight(palette_color_scheme));
     return theme.release_value();
 }
 
@@ -152,6 +167,9 @@ void RemoteViewAndroid::set_websites_prefer_dark(bool prefer_dark)
     if (s_websites_prefer_dark == prefer_dark)
         return;
     s_websites_prefer_dark = prefer_dark;
+    // NB: A window that shows no frame of its page yet shows the canvas color of the new color scheme.
+    for (auto& entry : s_views)
+        entry.value->present();
     auto* hub = HubConnection::the_if_connected();
     if (!hub)
         return;
@@ -444,6 +462,7 @@ void RemoteViewAndroid::set_viewport_geometry(int width, int window_height, int 
         hub.async_view_set_shown_above_viewport(m_view_id, shown_above_viewport);
     }
     hub.async_view_set_viewport(m_view_id, Web::DevicePixelSize { m_viewport_size.width(), m_viewport_size.height() }, m_device_pixel_ratio);
+    tell_page_its_window_size();
 }
 
 Gfx::IntPoint RemoteViewAndroid::viewport_position(float x, float y) const
@@ -456,6 +475,21 @@ void RemoteViewAndroid::set_device_pixel_ratio(double device_pixel_ratio)
     m_device_pixel_ratio = device_pixel_ratio;
     if (!m_viewport_size.is_empty())
         HubConnection::the().async_view_set_viewport(m_view_id, Web::DevicePixelSize { m_viewport_size.width(), m_viewport_size.height() }, m_device_pixel_ratio);
+    tell_page_its_window_size();
+}
+
+// Pages read the size of the client window as outerWidth and outerHeight, in CSS pixels. As in Chrome on Android, the
+// client window of a tab is the area that shows its page, without the toolbar. Some pages take a client window that is
+// much smaller than the screen for one that the user shrank: YouTube's player then leaves full screen and pauses.
+void RemoteViewAndroid::tell_page_its_window_size()
+{
+    if (m_viewport_size.is_empty() || m_device_pixel_ratio <= 0)
+        return;
+    Gfx::IntSize size { round_to<int>(m_viewport_size.width() / m_device_pixel_ratio), round_to<int>(m_viewport_size.height() / m_device_pixel_ratio) };
+    if (size == m_window_size_for_page)
+        return;
+    m_window_size_for_page = size;
+    HubConnection::the().async_view_set_window_size(m_view_id, size);
 }
 
 void RemoteViewAndroid::set_screen_size(int width, int height)
@@ -648,11 +682,21 @@ void RemoteViewAndroid::did_accept_presented_backing_store()
     call_java(s_methods.invalidate_layout, static_cast<jboolean>(frame.has_value() && frame->size == m_window_size));
 }
 
-// Has fill_row write the frame's opaque pixels into the first `columns` of each of its first `rows`, and makes the rest
-// white.
+// Where no frame of the page covers the window, as before a new tab's first frame, the window shows the canvas color
+// that pages are painted on: white, or in dark mode the dark that they are darkened to, so that a page that opens in
+// dark mode doesn't flash white first. The color is RGBA in memory, 0xAABBGGRR as a little-endian u32.
+static u32 window_fill_rgba()
+{
+    auto color = Web::CSS::SystemColor::canvas(s_websites_prefer_dark ? Web::CSS::PreferredColorScheme::Dark : Web::CSS::PreferredColorScheme::Light);
+    return 0xFF000000u | (static_cast<u32>(color.blue()) << 16) | (static_cast<u32>(color.green()) << 8) | color.red();
+}
+
+// Has fill_row write the frame's opaque pixels into the first `columns` of each of its first `rows`, and fills in the
+// rest, see window_fill_rgba().
 template<typename FillRow>
 static void fill_rgba_rows(u8* destination, size_t destination_pitch, int width, int height, int rows, int columns, FillRow fill_row)
 {
+    auto fill = window_fill_rgba();
     for (int y = 0; y < height; ++y) {
         auto* out = reinterpret_cast<u32*>(destination + y * destination_pitch);
         int x = 0;
@@ -661,7 +705,7 @@ static void fill_rgba_rows(u8* destination, size_t destination_pitch, int width,
             x = columns;
         }
         for (; x < width; ++x)
-            out[x] = 0xFFFFFFFFu;
+            out[x] = fill;
     }
 }
 
@@ -1010,12 +1054,12 @@ void RemoteViewAndroid::did_request_context_menu(WebView::ContextMenuRequest con
 {
     int kind = 0;
     Optional<URL::URL> url;
-    if (request.kind == WebView::ContextMenuKind::Image && request.navigation.has_value()) {
+    if (request.kind == WebView::ContextMenuKind::Image && request.resource_url.has_value()) {
         kind = 2;
-        url = request.navigation->url;
-    } else if (request.link_navigation.has_value()) {
+        url = *request.resource_url;
+    } else if (request.link_url.has_value()) {
         kind = 1;
-        url = request.link_navigation->url;
+        url = *request.link_url;
     } else if (request.is_editable) {
         kind = 3;
     }
@@ -1049,7 +1093,7 @@ void RemoteViewAndroid::download_url(StringView url_string)
     Optional<String> image_mime_type;
     if (m_context_menu_image_url == url)
         image_mime_type = m_context_menu_image_mime_type;
-    HubConnection::the().async_view_download_url(m_view_id, *url, false, image_mime_type);
+    HubConnection::the().async_view_download_url(m_view_id, *url, image_mime_type);
 }
 
 void RemoteViewAndroid::did_request_alert(Utf16String const& message)

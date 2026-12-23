@@ -115,6 +115,15 @@ class EngineSettings(private val readJson: () -> String, private val sendChanges
         set("contentBlockers.customSubscriptions", array)
     }
 
+    /** Turns one of [PRESET_LISTS] on or off, keeping its place among the subscriptions once it has one. */
+    fun setPresetList(identifier: String, url: String, enabled: Boolean) {
+        val current = subscriptions
+        if (current.any { it.identifier == identifier })
+            setSubscriptions(current.map { if (it.identifier == identifier) it.copy(url = url, enabled = enabled) else it })
+        else if (enabled)
+            setSubscriptions(current + Subscription(identifier, url, true))
+    }
+
     fun setCustomFilters(filters: String) = set("contentBlockers.customFilters", filters)
 
     fun setAllowedSites(sites: List<String>) = set("contentBlockers.disabledSites", JSONArray(sites))
@@ -183,6 +192,13 @@ class EngineSettings(private val readJson: () -> String, private val sendChanges
 
     fun setConnectionsPerDownload(count: Int) = setConfigVariable(MAXIMUM_CONNECTIONS_PER_DOWNLOAD, count)
 
+    // --- Page zoom ---
+
+    /** How big pages show, text and images alike, on every site the user hasn't zoomed in or out on themselves. */
+    val defaultZoom: Double get() = section("content").optDouble("defaultZoomLevelFactor", 1.0)
+
+    fun setDefaultZoom(factor: Double) = set("content.defaultZoomLevelFactor", factor)
+
     // --- Site settings ---
 
     /** "allow-audio-and-video", "block-audio" or "block-audio-and-video". */
@@ -226,6 +242,16 @@ class EngineSettings(private val readJson: () -> String, private val sendChanges
             Triple("indianList", R.string.filter_lang_indian, true),
             Triple("abpindo", R.string.filter_lang_indonesian_malay, true),
             Triple("abpvn", R.string.filter_lang_vietnamese, true),
+        )
+
+        /**
+         * Lists that the engine doesn't have built in, offered next to its own: identifier, name and address. Each is a
+         * subscription with an identifier of its own, so that Filter lists shows it as a switch rather than as a list
+         * you added. These are AdGuard's builds for uBlock Origin, whose rules suit the engine's blocker best.
+         */
+        val PRESET_LISTS = listOf(
+            Triple("adguardCookieNotices", R.string.filter_adguard_cookie_notices, "https://filters.adtidy.org/extension/ublock/filters/18.txt"),
+            Triple("adguardAnnoyances", R.string.filter_adguard_annoyances, "https://filters.adtidy.org/extension/ublock/filters/14.txt"),
         )
 
         private fun merge(target: JSONObject, changes: JSONObject) {

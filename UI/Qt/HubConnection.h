@@ -15,6 +15,7 @@
 #include <LibURL/URL.h>
 #include <LibWebView/GamepadSource.h>
 #include <LibWebView/SpellChecker.h>
+#include <QEventLoopLocker>
 
 namespace Ladybird {
 
@@ -35,6 +36,7 @@ public:
 
     // The Hub has answered initialize(), so from now on the UI cannot go on without it.
     void did_initialize();
+    void release_download_path_quit_lock() { m_download_path_quit_lock.clear(); }
 
     // The UI has no network of its own. The Hub makes the few requests it needs, each of a kind the Hub knows and checks.
     // These return an ID for stop_request().
@@ -59,6 +61,8 @@ private:
 
     bool m_did_initialize { false };
     u64 m_next_request_id { 1 };
+    size_t m_pending_download_paths { 0 };
+    Optional<QEventLoopLocker> m_download_path_quit_lock;
     HashMap<u64, Function<void(RequestResponse)>> m_requests;
     HashMap<u64, Function<void(ByteString)>> m_platform_features_description_requests;
     OwnPtr<Core::GeolocationProvider> m_geolocation_provider;
@@ -146,6 +150,7 @@ private:
     virtual void external_url_release_handler(u64 handler_id) override;
     virtual void download_added(Hub::DownloadState download) override;
     virtual void download_updated(Hub::DownloadState download) override;
+    virtual void detached_downloads_changed(bool) override;
     virtual void download_removed(u64 id, WebView::IsPrivate is_private) override;
     virtual void app_open_url_in_new_tab(URL::URL url, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::IsPrivate is_private) override;
     virtual void app_open_url_in_new_window(URL::URL url, WebView::IsPrivate is_private) override;
@@ -172,6 +177,7 @@ private:
     virtual void app_read_clipboard_text(u64 request_id, WebView::Application::ClipboardType type) override;
     virtual void app_read_clipboard_item(u64 request_id) override;
     virtual void app_ask_user_for_download_path(u64 request_id, ByteString file) override;
+    virtual void app_did_handle_download_path() override;
     virtual void settings_changed(ByteString settings_json, u64 last_applied_change_id) override;
     virtual void private_host_settings_forgotten() override;
     virtual void web_ui_opened(u64 web_ui_id, String host, WebView::IsPrivate is_private) override;
@@ -263,6 +269,8 @@ private:
     virtual void view_cancel_permission_prompt(u64 view_id, WebView::PermissionPromptRequest request) override;
     virtual void view_request_paste_confirmation(u64 view_id, u64 answer_id) override;
     virtual void view_cancel_paste_confirmation(u64 view_id) override;
+    virtual void view_request_display_capture_choice(u64 view_id, u64 choice_id, ScreenCapture::SelectionOptions options, URL::Origin origin_of_asking_document) override;
+    virtual void view_withdraw_display_capture_choice(u64 view_id, u64 choice_id) override;
     virtual void view_tab_indicator_change(u64 view_id, WebView::TabIndicator indicator, bool visible) override;
     virtual void view_request_file_picker(u64 view_id, Web::HTML::FileFilter accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files) override;
     virtual void view_show_validation_message(u64 view_id, Gfx::IntPoint position, Utf16String message) override;

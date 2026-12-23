@@ -8,9 +8,13 @@
 #include <LibCore/EventLoop.h>
 #include <LibCore/Timer.h>
 #include <LibIPC/File.h>
+#include <LibURL/ExtensionScheme.h>
 #include <LibURL/Parser.h>
 #include <LibWebCommon/Fetch/Infrastructure/URL.h>
+#include <LibWebCommon/SecureContexts/AbstractOperations.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/BlobURLStore.h>
+#include <LibWebView/BrowsingSession.h>
 #include <LibWebView/CanonicalEnvironmentSettingsObject.h>
 #include <LibWebView/CanonicalNavigable.h>
 #include <LibWebView/HelperProcess.h>
@@ -33,7 +37,9 @@ WorkerAgentManager& WorkerAgentManager::the()
 }
 
 // https://html.spec.whatwg.org/multipage/workers.html#dom-sharedworker
-WorkerAgentManager::StartedWorkerAgent WorkerAgentManager::start_worker_agent(WebContentClient& owner_client, Web::PageId page_id, Optional<CanonicalEnvironmentSettingsObject const&> outside_settings, Web::HTML::WorkerAgentStartRequest request)
+// NB: The owner names outside settings, an environment its page hosts, and the request carries the settings that the
+//     Hub built from its records of them.
+WorkerAgentManager::StartedWorkerAgent WorkerAgentManager::start_worker_agent(WebContentClient& owner_client, Web::PageId page_id, CanonicalEnvironmentSettingsObject const& outside_settings, Web::HTML::WorkerAgentStartRequest request)
 {
     auto owner = Owner {
         .client = owner_client,
@@ -42,92 +48,112 @@ WorkerAgentManager::StartedWorkerAgent WorkerAgentManager::start_worker_agent(We
     };
     auto is_private = owner_client.is_private();
 
-    // The owner names outside settings, which must be an environment it holds.
-    // FIXME: The worker takes the rest of the outside settings, such as their top-level origin, policy container and
-    //        cross-origin isolated capability, as the owner's process gave them.
-    if (!outside_settings.has_value())
-        return {};
-    request.outside_settings.origin = outside_settings->origin();
-
     // NB: The process of a dedicated worker's owner starts it, and only registers it here.
     if (request.agent_type != Web::HTML::AgentType::SharedWorker)
         return {};
 
-    // NB: A worker shares the ancestors of the environment that creates it.
-    auto has_cross_site_ancestor = page_environment_has_cross_site_ancestor(owner_client, page_id, *outside_settings);
+    // 8. Let callerIsSecureContext be true if outsideSettings is a secure context; otherwise, false.
+    auto caller_is_secure_context = outside_settings.is_secure_context();
 
     // 9. Let outsideStorageKey be the result of running obtain a storage key for non-storage purposes given
     //    outsideSettings.
-    auto outside_storage_key = obtain_a_storage_key_for_non_storage_purposes(*outside_settings);
+    auto outside_storage_key = obtain_a_storage_key_for_non_storage_purposes(outside_settings);
+
+    // 11. Enqueue the following steps to the shared worker manager:
 
     // 11.1. Let workerGlobalScope be null.
+    WorkerAgent* worker_global_scope = nullptr;
+
+    // 11.2. For each scope in the list of all SharedWorkerGlobalScope objects:
+    //       1. If all of the following are true:
+    //          - scope's constructor storage key equals outsideStorageKey;
+    //          - scope's closing flag is false;
+    //          - scope's constructor URL equals urlRecord; and
+    //          - scope's name equals options["name"],
+    //          then:
+    //          1. Set workerGlobalScope to scope.
+    //          2. Break.
     SharedWorkerKey key {
         .session_id = owner_client.session().id(),
-        .storage_key = outside_storage_key,
+        .storage_key = move(outside_storage_key),
         .url = request.url,
         .name = Utf16String::from_utf8(request.name),
-        .top_level_site = network_isolation_top_level_site(*outside_settings),
-        .has_cross_site_ancestor = has_cross_site_ancestor,
+        .top_level_site = network_isolation_top_level_site(outside_settings),
+        .has_cross_site_ancestor = outside_settings.has_cross_site_ancestor(),
     };
-
-    // 11.2. For each scope in the list of all SharedWorkerGlobalScope objects: if workerStorageKey
-    //       equals outsideStorageKey, scope's closing flag is false, scope's constructor URL equals
-    //       urlRecord, and scope's name equals options["name"], then set workerGlobalScope to scope
-    //       and break.
-    if (auto existing_agent_id = m_shared_workers.get(key); existing_agent_id.has_value()) {
-        auto maybe_agent = m_agents.find(*existing_agent_id);
-        if (maybe_agent != m_agents.end()) {
-            auto& agent = maybe_agent->value;
-            if (!agent.closing) {
-                // FIXME: 11.3. If workerGlobalScope is not null, but the user agent has been
-                //              configured to disallow communication between the worker represented
-                //              by the workerGlobalScope and the scripts whose settings object is
-                //              outsideSettings, then set workerGlobalScope to null.
-
-                // 11.4.  If workerGlobalScope is not null, and any of the following are true:
-                //        workerGlobalScope's type is not equal to options["type"];
-                //        workerGlobalScope's credentials is not equal to options["credentials"]; or
-                //        workerGlobalScope's extended lifetime is not equal to
-                //        options["extendedLifetime"], then queue a global task on the DOM
-                //        manipulation task source given worker's relevant global object to fire an
-                //        event named error at worker and abort these steps.
-                // 11.5.3. If workerIsSecureContext is not callerIsSecureContext, queue a global task
-                //         on the DOM manipulation task source given worker's relevant global object
-                //         to fire an event named error at worker and abort these steps.
-                // AD-HOC: The owner fires the error itself when it gets no agent back; the spec's
-                //         queue-global-task happens inside WorkerAgentParent in the requesting process.
-                if (agent.worker_type != request.type
-                    || agent.credentials != request.credentials
-                    || agent.extended_lifetime != request.extended_lifetime
-                    || (agent.worker_is_secure_context.has_value() && *agent.worker_is_secure_context != request.caller_is_secure_context)) {
-                    return {};
-                }
-
-                // 11.5.8. Append the relevant owner to add given outsideSettings to
-                //         workerGlobalScope's owner set.
-                // AD-HOC: The browser-side mirror lives in `agent.owners`; the worker-process
-                //         owner_set() is appended inside connect_shared_worker_impl (which also
-                //         handles steps 11.5.5-11.5.7).
-                agent.owners.append(owner);
-                agent.extended_lifetime_timer = nullptr;
-                agent.client->async_connect_shared_worker(move(request.outside_port), request.outside_settings);
-                return { agent.id, {}, agent.client->host() == &owner_client };
-            }
-        }
-
-        m_shared_workers.remove(key);
+    if (auto agent_id = m_shared_workers.get(key); agent_id.has_value()) {
+        if (auto agent = m_agents.find(*agent_id); agent != m_agents.end() && !agent->value.closing)
+            worker_global_scope = &agent->value;
+        else
+            m_shared_workers.remove(key);
     }
 
-    if (has_reached_worker_limit(is_private, *outside_settings))
+    // 11.3. If workerGlobalScope is not null, but the user agent has been configured to disallow communication between
+    //       the worker represented by the workerGlobalScope and the scripts whose settings object is outsideSettings,
+    //       then set workerGlobalScope to null.
+    // NB: The key holds what keeps a worker and an owner apart, so step 11.2 does not find such a worker.
+
+    // 11.4. If workerGlobalScope is not null, and any of the following are true:
+    //       - workerGlobalScope's type is not equal to options["type"];
+    //       - workerGlobalScope's credentials is not equal to options["credentials"]; or
+    //       - workerGlobalScope's extended lifetime is not equal to options["extendedLifetime"],
+    //       then:
+    if (worker_global_scope
+        && (worker_global_scope->worker_type != request.type
+            || worker_global_scope->credentials != request.credentials
+            || worker_global_scope->extended_lifetime != request.extended_lifetime)) {
+        // 1. Queue a global task on the DOM manipulation task source given worker's relevant global object to fire an
+        //    event named error at worker.
+        // NB: The owner queues the task when it gets no agent back.
+
+        // 2. Abort these steps.
+        return {};
+    }
+
+    // 11.5. If workerGlobalScope is not null:
+    if (worker_global_scope) {
+        // 1. Let insideSettings be workerGlobalScope's relevant settings object.
+        auto const& inside_settings = *worker_global_scope->client->inside_settings();
+
+        // 2. Let workerIsSecureContext be true if insideSettings is a secure context; otherwise, false.
+        auto worker_is_secure_context = inside_settings.is_secure_context();
+
+        // 3. If workerIsSecureContext is not callerIsSecureContext:
+        if (worker_is_secure_context != caller_is_secure_context) {
+            // 1. Queue a global task on the DOM manipulation task source given worker's relevant global object to fire
+            //    an event named error at worker.
+            // NB: The owner queues the task when it gets no agent back.
+
+            // 2. Abort these steps.
+            return {};
+        }
+
+        // 4. Associate worker with workerGlobalScope.
+        // 5. Let insidePort be a new MessagePort in insideSettings's realm.
+        // 6. Entangle outsidePort and insidePort.
+        // 7. Queue a global task on the DOM manipulation task source given workerGlobalScope to fire an event named
+        //    connect at workerGlobalScope, using MessageEvent, with the data attribute initialized to the empty string,
+        //    the ports attribute initialized to a new frozen array containing only insidePort, and the source attribute
+        //    initialized to insidePort.
+        // NB: The worker's process does this, and appends to its own owner set.
+        worker_global_scope->client->async_connect_shared_worker(move(request.outside_port), outside_settings.serialize(request.outside_settings));
+
+        // 8. Append the relevant owner to add given outsideSettings to workerGlobalScope's owner set.
+        worker_global_scope->owners.append(owner);
+        worker_global_scope->extended_lifetime_timer = nullptr;
+
+        return { worker_global_scope->id, {}, worker_global_scope->client->host() == &owner_client };
+    }
+
+    if (has_reached_worker_limit(is_private, outside_settings))
         return {};
 
-    // 11.6. Otherwise, in parallel, run a worker given worker, urlRecord, outsideSettings, outsidePort,
-    //       and options.
+    // 11.6. Otherwise, in parallel, run a worker given worker, urlRecord, outsideSettings, outsidePort, and options.
     // AD-HOC: A shared worker's thread is in the process of the owner that starts it, if that process may host it, and
     //         otherwise in a process of its own.
     auto agent_id = ++m_next_agent_id;
     RefPtr<WebContentClient> host;
-    if (owner_process_may_host_shared_worker(owner, *outside_settings))
+    if (owner_process_may_host_shared_worker(owner, outside_settings))
         host = owner_client;
     bool const host_has_only_this_worker = !host;
     Optional<IPC::TransportHandle> thread_transport;
@@ -155,10 +181,6 @@ WorkerAgentManager::StartedWorkerAgent WorkerAgentManager::start_worker_agent(We
     Vector<Owner> owners;
     owners.append(owner);
 
-    // AD-HOC: Seed worker_is_secure_context with the caller's value so reuse requests arriving before
-    //         the worker finishes loading still get a mismatch check.
-    //         worker_did_finish_loading_script overwrites this with the worker's actual value (which
-    //         inherits from outside settings, so should match).
     WorkerAgent agent {
         .id = agent_id,
         .client = client,
@@ -166,7 +188,6 @@ WorkerAgentManager::StartedWorkerAgent WorkerAgentManager::start_worker_agent(We
         .credentials = request.credentials,
         .extended_lifetime = request.extended_lifetime,
         .extended_lifetime_timer = {},
-        .worker_is_secure_context = request.caller_is_secure_context,
         .shared_worker_key = move(key),
         .owners = move(owners),
         .outside_settings_owner = owner,
@@ -174,7 +195,7 @@ WorkerAgentManager::StartedWorkerAgent WorkerAgentManager::start_worker_agent(We
     m_shared_workers.set(agent.shared_worker_key, agent_id);
     m_agents.set(agent_id, move(agent));
 
-    start_worker(*client, move(request), *outside_settings, has_cross_site_ancestor, owner_client.may_read_local_files(), host_has_only_this_worker);
+    start_worker(*client, move(request), outside_settings, owner_client.may_read_local_files(), host_has_only_this_worker);
 
     // NB: The task manager lists a process with the site of its pages. One that has none left only runs on for its shared
     //     workers, so it goes by the site of their origin.
@@ -186,33 +207,30 @@ WorkerAgentManager::StartedWorkerAgent WorkerAgentManager::start_worker_agent(We
     return { agent_id, move(thread_transport), !host_has_only_this_worker };
 }
 
-void WorkerAgentManager::register_dedicated_worker(WebContentClient& owner_client, Web::PageId page_id, Optional<CanonicalEnvironmentSettingsObject const&> outside_settings, Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport)
+// NB: The owner names outside settings, an environment it hosts.
+void WorkerAgentManager::register_dedicated_worker(WebContentClient& owner_client, CanonicalEnvironmentSettingsObject const& outside_settings, Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport)
 {
-    if (!outside_settings.has_value())
-        return;
     DedicatedWorkerOwner owner {
         .is_private = owner_client.is_private(),
         .process = owner_client,
         .request_server_site_bindings = owner_client.request_server_site_bindings(),
         .may_read_local_files = owner_client.may_read_local_files(),
-        .has_cross_site_ancestor = page_environment_has_cross_site_ancestor(owner_client, page_id, *outside_settings),
     };
-    register_dedicated_worker(owner, *outside_settings, move(request), move(worker_transport));
+    register_dedicated_worker(owner, outside_settings, move(request), move(worker_transport));
 }
 
-void WorkerAgentManager::register_dedicated_worker(WebWorkerClient& owner_client, Optional<CanonicalEnvironmentSettingsObject const&> outside_settings, Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport)
+void WorkerAgentManager::register_dedicated_worker(WebWorkerClient& owner_client, CanonicalWorkerEnvironmentSettingsObject const& outside_settings, Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport)
 {
     auto host = owner_client.host();
-    if (!outside_settings.has_value() || !host)
+    if (!host)
         return;
     DedicatedWorkerOwner owner {
         .is_private = owner_client.is_private(),
         .process = *host,
         .request_server_site_bindings = owner_client.request_server_site_bindings(),
         .may_read_local_files = owner_client.may_read_local_files(),
-        .has_cross_site_ancestor = static_cast<CanonicalWorkerEnvironmentSettingsObject const&>(*outside_settings).has_cross_site_ancestor(),
     };
-    register_dedicated_worker(owner, *outside_settings, move(request), move(worker_transport));
+    register_dedicated_worker(owner, outside_settings, move(request), move(worker_transport));
 }
 
 // NB: A worker that is not taken up here loses its connection before it starts, and its owner fires an error at it.
@@ -220,7 +238,6 @@ void WorkerAgentManager::register_dedicated_worker(DedicatedWorkerOwner const& o
 {
     if (request.agent_type != Web::HTML::AgentType::DedicatedWorker)
         return;
-    request.outside_settings.origin = outside_settings.origin();
 
     if (has_reached_worker_limit(owner.is_private, outside_settings))
         return;
@@ -237,13 +254,7 @@ void WorkerAgentManager::register_dedicated_worker(DedicatedWorkerOwner const& o
     }
 
     auto client = client_or_error.release_value();
-    start_worker(*client, move(request), outside_settings, owner.has_cross_site_ancestor, owner.may_read_local_files, false);
-}
-
-bool WorkerAgentManager::page_environment_has_cross_site_ancestor(WebContentClient& client, Web::PageId page_id, CanonicalEnvironmentSettingsObject const& environment)
-{
-    auto* page = client.page(page_id);
-    return !page || page->hosted_environment_has_cross_site_ancestor(environment.id()).value_or(true);
+    start_worker(*client, move(request), outside_settings, owner.may_read_local_files, false);
 }
 
 // NB: A top-level site may run only so many workers at once, wherever its documents and workers start them. An opaque
@@ -293,21 +304,115 @@ ErrorOr<NonnullRefPtr<WebWorkerClient>> WorkerAgentManager::create_worker_client
     return client;
 }
 
-void WorkerAgentManager::start_worker(WebWorkerClient& client, Web::HTML::WorkerAgentStartRequest request, CanonicalEnvironmentSettingsObject const& outside_settings, bool has_cross_site_ancestor, bool owner_may_read_local_files, bool has_process_to_itself)
+// https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis-22#dedicated-and-shared-requests
+static URL::Origin worker_site_for_cookies(URL::Origin const& worker_origin, ReadonlySpan<URL::Origin> document_sites_for_cookies)
 {
-    // https://html.spec.whatwg.org/multipage/workers.html#set-up-a-worker-environment-settings-object
+    // 1. Let site be worker's origin.
+    auto const& site = worker_origin;
+
+    // 2. For each document in worker's Documents:
+    for (auto const& document_site : document_sites_for_cookies) {
+        // 1. Let document-site be document's "site for cookies" (as defined in Section 5.2.1).
+        // 2. If document-site is not same-site with site, return an origin set to an opaque origin.
+        if (!document_site.is_same_site(site)) {
+            return URL::Origin::create_opaque();
+        }
+    }
+
+    // 3. Return site.
+    return site;
+}
+
+// https://w3c.github.io/webappsec-mixed-content/#categorize-settings-object
+static Web::MixedContent::ProhibitsMixedSecurityContexts does_worker_prohibit_mixed_security_contexts(URL::Origin const& worker_origin, Web::MixedContent::ProhibitsMixedSecurityContexts outside_settings_prohibits_mixed_security_contexts)
+{
+    // 1. If settings' origin is a potentially trustworthy origin, then return "Prohibits Mixed Security Contexts".
+    // INTEROP: As in other browsers, the origin of a WebExtension does not prohibit them by itself, and a worker of an
+    //          extension is restricted as its owner is.
+    if (!worker_origin.is_opaque() && URL::is_extension_scheme(worker_origin.scheme().value_or({})))
+        return outside_settings_prohibits_mixed_security_contexts;
+    if (Web::SecureContexts::is_origin_potentially_trustworthy(worker_origin) == Web::SecureContexts::Trustworthiness::PotentiallyTrustworthy)
+        return Web::MixedContent::ProhibitsMixedSecurityContexts::ProhibitsMixedSecurityContexts;
+
+    // 2. If settings' global object is a window, then:
+    // NB: A worker's is not.
+
+    // 3. Return "Does Not Restrict Mixed Security Contexts".
+    return Web::MixedContent::ProhibitsMixedSecurityContexts::DoesNotRestrictMixedSecurityContexts;
+}
+
+// https://html.spec.whatwg.org/multipage/workers.html#script-settings-for-workers:concept-settings-object-has-cross-site-ancestor
+static bool worker_has_cross_site_ancestor(bool outside_settings_has_cross_site_ancestor, URL::URL const& worker_url)
+{
+    // 1. If outside settings's has cross-site ancestor is true, then return true.
+    if (outside_settings_has_cross_site_ancestor) {
+        return true;
+    }
+
+    // 2. If worker global scope's url's scheme is "data", then return true.
+    if (worker_url.scheme() == "data"sv) {
+        return true;
+    }
+
+    // 3. Return false.
+    return false;
+}
+
+// https://html.spec.whatwg.org/multipage/workers.html#set-up-a-worker-environment-settings-object
+// NB: The worker's process sets up its own settings object with the origin and id of this one, and holds the realm.
+NonnullOwnPtr<CanonicalWorkerEnvironmentSettingsObject> WorkerAgentManager::set_up_a_worker_environment_settings_object(Web::HTML::WorkerAgentStartRequest const& request, CanonicalEnvironmentSettingsObject const& outside_settings)
+{
+    // 1. Let realm be the value of execution context's Realm component.
+    // 2. Let worker global scope be realm's global object.
+
     // 3. Let origin be a unique opaque origin if worker global scope's url's scheme is "data"; otherwise outside
     //    settings's origin.
     auto origin = request.url.scheme() == "data"sv ? URL::Origin::create_opaque() : outside_settings.origin();
 
-    // 5. Set settings object's id to a new unique opaque string, [...]
+    // NB: The "site for cookies" of a worker that owns this one already stands for the Documents of that worker. Every
+    //     later owner of a shared worker would give the same result, as its SharedWorkerKey decides it.
+    // AD-HOC: A shared worker without owners keeps this result, for which the steps would return the worker's origin.
+    auto owner_site_for_cookies = outside_settings.site_for_cookies();
+    auto site_for_cookies = worker_site_for_cookies(origin, { &owner_site_for_cookies, 1 });
+    auto prohibits_mixed_security_contexts = does_worker_prohibit_mixed_security_contexts(origin, outside_settings.prohibits_mixed_security_contexts());
+
+    // 4. Let settings object be a new environment settings object whose algorithms are defined as follows:
+    // NB: A worker is a secure context if the first of its owners is, which is the owner that starts it.
+    CanonicalWorkerEnvironmentSettingsObject::Records records {
+        .origin = move(origin),
+        .creation_url = {},
+        .top_level_origin = {},
+        .has_cross_site_ancestor = worker_has_cross_site_ancestor(outside_settings.has_cross_site_ancestor(), request.url),
+        .is_secure_context = outside_settings.is_secure_context(),
+        .is_part_of_the_browser = outside_settings.is_part_of_the_browser(),
+        .prohibits_mixed_security_contexts = prohibits_mixed_security_contexts,
+        .site_for_cookies = move(site_for_cookies),
+    };
+
+    // 5. Set settings object's id to a new unique opaque string, creation URL to worker global scope's url, top-level
+    //    creation URL to null, target browsing context to null, and active service worker to null.
+    auto id = Web::HTML::EnvironmentId::generate();
+    records.creation_url = request.url;
+
     // 6. If worker global scope is a DedicatedWorkerGlobalScope object, then set settings object's top-level origin to
     //    outside settings's top-level origin.
     // 7. Otherwise, set settings object's top-level origin to an implementation-defined value.
     // NB: As storage partitioning in other browsers does, a shared worker takes the top-level origin of the outside
     //     settings it is created for, too.
-    auto inside_settings = make<CanonicalWorkerEnvironmentSettingsObject>(move(origin), outside_settings.top_level_origin(), has_cross_site_ancestor, Web::HTML::EnvironmentId::generate());
-    inside_settings->set_creation_url(request.url);
+    records.top_level_origin = outside_settings.top_level_origin();
+
+    // 8. Set realm's [[HostDefined]] field to settings object.
+
+    // 9. Return settings object.
+    return make<CanonicalWorkerEnvironmentSettingsObject>(move(records), move(id));
+}
+
+void WorkerAgentManager::start_worker(WebWorkerClient& client, Web::HTML::WorkerAgentStartRequest request, CanonicalEnvironmentSettingsObject const& outside_settings, bool owner_may_read_local_files, bool has_process_to_itself)
+{
+    auto session = client.session();
+    (void)rebind_blob_url_entry(session ? session->blob_url_store.ptr() : nullptr, request.url);
+
+    auto inside_settings = set_up_a_worker_environment_settings_object(request, outside_settings);
     inside_settings->set_outside_settings_id(outside_settings.id());
     inside_settings->set_execution_ready_flag(false);
     auto environment_id = inside_settings->id();
@@ -336,7 +441,7 @@ void WorkerAgentManager::start_worker(WebWorkerClient& client, Web::HTML::Worker
         && (request.url.scheme() != "blob"sv || inside_origin.is_same_origin(outside_settings.origin())))
         active_service_worker = ServiceWorkerRegistry::client_inherits_active_service_worker(environment_id, outside_settings.id());
 
-    client.async_start_worker(request.url, request.type, request.credentials, request.name, move(request.outside_port), request.outside_settings, request.agent_type, move(inside_origin), move(environment_id), has_process_to_itself, move(active_service_worker));
+    client.async_start_worker(request.url, request.type, request.credentials, request.name, move(request.outside_port), outside_settings.serialize(request.outside_settings), request.agent_type, move(inside_origin), move(environment_id), has_process_to_itself, move(active_service_worker));
 }
 
 // Sites decide what runs together in a process, as for the documents of CanonicalNavigable::process_to_host(). The worker's
@@ -388,7 +493,7 @@ bool WorkerAgentManager::runs_alone_in_its_host(WebWorkerClient const& client) c
     return !has_page;
 }
 
-ErrorOr<WorkerAgentManager::ServiceWorkerAgent> WorkerAgentManager::start_service_worker_agent(BrowsingSession& session, URL::Origin origin, Optional<URL::Origin> top_level_origin, bool has_cross_site_ancestor)
+ErrorOr<WorkerAgentManager::ServiceWorkerAgent> WorkerAgentManager::start_service_worker_agent(BrowsingSession& session, URL::Origin origin, URL::URL script_url, Optional<URL::Origin> top_level_origin, bool has_cross_site_ancestor)
 {
     if (has_reached_worker_limit(session.is_private(), top_level_origin))
         return Error::from_string_literal("The top-level site runs too many workers");
@@ -407,7 +512,21 @@ ErrorOr<WorkerAgentManager::ServiceWorkerAgent> WorkerAgentManager::start_servic
     }
     auto client = client_or_error.release_value();
 
-    auto inside_settings = make<CanonicalWorkerEnvironmentSettingsObject>(origin, top_level_origin, has_cross_site_ancestor, Web::HTML::EnvironmentId::generate());
+    // NB: A service worker is a secure context, as its registration requires. It has no Documents, so its "site for
+    //     cookies" is that of a top-level document of its origin, unless it has a cross-site ancestor.
+    auto site_for_cookies = has_cross_site_ancestor ? URL::Origin::create_opaque() : origin;
+    auto inside_settings = make<CanonicalWorkerEnvironmentSettingsObject>(
+        CanonicalWorkerEnvironmentSettingsObject::Records {
+            .origin = origin,
+            .creation_url = move(script_url),
+            .top_level_origin = top_level_origin,
+            .has_cross_site_ancestor = has_cross_site_ancestor,
+            .is_secure_context = true,
+            .is_part_of_the_browser = false,
+            .prohibits_mixed_security_contexts = Web::MixedContent::ProhibitsMixedSecurityContexts::ProhibitsMixedSecurityContexts,
+            .site_for_cookies = move(site_for_cookies),
+        },
+        Web::HTML::EnvironmentId::generate());
     auto environment_id = inside_settings->id();
     client->set_inside_settings(move(inside_settings), false);
 
@@ -694,14 +813,13 @@ void WorkerAgentManager::notify_worker_death(Owner const& owner)
         owner.client->async_did_worker_agent_die(owner.token);
 }
 
-void WorkerAgentManager::worker_did_finish_loading_script(Web::HTML::WorkerAgentId agent_id, bool worker_is_secure_context)
+void WorkerAgentManager::worker_did_finish_loading_script(Web::HTML::WorkerAgentId agent_id)
 {
     auto maybe_agent = m_agents.find(agent_id);
     if (maybe_agent == m_agents.end())
         return;
 
     auto& agent = maybe_agent->value;
-    agent.worker_is_secure_context = worker_is_secure_context;
     agent.outside_settings_owner = {};
 }
 

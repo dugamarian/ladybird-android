@@ -1499,7 +1499,7 @@ pub(crate) fn supports_declaration_matches(context: &ParseContext, source: &[u16
     let mut value_context = *context;
     value_context.is_ua_style_sheet = false;
     value_context.value_contexts = ak::Span::new(std::slice::from_ref(&property_context));
-    value_context.length_resolution_context = None;
+    value_context.viewport_size = None;
     let outcome = parse_css_value_with_utf16_source(&value_context, property_id, &values, source.as_ref());
     if let Some(random_function_index) = context.random_function_index {
         random_function_index.set(0);
@@ -3404,6 +3404,7 @@ impl<'a> SyntaxParseBuilder<'a> {
             prelude.input(),
             &declared_namespaces,
             selector_type,
+            self.parse_context.is_some_and(|context| context.is_ua_style_sheet),
         )
         .ok()?;
         let (list, ordinal) = selector_list

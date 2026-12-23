@@ -26,15 +26,16 @@ ladybird_test("TestFullscreenDebounce.cpp" UI/Qt
     LIBS LibThreading ladybird_impl
 )
 
+ladybird_test("TestClipboardItem.cpp" UI/Qt LIBS ladybird_impl)
 ladybird_test("TestKeyEventModifiers.cpp" UI/Qt LIBS ladybird_impl)
 ladybird_test("TestVulkanWindowGeometry.cpp" UI/Qt LIBS Qt::Core)
-ladybird_test("TestWaylandSurfaceGeometry.cpp" UI/Qt LIBS Qt::Core)
+ladybird_test("TestWaylandSurfaceGeometry.cpp" UI/Qt LIBS LibGfx Qt::Core)
 
 set(TEST_SOURCES
     TestBackingStoreRelease.cpp
     TestBookmarkStore.cpp
     TestChromeIcons.cpp
-    TestClipboardItem.cpp
+    TestDisplaySourcePicker.cpp
     TestDownloadPresentation.cpp
     TestHiddenPageSizing.cpp
     TestJavaScriptDialog.cpp
@@ -75,8 +76,11 @@ if (LINUX AND NOT ANDROID)
         TestSystemAppearance.cpp
     )
     find_package(PkgConfig REQUIRED)
-    pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
-    target_link_libraries(TestUIQt PRIVATE PkgConfig::GIO)
+    pkg_check_modules(WAYLAND_TEST IMPORTED_TARGET wayland-client wayland-scanner wayland-server)
+    if (WAYLAND_TEST_FOUND)
+        ladybird_test("TestWaylandOutputScale.cpp" UI/Qt LIBS LibThreading ladybird_impl PkgConfig::WAYLAND_TEST)
+        set_tests_properties(TestWaylandOutputScale PROPERTIES TIMEOUT 30)
+    endif()
 endif()
 
 target_sources(TestUIQt PRIVATE ${TEST_SOURCES})
@@ -87,6 +91,18 @@ set_property(SOURCE TestProcessManagerWindow.cpp APPEND PROPERTY COMPILE_DEFINIT
 ladybird_import_qt_plugin(TestUIQt QOffscreenIntegrationPlugin)
 if (TARGET Qt6::QOffscreenIntegrationPlugin)
     add_test(NAME TestUIQt COMMAND TestUIQt WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    if (LINUX AND NOT ANDROID)
+        find_program(DBUS_DAEMON dbus-daemon)
+        if (DBUS_DAEMON)
+            ladybird_test("TestSettingsPortal.cpp" UI/Qt LIBS ladybird_impl Qt::DBus)
+            ladybird_import_qt_plugin(TestSettingsPortal QOffscreenIntegrationPlugin)
+            ladybird_test("TestExternalURLHandler.cpp" UI/Qt
+                CUSTOM_MAIN "$<TARGET_OBJECTS:QtEventLoopTestMain>"
+                LIBS LibThreading LibURL LibWebView ladybird_impl Qt::DBus
+            )
+        endif()
+    endif()
 
     if (WIN32)
         add_custom_command(TARGET TestUIQt POST_BUILD
@@ -108,6 +124,14 @@ if (TARGET Qt6::QOffscreenIntegrationPlugin)
                 target_compile_definitions(${target} PRIVATE LADYBIRD_BINARY_PATH="$<TARGET_FILE_DIR:ladybird>")
             endif()
         endforeach()
+
+        if (APPLE)
+            target_sources(TestBrowserUI PRIVATE TestVerticalTextCursorMac.mm)
+            if (ENABLE_ADDRESS_SANITIZER)
+                # When AppKit loads the cursor image, ASan's strict string checks read past CoreGraphics' strndup length.
+                set_tests_properties(TestBrowserUI PROPERTIES ENVIRONMENT_MODIFICATION "ASAN_OPTIONS=string_append::strict_string_checks=0")
+            endif()
+        endif()
 
         add_test(NAME TestBrowserWithoutLocationSource COMMAND TestBrowserPermissions initial_geolocation_permission)
         set_tests_properties(TestBrowserWithoutLocationSource PROPERTIES ENVIRONMENT "LADYBIRD_TEST_NO_LOCATION_SOURCE=1")
@@ -145,7 +169,7 @@ if (APPLE AND LADYBIRD_ENABLE_SPARKLE)
     find_package(unofficial-sparkle CONFIG REQUIRED)
     get_target_property(sparkle_framework unofficial::sparkle::Sparkle IMPORTED_LOCATION)
     get_filename_component(sparkle_frameworks_directory "${sparkle_framework}" DIRECTORY)
-    set_property(TARGET TestUIQt TestEventLoopImplementation TestFullscreenDebounce TestAppKitView TestKeyEventModifiers
+    set_property(TARGET TestUIQt TestEventLoopImplementation TestFullscreenDebounce TestAppKitView TestClipboardItem TestKeyEventModifiers
         APPEND PROPERTY BUILD_RPATH "${sparkle_frameworks_directory}")
     foreach(target IN ITEMS TestBrowserUI TestBrowserPermissions)
         if (TARGET ${target})

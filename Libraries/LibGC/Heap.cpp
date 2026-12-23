@@ -56,16 +56,25 @@ namespace GC {
 
 static constexpr size_t GC_MIN_BYTES_THRESHOLD { 32 * MiB };
 
-// A nursery here is a budget of new allocations, wherever their cells are. Let it grow when many of
-// the cells survive or when the mutator allocates faster than minor collections can keep up with.
+// A nursery here is a budget of new allocations, wherever their cells are. Let it grow when the mutator
+// allocates faster than minor collections can keep up with.
 static constexpr size_t GC_MIN_YOUNG_BUDGET { 8 * MiB };
 static constexpr size_t GC_INITIAL_YOUNG_BUDGET { 16 * MiB };
 static constexpr size_t GC_MAX_YOUNG_BUDGET { 32 * MiB };
-static constexpr size_t GC_MAX_YOUNG_BUDGET_WITH_PROMOTIONS { 128 * MiB };
+// A large heap has more old cells for a minor collection to visit again, so the limit grows with the live size.
+static constexpr double GC_MAX_YOUNG_BUDGET_LIVE_SHARE { 0.5 };
 static constexpr size_t GC_SMALL_HEAP_BUDGET { 24 * MiB };
 static constexpr size_t GC_MIN_OLD_BUDGET { 16 * MiB };
-// NB: Even a workload that promotes almost nothing can drop all its old objects.
+// NB: Even a workload that promotes almost nothing can drop all its old objects. After this many minor collections, a
+//     full one comes as soon as the cycle has allocated the budget for full collections alone, so that a large heap,
+//     which is expensive to trace, is traced no more often than it would be without a young generation.
 static constexpr size_t GC_MAX_MINOR_COLLECTIONS { 12 };
+
+// A minor collection that promotes more than this share of what was allocated since the last collection frees little,
+// and the next full collection traces what it promoted again. A program does this while it builds up a graph, and when
+// it replaces old cells with new ones as fast as it allocates. Minor collections stop until the next full collection,
+// which comes once the budget for full collections alone is used up, as it would without a young generation.
+static constexpr double GC_UNPRODUCTIVE_PROMOTION_SHARE { 0.5 };
 
 // The share of running time we want to spend collecting. A cycle costs its mark and sweep time and lasts as long as it
 // takes to allocate its budget, so meeting this share takes a budget of allocation_rate * cost * (1 - u) / u.
@@ -110,6 +119,17 @@ static constexpr int GC_INCREMENTAL_SWEEP_SLICE_MS = 5;
 // The idle GC timer ticks at this interval while the mutator is allocating; IdleCollectionPolicy decides on each tick
 // whether to proactively collect. See idle_gc_on_timer().
 static constexpr int GC_IDLE_GC_INTERVAL_MS = 4000;
+
+// A collection that comes while a task runs makes the task take that much longer, and one that comes while nothing runs
+// delays nobody. So once a heap has used a share of its allocation budget, it collects in the first gap of the event
+// loop: nothing is queued, and next to nothing was allocated for GC_GAP_QUIET_MS. A page that works in bursts, like one
+// that runs a little script for every frame, then seldom reaches the budget itself, and it holds less garbage on
+// average. Marking for these collections may take at most GC_GAP_TIME_FRACTION of the running time, which keeps a heap
+// that is expensive to mark from collecting in every gap. See gap_collection_on_timer().
+static constexpr size_t GC_GAP_COLLECTION_BUDGET_SHARE_DENOMINATOR { 4 };
+static constexpr int GC_GAP_QUIET_MS = 2;
+static constexpr u64 GC_GAP_QUIET_BYTES { 64 * KiB };
+static constexpr double GC_GAP_TIME_FRACTION { 0.05 };
 
 // The shortest time from hearing of an abandoned object graph to collecting it. Whatever replaces the graph, like the
 // next page, gets this long to settle, and a burst of abandoned graphs, like closing a window of tabs, shares one
@@ -338,6 +358,8 @@ StringView collection_trigger_name(CollectionTrigger trigger)
         return "steady budget"sv;
     case CollectionTrigger::AbandonedObjectGraph:
         return "abandoned object graph"sv;
+    case CollectionTrigger::EventLoopGap:
+        return "event loop gap"sv;
     case CollectionTrigger::Compaction:
         return "compaction"sv;
     case CollectionTrigger::DeferralEnded:
@@ -563,7 +585,7 @@ Heap::Heap(AK::Function<void(HashMap<Cell*, GC::HeapRoot>&)> gather_embedder_roo
         s_the = this;
     m_gc_bytes_threshold = GC_MIN_BYTES_THRESHOLD;
     m_last_collection_end_ns = MonotonicTime::now().nanoseconds();
-    static_assert(HeapBlock::min_possible_cell_size <= 32, "Heap Cell tracking uses too much data!");
+    static_assert(min_cell_size <= 32, "Heap Cell tracking uses too much data!");
 }
 
 Heap::~Heap()
@@ -625,6 +647,7 @@ void Heap::add_stats(AK::JsonObject& values) const
     values.set("gc.live_cell_bytes"sv, m_stats->live_cell_bytes);
     values.set("gc.live_external_bytes"sv, m_stats->live_external_bytes);
     values.set("gc.collections"sv, m_stats->collections);
+    values.set("gc.last_trigger"sv, collection_trigger_name(m_stats->last_trigger));
     values.set("gc.minor_collections"sv, m_stats->minor_collections);
     values.set("gc.completed_collections"sv, m_stats->completed_collections);
     values.set("gc.total_duration_ns"sv, m_stats->total_duration_ns);
@@ -663,9 +686,12 @@ size_t Heap::old_generation_growth() const
 
 Heap::CollectionType Heap::collection_type_for_allocation() const
 {
-    if (!m_young_generation_budget || should_collect_on_every_allocation())
+    if (!m_young_generation_budget || should_collect_on_every_allocation() || m_did_abandon_old_subgraph || m_minor_collections_are_unproductive)
         return CollectionType::CollectGarbage;
-    if (m_minor_collections_since_full >= GC_MAX_MINOR_COLLECTIONS || old_generation_growth() >= m_old_generation_budget)
+    if (old_generation_growth() >= m_old_generation_budget)
+        return CollectionType::CollectGarbage;
+    auto allocated_since_full_collection = m_total_allocated_bytes - m_total_allocated_bytes_at_last_full_collection;
+    if (m_minor_collections_since_full >= GC_MAX_MINOR_COLLECTIONS && allocated_since_full_collection >= m_full_collection_budget)
         return CollectionType::CollectGarbage;
     return CollectionType::CollectYoungGarbage;
 }
@@ -688,6 +714,9 @@ void Heap::will_allocate(size_t size, TriggersCollection triggers_collection)
             m_compacted_since_activity = false;
             m_should_compact = false;
             TemporaryChange trigger { g_collection_trigger, CollectionTrigger::Allocation };
+            // NB: The collection would finish the sweep of the one before it anyway. Doing it first lets the choice
+            //     below see whether minor collections still pay.
+            finish_pending_incremental_sweep();
             collect_garbage(collection_type_for_allocation());
         }
     }
@@ -702,6 +731,57 @@ void Heap::will_allocate(size_t size, TriggersCollection triggers_collection)
     // allocation rate drops.
     if (!m_idle_gc_timer || !m_idle_gc_timer->is_active())
         start_idle_gc_timer();
+
+    if (m_allocated_bytes_since_last_gc > m_gc_bytes_threshold / GC_GAP_COLLECTION_BUDGET_SHARE_DENOMINATOR
+        && (!m_gap_collection_timer || !m_gap_collection_timer->is_active()))
+        start_gap_collection_timer();
+}
+
+Cell* Heap::allocate_large_cell(CellAllocatorDescriptorBase& descriptor, size_t size, TriggersCollection triggers_collection)
+{
+    VERIFY(!m_collecting_garbage);
+    VERIFY(descriptor.is_large());
+    VERIFY(size <= NumericLimits<size_t>::max() - HeapBlock::cells_offset() - HeapBlock::BLOCK_SIZE);
+    auto block_capacity = round_up_to_power_of_two(HeapBlock::cells_offset() + size, HeapBlock::BLOCK_SIZE) - HeapBlock::cells_offset();
+    will_allocate(block_capacity, triggers_collection);
+    return cell_allocator_for(descriptor).allocate_large_cell(*this, size);
+}
+
+bool Heap::try_resize_large_storage_cell(Cell& cell, size_t new_size)
+{
+    VERIFY(is_on_owner_thread() && &cell.heap() == this);
+    VERIFY(!m_collecting_garbage);
+    auto& allocator = HeapBlock::from_cell(&cell)->cell_allocator();
+    VERIFY(allocator.is_large());
+    VERIFY(!allocator.type_info().destroy && !allocator.type_info().finalize && !allocator.type_info().external_memory_size);
+
+    auto const& descriptor = block_descriptor_for(&cell);
+    auto const old_block_capacity = static_cast<size_t>(descriptor.run_blocks_or_head_distance) * HeapBlock::BLOCK_SIZE - HeapBlock::cells_offset();
+    auto const was_pending_sweep = descriptor.pending_sweep;
+    auto const was_marked = is_marked(descriptor, &cell);
+    VERIFY(was_marked || descriptor.has_young_cells);
+    if (!FFI::rust_gc_allocator_try_resize_large_storage(allocator.rust_allocator({}), &cell, new_size))
+        return false;
+
+    // NB: Only the first block of a large cell's run can be on the sweep list.
+    if (!new_size && was_pending_sweep)
+        did_sweep(1, 0);
+    auto const new_block_capacity = new_size
+        ? static_cast<size_t>(descriptor.run_blocks_or_head_distance) * HeapBlock::BLOCK_SIZE - HeapBlock::cells_offset()
+        : 0;
+    if (new_block_capacity > old_block_capacity)
+        will_allocate(new_block_capacity - old_block_capacity, TriggersCollection::No);
+    else if (!was_marked)
+        m_allocated_bytes_since_last_gc = AK::saturating_sub(m_allocated_bytes_since_last_gc, old_block_capacity - new_block_capacity);
+
+    // NB: The cell keeps its generation. Charge growth of an old cell against the old generation's
+    //     budget too, using the same block capacity as the marker.
+    if (was_marked) {
+        VERIFY(m_marked_cell_bytes >= old_block_capacity);
+        m_marked_cell_bytes -= old_block_capacity;
+        m_marked_cell_bytes += new_block_capacity;
+    }
+    return true;
 }
 
 void Heap::did_allocate_external_memory(size_t size)
@@ -757,14 +837,21 @@ void Heap::update_gc_bytes_threshold()
     }
     if (is_minor_collection() && m_young_generation_budget) {
         auto wanted = allocation_budget_for_gc_cost(m_allocation_bytes_per_second, m_mark_duration_ns + m_sweep_duration_ns);
-        auto budget = clamp(wanted, static_cast<double>(GC_MIN_YOUNG_BUDGET), static_cast<double>(GC_MAX_YOUNG_BUDGET));
+        auto max_budget = max(static_cast<double>(GC_MAX_YOUNG_BUDGET), static_cast<double>(live_cell_bytes) * GC_MAX_YOUNG_BUDGET_LIVE_SHARE);
+        auto budget = clamp(wanted, static_cast<double>(GC_MIN_YOUNG_BUDGET), max_budget);
 
-        // Little is gained by collecting early while the program is building up a live graph. Let the budget
-        // grow further when more than half of it survives, and settle back down as objects start dying again.
-        auto for_survivors = min(m_promoted_bytes, GC_MAX_YOUNG_BUDGET_WITH_PROMOTIONS / 2) * 2;
-        m_young_generation_budget = (m_young_generation_budget + max(static_cast<size_t>(budget), for_survivors)) / 2;
+        m_young_generation_budget = (m_young_generation_budget + static_cast<size_t>(budget)) / 2;
         m_gc_bytes_threshold = m_young_generation_budget;
         m_sweep_duration_ns = 0;
+
+        // NB: A collection that came early, like one from a timer, says little about the cells of a whole budget.
+        auto allocated = max(m_allocated_bytes_before_last_collection, static_cast<u64>(GC_MIN_YOUNG_BUDGET));
+        if (static_cast<double>(m_promoted_bytes) > static_cast<double>(allocated) * GC_UNPRODUCTIVE_PROMOTION_SHARE) {
+            m_minor_collections_are_unproductive = true;
+            auto allocated_since_full_collection = m_total_allocated_bytes_at_start_of_last_collection - m_total_allocated_bytes_at_last_full_collection;
+            auto remaining_budget = AK::saturating_sub(static_cast<u64>(m_full_collection_budget), allocated_since_full_collection);
+            m_gc_bytes_threshold = max(static_cast<size_t>(remaining_budget), GC_MIN_YOUNG_BUDGET);
+        }
         return;
     }
 
@@ -783,6 +870,8 @@ void Heap::update_gc_bytes_threshold()
         m_gc_bytes_threshold = full_budget;
         return;
     }
+    m_full_collection_budget = full_budget;
+    m_total_allocated_bytes_at_last_full_collection = m_total_allocated_bytes_at_start_of_last_collection;
 
     // When the whole graph is smaller than even the smallest young generation, tracing it from the
     // roots costs little and can discard whole subgraphs that a minor collection would have to keep.
@@ -798,6 +887,9 @@ void Heap::update_gc_bytes_threshold()
     m_old_generation_budget = max(full_budget / 4, GC_MIN_OLD_BUDGET);
     // A full collection can leave a much smaller heap, for instance after a navigation.
     m_young_generation_budget = min(m_young_generation_budget, max(live_cell_bytes, GC_INITIAL_YOUNG_BUDGET));
+    // After a cycle whose minor collection did not pay, the smallest budget shows at little cost whether one pays now.
+    if (m_should_probe_minor_collections)
+        m_young_generation_budget = GC_MIN_YOUNG_BUDGET;
     m_gc_bytes_threshold = m_young_generation_budget;
 }
 
@@ -1209,6 +1301,12 @@ void Heap::collect_garbage_without_scanning_the_stack(CollectionType collection_
     run_collection({}, collection_type, false, false);
 }
 
+bool Heap::can_collect_only_young_garbage() const
+{
+    return m_uprooted_cells.is_empty() && !m_is_returning_memory_to_system && !m_moves_everything
+        && m_abandoned_object_graph_state != AbandonedObjectGraphState::WaitingToCollect;
+}
+
 void Heap::run_collection(ReadonlySpan<FlatPtr> callee_saved_registers, CollectionType collection_type, bool print_report, bool scan_stack)
 {
     ConservativeScanOrigin origin {
@@ -1219,9 +1317,7 @@ void Heap::run_collection(ReadonlySpan<FlatPtr> callee_saved_registers, Collecti
 
     VERIFY(!m_collecting_garbage);
 
-    if (collection_type == CollectionType::CollectYoungGarbage
-        && (!m_uprooted_cells.is_empty() || m_is_returning_memory_to_system || m_moves_everything
-            || m_abandoned_object_graph_state == AbandonedObjectGraphState::WaitingToCollect))
+    if (collection_type == CollectionType::CollectYoungGarbage && !can_collect_only_young_garbage())
         collection_type = CollectionType::CollectGarbage;
 
     if (collection_type != CollectionType::CollectEverything && m_gc_deferrals) {
@@ -1231,6 +1327,7 @@ void Heap::run_collection(ReadonlySpan<FlatPtr> callee_saved_registers, Collecti
 
     update_allocation_rate();
     finish_pending_incremental_sweep();
+    did_start_collection();
     auto mark_start_ns = MonotonicTime::now().nanoseconds();
     give_back_local_free_lists();
     g_next_incremental_sweep_should_report = false;
@@ -1255,6 +1352,7 @@ void Heap::run_collection(ReadonlySpan<FlatPtr> callee_saved_registers, Collecti
         prepare_for_marking(collection_type);
         if (m_stats) {
             ++m_stats->collections;
+            m_stats->last_trigger = g_collection_trigger;
             if (is_minor_collection())
                 ++m_stats->minor_collections;
             m_stats->bytes_before = block_bytes();
@@ -1285,7 +1383,9 @@ void Heap::run_collection(ReadonlySpan<FlatPtr> callee_saved_registers, Collecti
         run_post_mark_phases(report);
         m_weak_pointers_to_dead_cells_are_cleared = false;
         m_mark_duration_ns = MonotonicTime::now().nanoseconds() - mark_start_ns;
-        if (!is_minor_collection())
+        if (is_minor_collection())
+            m_last_minor_mark_duration_ns = m_mark_duration_ns;
+        else
             m_last_full_mark_duration_ns = m_mark_duration_ns;
 
         // NB: A collection that moves cells moves them before it sweeps, into slots that are free already. The sweep
@@ -1537,80 +1637,72 @@ void Heap::evacuate()
     //     Nothing has allocated since the collection gave them back, see allocate_cell(), so this only makes sure.
     give_back_local_free_lists();
 
-    struct AllocatorMoves {
-        CellAllocator* allocator;
-        Vector<FFI::CellMove> moves;
+    struct SourceBlock {
+        HeapBlock* block;
+        size_t count;
     };
-    Vector<AllocatorMoves> all_moves;
-    Array<void*, FFI::MAX_CELLS_PER_BLOCK> cells;
+    Vector<SourceBlock> sources;
     Vector<HeapBlock*> blocks_kept_by_pins;
 
     auto copy_start_ns = MonotonicTime::now().nanoseconds();
-    // NB: The blocks of an allocator come one after another, see begin_evacuation().
-    for (size_t first_block_of_allocator = 0; first_block_of_allocator < m_evacuated_blocks.size();) {
-        auto& allocator = m_evacuated_blocks[first_block_of_allocator]->cell_allocator();
+    for (auto* block : m_evacuated_blocks) {
+        auto& allocator = block->cell_allocator();
         auto cell_size = allocator.cell_size();
-        auto end = first_block_of_allocator;
-        while (end < m_evacuated_blocks.size() && &m_evacuated_blocks[end]->cell_allocator() == &allocator)
-            ++end;
-
-        Vector<FFI::CellMove> moves;
-        for (size_t i = exchange(first_block_of_allocator, end); i < end; ++i) {
-            auto& block = *m_evacuated_blocks[i];
-            auto& descriptor = block_descriptor_for(&block);
-            // NB: The cells that stay are the marked ones that do not move. The allocated cells that are not marked died,
-            //     and the sweep frees them.
-            size_t staying_cells = 0;
-            if (count_by_type || !allocator.descriptor().is_movable()) {
-                for_each_allocated_cell(block, [&](Cell* cell) {
-                    if (!is_marked(descriptor, cell))
-                        return;
-                    if (!allocator.descriptor().is_movable()) {
-                        count_pinned(cell, cell_size, CompactionStats::NonMovableAllocator);
-                        ++staying_cells;
-                    } else if (auto reason = FFI::rust_gc_evacuation_pin_reason(m_evacuation, cell); reason != FFI::PinReason::Unpinned) {
-                        stats.pinned_by_type.ensure(class_name_of(*cell))[reason == FFI::PinReason::Root ? CompactionStats::ByValueRoot : CompactionStats::ByValueEdge].add(cell_size);
-                    }
-                });
-            }
-            if (allocator.descriptor().is_movable()) {
-                FFI::PinnedCells pinned {};
-                auto count = FFI::rust_gc_evacuation_cells_to_move(m_evacuation, &block, cells.data(), &pinned);
-                moves.grow_capacity(moves.size() + count);
-                for (size_t j = 0; j < count; ++j)
-                    moves.unchecked_append({ .from = cells[j], .to = nullptr });
-                auto& by_edge = stats.pinned[CompactionStats::ByValueEdge];
-                by_edge.cells += pinned.by_edge;
-                by_edge.bytes += pinned.by_edge * cell_size;
-                auto& by_root = stats.pinned[CompactionStats::ByValueRoot];
-                by_root.cells += pinned.by_root;
-                by_root.bytes += pinned.by_root * cell_size;
-                staying_cells = pinned.by_edge + pinned.by_root;
-                if (staying_cells > 0)
-                    blocks_kept_by_pins.append(&block);
-            }
-            if (staying_cells == 0)
-                ++stats.freed_blocks;
+        auto& descriptor = block_descriptor_for(block);
+        // NB: The cells that stay are the marked ones that do not move. The allocated cells that are not marked died,
+        //     and the sweep frees them.
+        size_t staying_cells = 0;
+        if (count_by_type || !allocator.descriptor().is_movable()) {
+            for_each_allocated_cell(*block, [&](Cell* cell) {
+                if (!is_marked(descriptor, cell))
+                    return;
+                if (!allocator.descriptor().is_movable()) {
+                    count_pinned(cell, cell_size, CompactionStats::NonMovableAllocator);
+                    ++staying_cells;
+                } else if (auto reason = FFI::rust_gc_evacuation_pin_reason(m_evacuation, cell); reason != FFI::PinReason::Unpinned) {
+                    stats.pinned_by_type.ensure(class_name_of(*cell))[reason == FFI::PinReason::Root ? CompactionStats::ByValueRoot : CompactionStats::ByValueEdge].add(cell_size);
+                }
+            });
         }
-        if (moves.is_empty())
-            continue;
-
-        // NB: Every destination is taken before any cell moves, so no cell moves twice, and no old slot is free yet. A
-        //     cell that moves is marked where it goes, so that the sweep that follows keeps it.
-        for (auto& cell_move : moves) {
-            cell_move.to = allocate_destination_for_moved_cell(allocator);
-            set_marked(cell_move.to);
-            stats.moved.add(cell_size);
+        if (allocator.descriptor().is_movable()) {
+            FFI::PinnedCells pinned {};
+            auto count = FFI::rust_gc_evacuation_cells_to_move(m_evacuation, block, &pinned);
+            if (count)
+                sources.append({ block, count });
+            auto& by_edge = stats.pinned[CompactionStats::ByValueEdge];
+            by_edge.cells += pinned.by_edge;
+            by_edge.bytes += pinned.by_edge * cell_size;
+            auto& by_root = stats.pinned[CompactionStats::ByValueRoot];
+            by_root.cells += pinned.by_root;
+            by_root.bytes += pinned.by_root * cell_size;
+            staying_cells = pinned.by_edge + pinned.by_root;
+            if (staying_cells > 0)
+                blocks_kept_by_pins.append(block);
         }
-        FFI::rust_gc_evacuation_forward_cells(m_evacuation, moves.data(), moves.size(), cell_size);
-        all_moves.append({ &allocator, move(moves) });
+        if (staying_cells == 0)
+            ++stats.freed_blocks;
+    }
+
+    // The mark and pin bits identify the sources until we release them. Keep just one block's
+    // destinations here, as the forwarding table already holds them for the copy.
+    Array<void*, FFI::MAX_CELLS_PER_BLOCK> destinations;
+    for (auto const& [block, count] : sources) {
+        auto& allocator = block->cell_allocator();
+        for (size_t i = 0; i < count; ++i) {
+            auto* destination = allocate_destination_for_moved_cell(allocator);
+            set_marked(destination);
+            destinations[i] = destination;
+        }
+        stats.moved.cells += count;
+        stats.moved.bytes += count * allocator.cell_size();
+        FFI::rust_gc_evacuation_forward_cells(m_evacuation, block, destinations.data(), count);
     }
     auto fix_up_start_ns = MonotonicTime::now().nanoseconds();
     stats.copy_us = (fix_up_start_ns - copy_start_ns) / 1000;
 
     // NB: The slots are rewritten where they are, before any cell is copied, so a cell that moves takes its rewritten
     //     slots along.
-    if (!all_moves.is_empty()) {
+    if (!sources.is_empty()) {
         stats.rewritten_slots = FFI::rust_gc_evacuation_fix_up_slots(m_evacuation);
         auto forwarding_address = [this](void* cell) {
             return FFI::rust_gc_evacuation_forwarding_address(m_evacuation, cell);
@@ -1623,15 +1715,13 @@ void Heap::evacuate()
     auto copy_start_again_ns = MonotonicTime::now().nanoseconds();
     stats.fix_up_us = (copy_start_again_ns - fix_up_start_ns) / 1000;
 
-    for (auto& [allocator, moves] : all_moves)
-        FFI::rust_gc_evacuation_move_cells(m_evacuation, moves.data(), moves.size(), allocator->cell_size());
+    for (auto const& source : sources)
+        FFI::rust_gc_evacuation_move_cells(m_evacuation, source.block);
     auto release_start_ns = MonotonicTime::now().nanoseconds();
     stats.copy_us += (release_start_ns - copy_start_again_ns) / 1000;
 
-    for (auto& [allocator, moves] : all_moves) {
-        for (auto& cell_move : moves)
-            FFI::rust_gc_allocator_release_moved_cell(allocator->rust_allocator({}), cell_move.from);
-    }
+    for (auto const& source : sources)
+        FFI::rust_gc_allocator_release_moved_cells(source.block->cell_allocator().rust_allocator({}), source.block);
 
     // NB: What is left in these blocks is what pins kept there, and evacuating them again would not free them, see
     //     rust_gc_compaction_select().
@@ -1693,6 +1783,14 @@ void Heap::schedule_collection_that_moves_cells()
     m_moving_collection_timer->restart(AK::Duration::zero());
 }
 
+void Heap::did_start_collection()
+{
+    // NB: The sweep of the collection before this one is over, so these now describe this collection until its own
+    //     sweep ends, see update_gc_bytes_threshold().
+    m_allocated_bytes_before_last_collection = m_total_allocated_bytes - m_total_allocated_bytes_at_start_of_last_collection;
+    m_total_allocated_bytes_at_start_of_last_collection = m_total_allocated_bytes;
+}
+
 void Heap::update_allocation_rate()
 {
     auto now_ns = MonotonicTime::now().nanoseconds();
@@ -1737,9 +1835,8 @@ void Heap::stabilize_for_walk()
             heap->finish_pending_incremental_sweep();
     }
 
-    // NB: While an allocator has a block's never-allocated cells out, the block counts them as cells, and the
-    //     conservative scan in gather_roots() would take a possible pointer into one for a live cell. Give them back,
-    //     as a collection does, so that they are the block's lazy region again.
+    // NB: Give back the unused local cells before gather_roots(). Their allocated bits are set while
+    //     they are out, so the conservative scan could mistake a pointer into one for a live cell.
     for (auto* heap : heaps)
         heap->give_back_local_free_lists();
 }
@@ -1952,6 +2049,11 @@ void Heap::enqueue_post_move_task(AK::Function<void()> task)
 void Heap::register_sweep_callback(AK::Function<void()> callback)
 {
     m_sweep_callbacks.append(move(callback));
+}
+
+void Heap::register_before_timer_collection_callback(AK::Function<void()> callback)
+{
+    m_before_timer_collection_callbacks.append(move(callback));
 }
 
 void Heap::gather_roots(ConservativeScanOrigin const& origin, HashMap<Cell*, HeapRoot>& roots, Vector<StackFrameInfo>* out_stack_frames, IncludeIncomingCrossHeapMembers include_incoming_cross_heap_members)
@@ -2281,6 +2383,7 @@ void Heap::mark_live_cells_across(ReadonlySpan<Heap* const> heaps, HashMap<Cell*
     FFI::MarkRequest request {
         .layout = {
             .heap_region_base = heap_region_base(),
+            .block_cells_offset = static_cast<u32>(HeapBlock::cells_offset()),
             .cell_state_offset = static_cast<u32>(offsetof(Cell, m_state)),
             .cell_state_live = to_underlying(Cell::State::Live),
             .type_info_visit_edges_offset = static_cast<u32>(offsetof(CellTypeInfo, visit_edges)),
@@ -2341,6 +2444,8 @@ void Heap::mark_live_cells_across(ReadonlySpan<Heap* const> heaps, HashMap<Cell*
             heap.m_cell_bytes_at_last_full_collection = marked_cell_bytes[i];
             heap.m_external_bytes_at_last_full_collection = marked_external_bytes[i];
             heap.m_minor_collections_since_full = 0;
+            heap.m_did_abandon_old_subgraph = false;
+            heap.m_should_probe_minor_collections = exchange(heap.m_minor_collections_are_unproductive, false);
         }
         heap.m_marked_external_bytes = marked_external_bytes[i];
     }
@@ -2735,11 +2840,95 @@ void Heap::idle_gc_on_timer()
     }
 }
 
+void Heap::start_gap_collection_timer()
+{
+    if (!m_gap_collection_timer) {
+        m_gap_collection_timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(GC_GAP_QUIET_MS), [this] {
+            gap_collection_on_timer();
+        });
+    }
+    m_last_gap_check_was_quiet = false;
+    m_gap_collection_timer->restart(AK::Duration::from_milliseconds(GC_GAP_QUIET_MS));
+}
+
+void Heap::gap_collection_on_timer()
+{
+    // NB: Another collection may have come first. The timer starts again once enough is allocated, see will_allocate().
+    if (m_allocated_bytes_since_last_gc <= m_gc_bytes_threshold / GC_GAP_COLLECTION_BUDGET_SHARE_DENOMINATOR)
+        return;
+
+    // A deferral means now is not a safe time to collect, and a nested event loop runs in the middle of a task. Both
+    // can last, so the next allocation after this starts the timer again rather than the timer itself.
+    if (is_gc_deferred() || Core::ThreadEventQueue::current().is_processing_nested())
+        return;
+
+    // NB: An abandoned object graph gets time to settle before its collection, which also does what this one would.
+    if (m_abandoned_object_graph_state == AbandonedObjectGraphState::WaitingToCollect)
+        return;
+
+    auto wait_for_quiet = [&] {
+        m_gap_collection_timer->restart(AK::Duration::from_milliseconds(GC_GAP_QUIET_MS));
+    };
+
+    // The event loop is in a gap when two checks in a row found nothing waiting and next to nothing allocated between
+    // them. A timer that is due, like the one a page sets to continue its work, is not in the queue yet, and the
+    // second check only comes after it ran.
+    auto& event_queue = Core::ThreadEventQueue::current();
+    bool is_quiet = !event_queue.has_pending_events() && !event_queue.has_undispatched_events();
+    auto allocated_since_last_check = m_total_allocated_bytes - m_total_allocated_bytes_at_last_gap_check;
+    m_total_allocated_bytes_at_last_gap_check = m_total_allocated_bytes;
+    bool was_quiet = exchange(m_last_gap_check_was_quiet, is_quiet);
+    if (!was_quiet || !is_quiet || allocated_since_last_check > GC_GAP_QUIET_BYTES) {
+        wait_for_quiet();
+        return;
+    }
+
+    // NB: The sweep of the last collection sets the budget and decides whether minor collections still pay, so it ends
+    //     before the choice.
+    finish_pending_incremental_sweep();
+    if (m_allocated_bytes_since_last_gc <= m_gc_bytes_threshold / GC_GAP_COLLECTION_BUDGET_SHARE_DENOMINATOR)
+        return;
+    auto collection_type = collection_type_for_allocation();
+    if (!can_collect_only_young_garbage())
+        collection_type = CollectionType::CollectGarbage;
+    auto mark_duration_ns = collection_type == CollectionType::CollectYoungGarbage ? m_last_minor_mark_duration_ns : m_last_full_mark_duration_ns;
+    auto min_ns_between_collections = static_cast<i64>(static_cast<double>(mark_duration_ns) * (1 - GC_GAP_TIME_FRACTION) / GC_GAP_TIME_FRACTION);
+    auto ns_since_last_collection = MonotonicTime::now().nanoseconds() - m_last_collection_end_ns;
+    if (ns_since_last_collection < min_ns_between_collections) {
+        m_gap_collection_timer->restart(max(AK::Duration::from_milliseconds(GC_GAP_QUIET_MS), AK::Duration::from_nanoseconds(min_ns_between_collections - ns_since_last_collection)));
+        return;
+    }
+
+    // NB: A heap that allocated this much is not quiet, see will_allocate().
+    m_reducing_memory = false;
+    m_compacted_since_activity = false;
+    m_should_compact = false;
+    m_last_gap_check_was_quiet = false;
+    m_allocated_bytes_since_last_gc = 0;
+    collect_garbage_from_timer(CollectionTrigger::EventLoopGap, collection_type);
+
+    // OPTIMIZATION: The sweep would otherwise wait for its timer, and whatever the program does next would pay for it
+    //               as it allocates. If the gap is still open, the first slice of the sweep comes right away.
+    if (!event_queue.has_pending_events())
+        sweep_on_timer();
+}
+
 void Heap::limit_gc_bytes_threshold_for_abandoned_object_graph()
 {
     // The threshold came from a live size that still counts the abandoned objects. Left alone, whatever comes next
     // could allocate that whole budget on top of them.
     m_gc_bytes_threshold = min(m_gc_bytes_threshold, m_allocated_bytes_since_last_gc + GC_MIN_BYTES_THRESHOLD);
+}
+
+void Heap::did_abandon_subgraph(Cell const& root)
+{
+    VERIFY(is_on_owner_thread());
+    VERIFY(&root.heap() == this);
+
+    // A minor collection can already reclaim a young root. A temporary mark protecting a new cell from
+    // a pending sweep can also satisfy this check, in which case we just trace the whole heap once.
+    if (root.is_marked())
+        m_did_abandon_old_subgraph = true;
 }
 
 void Heap::did_abandon_object_graph()
@@ -2782,24 +2971,25 @@ void Heap::on_abandoned_object_graph_timer()
     collect_garbage_from_timer(CollectionTrigger::AbandonedObjectGraph);
 }
 
-void Heap::collect_garbage_from_timer(CollectionTrigger trigger)
+void Heap::collect_garbage_from_timer(CollectionTrigger trigger, CollectionType collection_type)
 {
+    for (auto& callback : m_before_timer_collection_callbacks)
+        callback();
+
     TemporaryChange trigger_change { g_collection_trigger, trigger };
     // A timer fires from the event loop. In its outermost turn the only frames on the stack are the event loop's and the
     // embedder's, so if the embedder vouches for its own, there is no root to find there. Words that only look like a
     // cell pointer are still there, and some never change, so scanning them could keep a cell alive for good. A nested
     // event loop has its caller's frames further up the stack, and those need the scan.
     if (m_outermost_event_loop_turn_holds_no_cells && !Core::ThreadEventQueue::current().is_processing_nested()) {
-        collect_garbage_without_scanning_the_stack();
+        collect_garbage_without_scanning_the_stack(collection_type);
         return;
     }
-    collect_garbage();
+    collect_garbage(collection_type);
 }
 
 void Heap::collect_garbage_and_return_memory_to_system()
 {
-    // NB: A collection that has to wait for a deferral to end still lets go of as much as this one would. What it
-    //     frees goes to the decommit worker, as after any other collection.
     if (is_gc_deferred()) {
         request_deferred_work(DeferredWork::CollectAndReturnMemory);
         return;
@@ -2811,7 +3001,7 @@ void Heap::collect_garbage_and_return_memory_to_system()
     }
     for (auto& allocator : m_all_cell_allocators)
         allocator.block_allocator().return_freed_blocks_to_system();
-    ak_kmalloc_collect();
+    ak_kmalloc_collect(HeapCollection::Force);
 }
 
 void Heap::schedule_release_of_abandoned_object_graph_memory()
@@ -2858,8 +3048,11 @@ void Heap::undefer_gc()
         return;
     }
 
-    TemporaryChange change { m_is_returning_memory_to_system, work == DeferredWork::CollectAndReturnMemory };
     TemporaryChange trigger { g_collection_trigger, CollectionTrigger::DeferralEnded };
+    if (work == DeferredWork::CollectAndReturnMemory) {
+        collect_garbage_and_return_memory_to_system();
+        return;
+    }
     collect_garbage(work == DeferredWork::CollectYoungGarbage ? CollectionType::CollectYoungGarbage : CollectionType::CollectGarbage);
 }
 

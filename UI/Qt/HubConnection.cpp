@@ -518,7 +518,18 @@ void HubConnection::app_read_clipboard_item(u64 request_id)
 
 void HubConnection::app_ask_user_for_download_path(u64 request_id, ByteString file)
 {
+    // The picker can be the last window. Give the Hub time to report a canceled save
+    // before closing the picker lets Qt quit.
+    if (++m_pending_download_paths == 1 && QApplication::quitOnLastWindowClosed())
+        m_download_path_quit_lock.emplace();
     Application::the().ask_user_for_download_path(request_id, file);
+}
+
+void HubConnection::app_did_handle_download_path()
+{
+    VERIFY(m_pending_download_paths > 0);
+    if (--m_pending_download_paths == 0)
+        m_download_path_quit_lock.clear();
 }
 
 void HubConnection::download_added(Hub::DownloadState download)
@@ -529,6 +540,11 @@ void HubConnection::download_added(Hub::DownloadState download)
 void HubConnection::download_updated(Hub::DownloadState download)
 {
     RemoteDownloads::the().did_update(download);
+}
+
+void HubConnection::detached_downloads_changed(bool active)
+{
+    RemoteDownloads::the().set_has_detached_downloads(active);
 }
 
 void HubConnection::download_removed(u64 id, WebView::IsPrivate is_private)
@@ -641,8 +657,8 @@ void HubConnection::extension_popup_resize(u64 view_id, Gfx::IntSize size)
 
 void HubConnection::extension_popup_show(u64 view_id)
 {
-    if (auto* popover = ExtensionPopover::find(view_id); popover && popover->on_ready_to_show)
-        popover->on_ready_to_show();
+    if (auto* popover = ExtensionPopover::find(view_id))
+        popover->show_when_ready();
 }
 
 void HubConnection::extension_popup_close(u64 view_id)
@@ -1451,6 +1467,25 @@ void HubConnection::view_cancel_paste_confirmation(u64 view_id)
 {
     if (auto* view = RemoteView::find(view_id); view && view->on_cancel_paste_confirmation)
         view->on_cancel_paste_confirmation();
+}
+
+void HubConnection::view_request_display_capture_choice(u64 view_id, u64 choice_id, ScreenCapture::SelectionOptions options, URL::Origin origin_of_asking_document)
+{
+    auto* view = RemoteView::find(view_id);
+    if (!view || !view->on_request_display_capture_choice) {
+        async_view_answer_display_capture_choice(view_id, choice_id, {});
+        return;
+    }
+    view->on_request_display_capture_choice(choice_id, options, origin_of_asking_document, [view_id, choice_id](Optional<WebView::DisplayCaptureChoice> choice) {
+        if (auto* hub = HubConnection::the_if_connected())
+            hub->async_view_answer_display_capture_choice(view_id, choice_id, move(choice));
+    });
+}
+
+void HubConnection::view_withdraw_display_capture_choice(u64 view_id, u64 choice_id)
+{
+    if (auto* view = RemoteView::find(view_id); view && view->on_withdraw_display_capture_choice)
+        view->on_withdraw_display_capture_choice(choice_id);
 }
 
 void HubConnection::view_tab_indicator_change(u64 view_id, WebView::TabIndicator indicator, bool visible)

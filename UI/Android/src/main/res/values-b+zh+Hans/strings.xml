@@ -165,6 +165,8 @@
     <string name="search_engine">搜索引擎</string>
     <string name="suggest_favorites">输入时推荐收藏的网站</string>
     <string name="theme">主题</string>
+    <string name="page_zoom">页面缩放</string>
+    <string name="page_zoom_summary">%1$s，适用于您未自行缩放的所有网站</string>
     <string name="autoplay">自动播放</string>
     <string name="external_links_incognito">在无痕模式下打开来自其他应用的链接</string>
     <string name="close_tabs_on_exit">退出时关闭标签页</string>
@@ -292,7 +294,19 @@
     <string name="sandbox_off_title">要关闭沙盒吗？</string>
     <string name="clear_data">清除数据</string>
     <string name="history_empty">您的历史记录为空</string>
+    <string name="recently_closed_tabs">最近关闭的标签页</string>
+    <string name="recently_closed_tabs_empty">最近没有关闭的标签页</string>
     <string name="bookmarks_empty">没有书签。点按菜单中的 ☆ 即可为网页添加书签。</string>
+    <string name="extensions">扩展程序</string>
+    <string name="extensions_empty">没有扩展程序。请在 addons.mozilla.org 上打开一个扩展程序，查看所有版本并下载文件，然后点按此处的“安装”。</string>
+    <string name="manage_extensions">管理扩展程序</string>
+    <string name="manage_extensions_summary">关闭或移除扩展程序，或更改其选项</string>
+    <string name="extension_open_popup">点按即可打开</string>
+    <string name="extension_needs_page">请先打开一个网页：扩展程序作用于标签页中的网页。</string>
+    <string name="extension_off_in_incognito">在无痕标签页中已关闭</string>
+    <string name="extension_allow_in_incognito">要在此处使用该扩展程序，请打开“管理扩展程序”并开启“Run in private windows”。</string>
+    <string name="extension_add">添加</string>
+    <string name="extension_install_failed">无法读取该文件。</string>
     <string name="file_will_be_removed">该文件将从您的设备中移除。</string>
     <string name="delete">删除</string>
     <string name="downloading_file_hub">正在下载 %1$s</string>
@@ -350,6 +364,8 @@
     <string name="filter_annoyances">干扰内容（弹窗、新闻通讯）</string>
     <string name="filter_social">社交媒体小部件</string>
     <string name="filter_adblock_warnings">反广告拦截提示</string>
+    <string name="filter_adguard_cookie_notices">AdGuard Cookie Notices（Cookie 横幅）</string>
+    <string name="filter_adguard_annoyances">AdGuard Annoyances（弹窗、Cookie 横幅、小部件）</string>
     <string name="filter_lang_dutch">荷兰语网站</string>
     <string name="filter_lang_german">德语网站</string>
     <string name="filter_lang_french">法语网站</string>

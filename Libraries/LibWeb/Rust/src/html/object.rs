@@ -7,7 +7,7 @@
 
 //! The object element, https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element
 //!
-//! C++ queues the tasks of the element and fetches its resource, see HTML/HTMLObjectElement.cpp.
+//! C++ fetches the resource of the element, see HTML/HTMLObjectElement.cpp.
 
 use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
@@ -21,18 +21,20 @@ use libwebcommon_rust::mime_sniff::resource::{SniffingContext, sniff};
 
 use super::box_kinds;
 use super::embed;
+use super::event_loop::task::{TaskSource, queue_an_element_task, queue_an_element_task_with_discard_steps};
 use super::image_provider::{ElementImage, absent_natural_size, shared_resource_request_for_url};
 use super::link::code_points;
+use super::navigable::{NavigateParams, NavigationHistoryBehavior, inclusive_ancestor_navigables_with_url};
 use super::navigable_container::{
     self, can_load_document_with_type, content_navigable, content_navigable_completely_finished_loading,
-    create_new_child_navigable, destroy_the_child_navigable, inclusive_ancestor_navigables_with_url,
-    navigate_content_navigable_with_replace, observe_document_activity, url_matches_about_blank,
+    create_new_child_navigable, destroy_the_child_navigable, navigate_content_navigable, observe_document_activity,
+    url_matches_about_blank,
 };
 use super::presentational_hints::{attribute, attribute_in_no_namespace, has_attribute};
-use super::script::DocumentLoadEventDelayer;
 use crate::css::style::bridge::ElementBoxKind;
 use crate::css::style::element_facts::{ELEMENT_FACTS_BOX_KIND, record_element_facts};
 use crate::dom::dispatch::{ERROR, LOAD, fire_an_event};
+use crate::dom::document_load_event_delayer::DocumentLoadEventDelayer;
 use crate::dom::element::{Element, as_element};
 use crate::dom::element_objects::{PayloadClass, RustPayload, payload_class};
 use crate::dom::hooks::{self, IsSubtreeRoot};
@@ -50,13 +52,6 @@ use crate::svg::svg_image_element::ImageElementFetchEnd;
 crate::stage::main_thread_ffi_entries!(without_host);
 
 unsafe extern "C" {
-    /// Queues an element task on the DOM manipulation task source that calls
-    /// rust_html_object_element_representation_task() with `task_number`, or
-    /// rust_html_object_element_representation_task_discarded() if the task never runs.
-    fn web_html_object_element_queue_representation_task(object: RawNodeRef, task_number: u64);
-    /// Queues an element task on the DOM manipulation task source that calls
-    /// rust_html_object_element_load_event_task().
-    fn web_html_object_element_queue_load_event_task(object: RawNodeRef);
     /// Fetches `url`, a URL::FFI::RustUrl, for `object`. Calls rust_html_object_element_resource_did_load(),
     /// rust_html_object_element_resource_did_fail() or rust_html_object_element_fetch_stopped() with `fetch_id`.
     fn web_html_object_element_fetch(object: RawNodeRef, url: *const c_void, fetch_id: u64);
@@ -295,39 +290,28 @@ fn queue_element_task_to_run_object_representation_steps(main_thread: &mut MainT
     core.load_event_delayers_for_representation_tasks
         .borrow_mut()
         .push(delayer);
-    // SAFETY: The element is live.
-    unsafe { web_html_object_element_queue_representation_task(object, task_number) };
+    queue_an_element_task_with_discard_steps(
+        main_thread,
+        object,
+        TaskSource::DOMManipulation,
+        move |main_thread, object| {
+            let core = object_core(&object);
+            representation_task_started_or_discarded(core, task_number);
+            run_object_representation_steps(main_thread, object);
+            release_load_event_delay(&core.load_event_delayers_for_representation_tasks);
+        },
+        move |_, object| {
+            let core = object_core(&object);
+            representation_task_started_or_discarded(core, task_number);
+            release_load_event_delay(&core.load_event_delayers_for_representation_tasks);
+        },
+    );
 }
 
 fn representation_task_started_or_discarded(core: &ObjectCore, task_number: u64) {
     if core.representation_task_count.get() == task_number {
         core.document_of_queued_representation_task.set(None);
     }
-}
-
-/// # Safety
-///
-/// `object` must be a live object element, and the call must be made on the main thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_html_object_element_representation_task(object: &NodeCell, task_number: u64) {
-    // SAFETY: Guaranteed by the caller.
-    let (mut main_thread, object) = unsafe { main_thread_and_node(object) };
-    let core = object_core(&object);
-    representation_task_started_or_discarded(core, task_number);
-    run_object_representation_steps(&mut main_thread, object);
-    release_load_event_delay(&core.load_event_delayers_for_representation_tasks);
-}
-
-/// # Safety
-///
-/// As for [`rust_html_object_element_representation_task`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_html_object_element_representation_task_discarded(object: &NodeCell, task_number: u64) {
-    // SAFETY: Guaranteed by the caller.
-    let (_, object) = unsafe { main_thread_and_node(object) };
-    let core = object_core(&object);
-    representation_task_started_or_discarded(core, task_number);
-    release_load_event_delay(&core.load_event_delayers_for_representation_tasks);
 }
 
 /// https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element:queue-an-element-task
@@ -419,7 +403,7 @@ fn take_pending_fetch(object: NodeRef, fetch_id: u64) -> bool {
 
 /// # Safety
 ///
-/// As for [`rust_html_object_element_representation_task`].
+/// `object` must be a live object element, and the call must be made on the main thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_html_object_element_fetch_stopped(object: &NodeCell, fetch_id: u64) {
     // SAFETY: Guaranteed by the caller.
@@ -436,7 +420,7 @@ pub unsafe extern "C" fn rust_html_object_element_fetch_stopped(object: &NodeCel
 ///
 /// # Safety
 ///
-/// As for [`rust_html_object_element_representation_task`].
+/// As for [`rust_html_object_element_fetch_stopped`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_html_object_element_resource_did_fail(object: &NodeCell, fetch_id: u64) {
     // SAFETY: Guaranteed by the caller.
@@ -459,7 +443,7 @@ pub unsafe extern "C" fn rust_html_object_element_resource_did_fail(object: &Nod
 ///
 /// # Safety
 ///
-/// As for [`rust_html_object_element_representation_task`], and the caller must keep the URL alive.
+/// As for [`rust_html_object_element_fetch_stopped`], and the caller must keep the URL alive.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_html_object_element_resource_did_load(
     object: &NodeCell,
@@ -598,7 +582,7 @@ fn run_object_representation_handler_steps(
         //         ends and the load event never fires. Matching other engines, allow one level of self-reference and
         //         show the fallback content at the second.
         if let Some(url) = url_to_navigate_to
-            && inclusive_ancestor_navigables_with_url(main_thread, object, url) >= 2
+            && inclusive_ancestor_navigables_with_url(object, url) >= 2
         {
             run_object_representation_fallback_steps(main_thread, object);
             return;
@@ -624,7 +608,15 @@ fn run_object_representation_handler_steps(
         // If response's URL does not match about:blank, then navigate the element's content navigable to response's URL
         // using the element's node document, with historyHandling set to "replace".
         if let Some(url) = url_to_navigate_to {
-            navigate_content_navigable_with_replace(main_thread, object, url);
+            navigate_content_navigable(
+                main_thread,
+                object,
+                url,
+                &NavigateParams {
+                    history_handling: NavigationHistoryBehavior::Replace,
+                    ..NavigateParams::default()
+                },
+            );
         } else if response_url.is_some() {
             content_navigable_completely_finished_loading(main_thread, object);
         }
@@ -671,23 +663,19 @@ fn run_object_representation_completed_steps(
     //       loaded, queue an element task on the DOM manipulation task source given the object element to fire an event
     //       named load at the element.
     if representation != Representation::ContentNavigable {
-        // SAFETY: The element is live.
-        unsafe { web_html_object_element_queue_load_event_task(object) };
+        queue_an_element_task(
+            main_thread,
+            object,
+            TaskSource::DOMManipulation,
+            |main_thread, object| {
+                fire_an_event(main_thread, object, LOAD, 0);
+            },
+        );
     }
 
     update_layout_and_child_objects(main_thread, object, representation);
 
     // 3.12. Return.
-}
-
-/// # Safety
-///
-/// As for [`rust_html_object_element_representation_task`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_html_object_element_load_event_task(object: &NodeCell) {
-    // SAFETY: Guaranteed by the caller.
-    let (mut main_thread, object) = unsafe { main_thread_and_node(object) };
-    fire_an_event(&mut main_thread, object, LOAD, 0);
 }
 
 /// https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element:the-object-element-18
@@ -721,7 +709,7 @@ fn load_image(main_thread: &mut MainThread<'_>, object: NodeRef) {
 
 /// # Safety
 ///
-/// As for [`rust_html_object_element_representation_task`].
+/// As for [`rust_html_object_element_fetch_stopped`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_html_object_element_image_fetch_ended(
     object: &NodeCell,

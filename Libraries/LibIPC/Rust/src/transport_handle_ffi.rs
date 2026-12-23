@@ -6,7 +6,6 @@
 
 #![allow(unsafe_code)]
 
-#[cfg(unix)]
 use crate::TransportHandle;
 use crate::transport::Transport;
 use core::ffi::c_void;
@@ -38,14 +37,21 @@ pub struct FfiTransportHandle {
     unprocessed_attachment_count: usize,
 }
 
+// The caller hands over the handle and lends its bytes and attachments for the call.
+#[allow(clippy::missing_safety_doc)]
+pub unsafe fn transport_from_ffi(handle: FfiTransportHandle) -> std::io::Result<Transport> {
+    // SAFETY: The caller hands over what the handle owns.
+    Transport::from_handle(unsafe { transport_handle_from_ffi(handle) }.0)
+}
+
 // The handle must own the rights it names.
 #[cfg(target_vendor = "apple")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe fn transport_from_ffi(handle: FfiTransportHandle) -> std::io::Result<Transport> {
+pub unsafe fn transport_handle_from_ffi(handle: FfiTransportHandle) -> TransportHandle {
     use crate::mach::{MachPort, PortRight};
     use crate::transport::MachPortPair;
 
-    Transport::from_handle(MachPortPair {
+    TransportHandle(MachPortPair {
         receive_right: MachPort::adopt(handle.receive_right, PortRight::Receive),
         send_right: MachPort::adopt(handle.send_right, PortRight::Send),
     })
@@ -54,13 +60,13 @@ pub unsafe fn transport_from_ffi(handle: FfiTransportHandle) -> std::io::Result<
 // The handle must own the pipe, and its bytes must be readable for the call.
 #[cfg(windows)]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe fn transport_from_ffi(handle: FfiTransportHandle) -> std::io::Result<Transport> {
+pub unsafe fn transport_handle_from_ffi(handle: FfiTransportHandle) -> TransportHandle {
     use crate::transport_windows::{OwnedDescriptor, PipeHandle};
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
 
     // SAFETY: The caller hands over the bytes, which stay readable for the call.
     let unprocessed_bytes = unsafe { bytes_of(handle.unprocessed_bytes, handle.unprocessed_bytes_size) }.to_vec();
-    Transport::from_handle(PipeHandle {
+    TransportHandle(PipeHandle {
         // SAFETY: The caller hands over the pipe, which nothing else owns.
         descriptor: OwnedDescriptor::from_overlapped_handle(unsafe { OwnedHandle::from_raw_handle(handle.pipe) }),
         unprocessed_bytes,
@@ -70,7 +76,7 @@ pub unsafe fn transport_from_ffi(handle: FfiTransportHandle) -> std::io::Result<
 // The handle must own the socket and the attachments, and its arrays must be readable for the call.
 #[cfg(all(unix, not(target_vendor = "apple")))]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe fn transport_from_ffi(handle: FfiTransportHandle) -> std::io::Result<Transport> {
+pub unsafe fn transport_handle_from_ffi(handle: FfiTransportHandle) -> TransportHandle {
     use crate::Attachment;
     use crate::transport::SocketHandle;
     use std::os::fd::{FromRawFd, OwnedFd};
@@ -90,7 +96,7 @@ pub unsafe fn transport_from_ffi(handle: FfiTransportHandle) -> std::io::Result<
         // SAFETY: The caller hands over each descriptor, which nothing else owns.
         .map(|fd| Attachment::from(unsafe { OwnedFd::from_raw_fd(*fd) }))
         .collect();
-    Transport::from_handle(SocketHandle {
+    TransportHandle(SocketHandle {
         socket,
         unprocessed_bytes,
         unprocessed_attachments,
@@ -127,6 +133,17 @@ pub fn with_transport_handle_for_cpp(handle: TransportHandle, callback: impl FnO
         unprocessed_bytes_size: handle.unprocessed_bytes.len(),
         unprocessed_attachments: unprocessed_attachments.as_ptr(),
         unprocessed_attachment_count: unprocessed_attachments.len(),
+    });
+}
+
+#[cfg(windows)]
+pub fn with_transport_handle_for_cpp(handle: TransportHandle, callback: impl FnOnce(FfiTransportHandle)) {
+    let handle = handle.0;
+    let (pipe, _) = handle.descriptor.into_raw();
+    callback(FfiTransportHandle {
+        pipe: pipe as *mut c_void,
+        unprocessed_bytes: handle.unprocessed_bytes.as_ptr(),
+        unprocessed_bytes_size: handle.unprocessed_bytes.len(),
     });
 }
 
@@ -186,7 +203,6 @@ mod tests {
         assert_eq!(transport.unwrap().err().unwrap().to_string(), "No server was launched");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_request_gets_the_transport_whose_handle_was_handed_over() {
         let (_peer, handle) = Transport::create_paired().unwrap();

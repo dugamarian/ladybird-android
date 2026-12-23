@@ -53,6 +53,7 @@ class WebViewImplementation(private val view: WebView) {
 
     /** What a page names this tab by when it opens a view in it. */
     val handle: String get() = viewId.toString()
+    /** The ID of the view in the Hub, which extensions know the tab by. */
     val viewId: Long get() = nativeViewId(nativeInstance)
 
     fun loadURL(url: String) {
@@ -80,6 +81,9 @@ class WebViewImplementation(private val view: WebView) {
     }
 
     fun zoom(direction: Int): Float = nativeZoom(nativeInstance, direction)
+
+    /** The page's zoom level, which follows the site's own, the default one in the settings and the menu's buttons. */
+    fun zoomLevel(): Float = nativeZoomLevel(nativeInstance)
     fun pinch(focusX: Float, focusY: Float, scaleDelta: Float, continuesGesture: Boolean) =
         nativePinch(nativeInstance, focusX, focusY, scaleDelta, continuesGesture)
     fun findInPage(query: String) = nativeFindInPage(nativeInstance, query)
@@ -398,6 +402,7 @@ class WebViewImplementation(private val view: WebView) {
     private external fun nativeZoom(instance: Long, direction: Int): Float
     private external fun nativeScrollGestureStep(instance: Long, x: Float, y: Float, rawX: Float, rawY: Float, deltaX: Float, deltaY: Float)
     private external fun nativeEndScrollGesture(instance: Long, x: Float, y: Float, rawX: Float, rawY: Float, velocityX: Float, velocityY: Float, deceleration: Float, liftFrameTimeNanos: Long)
+    private external fun nativeZoomLevel(instance: Long): Float
     private external fun nativeMouseEvent(instance: Long, type: Int, x: Float, y: Float, rawX: Float, rawY: Float, button: Int, wheelX: Int, wheelY: Int)
     private external fun nativeKeyEvent(instance: Long, down: Boolean, key: Int, modifiers: Int, codePoint: Int)
     private external fun nativeAlertClosed(instance: Long)

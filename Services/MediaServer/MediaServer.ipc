@@ -2,6 +2,7 @@
 #include <LibAudio/PlaybackGroupId.h>
 #include <LibCore/AnonymousBuffer.h>
 #include <LibGfx/Size.h>
+#include <LibIPC/TransportHandle.h>
 #include <LibMediaCodecs/CodecID.h>
 #include <LibMediaCodecs/VideoFrameMetadata.h>
 
@@ -40,28 +41,40 @@ endpoint MediaServer
     disable_video_sink(u64 session_id, u64 seek_request_id, Media::VideoSinkHandle handle) =|
     set_video_sink_ticking(u64 session_id, Media::VideoSinkHandle handle, bool ticking) =|
 
-    // A live source is one track of media that the renderer provides as it is produced. Its audio is interleaved
-    // 32-bit float PCM.
-    add_live_audio_source(u64 session_id, u64 source_id, u32 sample_rate, u8 channel_count, Utf16String label) =|
+    // A live source is one track of a playback.
     add_live_video_source(u64 session_id, u64 source_id, Utf16String label) =|
-    // Media plays at a fixed delay after it was captured. Audio's capture time is that of its first frame.
-    add_to_live_audio_source(u64 session_id, u64 source_id, MonotonicTime captured_at, ByteBuffer interleaved_samples) =|
+    // Media plays at a fixed delay after it was captured.
     add_to_live_video_source(u64 session_id, u64 source_id, Media::CodecID codec_id, bool is_keyframe, MonotonicTime captured_at, ByteBuffer data) =|
-    // A picture as it is, which plays as raw video. The server copies the planes out of the buffer, answers with
-    // live_video_picture_taken, and does not read the buffer after that.
-    add_picture_to_live_video_source(u64 session_id, u64 source_id, u64 picture_id, MonotonicTime captured_at, Media::VideoFrameMetadata metadata, Core::AnonymousBuffer pixels) =|
+    // Play raw video from the latest picture on.
+    play_live_picture_source(u64 session_id, u64 source_id, u64 picture_source_id) =|
     // The source's track plays out what it has been given, and then has reached its end.
     end_live_source(u64 session_id, u64 source_id) =|
-    // A disabled video source shows black instead of what it is given.
-    set_live_source_enabled(u64 session_id, u64 source_id, bool enabled, Optional<Gfx::IntSize> picture_size) =|
+    // A disabled video source shows black instead of what it is given, at the size of what it is given.
+    set_live_source_enabled(u64 session_id, u64 source_id, bool enabled) =|
     // Takes the source's track out of playback, and forgets the source.
     remove_live_source(u64 session_id, u64 seek_request_id, u64 source_id) =|
 
-    // Each encoder takes pictures of a live video track in capture order.
-    create_video_encoder(u64 encoder_id, Media::CodecID codec_id) =|
+    // The samples come from whichever thread of the renderer produces them, so they have a channel of their own.
+    create_live_audio_source(u64 audio_source_id, IPC::TransportHandle samples) =|
+    destroy_live_audio_source(u64 audio_source_id) =|
+    // The playback learns whether the source was available through live_source_added or live_source_failed.
+    play_live_audio_source(u64 session_id, u64 source_id, u64 audio_source_id, u32 sample_rate, u8 channel_count, Utf16String label) =|
+
+    // A picture source keeps the latest picture of a camera or canvas.
+    create_live_picture_source(u64 picture_source_id) =|
+    set_live_picture_source_feed(u64 picture_source_id, IPC::TransportHandle pictures) =|
+    destroy_live_picture_source(u64 picture_source_id) =|
+    add_black_picture_to_live_picture_source(u64 picture_source_id, Gfx::IntSize size) =|
+
+    // The packets go to whichever thread of the renderer sends them, so they have a channel of their own.
+    create_audio_encoder(u64 encoder_id, Media::CodecID codec_id, u64 audio_source_id, IPC::TransportHandle packets) =|
+    destroy_audio_encoder(u64 encoder_id) =|
+
+    // Each encoder takes the latest picture when it is ready for another.
+    create_video_encoder(u64 encoder_id, Media::CodecID codec_id, u64 picture_source_id) =|
     destroy_video_encoder(u64 encoder_id) =|
-    // The server answers with live_video_picture_taken before encoding its copy of the picture.
-    encode_video_picture(u64 encoder_id, u64 picture_id, MonotonicTime captured_at, bool as_keyframe, Media::VideoFrameMetadata metadata, Core::AnonymousBuffer pixels) =|
+    // Encode the latest picture even if it has already been encoded.
+    request_video_encoder_keyframe(u64 encoder_id) =|
 
     create_source_buffer(u64 session_id, u64 source_buffer_id) =|
     destroy_source_buffer(u64 session_id, u64 source_buffer_id) =|

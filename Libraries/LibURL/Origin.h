@@ -17,6 +17,14 @@ namespace URL {
 // https://html.spec.whatwg.org/multipage/browsers.html#concept-origin
 class Origin {
 public:
+    // https://html.spec.whatwg.org/multipage/browsers.html#concept-origin-tuple
+    struct Tuple {
+        Optional<String> scheme;
+        Host host;
+        Optional<u16> port;
+        Optional<Host> domain;
+    };
+
     struct OpaqueData {
         enum class Type : u8 {
             Standard,
@@ -27,19 +35,28 @@ public:
 
         Nonce nonce;
         Type type;
+
+        // https://whatpr.org/html/13110/browsers.html#concept-origin-precursor
+        Optional<Tuple> precursor {};
     };
 
     explicit Origin(OpaqueData opaque_data)
-        : m_state(opaque_data)
+        : m_state(move(opaque_data))
+    {
+    }
+
+    explicit Origin(Tuple tuple)
+        : m_state(move(tuple))
     {
     }
 
     static Origin create_opaque(OpaqueData::Type = OpaqueData::Type::Standard);
 
-    Origin(Optional<String> const& scheme, Host const&, Optional<u16> port, Optional<Host> domain = {});
+    // https://whatpr.org/html/13110/browsers.html#create-an-opaque-origin
+    // NB: The nonce is generated unless one is given.
+    static Origin create_an_opaque_origin(Optional<Origin> const& source, OpaqueData::Type = OpaqueData::Type::Standard, Optional<OpaqueData::Nonce> nonce = {});
 
-    // A tuple origin as it was before it crossed a process boundary, with its identity.
-    static Origin create_tuple_with_identity(Optional<String> const& scheme, Host const&, Optional<u16> port, Optional<Host> domain, u64 identity);
+    Origin(Optional<String> const& scheme, Host const&, Optional<u16> port, Optional<Host> domain = {});
 
     // https://html.spec.whatwg.org/multipage/origin.html#concept-origin-opaque
     bool is_opaque() const { return m_state.has<OpaqueData>(); }
@@ -49,16 +66,11 @@ public:
     Optional<u16> port() const { return m_state.get<Tuple>().port; }
     Optional<Host> domain() const { return m_state.get<Tuple>().domain; }
 
-    // Which tuple origin this is. The spec shares an origin between the documents that inherit it, such as an
-    // about:blank or about:srcdoc document and the document it inherits its origin from, and setting document.domain
-    // changes the domain of all of them. Copies of an origin keep its identity, and a newly created one gets a new
-    // identity.
-    u64 identity() const { return m_state.get<Tuple>().identity; }
-
-    // This origin with its domain set to the given one, keeping its identity.
-    Origin with_domain(Host domain) const;
-
     OpaqueData const& opaque_data() const { return m_state.get<OpaqueData>(); }
+    Tuple const& tuple() const { return m_state.get<Tuple>(); }
+
+    // https://whatpr.org/html/13110/browsers.html#concept-origin-precursor
+    Optional<Origin> precursor_origin() const;
 
     // https://html.spec.whatwg.org/multipage/origin.html#same-origin
     bool is_same_origin(Origin const& other) const;
@@ -90,14 +102,6 @@ public:
     }
 
 private:
-    struct Tuple {
-        Optional<String> scheme;
-        Host host;
-        Optional<u16> port;
-        Optional<Host> domain;
-        u64 identity { 0 };
-    };
-
     Variant<Tuple, OpaqueData> m_state;
 };
 

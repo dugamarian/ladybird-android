@@ -149,12 +149,6 @@ Vector<GC::Root<Navigable>> RemoteNavigable::active_document_inclusive_descendan
     return navigables;
 }
 
-void RemoteNavigable::set_has_been_destroyed()
-{
-    m_has_been_destroyed = true;
-    DOM::Document::invalidate_full_activity();
-}
-
 void RemoteNavigable::set_replicated_state(ReplicatedNavigableState state)
 {
     auto was_delaying_the_load_event_of_its_container = m_replicated_state.delays_the_load_event_of_its_container;
@@ -233,7 +227,7 @@ GC::Ptr<DOM::Node> RemoteNavigable::currently_focused_area()
 }
 
 // https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate
-WebIDL::ExceptionOr<void> RemoteNavigable::continue_navigation_in_active_document_agent(PreparedNavigation navigation)
+void RemoteNavigable::continue_navigation_in_active_document_agent(PreparedNavigation navigation)
 {
     // 9. If the surrounding agent is equal to navigable's active document's relevant agent, then continue these
     //    steps. Otherwise, queue a global task on the navigation and traversal task source given navigable's active
@@ -242,13 +236,12 @@ WebIDL::ExceptionOr<void> RemoteNavigable::continue_navigation_in_active_documen
     //     process, which forwards it to that process.
     auto fetch_client = settings_object_of_fetch_client(navigation.source_snapshot_params->fetch_client);
     if (!fetch_client)
-        return {};
+        return;
     auto& source_document = as_if<HTML::Window>(fetch_client->global_object_impl())->associated_document();
     auto source_navigable = source_document.navigable();
     if (!source_navigable)
-        return {};
+        return;
     page().client().request_navigation_of_navigable(*this, *source_navigable, source_document, create_prepared_navigation_descriptor(navigation));
-    return {};
 }
 
 }

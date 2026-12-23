@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-#include <AK/Atomic.h>
 #include <AK/Random.h>
 #include <LibURL/Origin.h>
 #include <LibURL/Parser.h>
@@ -17,12 +16,20 @@ Origin Origin::create_opaque(OpaqueData::Type type)
     return Origin { OpaqueData { get_random<OpaqueData::Nonce>(), type } };
 }
 
-static u64 create_origin_identity()
+// https://whatpr.org/html/13110/browsers.html#create-an-opaque-origin
+Origin Origin::create_an_opaque_origin(Optional<Origin> const& source, OpaqueData::Type type, Optional<OpaqueData::Nonce> given_nonce)
 {
-    // NB: Identities cross process boundaries, so each process numbers them under a random prefix of its own.
-    static u64 const prefix = static_cast<u64>(get_random<u32>()) << 32;
-    static Atomic<u32> next_number { 0 };
-    return prefix | (next_number.fetch_add(1) + 1);
+    auto nonce = given_nonce.value_or_lazy_evaluated([] { return get_random<OpaqueData::Nonce>(); });
+
+    // 1. If source is an opaque origin, then return a new opaque origin whose precursor origin is source's precursor origin.
+    if (source.has_value() && source->is_opaque())
+        return Origin { OpaqueData { nonce, type, source->opaque_data().precursor } };
+
+    // 2. Return a new opaque origin whose precursor origin is source.
+    Optional<Tuple> precursor;
+    if (source.has_value())
+        precursor = source->tuple();
+    return Origin { OpaqueData { nonce, type, move(precursor) } };
 }
 
 Origin::Origin(Optional<String> const& scheme, Host const& host, Optional<u16> port, Optional<Host> domain)
@@ -31,23 +38,19 @@ Origin::Origin(Optional<String> const& scheme, Host const& host, Optional<u16> p
           .host = host,
           .port = move(port),
           .domain = move(domain),
-          .identity = create_origin_identity(),
       })
 {
 }
 
-Origin Origin::create_tuple_with_identity(Optional<String> const& scheme, Host const& host, Optional<u16> port, Optional<Host> domain, u64 identity)
+// https://whatpr.org/html/13110/browsers.html#concept-origin-precursor
+Optional<Origin> Origin::precursor_origin() const
 {
-    Origin origin { scheme, host, port, move(domain) };
-    origin.m_state.get<Tuple>().identity = identity;
-    return origin;
+    auto const& precursor = opaque_data().precursor;
+    if (!precursor.has_value())
+        return {};
+    return Origin { *precursor };
 }
 
-Origin Origin::with_domain(Host domain) const
-{
-    auto const& tuple = m_state.get<Tuple>();
-    return create_tuple_with_identity(tuple.scheme, tuple.host, tuple.port, move(domain), tuple.identity);
-}
 // https://html.spec.whatwg.org/multipage/origin.html#same-origin
 bool Origin::is_same_origin(Origin const& other) const
 {

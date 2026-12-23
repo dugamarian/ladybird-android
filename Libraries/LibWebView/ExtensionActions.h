@@ -27,10 +27,14 @@ ErrorOr<Optional<String>, String> handle_sidebar_request(Extension&, Optional<u6
 
 // Runs the function of the action API that the document of the extension called, with its arguments as a JSON array,
 // and answers the page.
-void handle_request(WebContentPage&, Extension&, Web::HTML::CrossProcessId document_id, u64 request_id, StringView namespace_name, StringView function_name, StringView arguments_json);
+void handle_request(WebContentPage&, Extension&, Optional<u64> current_window, bool user_activation, Web::HTML::CrossProcessId document_id, u64 request_id, StringView namespace_name, StringView function_name, StringView arguments_json);
 
 WEBVIEW_API String command_shortcut(Web::KeyEvent const&);
-WEBVIEW_API bool dispatch_command(ViewImplementation&, StringView shortcut, bool repeat = false);
+enum class CommandDispatch {
+    Execute,
+    CheckOnly,
+};
+WEBVIEW_API bool dispatch_command(ViewImplementation&, StringView shortcut, CommandDispatch = CommandDispatch::Execute);
 
 WEBVIEW_API ErrorOr<void, String> toggle_sidebar(ViewImplementation&, StringView extension_id);
 

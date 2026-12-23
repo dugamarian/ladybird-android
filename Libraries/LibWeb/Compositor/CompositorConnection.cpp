@@ -391,45 +391,11 @@ bool CompositorConnection::register_image_frames(ReadonlySpan<Gfx::DecodedImageF
     return register_image_frames_with_compositor(*m_poster, image_frames);
 }
 
-Optional<Web::Compositor::PlaceholderCanvasLink> CompositorConnection::allocate_placeholder_canvas()
-{
-    if (!can_send_message_to_compositor())
-        return {};
-
-    auto response = send_sync_but_allow_failure<Messages::CompositorWebContentServer::AllocatePlaceholderCanvas>();
-    if (!response) {
-        did_lose_compositor();
-        return {};
-    }
-    return Web::Compositor::PlaceholderCanvasLink { response->canvas_id(), response->secret() };
-}
-
-void CompositorConnection::release_placeholder_canvas(Compositing::CanvasId canvas_id)
-{
-    if (!can_send_message_to_compositor())
-        return;
-    async_release_placeholder_canvas(canvas_id);
-}
-
 void CompositorConnection::commit_placeholder_canvas(Web::Compositor::PlaceholderCanvasLink link, Optional<Compositing::CanvasId> source_canvas_id, Gfx::IntSize size, bool origin_clean)
 {
     if (!can_send_message_to_compositor())
         return;
     async_commit_placeholder_canvas(link.canvas_id, link.secret, source_canvas_id, size, origin_clean);
-}
-
-Web::Compositor::PlaceholderCanvasPixels CompositorConnection::get_placeholder_canvas_pixels(Compositing::CanvasId canvas_id, Gfx::IntRect rect)
-{
-    if (!can_send_message_to_compositor())
-        return {};
-
-    auto response = send_sync_but_allow_failure<Messages::CompositorWebContentServer::GetPlaceholderCanvasPixels>(canvas_id, rect);
-    if (!response) {
-        did_lose_compositor();
-        return {};
-    }
-    auto pixels = response->take_pixels();
-    return { pixels.is_valid() ? pixels.bitmap() : nullptr, response->origin_clean() };
 }
 
 bool CompositorConnection::rasterize_image(Layout::RustFFI::FfiImageRasterization const& image, NonnullRefPtr<Gfx::Bitmap> target)
@@ -794,10 +760,10 @@ void CompositorConnection::remote_descendants_prepared_for_screenshot(Compositin
         (*callback)();
 }
 
-void CompositorConnection::key_event(u64 page_id, Web::KeyEvent event)
+void CompositorConnection::did_finish_keyboard_scroll(u64 dispatch_id, bool performed_default_action, Optional<u64> user_input_scroll_count_with_nothing_to_scroll)
 {
-    if (on_key_event)
-        on_key_event(Web::PageId { page_id }, move(event));
+    if (on_keyboard_scroll_finished)
+        on_keyboard_scroll_finished(dispatch_id, performed_default_action, user_input_scroll_count_with_nothing_to_scroll);
 }
 
 void CompositorConnection::pinch_event(u64 page_id, Web::PinchEvent event)

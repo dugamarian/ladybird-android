@@ -105,7 +105,7 @@ class WEB_API LocalNavigable : public Navigable {
 public:
     virtual ~LocalNavigable() override;
 
-    void initialize_navigable(NonnullRefPtr<DocumentState> document_state, GC::Ptr<Navigable> parent, GC::Ref<DOM::Document> document, VisibilityState system_visibility_state, bool is_stand_in = false);
+    void initialize_navigable(NonnullRefPtr<DocumentState> document_state, CrossProcessId directive_state_id, GC::Ptr<Navigable> parent, GC::Ref<DOM::Document> document, VisibilityState system_visibility_state, bool is_stand_in = false);
     void inherit_page_state_from(LocalNavigable const& parent);
     void set_id_for_session_history_reconstruction(CrossProcessId id) { set_id(id); }
 
@@ -243,8 +243,6 @@ public:
 
     void reload(Optional<StorageSerializationRecord> navigation_api_state = {}, UserNavigationInvolvement = UserNavigationInvolvement::None, GC::Ptr<NavigationAPIMethodTracker> api_method_tracker = {});
 
-    // https://github.com/whatwg/html/issues/9690
-    [[nodiscard]] virtual bool has_been_destroyed() const override { return m_has_been_destroyed; }
     virtual void set_has_been_destroyed() override;
     void remove_from_all_local_navigables();
 
@@ -500,7 +498,7 @@ private:
     };
 
     void begin_navigation(PreparedNavigation);
-    virtual WebIDL::ExceptionOr<void> continue_navigation_in_active_document_agent(PreparedNavigation) override;
+    virtual void continue_navigation_in_active_document_agent(PreparedNavigation) override;
     void park_navigation_for_population(Utf16String navigation_id, Optional<CrossProcessId> document_checked_for_unloading = {});
     void clear_parked_navigations();
     Optional<NavigationParkedForPopulation> take_navigation_parked_for_population(Utf16String const& navigation_id);
@@ -548,8 +546,6 @@ private:
     Optional<DOM::DocumentLoadEventDelayer> m_container_document_load_event_delayer;
 
     NavigationObserver::NavigationObserversList m_navigation_observers;
-
-    bool m_has_been_destroyed { false };
 
     MonotonicTime m_navigation_or_history_update_rate_limit_window_start { MonotonicTime::now_coarse() };
     u32 m_navigation_or_history_updates_in_rate_limit_window { 0 };
@@ -675,7 +671,6 @@ public:
     URL::Origin origin() const;
     CrossProcessId id() const;
     EnvironmentId const& environment_id() const;
-    ReferrerPolicy::ReferrerPolicy iframe_element_referrer_policy() const;
 
     bool takes_over_window_of(DOM::Document const&) const;
 
@@ -704,7 +699,7 @@ WEB_API GC::WeakHashSet<LocalNavigable>& all_local_navigables();
 WEB_API GC::Ptr<LocalNavigable> local_navigable_with_id(CrossProcessId);
 
 bool navigation_must_be_a_replace(URL::URL const& url, DOM::Document const& document);
-void finalize_a_cross_document_navigation(GC::Ref<LocalNavigable>, UserNavigationInvolvement, RefPtr<SessionHistoryEntry>, GC::Ptr<PendingDocument> pending_document, Utf16String navigation_id, bool is_javascript_url = false);
+void finalize_a_cross_document_navigation(GC::Ref<LocalNavigable>, UserNavigationInvolvement, RefPtr<SessionHistoryEntry>, GC::Ptr<PendingDocument> pending_document, Utf16String navigation_id, Optional<JavaScriptURLHistoryEntry> = {});
 
 void perform_url_and_history_update_steps(DOM::Document& document, URL::URL new_url, Optional<StorageSerializationRecord> = {}, HistoryHandlingBehavior history_handling = HistoryHandlingBehavior::Replace, SameDocumentNavigationKind = SameDocumentNavigationKind::URLAndHistoryUpdate);
 

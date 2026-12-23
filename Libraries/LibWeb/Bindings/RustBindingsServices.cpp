@@ -351,10 +351,11 @@ bool web_bindings_document_is_fully_active(DOM::Document* document)
     return document->is_fully_active();
 }
 
-static_assert(to_underlying(DOM::PolicyControlledFeature::EncryptedMedia) == 3);
-static_assert(to_underlying(DOM::PolicyControlledFeature::Geolocation) == 7);
-static_assert(to_underlying(DOM::PolicyControlledFeature::PublickeyCredentialsCreate) == 10);
-static_assert(to_underlying(DOM::PolicyControlledFeature::PublickeyCredentialsGet) == 11);
+static_assert(to_underlying(DOM::PolicyControlledFeature::EncryptedMedia) == 4);
+static_assert(to_underlying(DOM::PolicyControlledFeature::Gamepad) == 7);
+static_assert(to_underlying(DOM::PolicyControlledFeature::Geolocation) == 8);
+static_assert(to_underlying(DOM::PolicyControlledFeature::PublickeyCredentialsCreate) == 11);
+static_assert(to_underlying(DOM::PolicyControlledFeature::PublickeyCredentialsGet) == 12);
 
 bool web_bindings_document_is_allowed_to_use_feature(DOM::Document* document, u8 feature)
 {
@@ -712,29 +713,6 @@ bool web_bindings_is_settings_object_of_inactive_window(HTML::EnvironmentSetting
     // Only a Window's settings object has a responsible document: the Window's associated Document.
     auto document = settings_object->responsible_document();
     return document && !document->is_fully_active();
-}
-}
-
-// NB: The Rust bindings read and destroy the sequences of objects that the C++ steps of a [RustBindings] member return,
-//     in Libraries/LibWeb/Bindings/Rust/src/bindings/cpp_steps.rs.
-extern "C" {
-
-size_t web_bindings_cpp_steps_object_sequence_length(CppStepsObjectSequence const*);
-size_t web_bindings_cpp_steps_object_sequence_length(CppStepsObjectSequence const* sequence)
-{
-    return sequence->words.size();
-}
-
-u64 web_bindings_cpp_steps_object_sequence_word(CppStepsObjectSequence const*, size_t index);
-u64 web_bindings_cpp_steps_object_sequence_word(CppStepsObjectSequence const* sequence, size_t index)
-{
-    return sequence->words[index];
-}
-
-void web_bindings_destroy_cpp_steps_object_sequence(CppStepsObjectSequence*);
-void web_bindings_destroy_cpp_steps_object_sequence(CppStepsObjectSequence* sequence)
-{
-    delete sequence;
 }
 }
 

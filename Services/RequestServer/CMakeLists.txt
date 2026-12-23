@@ -41,10 +41,6 @@ endif()
 target_include_directories(RequestServer PRIVATE ${LADYBIRD_SOURCE_DIR}/Services/)
 
 target_link_libraries(RequestServer PRIVATE LibCore LibMain LibSandbox requestserver_service CURL::libcurl OpenSSL::Crypto OpenSSL::SSL)
-# NB: Android uses the system allocator; see AK/kmalloc.cpp.
-if (NOT ANDROID)
-    target_link_libraries(RequestServer PRIVATE mimalloc)
-endif()
 
 if (WIN32)
     ladybird_windows_bin(RequestServer CONSOLE)

@@ -579,17 +579,7 @@ fn stopped_revalidation_releases_its_cache_entry() {
         assert!(finished.is_err(), "the revalidation is never answered");
         assert_eq!(http_server.connection_count(), 2);
 
-        client.post(request_server::messages::StopRequest {
-            request_id: 2,
-            follows_redirect: false,
-        });
-        let stopped = client
-            .wait_for_response(|response| match response {
-                request_server::Message::StopRequestResponse(response) => Some(response),
-                _ => None,
-            })
-            .await;
-        assert!(stopped.success);
+        assert!(client.stop_request(2).await);
 
         start(&client, 3, &url);
         expect_finished_without_error(&mut client, 3, "written-to-cache").await;
@@ -651,7 +641,17 @@ fn response_from_the_cache_that_a_listener_cancels_releases_its_entry() {
             headers_received: true,
             finished: false,
             request_body_url_patterns: Vec::new(),
+            observed_url_patterns: vec!["*://*/resource".into()],
         });
+        service.wait_until_messages_are_handled().await;
+        client.post(request_server::messages::StartRequest {
+            web_request_type: ByteString(b"xmlhttprequest".to_vec()),
+            include_credentials: HTTP_Cookie_IncludeCredentials::No,
+            request_headers: vec![header(TEST_CACHE_ENABLED_HEADER, "1")],
+            network_isolation_key: Some(network_isolation_key("http://localhost", Some("http://localhost"))),
+            ..start_request(10, &http_server.url("/unobserved"))
+        });
+        expect_finished_without_error(&mut client, 10, "written-to-cache").await;
         client.post(request_server::messages::StartRequest {
             request_headers: vec![header(TEST_CACHE_ENABLED_HEADER, "1")],
             network_isolation_key: Some(network_isolation_key("http://localhost", Some("http://localhost"))),
@@ -689,6 +689,7 @@ fn response_from_the_cache_that_a_listener_cancels_releases_its_entry() {
             headers_received: false,
             finished: false,
             request_body_url_patterns: Vec::new(),
+            observed_url_patterns: Vec::new(),
         });
         client.post(request_server::messages::StartRequest {
             request_headers: vec![header(TEST_CACHE_ENABLED_HEADER, "1")],
@@ -721,6 +722,7 @@ fn response_from_the_cache_that_an_unsafe_request_invalidates_while_a_listener_d
             headers_received: true,
             finished: false,
             request_body_url_patterns: Vec::new(),
+            observed_url_patterns: Vec::new(),
         });
         client.post(request_server::messages::StartRequest {
             request_headers: vec![header(TEST_CACHE_ENABLED_HEADER, "1")],

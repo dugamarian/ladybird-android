@@ -19,7 +19,7 @@ vcpkg_from_github(
         0051-fix-msvc-undef-flags.patch
         0100-ladybird-symbol-version-nodes.patch
         0102-vulkan-av1-clear-unused-ref-frame-mvs.patch
-        0105-mediacodec-fall-back-to-software-h264.patch
+        0105-mediacodec-fall-back-to-software-decoders.patch
 )
 
 if(SOURCE_PATH MATCHES " ")
@@ -300,9 +300,10 @@ if("ladybird-components" IN_LIST FEATURES)
     if("vaapi" IN_LIST FEATURES)
         set(OPTIONS "${OPTIONS} --enable-hwaccel=vp9_vaapi,av1_vaapi")
     endif()
-    # Android's own decoders, for the formats that the other platforms' systems decode.
+    # Android's own decoders: for H.264, H.265 and AAC, which the other platforms' systems decode, and for VP9, which
+    # the device decodes where it can, rather than FFmpeg.
     if(VCPKG_CMAKE_SYSTEM_NAME STREQUAL "Android")
-        set(OPTIONS "${OPTIONS} --enable-decoder=h264_mediacodec,aac_mediacodec")
+        set(OPTIONS "${OPTIONS} --enable-decoder=h264_mediacodec,hevc_mediacodec,vp9_mediacodec,aac_mediacodec")
     endif()
 endif()
 

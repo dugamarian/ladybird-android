@@ -134,6 +134,7 @@
 #include <QFileDialog>
 #include <QFileOpenEvent>
 #include <QFont>
+#include <QKeyEvent>
 #include <QKeySequence>
 #include <QLocale>
 #include <QLoggingCategory>
@@ -379,6 +380,24 @@ public:
         QLoggingCategory::setFilterRules(QStringLiteral("qt.accessibility.atspi=false"));
     }
 
+    virtual bool notify(QObject* receiver, QEvent* event) override
+    {
+        // The browser passes some keys on again later, such as one that the page did not handle. Only those from the
+        // system are new.
+        if (!event->spontaneous() || !receiver->isWidgetType() || !first_is_one_of(event->type(), QEvent::KeyPress, QEvent::KeyRelease))
+            return QApplication::notify(receiver, event);
+
+        auto const& key_event = static_cast<QKeyEvent const&>(*event);
+        if (event->type() == QEvent::KeyPress && !key_event.isAutoRepeat())
+            WebContentView::did_press_key(key_event, static_cast<QWidget&>(*receiver));
+
+        // The receiver can be gone after this, as a dialog is that a key closed.
+        auto handled = QApplication::notify(receiver, event);
+        if (event->type() == QEvent::KeyRelease && !key_event.isAutoRepeat())
+            WebContentView::did_release_key(key_event);
+        return handled;
+    }
+
     virtual bool event(QEvent* event) override
     {
         // NB: Events also arrive while the launch asks the user what to do about a browser that is already running.
@@ -524,7 +543,7 @@ Application* Application::s_the = nullptr;
 ErrorOr<NonnullOwnPtr<Application>> Application::create(Main::Arguments const& arguments, Optional<ByteString> ladybird_binary_path)
 {
     auto application = adopt_own(*new Application);
-    application->m_command_line = MUST(String::join(' ', arguments.strings));
+    application->m_command_line = String::from_utf8_with_replacement_character(ByteString::join(' ', arguments.strings), String::WithBOMHandling::No);
     if (auto executable = Core::System::current_executable_path(); !executable.is_error()) {
         application->m_restart_command.executable = executable.release_value();
         // FIXME: Should we omit --new-window --private and its URLs so restarting doesn't reopen private windows?
@@ -810,6 +829,7 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
     set_profile_application_icon(state.profile_identifier, state.profile_identity, state.profile_is_temporary);
 #endif
 
+    RemoteDownloads::the().set_has_detached_downloads(state.has_detached_downloads);
     RemoteDownloads::the().set_downloads(state.downloads);
 
     initialize_platform_actions({
@@ -1011,6 +1031,9 @@ Application::~Application()
         m_application_menu_owner = nullptr;
         // NB: The loader's timers need the QApplication too.
         m_background_tab_loader = nullptr;
+        // A signal can end the event loop while a save dialog is still open.
+        if (m_hub_connection)
+            m_hub_connection->release_download_path_quit_lock();
         m_application = nullptr;
 
         // Messages that arrived while quitting hold on to the connection until an event loop handles them, which none
@@ -3165,7 +3188,11 @@ Web::Clipboard::SystemClipboardItem clipboard_item_from_mime_data(QMimeData cons
             if (!parsed_mime_type.has_value())
                 continue;
 
-            auto data = ak_byte_string_from_qbytearray(mime_data.data(format));
+            // Keep unsupported names so an async read still asks for confirmation when no format is supported.
+            // An extra name tells is_clipboard_data_written_by() that the offer isn't the page's own clipboard write.
+            ByteString data;
+            if (parsed_mime_type->essence().is_one_of("text/html"sv, "image/png"sv))
+                data = ak_byte_string_from_qbytearray(mime_data.data(format));
             representations.empend(move(mime_type), move(data));
         }
     }
@@ -3222,6 +3249,14 @@ void Application::show_bookmark_context_menu(Gfx::IntPoint content_position, Opt
     }
 }
 
+void Application::show_bookmark_context_menu_for_items(Gfx::IntPoint content_position, ReadonlySpan<String> item_ids, Function<void()> on_move, Function<void()> on_delete)
+{
+    if (auto* active_tab = this->active_tab(); active_tab && m_active_window) {
+        auto position = active_tab->view().mapToGlobal(QPoint { content_position.x(), content_position.y() });
+        m_active_window->bookmarks_bar().show_context_menu_for_items(position, item_ids, move(on_move), move(on_delete));
+    }
+}
+
 static NonnullRefPtr<Application::BookmarkPromise> display_add_or_edit_bookmark_dialog(
     QWidget* parent,
     BookmarkDialog::Type dialog_type,
@@ -3264,7 +3299,7 @@ static NonnullRefPtr<Application::BookmarkPromise> display_add_or_edit_bookmark_
         });
     });
 
-    dialog->open();
+    dialog->present();
     return promise;
 }
 
@@ -3320,7 +3355,7 @@ static NonnullRefPtr<Application::BookmarkPromise> display_add_or_edit_bookmark_
         });
     });
 
-    dialog->open();
+    dialog->present();
     return promise;
 }
 

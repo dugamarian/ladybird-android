@@ -292,15 +292,17 @@ pub(crate) fn write_style_reference_facts(
     let style = read.as_element().and_then(|element| element.installed_style());
     let style = style.map(|record| record.computed_values());
     let atoms = style_reference_atoms(host, element, style);
+    let mut references = *facts.style_references();
     [
-        facts.mask_reference_atom,
-        facts.clip_path_reference_atom,
-        facts.fill_reference_atom,
-        facts.stroke_reference_atom,
-        facts.marker_start_reference_atom,
-        facts.marker_mid_reference_atom,
-        facts.marker_end_reference_atom,
+        references.mask_reference_atom,
+        references.clip_path_reference_atom,
+        references.fill_reference_atom,
+        references.stroke_reference_atom,
+        references.marker_start_reference_atom,
+        references.marker_mid_reference_atom,
+        references.marker_end_reference_atom,
     ] = atoms;
+    facts.set_style_references(references);
     note_referenced_marker_ids(main_thread, host, element, atoms);
 }
 
@@ -347,7 +349,11 @@ pub unsafe extern "C" fn rust_svg_publish_style_references(
         atoms[0] = 0;
     }
     set_svg_style_references(host, style_node, atoms);
-    set_css_box_mask_layer_references(host, style_node, mask_layer_references);
+    // Only an <svg> can have published CSS box mask layers. A nested <svg> still needs to clear the
+    // layers it may have published while it was outermost.
+    if element.class_id() == NodeClassId::SVGSVGElement {
+        set_css_box_mask_layer_references(host, style_node, mask_layer_references);
+    }
     note_referenced_marker_ids(&mut main_thread, host, element, atoms);
     differ
 }

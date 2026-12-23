@@ -154,6 +154,7 @@ enum class XMLHttpRequestResponseType : u8;
 
 namespace Web::MediaCapture {
 
+class AudioFrameFanout;
 class CanvasCaptureMediaStreamTrack;
 class CanvasCaptureSource;
 class MediaStream;
@@ -164,6 +165,8 @@ class TrackMedia;
 
 namespace Web::WebRTC {
 
+class IncomingAudioReceiver;
+class OutgoingAudioSender;
 class RTCDataChannel;
 class RTCEncodedAudioFrame;
 class RTCEncodedVideoFrame;
@@ -177,6 +180,7 @@ class RTCSctpTransport;
 class RTCSessionDescription;
 class RTCSFrameReceiverTransform;
 class RTCSFrameSenderTransform;
+class TransformedAudioSink;
 
 }
 
@@ -205,14 +209,11 @@ namespace Web::CSS {
 
 enum class ElementBoxKind : u8;
 
-class CalculatedStyleValue;
 class CustomPropertyData;
 enum class IsAnimationOverlay : bool;
 class ColorStyleValue;
 class ComputedValues;
 class ComputedStyleRecordView;
-class CSSFontFaceRule;
-class CSSFontFeatureValuesRule;
 class CSSFunctionRule;
 class CSSGroupingRule;
 class CSSImportRule;
@@ -227,19 +228,14 @@ class CSSStyleSheet;
 class StyleSheetState;
 class CursorStyleValue;
 class Display;
-class FontComputer;
 class FontFace;
-class FontFaceState;
-class FontFaceSet;
 class HighlightRegistry;
 class KeywordStyleValue;
 class Length;
-class LengthPercentage;
 class LengthStyleValue;
 class MediaList;
 class MediaQueryList;
 class NumberStyleValue;
-class NumericType;
 class Percentage;
 class PercentageStyleValue;
 class PropertyNameAndID;
@@ -312,10 +308,7 @@ enum class TextUnderlinePositionVertical : u8;
 enum class TransitionBehavior : u8;
 enum class WritingMode : u8;
 
-struct CalculationContext;
-struct CalculationResolutionContext;
 struct ColorResolutionStyle;
-struct ComputationContext;
 struct CustomPropertyRegistration;
 struct LogicalAliasMappingContext;
 struct RequiredInvalidationAfterStyleChange;
@@ -501,9 +494,6 @@ class AudioTrack;
 class AudioTrackList;
 class AutoplaySettings;
 class BrowsingContext;
-class Canvas2DContextBase;
-class CanvasHost;
-class CanvasRenderingContext2D;
 class CheckUnloadingCanceledState;
 class ClassicScript;
 class CustomElementDefinition;
@@ -594,7 +584,6 @@ class HTMLUListElement;
 class HTMLUnknownElement;
 class HTMLVideoElement;
 class ImageBitmap;
-class ImageBitmapRenderingContext;
 class LocalNavigable;
 class LocalTraversableNavigable;
 class Location;
@@ -885,10 +874,6 @@ class PeriodicWave;
 }
 
 namespace Web::WebGL {
-
-class WebGL2RenderingContext;
-class WebGLRenderingContext;
-class WebGLRenderingContextBase;
 
 }
 

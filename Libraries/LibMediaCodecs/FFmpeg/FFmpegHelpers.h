@@ -88,8 +88,10 @@ static inline AVMediaType ffmpeg_media_type_from_track_type(TrackType track_type
 }
 
 #if defined(AK_OS_ANDROID)
-// Prepares this thread to open a decoder, which for some codecs is one of Android's, in another process.
-MEDIACODECS_API void prepare_to_open_codec(CodecID);
+// The name of FFmpeg's decoder that decodes the codec with one of Android's, or null if there's none.
+MEDIACODECS_API char const* android_decoder_name(CodecID);
+// Prepares this thread to open a decoder, which may be one of Android's, in another process.
+MEDIACODECS_API void prepare_to_open_codec(AVCodec const&);
 // What FFmpeg reported on this thread since prepare_to_open_codec().
 MEDIACODECS_API StringView codec_open_errors();
 #endif

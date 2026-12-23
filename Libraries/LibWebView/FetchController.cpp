@@ -46,6 +46,7 @@
 #include <LibWebView/HSTSStore.h>
 #include <LibWebView/RequestServerManager.h>
 #include <LibWebView/Utilities.h>
+#include <LibWebView/ViewImplementation.h>
 #include <LibWebView/WebDriverBiDi.h>
 
 namespace WebView {
@@ -155,6 +156,19 @@ NonnullRefPtr<NetworkLoader> NetworkLoader::create(ClientProvider client_provide
     return adopt_ref(*new NetworkLoader(move(client_provider), content_blocking, may_read_local_file));
 }
 
+NonnullRefPtr<NetworkLoader> NetworkLoader::create(BrowsingSession& session, ViewImplementation const* view, MayReadLocalFile may_read_local_file, Optional<NavigationFrame> frame, RefPtr<PartitionedRequestServerClient> previous_client)
+{
+    auto content_blocking = Application::the().content_blocking_enabled() ? ContentBlocking::Enabled : ContentBlocking::Disabled;
+    auto performance_owner = view ? view->owner_view_id().value_or(view->view_id()) : Optional<u64> {};
+    auto network_loader = create(client_provider_for(session, performance_owner, move(frame), move(previous_client)), content_blocking, may_read_local_file);
+    if (Application::web_content_options().proxy_autoconfig_url.has_value())
+        network_loader->set_uses_proxy_autoconfig();
+    if (view && view->disk_cache_enabled_for_navigations_for_testing())
+        network_loader->set_disk_cache_enabled_for_testing();
+    network_loader->set_sites_without_content_blocking(Application::the().sites_without_content_blocking());
+    return network_loader;
+}
+
 NonnullRefPtr<Web::LoaderConfigSnapshot const> NetworkLoader::loader_config() const
 {
     auto snapshot = Web::current_loader_config();
@@ -181,7 +195,7 @@ NetworkLoader::ClientProvider NetworkLoader::client_provider_for(BrowsingSession
         if (previous_client && sites.has_value() && previous_client->sites() == sites && previous_client->client().is_open()) {
             auto id = previous_client->client_id();
             auto instance = RequestServerManager::the().instance_for_client(id);
-            if (instance && &instance->session() == session.ptr() && instance->navigation_client_matches(id, performance_owner, frame))
+            if (instance && instance->session() == session.ptr() && instance->navigation_client_matches(id, performance_owner, frame))
                 return NonnullRefPtr { *previous_client };
         }
         return PartitionedRequestServerClient::connect(*session, sites, performance_owner, frame);
@@ -399,7 +413,7 @@ void NetworkLoader::load_extension_resource(Web::Fetch::Engine::NetworkLoadReque
         return;
     }
     auto const& frame = m_extension_access.frame;
-    ExtensionWebRequest web_request { .id = 0, .url = url, .method = request.method(), .resource_type = request.web_request_type(), .document_url = request.web_request_document_url(), .request_headers = {}, .status_code = {}, .response_headers = {}, .from_cache = false, .tab_id = m_extension_access.tab_id, .redirect_url = {}, .error = {}, .frame_id = frame.frame_id, .parent_frame_id = frame.parent_frame_id, .is_of_background_page = false };
+    ExtensionWebRequest web_request { .id = 0, .url = url, .method = request.method(), .resource_type = request.web_request_type(), .document_url = frame.inherited_url.has_value() ? frame.inherited_url : request.web_request_document_url(), .document_origin = frame.document_origin, .parent_document_url = frame.parent_document_url, .request_headers = {}, .status_code = {}, .response_headers = {}, .from_cache = false, .tab_id = m_extension_access.tab_id, .redirect_url = {}, .error = {}, .frame_id = frame.frame_id, .parent_frame_id = frame.parent_frame_id, .is_of_background_page = false };
     web_request.is_private = m_extension_access.is_private == IsPrivate::Yes;
     ExtensionWebRequests::will_load_extension_resource(move(web_request), m_resource_requester_id, move(load));
 }
@@ -555,15 +569,12 @@ NonnullRefPtr<FetchController> fetch(BrowsingSession& session, NonnullRefPtr<Web
     //     2. Append record to request's client's fetch group's fetch records.
     // AD-HOC: A client another process hosts has its fetch group there.
 
-    // AD-HOC: The blob URL entry of request's URL is resolved when the fetch starts, from the session's store.
-    if (auto const& url = request->url(); url.scheme() == "blob"sv && session.blob_url_store) {
-        Optional<URL::BlobURLEntry::Token> token;
-        if (auto const& entry = url.blob_url_entry(); entry.has_value()) {
-            if (auto const* blob = entry->object.get_pointer<URL::BlobURLEntry::Blob>())
-                token = blob->token;
-        }
-        auto url_string = Utf16String::from_utf8(url.serialize(URL::ExcludeFragment::Yes));
-        fetch_params->set_blob_url_entry(session.blob_url_store->resolve(url_string, token, &controller->m_blob_content_script_precursor));
+    auto& url_list = request->url_list();
+    for (size_t i = 0; i < url_list.size(); ++i) {
+        if (i == 0)
+            fetch_params->set_blob_url_entry(rebind_blob_url_entry(session.blob_url_store.ptr(), url_list[i], &controller->m_blob_content_script_precursor));
+        else
+            (void)rebind_blob_url_entry(session.blob_url_store.ptr(), url_list[i]);
     }
 
     // 17. Run main fetch given fetchParams.

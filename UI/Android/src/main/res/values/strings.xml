@@ -1,10 +1,9 @@
 <resources>
     <string name="app_name">Vedalia</string>
     <!-- What the app is, under its name on the new tab page: a name, so the same in every language. -->
-    <string name="app_name_subtitle" translatable="false">(Ladybird for Android)</string>
-    <!-- The name under the icon, and in Android's settings: the full one, so that searching for Ladybird finds it. Launchers
-         find an app by the start of a word of its name, so "Ladybird" stands without a bracket before it. -->
-    <string name="app_label" translatable="false">Vedalia · Ladybird for Android</string>
+    <string name="app_name_subtitle" translatable="false">(Ladybird)</string>
+    <!-- The name under the icon, and in Android's settings: the full one, so that searching for Ladybird finds it. -->
+    <string name="app_label" translatable="false">Vedalia (Ladybird)</string>
     <string name="tagline">A truly independent web browser</string>
     <string name="url_edit_default">Search or type a web address</string>
     <!-- The address bar's hint, short enough to fit beside the toolbar's buttons. -->
@@ -172,6 +171,8 @@
     <string name="search_engine">Search engine</string>
     <string name="suggest_favorites">Suggest favorites as you type</string>
     <string name="theme">Theme</string>
+    <string name="page_zoom">Page zoom</string>
+    <string name="page_zoom_summary">%1$s on every site you haven\'t zoomed yourself</string>
     <string name="autoplay">Autoplay</string>
     <string name="external_links_incognito">Open links from other apps in incognito</string>
     <string name="close_tabs_on_exit">Close tabs on exit</string>
@@ -314,7 +315,19 @@
     <string name="sandbox_off_title">Turn off the sandbox?</string>
     <string name="clear_data">Clear data</string>
     <string name="history_empty">Your history is empty</string>
+    <string name="recently_closed_tabs">Recently closed tabs</string>
+    <string name="recently_closed_tabs_empty">No tabs closed lately</string>
     <string name="bookmarks_empty">No bookmarks yet. Tap ☆ in the menu to bookmark a page.</string>
+    <string name="extensions">Extensions</string>
+    <string name="extensions_empty">No extensions yet. On addons.mozilla.org, open an extension, choose \"See all versions\" and download its file, then tap Install here.</string>
+    <string name="manage_extensions">Manage extensions</string>
+    <string name="manage_extensions_summary">Turn extensions off, remove them or change their options</string>
+    <string name="extension_open_popup">Tap to open</string>
+    <string name="extension_needs_page">Open a page first: the extension works with the page of the tab.</string>
+    <string name="extension_off_in_incognito">Off in incognito tabs</string>
+    <string name="extension_allow_in_incognito">To use this extension here, open \"Manage extensions\" and turn on \"Run in private windows\".</string>
+    <string name="extension_add">Add</string>
+    <string name="extension_install_failed">The file couldn\'t be read.</string>
     <string name="file_will_be_removed">The file will be removed from your device.</string>
     <string name="delete">Delete</string>
     <string name="downloading_file_hub">Downloading %1$s</string>
@@ -374,6 +387,8 @@
     <string name="filter_annoyances">Annoyances (pop-ups, newsletters)</string>
     <string name="filter_social">Social media widgets</string>
     <string name="filter_adblock_warnings">Ad blocker warnings</string>
+    <string name="filter_adguard_cookie_notices">AdGuard Cookie Notices (cookie banners)</string>
+    <string name="filter_adguard_annoyances">AdGuard Annoyances (pop-ups, cookie banners, widgets)</string>
     <string name="filter_lang_dutch">Dutch</string>
     <string name="filter_lang_german">German</string>
     <string name="filter_lang_french">French</string>

@@ -146,6 +146,9 @@ LADYBIRD_JNI_STATIC(jobjectArray, nativeSearchEngineNames, JNIEnv* env, jobject)
     return result;
 }
 
+// Ladybird's own user agents, which name it before the Chrome token, as the desktop browser's does. Sites that check for
+// bots, such as Cloudflare's, compare what the engine does with the browser that the user agent names, and refuse one
+// that says it's only Chrome. "Mobile" asks for pages for phones; its Chrome token is SAD_COMPATIBILITY_HACK's.
 // NB: The desktop one names no phone, or sites that look for "Android" serve their pages for phones all the same.
 // NB: The engine's own token goes in after the platform, as in Web::default_user_agent. Bot checks such as
 //     Cloudflare's Turnstile weigh the User-Agent against what the page's scripts see; a browser that calls itself
@@ -296,6 +299,12 @@ LADYBIRD_JNI(jfloat, nativeZoom, JNIEnv*, jobject, jlong instance, jint directio
     auto& view = view_from(instance);
     view.zoom(direction);
     return static_cast<jfloat>(view.state().zoom_level);
+}
+
+// The zoom level the Hub last told the view of: the site's own, the default one, or what the user chose.
+LADYBIRD_JNI(jfloat, nativeZoomLevel, JNIEnv*, jobject, jlong instance)
+{
+    return static_cast<jfloat>(view_from(instance).state().zoom_level);
 }
 
 // Pinch zoom, which the page shows by scaling its visual viewport.

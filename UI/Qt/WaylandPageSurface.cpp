@@ -6,6 +6,7 @@
 
 #include <AK/Debug.h>
 #include <AK/Format.h>
+#include <AK/NeverDestroyed.h>
 #include <LibGfx/SharedImageBuffer.h>
 #include <UI/Qt/WaylandPageSurface.h>
 #include <UI/Qt/WaylandRegistry.h>
@@ -422,16 +423,18 @@ void WaylandPageSurface::buffer_released(void* data, wl_buffer*)
         callback(page_id, bitmap_id);
 }
 
-Optional<QRect> WaylandPageSurface::surface_rect(QWindow const& parent, QPoint logical_position, QRect device_pixel_target)
+Optional<QRect> WaylandPageSurface::surface_rect(QWindow const& parent, QPoint logical_position, QRect logical_clip, QRect device_pixel_target)
 {
     auto* screen = parent.screen();
     if (!screen)
         return {};
     auto screen_ratio = screen->devicePixelRatio();
     if (screen != m_screen || screen_ratio != m_screen_device_pixel_ratio) {
-        auto registry = WaylandRegistry::create();
-        if (!registry)
+        auto* application = wayland_application();
+        auto* display = application ? application->display() : nullptr;
+        if (!display)
             return {};
+        static NeverDestroyed<WaylandRegistry> registry(display, WaylandRegistry::BindOutputs::Yes);
         auto output_scale = registry->output_scale(screen->name());
         if (!output_scale.has_value())
             return {};
@@ -439,7 +442,7 @@ Optional<QRect> WaylandPageSurface::surface_rect(QWindow const& parent, QPoint l
         m_screen_device_pixel_ratio = screen_ratio;
         m_output_scale = *output_scale;
     }
-    return wayland_surface_rect(logical_position, device_pixel_target, parent.devicePixelRatio(), screen_ratio, m_output_scale);
+    return wayland_surface_rect(logical_position, logical_clip, device_pixel_target, parent.devicePixelRatio(), screen_ratio, m_output_scale);
 }
 
 bool WaylandPageSurface::would_change_placement(Frame const& frame) const
@@ -561,7 +564,7 @@ bool WaylandPageSurface::show_overlay(QWindow& parent, QImage const& image, QPoi
 {
     if (image.isNull() || !ensure_subsurface(parent))
         return false;
-    auto rect = surface_rect(parent, logical_position, image.rect());
+    auto rect = surface_rect(parent, logical_position, { QPoint {}, image.deviceIndependentSize().toSize() }, image.rect());
     if (!rect.has_value())
         return false;
 

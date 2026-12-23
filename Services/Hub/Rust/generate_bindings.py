@@ -139,13 +139,12 @@ CUSTOM_VIEW_CALLS = {
     "take_frame_snapshot",
     "load",
     "check_single_word_search",
-    "load_navigation",
+    "load_held_navigation",
     "decline_discard",
     "translate_to",
     "show_original",
     "download_translation_languages",
     "prefer_higher_quality_translation",
-    "download_url",
     "click_extension_menu_item",
     "dump_gc_graph",
     "paste",
@@ -247,7 +246,7 @@ def write_operation(rust, cpp, message, prefix, fields):
         prefix = prefix[1:]
         cpp_parameters.append("View* view")
         rust_parameters.append("view: *mut crate::view::CppView")
-        if message.is_synchronous or message.name == "view_load_navigation":
+        if message.is_synchronous or message.name == "view_load_held_navigation":
             receiver += ", view: Option<crate::view::View>"
             arguments.append("view.as_ref().map_or(std::ptr::null_mut(), crate::view::View::as_ptr)")
         else:

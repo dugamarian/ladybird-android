@@ -46,7 +46,6 @@ use crate::html::input_state::facts;
 use crate::html::input_state::sanitize_value;
 use crate::html::input_state::type_state;
 use crate::html::presentational_hints::attribute_in_no_namespace;
-use crate::html::presentational_hints::equals_ignoring_case;
 use crate::html::presentational_hints::has_attribute;
 use crate::html::radio_button_group;
 use crate::html::text_control::INPUT_DIRTY_CHECKEDNESS;
@@ -97,7 +96,7 @@ fn parse_type_attribute(value: Option<Utf16StringUnits<'_>>) -> u8 {
         //               comparison.
         let length = value.len();
         for (state, keyword) in TYPE_KEYWORDS.iter().enumerate() {
-            if keyword.len() == length && equals_ignoring_case(value, keyword) {
+            if keyword.len() == length && value.eq_ignore_ascii_case(keyword) {
                 return u8::try_from(state).expect("there are fewer than 256 states");
             }
         }
@@ -134,7 +133,20 @@ pub(crate) fn repeated_type_attribute(input: &ElementCore) -> Option<u8> {
     {
         return None;
     }
-    let state = parse_type_attribute(Some(last.value().units()));
+    initial_type(last.value().units())
+}
+
+/// With no earlier value or checked attribute there is nothing to copy back on a type change.
+/// Only the fragment parser leaves later attributes to reset, see type_attribute_changed().
+pub(crate) fn initial_parser_type(input: NodeRef, value: Utf16StringUnits<'_>) -> Option<u8> {
+    if !text_control_core(&input).has(INPUT_PARSER_IS_APPENDING_ATTRIBUTES) {
+        return None;
+    }
+    initial_type(value)
+}
+
+fn initial_type(value: Utf16StringUnits<'_>) -> Option<u8> {
+    let state = parse_type_attribute(Some(value));
     matches!(state, INPUT_TYPE_STATE_TEXT | INPUT_TYPE_STATE_CHECKBOX).then_some(state)
 }
 

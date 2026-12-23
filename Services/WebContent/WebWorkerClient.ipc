@@ -16,14 +16,15 @@
 #include <LibWebCommon/ServiceWorker/ServiceWorkerTypes.h>
 
 endpoint WebWorkerClient {
-    did_add_blob_url_entry(Web::HTML::EnvironmentId environment_id, Utf16String url, Web::FileAPI::SerializedBlobURLEntry entry) => (URL::BlobURLEntry::Token token)
+    did_add_blob_url_entry(Web::HTML::EnvironmentId environment_id, Web::FileAPI::SerializedBlobURLEntry entry) => (Optional<Utf16String> url, URL::BlobURLEntry::Token token)
     did_remove_blob_url_entries(Web::HTML::EnvironmentId environment_id, Vector<Utf16String> urls) => ()
     did_request_file_system_operation(Web::HTML::EnvironmentId environment_id, Web::FileSystem::Request request) => (Web::FileSystem::Response response)
     did_request_blob_url_entry(Utf16String url, Optional<URL::BlobURLEntry::Token> token) => (Optional<Web::FileAPI::SerializedBlobURLEntry> entry)
 
     did_close_worker() =|
     did_close_shared_worker() => ()
-    did_finish_loading_worker_script(bool worker_is_secure_context, Optional<URL::URL> creation_url) =|
+    did_set_execution_ready_flag(Optional<URL::URL> creation_url) =|
+    did_finish_loading_worker_script() =|
     did_fail_loading_worker_script() =|
     did_report_outside_settings_content_security_policy_violation(u64 policy_index, String effective_directive, URL::URL resource) =|
     did_request_cookie(URL::URL url, HTTP::Cookie::Source source) => (HTTP::Cookie::VersionedCookie cookie)
@@ -31,7 +32,7 @@ endpoint WebWorkerClient {
     did_set_cookie(Web::HTML::EnvironmentId environment_id, URL::URL url, HTTP::Cookie::ParsedCookie cookie) => ()
     did_request_file(ByteString path, i32 request_id) =|
     did_request_extension_resource(URL::URL url, ByteString method, Optional<URL::URL> url_that_redirected, ByteString web_request_type, i32 request_id) =|
-    did_request_permission_snapshot(URL::Origin top_level_origin) => (Web::Permissions::PermissionSnapshot snapshot)
+    did_request_permission_snapshot() => (Web::Permissions::PermissionSnapshot snapshot)
     // Answered with media_server_connection_ready() once the Browser knows what the system lets a MediaServer use.
     request_media_server_connection() =|
     request_image_decoder_connection() => (Optional<IPC::TransportHandle> handle)

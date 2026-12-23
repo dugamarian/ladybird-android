@@ -35,11 +35,6 @@ namespace WebView {
 
 class ResponsivenessWatch;
 
-enum class WebContentProcessLost : bool {
-    No,
-    Yes,
-};
-
 enum class BypassCache : bool {
     No,
     Yes,
@@ -75,6 +70,16 @@ public:
         Optional<Document> document;
         bool bypasses_cache { false };
     };
+
+    // A traversal that the traverse navigate event fired at the page's active window paused.
+    struct PausedTraversal {
+        Web::HTML::CrossProcessId check_id;
+        // NB: Only compared, never dereferenced: it is cleared as the page is lost.
+        WebContentPage const* page { nullptr };
+        i32 target_step { 0 };
+        Web::HTML::UserNavigationInvolvement user_involvement { Web::HTML::UserNavigationInvolvement::None };
+    };
+    void pause_traversal_for_testing(PausedTraversal paused_traversal) { m_paused_traversals.set(paused_traversal.check_id, paused_traversal); }
 
     // Apply-the-history-step coordination. Operations serialize on the traversable's session history traversal
     // queue; the algorithm runs here and dispatches its per-navigable jobs to the processes hosting the documents.
@@ -189,7 +194,6 @@ public:
     void reload(BypassCache, Optional<Utf16String> navigation_id = {});
     void stop_loading();
     static CanonicalTraversable& create_a_new_top_level_traversable(Web::HTML::CrossProcessId id, Optional<CanonicalNavigable&> opener, Web::HTML::SessionHistoryEntryDescriptor initial_history_entry, Web::HTML::CrossProcessId document_id, Optional<Web::HTML::EnvironmentId> environment_id = {}, Web::HTML::SandboxingFlagSet popup_sandboxing_flags = {});
-    static bool is_origin_held_by_a_document(URL::Origin const&);
     static CanonicalTraversable* traversable_containing(Web::HTML::CrossProcessId navigable_id);
     static CanonicalNavigable* navigable_with_active_browsing_context(CanonicalBrowsingContext const&);
     static void remove_from_user_agent_top_level_traversable_set(CanonicalTraversable&);
@@ -255,6 +259,7 @@ private:
     void enqueue_browser_history_traversal(i32 target_step, bool check_for_cancelation);
     void run_browser_history_traversal_at_queue_position(i32 target_step, bool check_for_cancelation, u64 sequence_number, Function<void()> on_ready, NonnullRefPtr<Core::Promise<Empty>>);
     void did_attempt_to_populate_the_history_entry_document(WebContentPage& source_page, Web::FinalizeCrossDocumentNavigationHistoryOperationParameters const&);
+    void navigate_to_a_javascript_url(WebContentPage& source_page, CanonicalNavigable&, CanonicalNavigation&, Web::FinalizeCrossDocumentNavigationHistoryOperationParameters const&);
     void finalize_a_cross_document_navigation(HistoryOperation&);
     void apply_history_step(HistoryOperation&, i32 step, bool check_for_cancelation, Optional<Web::HTML::CrossProcessId> initiator_to_check, Web::HTML::UserNavigationInvolvement, Optional<Web::Bindings::NavigationType>, Optional<Web::HTML::NavigationSourceSnapshot> source_snapshot_params = {});
     void apply_the_push_or_replace_history_step(HistoryOperation&, i32 step, Web::HTML::HistoryHandlingBehavior, Web::HTML::UserNavigationInvolvement);
@@ -332,6 +337,9 @@ private:
 
     // NB: Only compared, never dereferenced: it is cleared as the page is lost.
     WebContentPage const* m_dialog_page { nullptr };
+
+    // NB: A navigate event that pauses its traversal aborts the navigate events of those paused before it.
+    HashMap<Web::HTML::CrossProcessId, PausedTraversal> m_paused_traversals;
     Optional<Web::HTML::CrossProcessId> m_beforeunload_prompt_check_id;
 
     // https://html.spec.whatwg.org/multipage/document-sequences.html#is-created-by-web-content

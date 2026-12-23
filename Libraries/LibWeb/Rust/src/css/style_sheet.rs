@@ -221,7 +221,7 @@ impl NativeStyleSheet {
     }
 
     /// Visit loaded sheets in the order of their active @import rules.
-    pub(super) fn for_each_loaded_import(&self, mut callback: impl FnMut(&NativeStyleSheet)) {
+    pub fn for_each_loaded_import(&self, mut callback: impl FnMut(&NativeStyleSheet)) {
         if self.imports.borrow().is_empty() {
             return;
         }
@@ -531,6 +531,18 @@ impl NativeStyleSheet {
         prefix: &[u16],
         visit: &mut impl FnMut(RuleRef<'_>, &[u16], &[Arc<ContainerConditionsData>]),
     ) {
+        // FIXME: The rules of a disabled imported sheet should not apply.
+        self.visit_effective_rule_data_with_imports(order, prefix, &|_| true, visit);
+    }
+
+    /// Visits the effective rules of the sheet, and those of each imported sheet that `enters_import` accepts.
+    pub(crate) fn visit_effective_rule_data_with_imports(
+        &self,
+        order: FfiRuleTraversalOrder,
+        prefix: &[u16],
+        enters_import: &impl Fn(&NativeStyleSheet) -> bool,
+        visit: &mut impl FnMut(RuleRef<'_>, &[u16], &[Arc<ContainerConditionsData>]),
+    ) {
         if !self.media.matches() {
             return;
         }
@@ -540,6 +552,7 @@ impl NativeStyleSheet {
             order: FfiRuleTraversalOrder,
             prefix: &[u16],
             containers: &mut Vec<Arc<ContainerConditionsData>>,
+            enters_import: &impl Fn(&NativeStyleSheet) -> bool,
             visit: &mut impl FnMut(RuleRef<'_>, &[u16], &[Arc<ContainerConditionsData>]),
         ) {
             use crate::css::rule::NativeRuleType;
@@ -556,8 +569,10 @@ impl NativeStyleSheet {
             });
             let nested_prefix = name.as_deref().unwrap_or(prefix);
             if rule.rule_type() == NativeRuleType::Import {
-                if let Some(imported) = sheet.imported_sheet(rule.identity()) {
-                    imported.visit_effective_rule_data(order, nested_prefix, visit);
+                if let Some(imported) = sheet.imported_sheet(rule.identity())
+                    && enters_import(&imported)
+                {
+                    imported.visit_effective_rule_data_with_imports(order, nested_prefix, enters_import, visit);
                 }
             } else if !matches!(rule.rule_type(), NativeRuleType::Function | NativeRuleType::Keyframes)
                 && rule.cached_condition_holds()
@@ -566,7 +581,7 @@ impl NativeStyleSheet {
                     containers.push(container.clone());
                 }
                 let _ = rule.visit_children(&mut |child| {
-                    walk(sheet, child, order, nested_prefix, containers, visit);
+                    walk(sheet, child, order, nested_prefix, containers, enters_import, visit);
                     std::ops::ControlFlow::Continue(())
                 });
                 if rule.container().is_some() {
@@ -579,7 +594,7 @@ impl NativeStyleSheet {
         }
         let mut containers = Vec::new();
         let _ = self.rules.visit_rules(&mut |rule| {
-            walk(self, rule, order, prefix, &mut containers, visit);
+            walk(self, rule, order, prefix, &mut containers, enters_import, visit);
             std::ops::ControlFlow::Continue(())
         });
     }
@@ -853,12 +868,11 @@ pub extern "C" fn rust_style_release_kept_data() {
     crate::render_state::process_style().release_kept_past_release();
 }
 
-/// Lets go of the shaped texts that the calling thread and the style and layout threads keep, for a process short of
-/// memory.
+/// Lets go of the shaped texts that the process keeps, for a process short of memory.
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_style_release_shaped_texts() {
     libgfx_rust::text_layout::clear_shaping_cache();
-    crate::render_state::release_caches_of_style_layout_threads();
+    crate::render_state::release_unused_memory_of_style_layout_threads();
 }
 
 /// Writes whether the conditions of each rule hold, for the rules the engine has.
@@ -919,38 +933,21 @@ pub(super) fn cascade_layer_order<S: std::ops::Deref<Target = NativeStyleSheet>>
     result
 }
 
-/// Visit font-face rules in document order and report each rule's normal cascade layer precedence.
-///
-/// # Safety
-/// The array and its sheets must be live for this call. The callback must not mutate the sheets.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_style_sheets_visit_font_face_rules(
-    sheets: *const *const NativeStyleSheet,
-    count: usize,
-    context: *mut c_void,
-    visit: unsafe extern "C" fn(*mut c_void, u64, usize),
-) {
-    if count == 0 {
-        return;
-    }
-    let sheets = unsafe { ak::slice_from_raw_parts(sheets, count) };
-    let active_sheets = || {
-        sheets
-            .iter()
-            .map(|&sheet| unsafe { &*sheet })
-            .filter(|sheet| sheet.media.matches())
-    };
+/// The identities of the font-face rules of `sheets` in document order, each with the rank of its normal cascade layer
+/// precedence, or none for a rule outside any layer.
+pub(crate) fn font_face_rules_with_layer_ranks(sheets: &[Rc<NativeStyleSheet>]) -> Vec<(u64, Option<usize>)> {
+    let mut rules = Vec::new();
     let mut ranks = None;
-    for sheet in active_sheets() {
+    for sheet in sheets {
         sheet.visit_effective_rule_data(FfiRuleTraversalOrder::Preorder, &[], &mut |rule, prefix, _| {
             if rule.rule_type() != NativeRuleType::FontFace {
                 return;
             }
             let rank = if prefix.is_empty() {
-                usize::MAX
+                None
             } else {
                 let ranks = ranks.get_or_insert_with(|| {
-                    cascade_layer_order(active_sheets())
+                    cascade_layer_order(sheets.iter().map(|sheet| &**sheet))
                         .into_iter()
                         .enumerate()
                         .map(|(rank, name)| (name, rank))
@@ -959,11 +956,12 @@ pub unsafe extern "C" fn rust_style_sheets_visit_font_face_rules(
                 let Some(&rank) = ranks.get(prefix) else {
                     return;
                 };
-                rank
+                Some(rank)
             };
-            unsafe { visit(context, rule.identity(), rank) };
+            rules.push((rule.identity(), rank));
         });
     }
+    rules
 }
 
 /// Publishes the layer order of `sheets`, the ordered, active author sheets of `tree_scope`, and answers whether they
@@ -1042,7 +1040,7 @@ mod tests {
 
         let evaluate = || {
             plain.with_document_media_state(&first, |state| {
-                plain.evaluate_media_queries(FfiMediaEnvironment::new(None, None).borrow(), state, &mut |_, _| {})
+                plain.evaluate_media_queries(FfiMediaEnvironment::new(None).borrow(), state, &mut |_, _| {})
             })
         };
         set_media(&plain, "not all");
@@ -1064,7 +1062,7 @@ mod tests {
 
     #[test]
     fn media_cache_invalidation_reads_shared_rules_without_owners() {
-        let environment = FfiMediaEnvironment::new(None, None);
+        let environment = FfiMediaEnvironment::new(None);
         for (text, reaches_cache) in [
             ("@media all { .target { color: red; } }", false),
             ("@media all { @keyframes motion { from { opacity: 0; } } }", true),

@@ -179,30 +179,10 @@ void CompositorHost::discard_canvas_2d_stream()
     web_canvas_2d_stream_discard(m_canvas_2d_stream);
 }
 
-Optional<Web::Compositor::PlaceholderCanvasLink> CompositorHost::allocate_placeholder_canvas()
-{
-    if (auto* connection = compositor_connection())
-        return connection->allocate_placeholder_canvas();
-    return {};
-}
-
-void CompositorHost::release_placeholder_canvas(Compositing::CanvasId canvas_id)
-{
-    if (auto* connection = compositor_connection())
-        connection->release_placeholder_canvas(canvas_id);
-}
-
 void CompositorHost::commit_placeholder_canvas(Web::Compositor::PlaceholderCanvasLink link, Optional<Compositing::CanvasId> source_canvas_id, Gfx::IntSize size, bool origin_clean)
 {
     if (auto* connection = compositor_connection())
         connection->commit_placeholder_canvas(link, source_canvas_id, size, origin_clean);
-}
-
-Web::Compositor::PlaceholderCanvasPixels CompositorHost::read_placeholder_canvas_pixels(Compositing::CanvasId canvas_id, Gfx::IntRect rect)
-{
-    if (auto* connection = compositor_connection())
-        return connection->get_placeholder_canvas_pixels(canvas_id, rect);
-    return {};
 }
 
 bool CompositorHost::rasterize_image(Layout::RustFFI::FfiImageRasterization const& image, NonnullRefPtr<Gfx::Bitmap> target) const

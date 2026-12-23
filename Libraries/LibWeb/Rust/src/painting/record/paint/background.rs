@@ -1464,6 +1464,7 @@ fn append_text_clip_paths<O: Observer>(recorder: &mut PaintRecorder<'_, O>, frag
                         .inherited_text()
                         .font_smoothing,
                     font_id: crate::painting::display_list::commands::FontResourceId(font_id),
+                    horizontal_scale: run.horizontal_scale,
                     glyphs: run
                         .glyphs
                         .placed()
@@ -1473,6 +1474,28 @@ fn append_text_clip_paths<O: Observer>(recorder: &mut PaintRecorder<'_, O>, frag
                 libgfx_rust::Color::from_rgb(0, 0, 0),
                 width,
                 fragment_absolute_device_rect,
+                scale,
+                emission.orientation,
+                emission.glyph_bounding_rect,
+                ForceDarkRole::None,
+            );
+        }
+
+        if let Some(marks) = crate::painting::record::paint::text_emphasis::EmphasisMarkRun::of(
+            recorder.source,
+            owner,
+            fragment_index as u32,
+            0..fragment.length_in_code_units(),
+            None,
+        ) {
+            let font_id = recorder.register_font(&marks.font);
+            let (emission, device_rect) = marks.emission(converter, scale);
+            recorder.recorder.draw_glyph_run(
+                emission.baseline_start,
+                marks.for_recording(font_id),
+                libgfx_rust::Color::from_rgb(0, 0, 0),
+                0.0,
+                device_rect,
                 scale,
                 emission.orientation,
                 emission.glyph_bounding_rect,

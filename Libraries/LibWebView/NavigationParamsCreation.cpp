@@ -518,7 +518,7 @@ void NavigationParamsCreation::handle_fetch(NonnullRefPtr<Web::Fetch::Infrastruc
     // NB: The session's service worker registry runs the steps that follow.
     m_service_worker_response_body = nullptr;
     auto weak_this = make_weak_ptr();
-    m_navigation_fetch_event = m_session->service_worker_registry->handle_fetch_of_navigation(*reserved_client, *request, m_navigable.navigation_frame(), [weak_this, on_complete = move(on_complete)](Web::ServiceWorker::FetchEventResult result) {
+    m_navigation_fetch_event = m_session->service_worker_registry->handle_fetch_of_navigation(*reserved_client, *request, m_network_loader->navigation_frame(), [weak_this, on_complete = move(on_complete)](Web::ServiceWorker::FetchEventResult result) {
         auto self = weak_this.strong_ref();
         if (!self || self->m_cancelled)
             return;
@@ -560,6 +560,8 @@ RefPtr<Web::Fetch::Infrastructure::Response> NavigationParamsCreation::response_
             // AD-HOC: The response's URL decides the origin of the navigation's document, so a URL list from the
             //         service worker's process is used only if every URL in it is of the origin of the request's
             //         current URL. Main fetch sets an empty URL list to a clone of the request's URL list.
+            for (auto& url : descriptor.url_list)
+                (void)rebind_blob_url_entry(m_session->blob_url_store.ptr(), url);
             auto const& served_origin = m_request->current_url().origin();
             if (any_of(descriptor.url_list, [&](URL::URL const& url) { return !url.origin().is_same_origin(served_origin); }))
                 descriptor.url_list.clear();
@@ -863,12 +865,7 @@ void NavigationParamsCreation::report_violation_of_request(Web::ContentSecurityP
     auto const* container_document = violation.reported_to.get_pointer<Web::ContentSecurityPolicy::RequestViolation::ContainerDocument>();
     if (!container_document || !m_other_process_steps.report_container_document_violation)
         return;
-    Optional<Web::ContentSecurityPolicy::RemoteViolationDirective> directive;
-    if (violation.effective_directive == "frame-src"sv)
-        directive = Web::ContentSecurityPolicy::RemoteViolationDirective::FrameSrc;
-    else if (violation.effective_directive == "object-src"sv)
-        directive = Web::ContentSecurityPolicy::RemoteViolationDirective::ObjectSrc;
-    if (directive.has_value())
+    if (auto directive = Web::ContentSecurityPolicy::remote_violation_directive_from_name(violation.effective_directive); directive.has_value())
         m_other_process_steps.report_container_document_violation(*directive, container_document->policy_index, violation.resource);
 }
 
@@ -1145,6 +1142,11 @@ void NavigationParamsCreation::finish()
         history_policy_container = Web::HTML::create_a_policy_container_from_serialized_policy_container(*serialized);
     auto source_policy_container = Web::HTML::create_a_policy_container_from_serialized_policy_container(m_population_request.source_snapshot_params.source_policy_container);
     auto result_policy_container = Web::HTML::determine_navigation_params_policy_container(*m_response->url(), history_policy_container, source_policy_container, {}, m_response_policy_container);
+
+    // AD-HOC: HTML takes the embedder policy from the response, but extension files have no COEP header. Inherit the
+    //         parent's policy so it also applies to what the extension frame embeds.
+    if (auto const* container_document = m_navigable.container_document(); container_document && URL::is_extension_scheme(m_response->url()->scheme()))
+        result_policy_container->embedder_policy = container_document->embedder_policy();
 
     // 26. If navigable's container is an iframe, and response's timing allow passed flag is set, then set navigable's
     //     container's pending resource-timing start time to null.

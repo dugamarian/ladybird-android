@@ -14,7 +14,8 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use libipc_rust::transport::Transport;
-use libipc_rust::wire::{ByteString, EndpointMessage, Utf16String};
+use libipc_rust::wire::{ByteString, Utf16String};
+use libipc_rust::{Arrival, Connection, Dispatcher, Endpoint, EndpointMessage, PostError};
 
 use crate::aia::{add_fetched_aia_intermediates, mark_aia_url_failed};
 use crate::curl::{Easy, Multi, StringList};
@@ -22,16 +23,16 @@ use crate::curl_sys::*;
 use crate::debug::REQUESTSERVER_DEBUG;
 use crate::dns::Resolver;
 use crate::ipc_types::{
-    HTTP_Cookie_SameSiteContext, HTTP_Cookie_SameSiteStatus, HTTP_Header, HTTP_NetworkIsolationKey,
-    RequestServer_RequestType, RequestServer_SiteBinding, Requests_NetworkError, request_client, request_server,
-    request_server_control_client,
+    HTTP_Cookie_IncludeCredentials, HTTP_Cookie_SameSiteContext, HTTP_Cookie_SameSiteStatus, HTTP_Header,
+    HTTP_NetworkIsolationKey, RequestServer_RequestType, RequestServer_SiteBinding, Requests_NetworkError,
+    request_client, request_server, request_server_control_client,
 };
 use crate::network_guards::{CausedBy, LocalNetworkGuard};
 use crate::request::{
     FetchParameters, Request, RequestRef, RequestType, WebRequestDecision, addresses_to_connect_to,
     build_curl_resolve_list, can_pin_host_in_curl_resolve_list, port_or_default,
 };
-use crate::server::{Server, Transfer};
+use crate::server::{HttpConnections, Server, Transfer};
 use crate::tls;
 use crate::websocket::{CookieContext, OpenParameters, WebSocket};
 use crate::websocket_web_request::{WebSocketWebRequest, WebSocketWebRequestStep};
@@ -43,13 +44,13 @@ use liburl_rust::url::ExcludeFragment;
 use liburl_rust::{BasicParseOptions, Url};
 use libwebsocket_rust::{CloseStatusCode, Error as WebSocketError, ReadyState};
 
-pub fn post(transport: &Transport, message: impl EndpointMessage) {
-    match message.encode_message() {
-        Ok((bytes, attachments)) => {
-            // NB: Posting to a peer that is gone fails, which is noticed where its messages are read.
-            let _ = transport.post_message(bytes, attachments);
-        }
-        Err(error) => ak::warnln!("RequestServer: Could not encode a message: {error:?}"),
+pub fn post<Local: Endpoint, Peer: Endpoint>(
+    connection: &Connection<Local, Peer>,
+    message: impl EndpointMessage<Endpoint = Peer>,
+) {
+    // NB: Posting to a peer that is gone fails, which is noticed where its messages are read.
+    if let Err(PostError::Encode(error)) = connection.post(message) {
+        ak::warnln!("RequestServer: Could not encode a message: {error:?}");
     }
 }
 
@@ -166,15 +167,13 @@ unsafe extern "C" fn on_aia_body_received(
 
 pub struct Client {
     pub id: i32,
-    pub transport: Arc<Transport>,
-    /// Set once the client sends something a well-behaved client never would. Nothing it sent after that is handled.
-    pub has_misbehaved: Cell<bool>,
+    pub connection: Arc<Connection<request_server::Endpoint, request_client::Endpoint>>,
+    pub dispatcher: RefCell<Dispatcher<request_server::Endpoint, request_client::Endpoint>>,
     pub site_binding: RequestServer_SiteBinding,
     pub host_probe_in_flight: Cell<bool>,
     pub queued_host_probe: Cell<Option<request_server::messages::ProbeHost>>,
     pub is_private: bool,
-    /// The multi handle that the requests of the client run in.
-    pub multi: Rc<Multi>,
+    local_connections: HttpConnections,
     /// The multi handle that the WebSockets of the client connect in.
     pub websocket_multi: Rc<Multi>,
     pub resolver: Rc<Resolver>,
@@ -206,7 +205,7 @@ pub struct Client {
     /// The requests waiting on each fetch, by URL, whose host is still being looked up.
     pending_aia_lookups: RefCell<HashMap<String, Vec<u64>>>,
 
-    bound_top_level_sites: RefCell<HashSet<Utf16String>>,
+    bound_top_level_sites: RefCell<HashMap<Utf16String, Option<Rc<HttpConnections>>>>,
     /// The top-level site and the frame site of each binding that has a frame site.
     bound_sites: RefCell<HashSet<(Utf16String, Utf16String)>>,
     top_level_sites_without_cross_site_ancestor: RefCell<HashSet<Utf16String>>,
@@ -219,6 +218,13 @@ impl Drop for Client {
         //     so the UI process is only told that a client is gone once none of its transfers are left. The UI process
         //     keeps the RequestServer of a site for as long as it has clients.
         if let Some(server) = self.server.upgrade() {
+            for (site, connections) in self.bound_top_level_sites.get_mut().drain() {
+                if let Some(connections) = connections
+                    && Rc::strong_count(&connections) == 1
+                {
+                    server.forget_site_connections(site, self.is_private);
+                }
+            }
             server.post_to_control(request_server_control_client::messages::ClientDisconnected { client_id: self.id });
         }
     }
@@ -236,22 +242,24 @@ impl Client {
     pub fn new(
         id: i32,
         transport: Transport,
+        on_arrival: impl Fn(Arrival) + Send + 'static,
         site_binding: RequestServer_SiteBinding,
         is_private: bool,
-        multi: Rc<Multi>,
+        local_connections: HttpConnections,
         websocket_multi: Rc<Multi>,
         resolver: Rc<Resolver>,
         server: Weak<Server>,
     ) -> Rc<Self> {
+        let (connection, dispatcher) = Connection::new(transport, on_arrival);
         Rc::new_cyclic(|this| Self {
             id,
-            transport: Arc::new(transport),
-            has_misbehaved: Cell::new(false),
+            connection,
+            dispatcher: RefCell::new(dispatcher),
             site_binding,
             host_probe_in_flight: Cell::new(false),
             queued_host_probe: Cell::new(None),
             is_private,
-            multi,
+            local_connections,
             websocket_multi,
             resolver,
             server,
@@ -277,18 +285,8 @@ impl Client {
         })
     }
 
-    pub fn post(&self, message: impl EndpointMessage) {
-        post(&self.transport, message);
-    }
-
-    /// Disconnects a client that sent something a well-behaved client never would.
-    pub fn did_misbehave(&self, message: &str) {
-        ak::warnln!(
-            "RequestServer: Client {} misbehaved ({message}), disconnecting.",
-            self.id
-        );
-        self.has_misbehaved.set(true);
-        self.transport.close();
+    pub fn post(&self, message: impl EndpointMessage<Endpoint = request_client::Endpoint>) {
+        post(&self.connection, message);
     }
 
     /// Forgets a request that is done, unless it stays around for another client to adopt.
@@ -887,7 +885,7 @@ impl Client {
         }
 
         server.register_transfer(easy.as_ptr(), Transfer::AiaFetch(self.this.clone()));
-        self.multi.add(&easy);
+        self.local_connections.without_credentials.add(&easy);
         self.aia_fetches.borrow_mut().insert(
             easy.as_ptr(),
             AiaFetch {
@@ -903,7 +901,7 @@ impl Client {
     /// Takes a fetch of an intermediate certificate away from libcurl.
     fn free_aia_fetch(&self, server: &Server, fetch: &AiaFetch) {
         server.unregister_transfer(fetch.easy.as_ptr());
-        self.multi.remove(&fetch.easy);
+        self.local_connections.without_credentials.remove(&fetch.easy);
     }
 
     pub fn complete_aia_fetch(&self, server: &Server, easy: *mut CURL, result_code: c_int) {
@@ -947,9 +945,30 @@ impl Client {
         self.pending_aia_lookups.borrow_mut().clear();
     }
 
+    pub fn http_multi(
+        &self,
+        key: Option<&HTTP_NetworkIsolationKey>,
+        credentials: HTTP_Cookie_IncludeCredentials,
+    ) -> Rc<Multi> {
+        let sites = self.bound_top_level_sites.borrow();
+        let connections = match key {
+            Some(key) => sites.get(&key.top_level_site),
+            None if sites.len() == 1 => sites.values().next(),
+            None => None,
+        };
+        let connections = connections
+            .and_then(Option::as_deref)
+            .unwrap_or(&self.local_connections);
+        match credentials {
+            HTTP_Cookie_IncludeCredentials::Yes => connections.with_credentials.clone(),
+            HTTP_Cookie_IncludeCredentials::No => connections.without_credentials.clone(),
+        }
+    }
+
     pub fn bind_to_site(
         &self,
         top_level_site: Utf16String,
+        connections: Option<Rc<HttpConnections>>,
         frame_site: Option<Utf16String>,
         may_be_without_cross_site_ancestor: bool,
         may_be_same_site: bool,
@@ -969,7 +988,9 @@ impl Client {
                 .borrow_mut()
                 .insert(top_level_site.clone());
         }
-        self.bound_top_level_sites.borrow_mut().insert(top_level_site);
+        self.bound_top_level_sites
+            .borrow_mut()
+            .insert(top_level_site, connections);
     }
 
     // A request without a cross-site ancestor uses the unpartitioned cookies of its top-level site, and a same-site
@@ -1030,7 +1051,7 @@ impl Client {
         }
 
         match &key.frame_site {
-            None => self.bound_top_level_sites.borrow().contains(&key.top_level_site),
+            None => self.bound_top_level_sites.borrow().contains_key(&key.top_level_site),
             Some(frame_site) => self
                 .bound_sites
                 .borrow()

@@ -1,6 +1,5 @@
 set(SOURCES
     ContentSecurityPolicy/Directives/DirectiveOperations.cpp
-    ContentSecurityPolicy/Directives/FetchIntegration.cpp
     ContentSecurityPolicy/Directives/HTMLIntegration.cpp
     ContentSecurityPolicy/FetchIntegration.cpp
     ContentSecurityPolicy/HTMLIntegration.cpp
@@ -36,6 +35,7 @@ set(SOURCES
     Fetch/Infrastructure/PortBlocking.cpp
     Fetch/Infrastructure/PreflightCache.cpp
     HTML/PolicyContainerFromFetchResponse.cpp
+    HTML/PotentialCORSRequest.cpp
     Loader/ContentBlocker.cpp
     Loader/GeneratedPagesLoader.cpp
     Loader/LoaderConfig.cpp

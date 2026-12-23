@@ -3193,6 +3193,11 @@ void SeccompPolicy::allow_clocks()
     SECCOMP_APPEND_ALLOW_SYSCALL_IF_DEFINED(*this, restart_syscall);
 }
 
+void SeccompPolicy::allow_random_numbers()
+{
+    SECCOMP_APPEND_ALLOW_SYSCALL_IF_DEFINED(*this, getrandom);
+}
+
 void SeccompPolicy::allow_gpu_device_operations()
 {
     // NVIDIA tries to chmod its device nodes. Refuse permission changes with an ordinary
@@ -3319,7 +3324,7 @@ void SeccompPolicy::allow_process_metadata()
     SECCOMP_APPEND_ALLOW_SYSCALL_IF_DEFINED(*this, getegid);
     SECCOMP_APPEND_ALLOW_SYSCALL_IF_DEFINED(*this, getresgid);
     SECCOMP_APPEND_ALLOW_SYSCALL_IF_DEFINED(*this, getresuid);
-    SECCOMP_APPEND_ALLOW_SYSCALL_IF_DEFINED(*this, getrandom);
+    allow_random_numbers();
     SECCOMP_APPEND_ALLOW_SYSCALL_IF_DEFINED(*this, gettimeofday);
     SECCOMP_APPEND_ALLOW_SYSCALL_IF_DEFINED(*this, getrlimit);
 #ifdef __NR_prlimit64

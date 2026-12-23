@@ -357,7 +357,7 @@ impl RetainedState {
         let Some(root_inputs) = self.root_font_inputs_from_record(record) else {
             return;
         };
-        root_inputs.apply_to(&mut self.document_style_computation_inputs);
+        self.document_fonts.root = root_inputs;
     }
 
     /// Whether no record the style engine holds may change a counter or the quote depth, which no element then does.
@@ -1024,7 +1024,7 @@ impl StyleEngine {
 impl RetainedState {
     /// The resolution of `request`: the one the cache holds, or, on a thread of a pass that resolves as it goes, one of
     /// the pass.
-    pub(super) fn resolved_font(&self, request: bridge::FfiFontResolutionRequest) -> Option<bridge::FfiResolvedFont> {
+    pub(super) fn resolved_font(&self, request: bridge::FontResolutionRequest) -> Option<bridge::ResolvedFont> {
         self.font_resolution
             .as_ref()
             .and_then(|resolutions| resolutions.lookup(request))

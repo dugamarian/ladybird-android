@@ -106,9 +106,21 @@ BrowsingContext::BrowsingContextAndDocument BrowsingContext::create_a_new_browsi
     // 6. Let sandboxFlags be the result of determining the creation sandboxing flags given browsingContext and embedder.
     auto sandbox_flags = determine_the_creation_sandboxing_flags(*browsing_context, embedder);
 
+    // NB: The Hub derives the nonce of a child navigable's new opaque origin and the ID of its window's environment from
+    //     the document's ID, as it hears of the document only once it is created.
+    auto new_document_id = document_id.has_value() ? *document_id : page->client().allocate_cross_process_id();
+    if (embedder && !environment_id.has_value())
+        environment_id = page->client().derive_environment_id(new_document_id);
+
+    Optional<URL::Origin::OpaqueData::Nonce> sandboxed_origin_nonce;
+    if (embedder && !determined_origin.has_value())
+        sandboxed_origin_nonce = page->client().derive_sandboxed_origin_nonce(new_document_id);
+
     // 7. Let origin be the result of determining the origin given about:blank, sandboxFlags, and creatorOrigin.
-    // NB: The UI process determined the origin of a document it held first.
-    auto origin = determined_origin.has_value() ? determined_origin.release_value() : determine_the_origin(URL::about_blank(), sandbox_flags, creator_origin);
+    // NB: The Hub may have already determined the origin.
+    auto origin = determined_origin.has_value()
+        ? determined_origin.release_value()
+        : determine_the_origin(URL::about_blank(), sandbox_flags, creator_origin, sandboxed_origin_nonce);
 
     // 8. Let permissionsPolicy be the result of creating a permissions policy given embedder and origin. [PERMISSIONSPOLICY]
     auto permissions_policy = NavigableContainer::create_a_permissions_policy(as_if<NavigableContainer>(embedder.ptr()), origin);
@@ -139,8 +151,7 @@ BrowsingContext::BrowsingContextAndDocument BrowsingContext::create_a_new_browsi
             return relevant_settings_object(*embedder).top_level_creation_url.value();
 
         // 2. If creator is non-null, then return creator's relevant settings object's top-level creation URL.
-        if (creator)
-            return creator->relevant_settings_object().top_level_creation_url.value();
+        // AD-HOC: A popup does not take its creator's top-level creation URL: https://github.com/whatwg/html/pull/13110
 
         // 3. Return about:blank.
         return URL::about_blank();
@@ -186,7 +197,7 @@ BrowsingContext::BrowsingContextAndDocument BrowsingContext::create_a_new_browsi
     // Non-standard
     window->set_associated_document(*document);
     document->set_window(*window);
-    document->set_id(document_id.has_value() ? *document_id : page->client().allocate_cross_process_id());
+    document->set_id(new_document_id);
 
     // type: "html"
     document->set_document_type(DOM::Document::Type::HTML);

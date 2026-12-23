@@ -227,7 +227,10 @@ pub enum InlineItem {
 
 impl PartialEq for GlyphRunRecord {
     fn eq(&self, other: &Self) -> bool {
-        self.font == other.font && self.glyphs == other.glyphs && self.is_upright == other.is_upright
+        self.font == other.font
+            && self.glyphs == other.glyphs
+            && self.is_upright == other.is_upright
+            && self.horizontal_scale == other.horizontal_scale
     }
 }
 
@@ -294,6 +297,8 @@ pub struct GlyphRunRecord {
     pub font: libgfx_rust::font::FontHandle,
     /// Whether the glyphs are set upright in vertical text.
     pub is_upright: bool,
+    /// How much the glyphs are drawn narrower than they are shaped, see [`super::line_box_fragment::GlyphData`].
+    pub horizontal_scale: f32,
     // Conservative painted bounds in CSS pixels, relative to the run's baseline origin.
     pub bounding_box: libgfx_rust::FloatRect,
     /// The font's ascent and descent in whole pixels, as layout counts them.
@@ -392,6 +397,14 @@ impl ClusterExtent {
     }
 }
 
+/// How far below the top of the em it takes in a vertical line the baseline of an upright glyph is, for the ascent and
+/// descent of its font to be centered there. It's in whole pixels, as it is for horizontal text.
+// FIXME: Use the vertical origins of the font's glyphs, where it has them.
+pub(crate) fn baseline_in_upright_em(font: &libgfx_rust::font::FontHandle) -> f32 {
+    let facts = font.facts();
+    ((facts.pixel_size + facts.metrics.ascent - facts.metrics.descent) / 2.0).round_ties_even()
+}
+
 impl ClusterGeometry {
     /// The bytes the geometry holds on the heap.
     pub(crate) fn heap_bytes(&self) -> usize {
@@ -403,9 +416,14 @@ impl ClusterGeometry {
         let mut pen = 0.0f32;
         for placed in run.glyphs.placed() {
             // NB: Upright glyphs are placed across the line, so their advances give their inline positions.
-            let left = if run.is_upright { pen } else { placed.x };
-            let right = left + placed.glyph.advance;
-            pen += placed.glyph.advance;
+            let advance = placed.glyph.advance * run.horizontal_scale;
+            let left = if run.is_upright {
+                pen
+            } else {
+                placed.x * run.horizontal_scale
+            };
+            let right = left + advance;
+            pen += advance;
             let length = placed.glyph.length_in_code_units();
             if length > 0 {
                 let start = placed.cluster_start as usize;
@@ -453,22 +471,7 @@ impl ClusterGeometry {
         // OPTIMIZATION: Clusters that advance in the order of their text draw a range of it in one piece, and are
         //               found without sorting them.
         if self.advances_in_text_order {
-            let end = end.min(length);
-            let first = self.clusters.partition_point(|cluster| cluster.end() <= start);
-            let mut extent: Option<(f32, f32)> = None;
-            for cluster in self.clusters[first..]
-                .iter()
-                .take_while(|cluster| cluster.start() < end)
-            {
-                let (from, to) = (start.max(cluster.start()), end.min(cluster.end()));
-                if cluster.right <= cluster.left || from >= to {
-                    continue;
-                }
-                let (a, b) = (cluster.x_at(from), cluster.x_at(to));
-                let (left, right) = extent.unwrap_or((f32::INFINITY, f32::NEG_INFINITY));
-                extent = Some((left.min(a.min(b)), right.max(a.max(b))));
-            }
-            return extent.into_iter().collect();
+            return self.drawn_extent(start, end, length).into_iter().collect();
         }
         let mut clusters_left_to_right: Vec<&ClusterExtent> = self
             .clusters
@@ -494,6 +497,26 @@ impl ClusterGeometry {
         extents
     }
 
+    /// The physical extent (left, right) that all the pieces of [`Self::range_extents`] are in.
+    pub(crate) fn drawn_extent(&self, start: usize, end: usize, length: usize) -> Option<(f32, f32)> {
+        let end = end.min(length);
+        let first = self.clusters.partition_point(|cluster| cluster.end() <= start);
+        let mut extent: Option<(f32, f32)> = None;
+        for cluster in self.clusters[first..]
+            .iter()
+            .take_while(|cluster| cluster.start() < end)
+        {
+            let (from, to) = (start.max(cluster.start()), end.min(cluster.end()));
+            if cluster.right <= cluster.left || from >= to {
+                continue;
+            }
+            let (a, b) = (cluster.x_at(from), cluster.x_at(to));
+            let (left, right) = extent.unwrap_or((f32::INFINITY, f32::NEG_INFINITY));
+            extent = Some((left.min(a.min(b)), right.max(a.max(b))));
+        }
+        extent
+    }
+
     pub(crate) fn opposite_run_at(&self, offset: usize, rtl: bool) -> Option<std::ops::Range<usize>> {
         let index = self.clusters.partition_point(|cluster| cluster.end() < offset);
         let index = (index..self.clusters.len())
@@ -513,13 +536,10 @@ impl ClusterGeometry {
     /// The physical extent (left, right) of all pieces of the code units `start..end` of the first `length`, or where
     /// the caret at `start` is when they draw nothing.
     pub fn range_extent(&self, start: usize, end: usize, length: usize) -> (f32, f32) {
-        self.range_extents(start, end, length)
-            .into_iter()
-            .reduce(|(l1, r1), (l2, r2)| (l1.min(l2), r1.max(r2)))
-            .unwrap_or_else(|| {
-                let x = self.x_for_offset(start, true).unwrap_or_else(|| self.end_x(length));
-                (x, x)
-            })
+        self.drawn_extent(start, end, length).unwrap_or_else(|| {
+            let x = self.x_for_offset(start, true).unwrap_or_else(|| self.end_x(length));
+            (x, x)
+        })
     }
 
     /// Whether the cluster that ends at `offset` is set right to left.
@@ -736,15 +756,22 @@ impl InlineContent {
                     // OPTIMIZATION: A run merged from several keeps room for more, which the content holds for as
                     //               long as it is committed.
                     glyph_data.glyphs.shrink_to_fit();
-                    let bounding_box = libgfx_rust::FloatRect::from_array(
+                    let mut bounding_box = libgfx_rust::FloatRect::from_array(
                         libgfx_rust::text_layout::glyph_run_bounding_box(&glyph_data.font, &glyph_data.glyphs, 1.0),
                     );
+                    bounding_box.x *= glyph_data.horizontal_scale;
+                    bounding_box.width *= glyph_data.horizontal_scale;
                     std::sync::Arc::new(GlyphRunRecord {
-                        ascent: super::line_builder::font_metric_in_whole_pixels(glyph_data.font.facts().ascent),
-                        descent: super::line_builder::font_metric_in_whole_pixels(glyph_data.font.facts().descent),
+                        ascent: super::line_builder::font_metric_in_whole_pixels(
+                            glyph_data.font.facts().metrics.ascent,
+                        ),
+                        descent: super::line_builder::font_metric_in_whole_pixels(
+                            glyph_data.font.facts().metrics.descent,
+                        ),
                         glyphs: glyph_data.glyphs,
                         font: glyph_data.font,
                         is_upright: glyph_data.is_upright,
+                        horizontal_scale: glyph_data.horizontal_scale,
                         bounding_box,
                         cluster_geometry: Default::default(),
                     })
@@ -1035,10 +1062,13 @@ impl InlineContent {
                 let ascent = fragment.baseline.to_double() as f32;
                 let line_width = rect.width.to_double() as f32;
                 let mut glyphs = run.glyphs.clone();
+                // NB: The baseline of the fragment is as far down as it is across the line in sideways text. Move the
+                //     glyphs from there to where they are centered within the em that each takes along the line.
+                let centering_offset = baseline_in_upright_em(&run.font) - ascent;
                 glyphs.update_positions(|glyph, x, y| {
                     let inline_position = *x;
                     *x = (line_width - glyph.advance) / 2.0;
-                    *y += inline_position;
+                    *y += inline_position + centering_offset;
                 });
                 let bounding_box = libgfx_rust::FloatRect::from_array(
                     libgfx_rust::text_layout::glyph_run_bounding_box(&run.font, &glyphs, 1.0),
@@ -1047,6 +1077,7 @@ impl InlineContent {
                     glyphs,
                     font: run.font.clone(),
                     is_upright: true,
+                    horizontal_scale: 1.0,
                     bounding_box,
                     ascent: run.ascent,
                     descent: run.descent,

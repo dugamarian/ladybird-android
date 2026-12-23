@@ -8,20 +8,14 @@
     <color name="text_secondary">#FFA1A1AA</color>
     <color name="text_strong">#FFD4D4D8</color>
     <color name="accent">#FFB496FF</color>
-    <color name="accent_hover">#FFCAB5FF</color>
     <color name="on_accent">#FF0A0A0A</color>
-    <color name="hero_glow">#388A64E5</color>
     <color name="accent_tint">#24B496FF</color>
     <!-- The chrome takes the brand band's darker indigo, around black pages as on ladybird.org -->
     <color name="toolbar_bg">@color/brand_indigo_900</color>
-    <color name="ntp_hero_bottom">#FF0D0628</color>
-    <color name="ntp_hero_light">#338A64E5</color>
     <color name="menu_bg">@color/subtle_bg</color>
     <color name="menu_icon_row">#FF1A1A1D</color>
     <color name="ntp_search">@color/subtle_bg</color>
     <color name="ntp_search_border">@color/border</color>
-    <color name="cta_top">#FFBEA5FF</color>
-    <color name="cta_bottom">#FF9679E0</color>
     <color name="group_grey">#FFDADCE0</color>
     <color name="group_blue">#FF8AB4F8</color>
     <color name="group_red">#FFF28B82</color>

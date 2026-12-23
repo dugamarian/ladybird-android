@@ -8,24 +8,16 @@
 
 #include <AK/Function.h>
 #include <AK/NonnullRefPtr.h>
-#include <AK/Optional.h>
 #include <AK/RefCounted.h>
 #include <AK/Time.h>
 #include <AK/Utf16String.h>
 #include <AK/Weakable.h>
 #include <LibCore/Promise.h>
-#include <LibGfx/Size.h>
 #include <LibMediaCodecs/CodecID.h>
 #include <LibWeb/Export.h>
 #include <LibWeb/MediaClient/Forward.h>
 #include <LibWeb/MediaClient/RustFFI.h>
 #include <LibWeb/MediaClient/Track.h>
-
-namespace Media {
-
-class VideoFrame;
-
-}
 
 namespace MediaClient {
 
@@ -35,8 +27,7 @@ class WEB_API RemoteLiveSource
     : public RefCounted<RemoteLiveSource>
     , public Weakable<RemoteLiveSource> {
 public:
-    // Audio is given as whole frames of interleaved 32-bit float samples in this format.
-    static NonnullRefPtr<RemoteLiveSource> create_for_audio(RemotePlaybackManager const&, u32 sample_rate, u8 channel_count, Utf16String const& label);
+    static NonnullRefPtr<RemoteLiveSource> create_for_audio(RemotePlaybackManager const&);
     static NonnullRefPtr<RemoteLiveSource> create_for_video(RemotePlaybackManager const&, Utf16String const& label);
     ~RemoteLiveSource();
 
@@ -48,20 +39,13 @@ public:
     // Settles once the playback has added the source's track, or has been unable to.
     AddedPromise& added() { return *m_added; }
 
-    // The first frame of the audio was captured at the given time.
-    void push_audio(MonotonicTime captured_at, ReadonlyBytes interleaved_samples);
+    void play_audio_source(RemoteLiveAudioSource const&, u32 sample_rate, u8 channel_count, Utf16String const& label);
     void push_video_frame(Media::CodecID, bool is_keyframe, MonotonicTime captured_at, ReadonlyBytes);
-    // Whether a playback takes the picture as it is: shared memory holds it, and it has no alpha. A playback takes
-    // any other picture encoded.
-    static bool takes_picture(Media::VideoFrame const&);
-    // The playback copies the picture out of the shared memory that holds it. The frame is held until then, or until
-    // the playback can't copy it anymore, and then on_released is called.
-    void push_video_picture(Media::VideoFrame const&, MonotonicTime captured_at, Function<void()> on_released);
+    void play_picture_source(RemoteLivePictureSource const&);
     // The track plays out what it has been given, and then has reached its end.
     void end();
-    // A disabled video track shows black instead of what it is given, at the size of its pictures, which its keyframes
-    // say, or which comes with this for a source that gives no frames while disabled.
-    void set_enabled(bool, Optional<Gfx::IntSize> picture_size = {});
+    // A disabled video track shows black instead of what it is given, at the size of what it is given.
+    void set_enabled(bool);
 
     // The video that the source is given can't be decoded until it includes a keyframe.
     Function<void()> on_keyframe_needed;

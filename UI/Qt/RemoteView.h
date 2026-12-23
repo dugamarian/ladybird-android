@@ -111,8 +111,6 @@ public:
     void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab);
     void open_url_in_new_window(URL::URL const&, WebView::IsPrivate);
     void load(Web::HTML::PreparedNavigationDescriptor navigation);
-    void open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab) { HubConnection::the().async_view_open_navigation_in_new_tab(view_id(), move(navigation), activate_tab); }
-    void open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate is_private) { HubConnection::the().async_view_open_navigation_in_new_window(view_id(), move(navigation), is_private); }
     void set_next_history_visit_transition(WebView::HistoryVisitTransition transition) { HubConnection::the().async_view_set_next_history_visit_transition(view_id(), move(transition)); }
     void load_html(StringView html) { HubConnection::the().async_view_load_html(view_id(), html); }
     void load_navigation_error_page(StringView input);
@@ -128,11 +126,6 @@ public:
     void traverse_the_history_by_delta(i32 delta) { HubConnection::the().async_view_traverse_the_history_by_delta(view_id(), delta); }
     bool can_navigate_back() const { return m_state.can_navigate_back; }
     bool can_navigate_forward() const { return m_state.can_navigate_forward; }
-    enum class PromptForPath : u8 {
-        No,
-        Yes,
-    };
-    void download_url(URL::URL const& url, PromptForPath prompt_for_path, Optional<String> const& image_mime_type = {}) { HubConnection::the().async_view_download_url(view_id(), url, prompt_for_path == PromptForPath::Yes, image_mime_type); }
     Vector<WebView::HistoryEntry> recent_history_entries(size_t limit) const;
     Optional<SessionTabId> session_tab_id() const { return m_session_tab_id; }
     void set_session_tab_id(SessionTabId session_tab_id)
@@ -210,20 +203,12 @@ public:
     InputMethodState const& input_method_state() const { return m_state.input_method_state; }
     Web::HTML::MuteState page_mute_state() const { return m_state.page_mute_state; }
     void toggle_page_mute_state() { HubConnection::the().async_view_toggle_page_mute_state(view_id()); }
-    bool tab_indicator_visible(WebView::TabIndicator indicator) const
-    {
-        switch (indicator) {
-        case WebView::TabIndicator::PlayingAudio:
-            return m_state.plays_audio_indicator_visible;
-        case WebView::TabIndicator::UsingLocation:
-            return m_state.uses_location_indicator_visible;
-        case WebView::TabIndicator::UsingMicrophone:
-            return m_state.uses_microphone_indicator_visible;
-        case WebView::TabIndicator::UsingCamera:
-            return m_state.uses_camera_indicator_visible;
-        }
-        VERIFY_NOT_REACHED();
-    }
+    bool tab_indicator_visible(WebView::TabIndicator indicator) const { return m_state.visible_tab_indicators.contains_slow(indicator); }
+    Vector<ScreenCapture::SourceDescription> const& shared_display_sources() const { return m_state.shared_display_sources; }
+    // What the indicator of the tab's sharing says, and its tool tip, which names each source by its label.
+    QString display_sharing_text() const;
+    QString display_sharing_tool_tip() const;
+    void stop_sharing_display() { HubConnection::the().async_view_stop_sharing_display(view_id()); }
     Gfx::Color page_background_color() const { return m_state.page_background_color; }
     WebView::PageBackingStores const& backing_stores() const { return m_backing_stores; }
     void take_and_save_screenshot(ScreenshotType screenshot_type) { HubConnection::the().async_view_take_and_save_screenshot(view_id(), move(screenshot_type)); }
@@ -266,10 +251,10 @@ public:
         if (auto* hub = HubConnection::the_if_connected())
             hub->async_forget_state_of_discarded_tab(discarded_tab_state_id);
     }
-    static void release_held_source_of_navigation(Utf16String const& navigation_id)
+    static void release_held_navigation(Utf16String const& navigation_id)
     {
         if (auto* hub = HubConnection::the_if_connected())
-            hub->async_release_held_source_of_navigation(navigation_id);
+            hub->async_release_held_navigation(navigation_id);
     }
     void exit_fullscreen() { HubConnection::the().async_view_exit_fullscreen(view_id()); }
     void deny_fullscreen_window() { HubConnection::the().async_view_deny_fullscreen_window(view_id()); }
@@ -466,6 +451,11 @@ public:
     Function<void(WebView::PermissionPromptRequest const&)> on_cancel_permission_prompt;
     decltype(Hub::View::on_request_paste_confirmation) on_request_paste_confirmation;
     decltype(Hub::View::on_cancel_paste_confirmation) on_cancel_paste_confirmation;
+    // Has the user choose a monitor or a window to share with the document of the origin in the browser's own picker,
+    // and calls back with what the user chose, or with nothing once the user cancels. A choice that is withdrawn gets no
+    // answer.
+    Function<void(u64 choice_id, ScreenCapture::SelectionOptions, URL::Origin const& origin_of_asking_document, Function<void(Optional<WebView::DisplayCaptureChoice>)> on_answer)> on_request_display_capture_choice;
+    decltype(Hub::View::on_withdraw_display_capture_choice) on_withdraw_display_capture_choice;
     decltype(Hub::View::on_request_passkey_choice) on_request_passkey_choice;
     decltype(Hub::View::on_request_security_key_prompt) on_request_security_key_prompt;
     decltype(Hub::View::on_update_phone_prompt) on_update_phone_prompt;

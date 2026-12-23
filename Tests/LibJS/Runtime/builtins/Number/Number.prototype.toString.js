@@ -22,6 +22,37 @@ describe("correct behavior", () => {
         });
     });
 
+    test("a single digit still converts and checks the radix", () => {
+        let calls = 0;
+        const radix = {
+            valueOf() {
+                ++calls;
+                return 36.5;
+            },
+        };
+        expect(new Number(35).toString(radix)).toBe("z");
+        expect(calls).toBe(1);
+        expect((36).toString(radix)).toBe("10");
+        expect(calls).toBe(2);
+        expect((9).toString()).toBe("9");
+        expect(() => (1).toString({ valueOf: () => 1.5 })).toThrow(RangeError);
+    });
+
+    test("integer digits at a shared call site", () => {
+        function render(value, base) {
+            return value.toString(base);
+        }
+        for (let base = 2; base <= 36; ++base) {
+            expect(render(base - 1, base)).toBe("0123456789abcdefghijklmnopqrstuvwxyz"[base - 1]);
+            expect(render(base, base)).toBe("10");
+            expect(render(-1, base)).toBe("-1");
+        }
+        expect(() => render(1, -2)).toThrow(RangeError);
+        expect(() => render(2, 37)).toThrow(RangeError);
+        expect(render({ toString: () => "object" }, 16)).toBe("object");
+        expect(render(15, 16)).toBe("f");
+    });
+
     test("radix", () => {
         let number = 7857632;
 

@@ -324,6 +324,16 @@ Web::HTML::CrossProcessId PageClient::allocate_cross_process_id()
     return m_owner.allocate_cross_process_id();
 }
 
+Optional<URL::Origin::OpaqueData::Nonce> PageClient::derive_sandboxed_origin_nonce(Web::HTML::CrossProcessId document_id) const
+{
+    return Web::HTML::derive_sandboxed_origin_nonce(m_owner.renderer_seed(), document_id);
+}
+
+Optional<Web::HTML::EnvironmentId> PageClient::derive_environment_id(Web::HTML::CrossProcessId document_id) const
+{
+    return Web::HTML::derive_environment_id(m_owner.renderer_seed(), document_id);
+}
+
 Web::HTML::CrossProcessId PageClient::allocate_navigable_id()
 {
     if (m_pending_root_navigable_id.has_value()) {
@@ -513,9 +523,9 @@ void PageClient::page_did_change_navigable_container_state(Web::HTML::CrossProce
     client().async_did_change_navigable_container_state(m_id, navigable_id, state);
 }
 
-void PageClient::page_did_create_child_frame(Web::HTML::CrossProcessId parent_frame_id, Web::DOM::Document const& container_document, Web::HTML::CrossProcessId frame_id, Web::HTML::ReplicatedContainerState const& container, Web::HTML::HostedNavigableState const& hosted_state, Web::HTML::PendingSessionHistoryEntryDescriptor const& initial_history_entry, URL::Origin const& origin, Web::HTML::EnvironmentId const& environment_id, Web::HTML::CrossProcessId document_id, Web::HTML::CrossProcessId operation_id)
+void PageClient::page_did_create_child_frame(Web::HTML::CrossProcessId parent_frame_id, Web::DOM::Document const& container_document, Web::HTML::CrossProcessId frame_id, Web::HTML::ReplicatedContainerState const& container, Web::HTML::HostedNavigableState const& hosted_state, Web::HTML::PendingSessionHistoryEntryDescriptor const& initial_history_entry, Web::HTML::CrossProcessId document_id, Web::HTML::CrossProcessId operation_id)
 {
-    client().async_did_create_child_frame(m_id, parent_frame_id, container_document.id(), frame_id, container, hosted_state, initial_history_entry, origin, environment_id, document_id, operation_id);
+    client().async_did_create_child_frame(m_id, parent_frame_id, container_document.id(), frame_id, container, hosted_state, initial_history_entry, document_id, operation_id);
 }
 
 void PageClient::page_did_update_frame_stats_displayed(Web::HTML::CrossProcessId frame_id, bool displayed)
@@ -706,6 +716,7 @@ void PageClient::set_viewport(Web::DevicePixelSize const& size, double device_pi
 
     m_viewport_size = size;
     m_device_pixel_ratio = device_pixel_ratio;
+    m_last_reported_preferred_size.clear();
     if (m_pending_device_pixel_ratio_for_testing == device_pixel_ratio)
         m_pending_device_pixel_ratio_for_testing.clear();
 
@@ -1037,6 +1048,12 @@ void PageClient::report_preferred_size_if_changed()
     if (!document)
         return;
 
+    // The browser waits for the size of the popup at the viewport that it gave the page last before it shows the popup.
+    // A viewport that arrives during a rendering update takes effect after that update. The popup reports nothing
+    // until then. After that it reports its size even if the size is the same as before.
+    if (page().local_traversable()->viewport_rect().size() != page().device_to_css_size(m_viewport_size))
+        return;
+
     document->update_layout(Web::DOM::UpdateLayoutReason::ExtensionPopupPreferredSize);
     auto const* arena = document->layout_node_arena_if_created();
     auto size_of_content = arena ? arena->size_of_content() : Optional<Web::CSSPixelSize> {};
@@ -1060,7 +1077,7 @@ void PageClient::report_preferred_size_if_changed()
     if (m_last_reported_preferred_size == size)
         return;
     m_last_reported_preferred_size = size;
-    client().async_did_change_preferred_size(m_id, size);
+    client().async_did_change_preferred_size(m_id, size, m_viewport_size);
 }
 
 // The browser shows the popup of an extension once it has something to show. Many popups stay blank, or transparent,
@@ -1157,9 +1174,9 @@ void PageClient::page_did_set_text_fragment_indication_visibility(bool visible)
     client().async_did_set_text_fragment_indication_visibility(m_id, visible);
 }
 
-void PageClient::page_did_request_certificate_warning(URL::URL const& url, Web::HTML::CrossProcessId document_state_id)
+void PageClient::page_did_request_certificate_warning(Web::HTML::CrossProcessId document_state_id)
 {
-    client().async_did_request_certificate_warning(m_id, url, document_state_id);
+    client().async_did_request_certificate_warning(m_id, document_state_id);
 }
 
 void PageClient::page_did_request_resize_window(Gfx::IntSize size, u64 completion_id)
@@ -1282,9 +1299,9 @@ void PageClient::page_did_finish_loading(Web::HTML::CrossProcessId navigable_id,
         m_accessibility_publish_is_queued = false;
         publish_accessibility_tree(false);
     }
-    client().async_did_finish_loading(m_id, navigable_id, document_id);
     // The browser may hear that a popup has loaded before the popup renders, and needs its size to show it.
     report_preferred_size_if_changed();
+    client().async_did_finish_loading(m_id, navigable_id, document_id);
 }
 
 void PageClient::page_did_request_hyperlink_download(Web::HTML::SerializedEnvironmentSettingsObject const& fetch_client, URL::URL const& url, Optional<ByteString> const& proposed_filename, Web::ReferrerPolicy::ReferrerPolicy referrer_policy)
@@ -1466,20 +1483,20 @@ void PageClient::page_did_request_spelling_menu_action_for_testing(Web::Spelling
     client().async_did_request_spelling_menu_action_for_testing(m_id, action, guess_index);
 }
 
-void PageClient::page_did_request_link_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Web::CSSPixelPoint content_position, Web::HTML::PreparedNavigationDescriptor navigation, ByteString const& target, unsigned modifiers, GC::Ptr<Web::DOM::Range> selected_text_range)
+void PageClient::page_did_request_link_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Web::CSSPixelPoint content_position, Web::HTML::PreparedNavigationDescriptor navigation, ByteString const& target, unsigned modifiers, GC::Ptr<Web::DOM::Range> selected_text_range, Optional<ByteString> download_filename)
 {
     auto text_fragment_generation_id = prepare_text_fragment_generation(selected_text_range);
-    client().async_did_request_link_context_menu(m_id, local_root_id, navigable_id, page().css_to_device_point(content_position).to_type<int>(), move(navigation), target, modifiers, text_fragment_generation_id);
+    client().async_did_request_link_context_menu(m_id, local_root_id, navigable_id, page().css_to_device_point(content_position).to_type<int>(), move(navigation), target, modifiers, text_fragment_generation_id, move(download_filename));
 }
 
-void PageClient::page_did_request_image_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Web::CSSPixelPoint content_position, Web::HTML::PreparedNavigationDescriptor navigation, ByteString const& target, unsigned modifiers, bool image_can_be_copied, Optional<Web::HTML::PreparedNavigationDescriptor> link_navigation, Optional<String> image_mime_type)
+void PageClient::page_did_request_image_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Web::CSSPixelPoint content_position, Web::HTML::PreparedNavigationDescriptor navigation, ByteString const& target, unsigned modifiers, bool image_can_be_copied, Optional<Web::HTML::PreparedNavigationDescriptor> link_navigation, Optional<ByteString> link_download_filename, Optional<String> image_mime_type, Web::HTML::ResourceRequestSettings const& request_settings)
 {
-    client().async_did_request_image_context_menu(m_id, local_root_id, navigable_id, page().css_to_device_point(content_position).to_type<int>(), move(navigation), target, modifiers, image_can_be_copied, move(link_navigation), move(image_mime_type));
+    client().async_did_request_image_context_menu(m_id, local_root_id, navigable_id, page().css_to_device_point(content_position).to_type<int>(), move(navigation), target, modifiers, image_can_be_copied, move(link_navigation), move(link_download_filename), move(image_mime_type), request_settings);
 }
 
-void PageClient::page_did_request_media_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Web::CSSPixelPoint content_position, ByteString const& target, unsigned modifiers, Web::Page::MediaContextMenu const& menu, Optional<Web::HTML::PreparedNavigationDescriptor> navigation)
+void PageClient::page_did_request_media_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Web::CSSPixelPoint content_position, ByteString const& target, unsigned modifiers, Web::Page::MediaContextMenu const& menu, Optional<Web::HTML::PreparedNavigationDescriptor> navigation, Web::HTML::ResourceRequestSettings const& request_settings)
 {
-    client().async_did_request_media_context_menu(m_id, local_root_id, navigable_id, page().css_to_device_point(content_position).to_type<int>(), target, modifiers, menu, move(navigation));
+    client().async_did_request_media_context_menu(m_id, local_root_id, navigable_id, page().css_to_device_point(content_position).to_type<int>(), target, modifiers, menu, move(navigation), request_settings);
 }
 
 void PageClient::set_geolocation_emulated_position(WebView::GeolocationPositionData const& position, Optional<u16> error_code)
@@ -1510,6 +1527,16 @@ void PageClient::page_did_request_geolocation_position(u64 request_id, Web::HTML
 void PageClient::page_did_request_permission(u64 request_id, Web::HTML::CrossProcessId requesting_document_id, Utf16String const& name, bool names_device)
 {
     client().async_did_request_permission(m_id, request_id, requesting_document_id, name, names_device);
+}
+
+void PageClient::page_did_request_display_capture(u64 request_id, Web::HTML::CrossProcessId requesting_document_id, ScreenCapture::SelectionOptions options, bool show_cursor)
+{
+    client().async_did_request_display_capture(m_id, request_id, requesting_document_id, options, show_cursor);
+}
+
+void PageClient::page_did_fail_to_start_display_capture(u64 session_id)
+{
+    client().async_did_fail_to_start_display_capture(m_id, session_id);
 }
 
 void PageClient::page_did_request_show_notification(u64 notification_id, Web::HTML::CrossProcessId document_id, Web::NotificationsAPI::NotificationData const& data, RefPtr<Gfx::Bitmap const> icon)
@@ -1563,6 +1590,47 @@ bool PageClient::page_did_request_is_user_verifying_platform_authenticator_avail
 static String answer_for_testing(bool answer)
 {
     return answer ? "true"_string : "false"_string;
+}
+
+static ScreenCapture::SyntheticSelection synthetic_display_capture_selection_named(StringView name)
+{
+    if (name == "monitor"sv)
+        return ScreenCapture::SyntheticSelection::Monitor;
+    if (name == "window"sv)
+        return ScreenCapture::SyntheticSelection::Window;
+    if (name == "cancelled-by-user"sv)
+        return ScreenCapture::SyntheticSelection::CancelledByUser;
+    if (name == "failure"sv)
+        return ScreenCapture::SyntheticSelection::Failure;
+    if (name == "window-whose-streams-fail-to-open"sv)
+        return ScreenCapture::SyntheticSelection::WindowWhoseStreamsFailToOpen;
+    if (name == "stays-pending"sv)
+        return ScreenCapture::SyntheticSelection::StaysPending;
+    VERIFY_NOT_REACHED();
+}
+
+static ScreenCapture::SourceEnd display_capture_source_end_named(StringView name)
+{
+    if (name == "gone"sv)
+        return ScreenCapture::SourceEnd::Gone;
+    if (name == "stopped-by-system"sv)
+        return ScreenCapture::SourceEnd::StoppedBySystem;
+    if (name == "failed"sv)
+        return ScreenCapture::SourceEnd::Failed;
+    VERIFY_NOT_REACHED();
+}
+
+static ScreenCapture::BrowserPickerAnswerForTesting browser_picker_answer_named(StringView name)
+{
+    if (name == "monitor"sv)
+        return ScreenCapture::BrowserPickerAnswerForTesting::Monitor;
+    if (name == "window"sv)
+        return ScreenCapture::BrowserPickerAnswerForTesting::Window;
+    if (name == "cancel"sv)
+        return ScreenCapture::BrowserPickerAnswerForTesting::Cancel;
+    if (name == "stays-open"sv)
+        return ScreenCapture::BrowserPickerAnswerForTesting::StaysOpen;
+    VERIFY_NOT_REACHED();
 }
 
 static void exit_after_losing_test_connection(StringView message)
@@ -1659,6 +1727,8 @@ String PageClient::page_did_make_request_for_testing(StringView action, Readonly
         test_connection->async_did_request_reload_for_testing(m_id, arguments[0] == "true"sv);
     } else if (action == "traverse-history-by-delta"sv) {
         test_connection->async_did_request_traverse_history_by_delta_for_testing(m_id, arguments[0].to_number<i32>().value());
+    } else if (action == "echo-server-hostname"sv) {
+        return test_connection->did_request_echo_server_hostname(m_id);
     } else if (action == "site-isolation-process-tree"sv) {
         return test_connection->did_request_site_isolation_process_tree_for_testing(m_id);
     } else if (action == "ui-process-session-history"sv) {
@@ -1703,6 +1773,27 @@ String PageClient::page_did_make_request_for_testing(StringView action, Readonly
         return test_connection->did_request_camera_state_for_testing(m_id);
     } else if (action == "release-held-permission-prompt"sv) {
         (void)test_connection->send_sync_but_allow_failure<Messages::WebContentTestClient::ReleaseHeldPermissionPromptForTesting>(m_id, arguments[0].to_number<u32>().value());
+    } else if (action == "set-next-display-capture-selection"sv) {
+        (void)test_connection->send_sync_but_allow_failure<Messages::WebContentTestClient::SetNextSyntheticDisplayCaptureSelectionForTesting>(m_id, synthetic_display_capture_selection_named(arguments[0]));
+    } else if (action == "end-display-capture-sources"sv) {
+        (void)test_connection->send_sync_but_allow_failure<Messages::WebContentTestClient::EndDisplayCaptureSourcesForTesting>(m_id, display_capture_source_end_named(arguments[0]));
+    } else if (action == "set-display-capture-sources-muted"sv) {
+        (void)test_connection->send_sync_but_allow_failure<Messages::WebContentTestClient::SetDisplayCaptureSourcesMutedForTesting>(m_id, arguments[0] == "true"sv);
+    } else if (action == "resize-display-capture-sources"sv) {
+        (void)test_connection->send_sync_but_allow_failure<Messages::WebContentTestClient::ResizeDisplayCaptureSourcesForTesting>(m_id, arguments[0].to_number<u32>().value(), arguments[1].to_number<u32>().value());
+    } else if (action == "stop-display-capture"sv) {
+        (void)test_connection->send_sync_but_allow_failure<Messages::WebContentTestClient::StopDisplayCaptureForTesting>(m_id);
+    } else if (action == "display-capture-session-count"sv) {
+        auto response = test_connection->send_sync_but_allow_failure<Messages::WebContentTestClient::DidRequestDisplayCaptureSessionCountForTesting>(m_id);
+        return String::number(response ? response->count() : 0u);
+    } else if (action == "display-sharing-state"sv) {
+        auto response = test_connection->send_sync_but_allow_failure<Messages::WebContentTestClient::DidRequestDisplaySharingStateForTesting>(m_id);
+        return response ? response->take_state() : "{}"_string;
+    } else if (action == "set-next-display-capture-choice"sv) {
+        (void)test_connection->send_sync_but_allow_failure<Messages::WebContentTestClient::SetNextDisplayCaptureChoiceForTesting>(m_id, browser_picker_answer_named(arguments[0]));
+    } else if (action == "display-capture-choice-is-open"sv) {
+        auto response = test_connection->send_sync_but_allow_failure<Messages::WebContentTestClient::DidRequestDisplayCaptureChoiceIsOpenForTesting>(m_id);
+        return answer_for_testing(response && response->is_open());
     }
     return {};
 }
@@ -1725,9 +1816,9 @@ void PageClient::did_answer_extension_popup_request_for_testing(u64 request_id, 
         on_answer.value()->function()(answer);
 }
 
-Optional<Web::Permissions::PermissionSnapshot> PageClient::page_did_request_permission_snapshot(URL::Origin const& top_level_origin)
+Optional<Web::Permissions::PermissionSnapshot> PageClient::page_did_request_permission_snapshot(Web::HTML::EnvironmentId const& requesting_environment_id)
 {
-    auto response = client().send_sync_but_allow_failure<Messages::WebContentClient::DidRequestPermissionSnapshot>(m_id, top_level_origin);
+    auto response = client().send_sync_but_allow_failure<Messages::WebContentClient::DidRequestPermissionSnapshot>(m_id, requesting_environment_id);
     if (!response)
         return {};
     return response->take_snapshot();
@@ -2163,11 +2254,6 @@ void PageClient::page_did_notify_about_user_activation(Web::HTML::CrossProcessId
     client().async_did_notify_about_user_activation(m_id, document_id);
 }
 
-void PageClient::page_did_set_document_domain(Web::HTML::CrossProcessId document_id, URL::Host const& domain)
-{
-    client().async_did_set_document_domain(m_id, document_id, domain);
-}
-
 void PageClient::send_current_needs_beforeunload_check()
 {
     client().async_did_change_needs_beforeunload_check(m_id, page().needs_beforeunload_check());
@@ -2354,14 +2440,16 @@ Web::FileSystem::Response PageClient::page_did_request_file_system_operation(Web
     return response->take_response();
 }
 
-URL::BlobURLEntry::Token PageClient::page_did_add_blob_url_entry(Web::HTML::EnvironmentSettingsObject const& environment, Utf16String const& url, Web::FileAPI::SerializedBlobURLEntry const& entry)
+Optional<Web::FileAPI::AddedBlobURLEntry> PageClient::page_did_add_blob_url_entry(Web::HTML::EnvironmentSettingsObject const& environment, Web::FileAPI::SerializedBlobURLEntry const& entry)
 {
-    auto response = client().send_sync_but_allow_failure<Messages::WebContentClient::DidAddBlobUrlEntry>(m_id, environment.id, url, entry);
+    auto response = client().send_sync_but_allow_failure<Messages::WebContentClient::DidAddBlobUrlEntry>(m_id, environment.id, entry);
     if (!response) {
         dbgln("WebContent client disconnected during DidAddBlobUrlEntry");
-        return 0;
+        return {};
     }
-    return response->token();
+    if (!response->url().has_value())
+        return {};
+    return Web::FileAPI::AddedBlobURLEntry { .url = response->take_url().release_value(), .token = response->token() };
 }
 
 void PageClient::page_did_remove_blob_url_entries(Web::HTML::EnvironmentSettingsObject const& environment, Vector<Utf16String> const& urls)
@@ -2523,9 +2611,9 @@ void PageClient::rebind_media_playback_manager(MediaClient::RemotePlaybackManage
 }
 
 // The UI process takes the label of a camera stream for the ID of the page it captures for.
-NonnullRefPtr<Camera::CaptureStream::CreatePromise> PageClient::create_camera_capture_stream(StringView device_id, Camera::StreamRequest request, Camera::CaptureStream::FrameCallback callback)
+NonnullRefPtr<Camera::CaptureStream::CreatePromise> PageClient::create_camera_capture_stream(StringView device_id, Camera::StreamRequest request)
 {
-    return Camera::CaptureStream::create(device_id, m_id.value(), request, move(callback));
+    return Camera::CaptureStream::create(device_id, m_id.value(), request);
 }
 
 NonnullRefPtr<Audio::RecordStream::CreatePromise> PageClient::create_audio_record_stream(StringView device_id, Audio::RecordStream::RecordCallback callback)

@@ -400,7 +400,6 @@ pub struct Request {
     this: Weak<RefCell<Request>>,
     server: Rc<Server>,
     client: Rc<Client>,
-    /// The multi handle that the transfer runs in. It belongs to the client that started the request.
     multi: Rc<Multi>,
     resolver: Rc<Resolver>,
 
@@ -518,6 +517,7 @@ pub struct Request {
     reason_phrase: Option<String>,
     http_version: Vec<u8>,
     response_headers: HeaderList,
+    redirected_by_extension: bool,
     sent_response_headers_to_client: bool,
 
     response_buffer: ByteQueue,
@@ -537,7 +537,6 @@ pub struct Request {
     was_answered_with_supplied_credentials: bool,
 
     transfer_lease: Option<TransferLeaseKey>,
-    /// Keeps the client whose multi handle runs the transfer alive after the request moved to another client.
     network_connection_keep_alive: Option<Rc<Client>>,
 
     /// The start of the response body, kept only while the request holds a transfer lease.
@@ -1062,7 +1061,10 @@ impl Request {
                 this: this.clone(),
                 server: server.clone(),
                 client: client.clone(),
-                multi: client.multi.clone(),
+                multi: client.http_multi(
+                    parameters.network_isolation_key.as_ref(),
+                    parameters.include_credentials,
+                ),
                 resolver: client.resolver.clone(),
                 request_id: parameters.request_id,
                 kind,
@@ -1140,6 +1142,7 @@ impl Request {
                 reason_phrase: None,
                 http_version: Vec::new(),
                 response_headers: HeaderList::new(),
+                redirected_by_extension: false,
                 sent_response_headers_to_client: false,
                 response_buffer: ByteQueue::default(),
                 client_request_pipe: None,
@@ -2859,7 +2862,8 @@ impl Request {
     /// Asks the UI process what the webRequest listeners of extensions make of the request, once, before anything else
     /// happens to it. Returns whether the request waits for the answer.
     fn waits_for_web_request_decision(&mut self) -> bool {
-        if self.web_request_state != WebRequestState::NotAsked || !self.server.web_request_interception().before_request
+        if self.web_request_state != WebRequestState::NotAsked
+            || !self.server.web_request_interception(&self.url).before_request
         {
             return false;
         }
@@ -2922,7 +2926,7 @@ impl Request {
     fn waits_for_web_request_send_headers_decision(&mut self) -> bool {
         if self.web_request_send_headers_state != WebRequestState::NotAsked
             || self.kind != RequestType::Fetch
-            || !self.server.web_request_interception().before_send_headers
+            || !self.server.web_request_interception(&self.url).before_send_headers
         {
             return false;
         }
@@ -3153,7 +3157,7 @@ impl Request {
             return false;
         }
         self.web_request_headers_state = WebRequestHeadersState::Decided;
-        if self.kind != RequestType::Fetch || !self.server.web_request_interception().headers_received {
+        if self.kind != RequestType::Fetch || !self.server.web_request_interception(&self.url).headers_received {
             return false;
         }
         let Some(hints) = &self.web_request else {
@@ -3228,7 +3232,7 @@ impl Request {
         let awaited_web_request_id = self.awaited_web_request_id();
         if std::mem::replace(&mut self.web_request_finish_reported, true)
             || self.kind != RequestType::Fetch
-            || (!self.server.web_request_interception().finished && awaited_web_request_id == 0)
+            || (!self.server.web_request_interception(&self.url).finished && awaited_web_request_id == 0)
         {
             return;
         }
@@ -3280,6 +3284,7 @@ impl Request {
         let mut body = match redirect {
             WebRequestRedirect::Url(location) => {
                 self.status_code = Some(307);
+                self.redirected_by_extension = true;
                 self.response_headers.append(Header::new(b"Location", location));
                 Vec::new()
             }
@@ -4669,6 +4674,7 @@ impl Request {
                 _ => Requests_CacheState::NotCached,
             },
             http_version: ByteString(self.http_version.clone()),
+            redirected_by_extension: self.redirected_by_extension,
         });
     }
 

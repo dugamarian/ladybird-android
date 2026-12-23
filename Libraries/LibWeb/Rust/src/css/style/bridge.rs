@@ -34,6 +34,7 @@ use crate::css::animated_overlay::AnimatedOverlay;
 use crate::css::custom_properties::CustomPropertyRegistry;
 use crate::css::host_shared::HostShared;
 use crate::css::selector::SelectorListRef;
+use crate::css::style_compute::FfiFontMetrics;
 use crate::css::style_value::RetainedStyleValueData;
 
 use super::compiler::ImplicitScopeRoot;
@@ -227,22 +228,6 @@ pub struct FfiDocumentStyleComputationInputs {
     pub in_quirks_mode: bool,
     pub viewport_width: f64,
     pub viewport_height: f64,
-    pub root_font_size: f64,
-    pub root_font_x_height: f64,
-    pub root_font_cap_height: f64,
-    pub root_font_zero_advance: f64,
-    pub root_line_height: f64,
-    pub root_font_metrics_depend_on_viewport_metrics: bool,
-    /// https://drafts.csswg.org/css-viewport/#effective-zoom
-    /// The effective zoom of the document element, which its font metrics above are zoomed by.
-    pub root_effective_zoom: f64,
-    /// The metrics of the document's initial font, which the document element's own font
-    /// resolves against.
-    pub initial_font_size: f64,
-    pub initial_font_x_height: f64,
-    pub initial_font_cap_height: f64,
-    pub initial_font_zero_advance: f64,
-    pub initial_line_height: f64,
     pub initial_font_size_raw: i32,
     pub default_font_size_raw: i32,
     pub device_pixels_per_css_pixel: f64,
@@ -267,9 +252,8 @@ pub struct FfiDocumentStyleComputationInputs {
     /// Which collection of the contexts the host lends, which the engine need not read where it holds that one.
     pub style_sheet_resource_contexts_version: u64,
     /// The inputs for media() conditions in if(), lent for the boundary call only. The engine
-    /// copies the window and page features and the length context before it keeps the inputs.
+    /// copies the window and page features before it keeps the inputs.
     pub media_features: FfiHostHandle,
-    pub media_length_resolution_context: FfiHostHandle,
     /// What a custom function call reads, lent for the boundary call only: an
     /// `FfiCustomFunctionEntry` for each `@function` rule of each scope. None where no scope holds
     /// an `@function` rule. The engine retains the definitions and clears these fields before it
@@ -308,6 +292,10 @@ pub struct FfiStyleSheetResourceContextEntry {
 }
 
 impl FfiDocumentStyleComputationInputs {
+    pub(super) fn viewport_size(&self) -> (f64, f64) {
+        (self.viewport_width, self.viewport_height)
+    }
+
     /// The document's custom-property registry. Every document publishes the one it creates with
     /// itself, so inputs naming none are a test's, for a document that registers nothing.
     pub(crate) fn custom_property_registry(&self) -> &CustomPropertyRegistry {
@@ -329,18 +317,6 @@ impl Default for FfiDocumentStyleComputationInputs {
             in_quirks_mode: false,
             viewport_width: 0.0,
             viewport_height: 0.0,
-            root_font_size: 0.0,
-            root_font_x_height: 0.0,
-            root_font_cap_height: 0.0,
-            root_font_zero_advance: 0.0,
-            root_line_height: 0.0,
-            root_effective_zoom: 1.0,
-            root_font_metrics_depend_on_viewport_metrics: false,
-            initial_font_size: 0.0,
-            initial_font_x_height: 0.0,
-            initial_font_cap_height: 0.0,
-            initial_font_zero_advance: 0.0,
-            initial_line_height: 0.0,
             initial_font_size_raw: 0,
             default_font_size_raw: 0,
             device_pixels_per_css_pixel: 0.0,
@@ -357,7 +333,6 @@ impl Default for FfiDocumentStyleComputationInputs {
             style_sheet_resource_context_count: 0,
             style_sheet_resource_contexts_version: 0,
             media_features: FfiHostHandle { address: 0 },
-            media_length_resolution_context: FfiHostHandle { address: 0 },
             custom_functions: FfiHostHandle { address: 0 },
             custom_function_count: 0,
             has_starting_style_rules: false,
@@ -416,16 +391,15 @@ pub enum GenericFontLanguage {
 pub const FONT_RESOLUTION_FEATURE_INPUT_COUNT: usize = 12;
 const _: () = assert!(FontResolutionFeatureInput::FontPalette as usize + 1 == FONT_RESOLUTION_FEATURE_INPUT_COUNT);
 
-/// The bits of `FfiFontResolutionRequest::font_synthesis`.
+/// The bits of `FontResolutionRequest::font_synthesis`.
 pub const FONT_SYNTHESIS_NO_WEIGHT: u8 = 1;
 pub const FONT_SYNTHESIS_STYLE_SHIFT: u8 = 1;
 pub const FONT_SYNTHESIS_STYLE_NONE: u8 = 1;
 pub const FONT_SYNTHESIS_STYLE_OBLIQUE_ONLY: u8 = 2;
 pub const FONT_SYNTHESIS_NO_SMALL_CAPS: u8 = 1 << 3;
 
-#[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FfiFontResolutionRequest {
+pub struct FontResolutionRequest {
     pub font_family: FfiHostHandle,
     /// The computed values the resolver reads beside the family, by `FontResolutionFeatureInput`,
     /// each null when the property has its initial value. They select shaping features and
@@ -455,7 +429,7 @@ pub struct FfiFontResolutionRequest {
     pub font_environment_generation: u64,
 }
 
-impl FfiFontResolutionRequest {
+impl FontResolutionRequest {
     /// The font size the element's own lengths resolve against: the C++ working set's
     /// `CSSPixels` value, not the computed value's double.
     #[must_use]
@@ -478,11 +452,10 @@ impl FfiFontResolutionRequest {
     }
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct FfiResolvedFont {
+pub struct ResolvedFont {
     /// The two host font objects a resolution names. The engine holds them as handles and hands
-    /// them straight back to C++ when it publishes a record; nothing in Rust follows either.
+    /// them straight back to C++ when it publishes a record.
     pub first_available_font: FfiHostHandle,
     pub font_cascade_list: FfiHostHandle,
     pub ascent: f32,
@@ -495,6 +468,17 @@ pub struct FfiResolvedFont {
     /// first available font, divided by that font's size. Zero for other requests, and where the
     /// font has no size to divide by.
     pub font_size_adjust_from_font: f64,
+}
+
+impl ResolvedFont {
+    /// The metrics that lengths relative to the font resolve against, beside a font size and a line height.
+    pub(super) fn metrics_for_lengths(&self, font_size: f64, line_height: f64) -> FfiFontMetrics {
+        FfiFontMetrics::new(
+            font_size,
+            [self.x_height, self.cap_height, self.zero_advance],
+            line_height,
+        )
+    }
 }
 
 /// One final base-style assignment. Zero names the absent side of an insertion or removal.
@@ -1711,6 +1695,7 @@ pub(super) unsafe fn run_style_update(
         )
     };
     engine.document_style_computation_inputs = computation_inputs;
+    engine.document_fonts.root = engine.root_font();
     StyleUpdateOutput {
         rows: engine.run_style_update(root),
         reclaimed_style_atoms: std::mem::take(&mut engine.host.reclaimed_style_atoms),

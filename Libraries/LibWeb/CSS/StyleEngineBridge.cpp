@@ -9,7 +9,6 @@
 #include <AK/Time.h>
 #include <LibWeb/CSS/ComputedStyleWorkingSet.h>
 #include <LibWeb/CSS/FontComputer.h>
-#include <LibWeb/CSS/FontResolution.h>
 #include <LibWeb/CSS/Invalidation/FormControlInvalidator.h>
 #include <LibWeb/CSS/RustDeclarationBlock.h>
 #include <LibWeb/CSS/StyleComputer.h>
@@ -88,9 +87,7 @@ void StyleEngine::trim_scratch()
 
 StyleNodeID StyleEngine::mint_style_node()
 {
-    u32 node = 0;
-    StyleEngineFFI::style_engine_mint_style_nodes(m_render_document->host(), false, { &node, 1 });
-    return StyleNodeID { node };
+    return StyleNodeID { StyleEngineFFI::style_engine_mint_style_node(m_render_document->host()) };
 }
 
 void StyleEngine::note_element_awaiting_preparation_for_style_computation(DOM::Element& element)
@@ -641,29 +638,14 @@ void StyleEngine::gather_computation_inputs(LentComputationInputs& lent)
         publish_scope(document.style_scope());
         document.for_each_shadow_root([&](DOM::ShadowRoot& shadow_root) { publish_scope(shadow_root.style_scope()); });
     }
-    auto const& root_font_metrics = m_style_computer->root_element_font_metrics();
-    auto const& initial_font = m_style_computer->document().font_computer().initial_font();
-    Length::FontMetrics const initial_font_metrics { initial_font.pixel_size(), initial_font.pixel_metrics(), normal_line_height(initial_font.pixel_metrics()) };
     lent.inputs = {
         .in_quirks_mode = m_style_computer->document().in_quirks_mode(),
         .viewport_width = viewport_rect.width().to_double(),
         .viewport_height = viewport_rect.height().to_double(),
-        .root_font_size = root_font_metrics.font_size,
-        .root_font_x_height = root_font_metrics.x_height.to_double(),
-        .root_font_cap_height = root_font_metrics.cap_height.to_double(),
-        .root_font_zero_advance = root_font_metrics.zero_advance.to_double(),
-        .root_line_height = root_font_metrics.line_height.to_double(),
-        .root_font_metrics_depend_on_viewport_metrics = m_style_computer->root_element_font_metrics_depend_on_viewport_metrics(),
-        .root_effective_zoom = m_style_computer->root_element_effective_zoom(),
-        .initial_font_size = initial_font_metrics.font_size,
-        .initial_font_x_height = initial_font_metrics.x_height.to_double(),
-        .initial_font_cap_height = initial_font_metrics.cap_height.to_double(),
-        .initial_font_zero_advance = initial_font_metrics.zero_advance.to_double(),
-        .initial_line_height = initial_font_metrics.line_height.to_double(),
         .initial_font_size_raw = InitialValues::font_size().raw_value(),
         .default_font_size_raw = StyleComputer::default_user_font_size().raw_value(),
         .device_pixels_per_css_pixel = m_style_computer->document().page().client().device_pixels_per_css_pixel(),
-        .font_environment_generation = m_style_computer->document().font_computer().environment_generation(),
+        .font_environment_generation = web_css_font_computer_environment_generation(m_style_computer->document().font_computer()),
         .preferred_color_scheme = static_cast<u8>(to_underlying(m_style_computer->document().page().preferred_color_scheme())),
         .has_document_supported_schemes = false,
         .document_supported_scheme_count = 0,
@@ -676,7 +658,6 @@ void StyleEngine::gather_computation_inputs(LentComputationInputs& lent)
         .style_sheet_resource_context_count = m_style_sheet_resource_contexts->entries.size(),
         .style_sheet_resource_contexts_version = m_style_sheet_resource_contexts->version,
         .media_features = reinterpret_cast<StyleEngineFFI::FfiHostHandle>(media_environment.features),
-        .media_length_resolution_context = reinterpret_cast<StyleEngineFFI::FfiHostHandle>(media_environment.length_resolution_context),
         .custom_functions = lent.custom_functions ? reinterpret_cast<StyleEngineFFI::FfiHostHandle>(StyleEngineFFI::style_engine_lent_custom_functions_entries(lent.custom_functions)) : StyleEngineFFI::FfiHostHandle {},
         .custom_function_count = lent.custom_functions ? StyleEngineFFI::style_engine_lent_custom_functions_count(lent.custom_functions) : 0,
         .has_starting_style_rules = has_starting_style_rules(),
@@ -713,7 +694,7 @@ StyleEngine::StyleUpdateTimings StyleEngine::run_style_update(Layout::BegunRead 
     gather_computation_inputs(lent);
     auto bridge_started_at = MonotonicTime::now();
     if (m_style_computer)
-        publish_font_faces(m_style_computer->document().font_computer());
+        publish_font_faces(m_style_computer->document());
     StyleEngineFFI::style_engine_run_style_update(m_render_document->host(), &read, root.value(), lent.inputs);
     note_style_update_for_scratch_trim();
     return style_update_timings(submission_started_at, bridge_started_at);
@@ -743,7 +724,7 @@ void StyleEngine::end_flown_style_drain()
             restyle_children_reading_sibling_position(*element);
     }
     // So are the elements whose styles use a font that resolves differently since the transaction flew.
-    m_style_computer->document().font_computer().did_end_flown_style_drain();
+    web_css_font_computer_did_end_flown_style_drain(m_style_computer->document().font_computer());
 }
 
 void StyleEngine::take_in_fonts_resolved_against_older_tables()
@@ -752,8 +733,8 @@ void StyleEngine::take_in_fonts_resolved_against_older_tables()
         return;
     // NB: A pass resolves against an older table than the memo's only while the one the engine holds is behind.
     auto& font_computer = m_style_computer->document().font_computer();
-    if (m_published_font_environment_generation != font_computer.environment_generation())
-        font_computer.take_in_resolutions_against_older_tables();
+    if (m_published_font_environment_generation != web_css_font_computer_environment_generation(font_computer))
+        web_css_font_computer_take_in_resolutions_against_older_tables(font_computer);
 }
 
 void StyleEngine::restyle_children_reading_sibling_position(DOM::Element& parent)
@@ -778,7 +759,7 @@ bool StyleEngine::let_style_update_fly(StyleUpdateInputs const&, StyleNodeID roo
     submit_recorded_input();
     LentComputationInputs lent;
     gather_computation_inputs(lent);
-    publish_font_faces(m_style_computer->document().font_computer());
+    publish_font_faces(m_style_computer->document());
     // The reactions are read inside the style record view epoch the transaction is taken in, which stays open until
     // run_style_update() takes them.
     m_style_computer->begin_style_record_view_epoch();
@@ -916,15 +897,10 @@ static_assert(to_underlying(PseudoElement::KnownPseudoElementCount) <= 64);
 
 // The engine resolves fonts against the @font-face table and cascade memo it was given, at the generation of the
 // computation inputs it was given with them. It names the @font-feature-values of the nearest of the shadow tree scopes
-// declaring some around an element, so it is given those scopes too.
-void StyleEngine::publish_font_faces(FontComputer const& font_computer)
+// declaring some around an element, which the table carries.
+void StyleEngine::publish_font_faces(DOM::Document const& document)
 {
-    if (m_published_font_environment_generation == font_computer.environment_generation())
-        return;
-    m_published_font_environment_generation = font_computer.environment_generation();
-    auto snapshot = font_computer.font_face_snapshot();
-    auto shadow_scopes = snapshot->font_feature_values_shadow_scopes();
-    StyleEngineFFI::style_engine_publish_font_faces(m_render_document->host(), &snapshot.leak_ref(), &NonnullRefPtr { font_computer.font_cascade_memo() }.leak_ref(), reinterpret_cast<u32 const*>(shadow_scopes.data()), shadow_scopes.size());
+    m_published_font_environment_generation = web_css_font_computer_publish(document.font_computer(), m_published_font_environment_generation);
 }
 
 }

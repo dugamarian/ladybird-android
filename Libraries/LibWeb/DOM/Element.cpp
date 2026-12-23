@@ -56,6 +56,7 @@
 #include <LibWeb/ContentSecurityPolicy/BlockingAlgorithms.h>
 #include <LibWeb/DOM/AbstractElement.h>
 #include <LibWeb/DOM/Attr.h>
+#include <LibWeb/DOM/ContentVisibility.h>
 #include <LibWeb/DOM/DOMTokenList.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/DocumentFragment.h>
@@ -938,50 +939,6 @@ void Element::append_presentational_hints(Vector<CSS::PresentationalHint>& hints
     RustFFI::rust_dom_element_append_presentational_hints(this, &hints);
 }
 
-bool Element::presentational_hint_properties_need_publication(ReadonlySpan<CSS::PresentationalHint> properties) const
-{
-    ReadonlySpan<CSS::PresentationalHint> published;
-    if (auto const* own = own_published_presentational_hint_properties())
-        published = own->span();
-    else if (auto const* rare_data = element_rare_data(); rare_data && rare_data->additional_data)
-        published = rare_data->additional_data->published_presentational_hint_properties.span();
-    if (published.size() == properties.size()) {
-        bool properties_are_unchanged = true;
-        for (size_t index = 0; index < properties.size(); ++index)
-            properties_are_unchanged &= published[index] == properties[index];
-        if (properties_are_unchanged)
-            return false;
-    }
-
-    return true;
-}
-
-void Element::did_publish_presentational_hint_properties(ReadonlySpan<CSS::PresentationalHint> properties)
-{
-    auto* published = own_published_presentational_hint_properties();
-    if (!published) {
-        // NB: An element without rare data published no hints.
-        if (properties.is_empty()) {
-            if (auto* rare_data = element_rare_data(); rare_data && rare_data->additional_data)
-                rare_data->additional_data->published_presentational_hint_properties.clear();
-            return;
-        }
-        published = &ensure_element_rare_data().ensure_additional_data().published_presentational_hint_properties;
-    }
-    published->clear();
-    published->ensure_capacity(properties.size());
-    for (auto const& property : properties)
-        published->unchecked_append(property);
-}
-
-size_t Element::published_presentational_hint_properties_heap_size() const
-{
-    if (auto const* own = own_published_presentational_hint_properties())
-        return own->capacity() * sizeof(CSS::PresentationalHint);
-    auto const* rare_data = element_rare_data();
-    return rare_data && rare_data->additional_data ? rare_data->additional_data->published_presentational_hint_properties.capacity() * sizeof(CSS::PresentationalHint) : 0;
-}
-
 void Element::run_attribute_change_steps(Utf16FlyString const& local_name, Optional<Utf16String> const& old_value, Optional<Utf16String> const& value, Optional<Utf16FlyString> const& namespace_, AttributeValueChanged value_changed)
 {
     attribute_changed(local_name, old_value, value, namespace_);
@@ -1117,7 +1074,7 @@ void Element::set_needs_layout_tree_rebuild(Layout::BegunRead const& read, SetNe
     // presence change must still schedule the new box for insertion into the retained parent.
     if (may_reuse_layout_node_for_child_list_insertion()
         && rebuild_root != CSS::LayoutTreeRebuildRoot::BoxPresenceChange
-        && !unsafe_layout_node(read))
+        && (!may_have_layout_box() || !unsafe_layout_node(read)))
         return;
     if (rebuild_root == CSS::LayoutTreeRebuildRoot::PseudoElements) {
         set_needs_layout_tree_update(true, SetNeedsLayoutTreeUpdateReason::PseudoElementChange);
@@ -1555,16 +1512,9 @@ void Element::apply_style_main_effects(Layout::BegunRead const& read, CSS::MainE
         update_anchor_name_registry(old_values ? &*old_values : nullptr, *computed_style());
     }
 
-    if (has_flag(effects, CSS::MainEffects::RootFontMetrics) && is_document_element()) {
-        // Root-relative units read document-global font metrics rather than inherited style.
-        auto const root_font_metrics_before = style_computer.root_element_font_metrics();
-        auto const root_font_metrics_depended_on_viewport_before = style_computer.root_element_font_metrics_depend_on_viewport_metrics();
-        style_computer.update_root_element_font_metrics(*computed_style());
-        if (old_style
-            && (root_font_metrics_before != style_computer.root_element_font_metrics()
-                || root_font_metrics_depended_on_viewport_before != style_computer.root_element_font_metrics_depend_on_viewport_metrics()))
-            document().bump_style_environment_version();
-    }
+    // Root-relative units read document-global font metrics rather than inherited style.
+    if (has_flag(effects, CSS::MainEffects::RootFontMetrics))
+        document().bump_style_environment_version();
 
     // Children that wait to arrive in a display:none subtree may be revealed as the element stops being display:none.
     if (has_flag(effects, CSS::MainEffects::RevealWaiting) && (child_style_arrivals_wait() || descendant_style_arrival_pending())
@@ -2385,10 +2335,6 @@ void Element::set_style_node_id(CSS::StyleNodeID style_node_id)
 {
     if (m_core.style_node_id == style_node_id)
         return;
-    if (auto* own = own_published_presentational_hint_properties())
-        own->clear();
-    if (auto* rare_data = element_rare_data(); rare_data && rare_data->additional_data)
-        rare_data->additional_data->published_presentational_hint_properties.clear();
     forget_published_effect_descriptions();
     auto old_style_node_id = m_core.style_node_id;
     m_core.style_node_id = style_node_id;
@@ -2733,6 +2679,12 @@ void Element::rust_prepare_geometry_read(Node* node, RustFFI::GeometryRead read,
         break;
     case RustFFI::GeometryRead::HTMLImageElementY:
         document.update_layout_if_needed_for_node(element(), UpdateLayoutReason::HTMLImageElementY);
+        break;
+    case RustFFI::GeometryRead::HTMLImageElementWidth:
+        document.update_layout_if_needed_for_node(element(), UpdateLayoutReason::HTMLImageElementWidth);
+        break;
+    case RustFFI::GeometryRead::HTMLImageElementHeight:
+        document.update_layout_if_needed_for_node(element(), UpdateLayoutReason::HTMLImageElementHeight);
         break;
     case RustFFI::GeometryRead::SVGTextContentElementTextQuery:
         document.update_layout_if_needed_for_node(element(), UpdateLayoutReason::SVGTextContentElementTextQuery);
@@ -3265,6 +3217,8 @@ void Element::set_associated_shadow_host_pseudo_element(CSS::PseudoElement type)
     shadow_root.host()->register_element_reference_pseudo_element(type, *this);
 
     ensure_element_rare_data().associated_shadow_host_pseudo_element = type;
+    if (type == CSS::PseudoElement::Placeholder)
+        publish_dom_paint_facts();
     CSS::StyleEngineFFI::style_engine_record_element_facts(this, CSS::StyleEngineFFI::ELEMENT_FACTS_ALL);
 }
 
@@ -4072,6 +4026,15 @@ static bool content_visibility_hidden_skips_contents(Element const& element)
     return true;
 }
 
+bool is_in_content_visibility_hidden_skipped_contents(Element const& element)
+{
+    for (auto const* ancestor = element.flat_tree_parent_element(); ancestor; ancestor = ancestor->flat_tree_parent_element()) {
+        if (content_visibility_hidden_skips_contents(*ancestor))
+            return true;
+    }
+    return false;
+}
+
 bool Element::meets_focusable_area_rendering_requirements() const
 {
     // https://html.spec.whatwg.org/multipage/interaction.html#focusable-area
@@ -4090,10 +4053,8 @@ bool Element::meets_focusable_area_rendering_requirements() const
         return false;
 
     // NB: Skipped contents of a content-visibility: hidden element are not focusable, as in a closed details element.
-    for (auto const* ancestor = flat_tree_parent_element(); ancestor; ancestor = ancestor->flat_tree_parent_element()) {
-        if (content_visibility_hidden_skips_contents(*ancestor))
-            return false;
-    }
+    if (is_in_content_visibility_hidden_skipped_contents(*this))
+        return false;
 
     // Nothing in a child navigable's document is rendered while its container isn't (an iframe in a display: none
     // subtree, e.g.).

@@ -118,13 +118,13 @@ void RemoteView::retry_opening_view()
             [this](Web::HTML::PreparedNavigationDescriptor& navigation) { load(move(navigation)); });
 }
 
-// NB: A navigation that never reaches the Hub lets go of the source the Hub holds for it.
+// NB: The Hub holds the navigation until a view loads it, or it is released.
 void RemoteView::release_navigation_once_opened()
 {
     if (!m_navigation_once_opened.has_value())
         return;
     if (auto const* navigation = m_navigation_once_opened->get_pointer<Web::HTML::PreparedNavigationDescriptor>())
-        release_held_source_of_navigation(navigation->navigation_id);
+        release_held_navigation(navigation->navigation_id);
     m_navigation_once_opened.clear();
 }
 
@@ -157,7 +157,7 @@ void RemoteView::load(Web::HTML::PreparedNavigationDescriptor navigation)
         m_navigation_once_opened = move(navigation);
         return;
     }
-    HubConnection::the().async_view_load_navigation(view_id(), move(navigation));
+    HubConnection::the().async_view_load_held_navigation(view_id(), navigation.navigation_id);
 }
 
 void RemoteView::reload(WebView::BypassCache bypass_cache)
@@ -701,6 +701,29 @@ void RemoteView::create_translation_actions()
         url.set_fragment("editLanguages"sv);
         Application::the().activate_or_open_tab_with_url(url);
     });
+}
+
+// A monitor shows whatever is on it, the windows that the tab also shares included.
+static StringView what_is_shared(Vector<ScreenCapture::SourceDescription> const& sources)
+{
+    if (sources.is_empty() || any_of(sources, [](auto const& source) { return source.kind == ScreenCapture::SurfaceKind::Monitor; }))
+        return "your screen"sv;
+    return sources.size() == 1 ? "a window"sv : "windows"sv;
+}
+
+QString RemoteView::display_sharing_text() const
+{
+    return qformatted("Sharing {}", what_is_shared(shared_display_sources()));
+}
+
+QString RemoteView::display_sharing_tool_tip() const
+{
+    QStringList lines { qformatted("This page is sharing {}", what_is_shared(shared_display_sources())) };
+    for (auto const& source : shared_display_sources()) {
+        if (!source.label.is_empty())
+            lines.append(qstring_from_ak_string(source.label));
+    }
+    return lines.join('\n');
 }
 
 void RemoteView::populate_translation_menu(QMenu& menu) const

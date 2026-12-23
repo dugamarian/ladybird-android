@@ -430,6 +430,12 @@ pub fn get_iterator(
             pc,
             get_iterator_impl_with_cache(vm, values.iterable, IteratorHint::Async, cache)
         );
+        super::feedback::record_iterator_kind(
+            vm,
+            instruction.keyed_feedback,
+            values.iterable,
+            Some(iterator_record.iterator()),
+        );
         values.dst_iterator_object = Value::from_object(iterator_record.iterator());
         values.dst_iterator_next = iterator_record.next_method();
         values.dst_iterator_done = Value::from_bool(iterator_record.done());
@@ -443,6 +449,7 @@ pub fn get_iterator(
     if instruction.mode == GetIteratorMode::SyncAllowFastArray as u8
         && let Some(array) = fast_array_mode_array(vm, values.iterable, method)
     {
+        super::feedback::record_iterator_kind(vm, instruction.keyed_feedback, values.iterable, None);
         values.dst_iterator_object = Value::from_i32(0);
         values.dst_iterator_next = Value::from_object(array);
         values.dst_iterator_done = Value::FALSE;
@@ -450,6 +457,12 @@ pub fn get_iterator(
     }
 
     let iterator_record = asm_try!(vm, pc, get_iterator_from_method_impl(vm, values.iterable, method));
+    super::feedback::record_iterator_kind(
+        vm,
+        instruction.keyed_feedback,
+        values.iterable,
+        Some(iterator_record.iterator()),
+    );
     values.dst_iterator_object = Value::from_object(iterator_record.iterator());
     values.dst_iterator_next = iterator_record.next_method();
     values.dst_iterator_done = Value::from_bool(iterator_record.done());
@@ -495,7 +508,12 @@ pub fn iterator_close_slow_path(
     SlowPathControl::continue_at(pc + op::IteratorClose::LENGTH)
 }
 
-pub fn iterator_next_unpack(vm: &Vm, pc: u32, values: &mut op::IteratorNextUnpackValues) -> SlowPathControl {
+pub fn iterator_next_unpack(
+    vm: &Vm,
+    pc: u32,
+    _instruction: &op::IteratorNextUnpack,
+    values: &mut op::IteratorNextUnpackValues,
+) -> SlowPathControl {
     if values.iterator_done.as_bool() {
         values.dst_value = Value::UNDEFINED;
         return SlowPathControl::continue_at(pc + op::IteratorNextUnpack::LENGTH);
@@ -525,7 +543,12 @@ pub fn iterator_next_unpack(vm: &Vm, pc: u32, values: &mut op::IteratorNextUnpac
     SlowPathControl::continue_at(pc + op::IteratorNextUnpack::LENGTH)
 }
 
-pub fn iterator_step_slow_path(vm: &Vm, pc: u32, values: &mut op::IteratorStepValues) -> SlowPathControl {
+pub fn iterator_step_slow_path(
+    vm: &Vm,
+    pc: u32,
+    _instruction: &op::IteratorStep,
+    values: &mut op::IteratorStepValues,
+) -> SlowPathControl {
     // The generator skips elisions once the iterator is exhausted.
     debug_assert!(!values.iterator_done.as_bool());
     if let Some(index) = fast_array_mode_index(values.iterator_object) {
@@ -561,14 +584,23 @@ pub fn iterator_to_array(vm: &Vm, pc: u32, values: &mut op::IteratorToArrayValue
 
     if let Some(mut iterated_index) = fast_array_mode_index(values.iterator_object) {
         let iterated_array = values.iterator_next_method.as_object();
-        while let Some((element, next_index)) =
-            asm_try!(vm, pc, fast_array_mode_step(vm, &iterated_array, iterated_index))
+        // OPTIMIZATION: Reading packed elements cannot be observed, so copy them all at once.
+        if let Some(packed_array) = iterated_array.downcast::<Array>()
+            && packed_array.is_simple_packed_array()
         {
-            array
-                .create_data_property_or_throw(vm, &PropertyKey::from_number(index), element)
-                .must();
-            index += 1;
-            iterated_index = next_index.as_f64();
+            let length = packed_array.indexed_array_like_size();
+            let start = (iterated_index as u32).min(length);
+            array.set_packed_slice(&packed_array, start, length - start);
+        } else {
+            while let Some((element, next_index)) =
+                asm_try!(vm, pc, fast_array_mode_step(vm, &iterated_array, iterated_index))
+            {
+                array
+                    .create_data_property_or_throw(vm, &PropertyKey::from_number(index), element)
+                    .must();
+                index += 1;
+                iterated_index = next_index.as_f64();
+            }
         }
         values.dst = Value::from_object(array);
         return SlowPathControl::continue_at(pc + op::IteratorToArray::LENGTH);
@@ -647,7 +679,7 @@ pub fn add_disposable_resource(
         InitializeBindingHint::SyncDispose
     };
     let stack = DisposableResourceStack::from_value(values.stack);
-    asm_try!(vm, pc, stack.add_disposable_resource(vm, values.value, hint));
+    asm_try!(vm, pc, stack.add_disposable_resource(vm, values.value, hint, None));
     SlowPathControl::continue_at(pc + op::AddDisposableResource::LENGTH)
 }
 

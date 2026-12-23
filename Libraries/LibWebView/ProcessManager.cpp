@@ -35,6 +35,8 @@ Optional<ProcessType> process_type_from_name(StringView name)
         return ProcessType::AudioServer;
     if (name == "ladybird-camera"sv)
         return ProcessType::CameraServer;
+    if (name == "ladybird-screen"sv)
+        return ProcessType::ScreenCaptureServer;
     if (name == "ladybird-video"sv)
         return ProcessType::VideoDecoderServer;
     if (name == "ladybird-webrtc"sv)
@@ -68,6 +70,8 @@ StringView process_name_from_type(ProcessType type)
         return "ladybird-audio"sv;
     case ProcessType::CameraServer:
         return "ladybird-camera"sv;
+    case ProcessType::ScreenCaptureServer:
+        return "ladybird-screen"sv;
     case ProcessType::VideoDecoderServer:
         return "ladybird-video"sv;
     case ProcessType::WebRTCClient:
@@ -243,6 +247,12 @@ void ProcessManager::remove_all_processes()
     // table rather than one being destroyed.
     m_child_ids_by_pid.clear();
     auto processes = move(m_processes);
+#if defined(LADYBIRD_PGO_GENERATE)
+    for (auto& entry : processes) {
+        if (auto process = entry.value.take_core_process({}); process.has_value())
+            m_removed_processes.append(process.release_value());
+    }
+#endif
     processes.clear();
 }
 

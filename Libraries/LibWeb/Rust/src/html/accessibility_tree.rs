@@ -35,7 +35,7 @@ use crate::html::aria_role::{AriaRole, is_abstract_role, role_name, role_or_defa
 use crate::html::form_controls::is_actually_disabled;
 use crate::html::input_state::{INPUT_FACT_SELECTION_APPLIES, facts, type_state};
 use crate::html::microsyntaxes::{table_cell_column_span, table_cell_row_span};
-use crate::html::presentational_hints::{attribute, equals_ignoring_case};
+use crate::html::presentational_hints::attribute;
 use crate::html::radio_button_group::{is_checked, is_indeterminate};
 use crate::html::text_control::{relevant_value, relevant_value_length, text_control_core, text_node};
 use crate::html::{gauges, hyperlink, input, input_shadow_tree, option, table, text_area};
@@ -114,11 +114,10 @@ pub struct AccessibilityFields<'a> {
     pub details: AccessibilityDetailsFields<'a>,
 }
 
-/// The text style of a text leaf, see WebView::AccessibilityTextStyle. `font` is the Gfx::Font whose family the leaf
-/// has, or null, and each string passes to C++.
+/// The text style of a text leaf, see WebView::AccessibilityTextStyle. Each string passes to C++.
 #[repr(C)]
 pub struct AccessibilityTextStyleFields {
-    pub font: *const c_void,
+    pub font_family: usize,
     pub font_size: usize,
     pub font_weight: usize,
     pub font_style: usize,
@@ -1569,7 +1568,10 @@ impl Build<'_, '_> {
             }
             let background_color = style.background_color();
             AccessibilityTextStyleFields {
-                font: font.as_ref().map_or(core::ptr::null(), |font| font.as_raw()),
+                font_family: raw_string_or_none(
+                    font.as_ref()
+                        .map(|font| ak::Utf16String::from(&font.typeface().facts().family)),
+                ),
                 font_size: to_flat_string(&ak::float_format::format_f64(font_values.font_size.to_double())).into_raw(),
                 font_weight: to_flat_string(&ak::float_format::format_f64(font_values.font_weight)).into_raw(),
                 font_style: to_flat_string(font_style).into_raw(),
@@ -1580,7 +1582,7 @@ impl Build<'_, '_> {
                 text_decoration: to_flat_string(&decoration).into_raw(),
             }
         };
-        // SAFETY: The sink is live, and the font is alive for the call.
+        // SAFETY: The sink is live.
         unsafe { (self.callbacks.set_text_style)(sink, &fields) };
         Some(font)
     }
@@ -2346,7 +2348,7 @@ impl Build<'_, '_> {
                     let qualified_name = child
                         .element_core()
                         .map(|core| core.qualified_name().as_string().units());
-                    if qualified_name.is_some_and(|name| equals_ignoring_case(name, "caption")) {
+                    if qualified_name.is_some_and(|name| name.eq_ignore_ascii_case("caption")) {
                         details.table_caption_id = unique_id(main_thread, child);
                         break;
                     }
@@ -2371,7 +2373,7 @@ impl Build<'_, '_> {
                     let cell_id = unique_id(main_thread, cell);
                     let is_th = cell
                         .element_core()
-                        .is_some_and(|core| equals_ignoring_case(core.qualified_name().as_string().units(), "th"));
+                        .is_some_and(|core| core.qualified_name().as_string().units().eq_ignore_ascii_case("th"));
                     let scope = attribute(as_element(main_thread, cell), ak::fly_string_raw!("scope"));
                     let scope_is = |value: &str| scope.is_some_and(|scope| units_equal_ascii(scope.units(), value));
                     let scope_is_empty = scope.is_none_or(|scope| scope.is_empty());

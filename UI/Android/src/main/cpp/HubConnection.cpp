@@ -7,7 +7,9 @@
 #include "HubConnection.h"
 #include "AndroidApplication.h"
 #include "RemoteViewAndroid.h"
+#include <AK/HashMap.h>
 #include <AK/Hex.h>
+#include <AK/StringBuilder.h>
 #include <LibCore/Environment.h>
 #include <LibCore/Process.h>
 #include <LibCore/System.h>
@@ -42,11 +44,25 @@ HubConnection* HubConnection::the_if_connected()
     return s_the;
 }
 
-static int s_isolated_launcher_channel = -1;
+// The app's end of the channel for launchers, and the Hub's. The app makes it before it starts the Hub, which starts the
+// background pages of extensions before it answers: their launchers wait in the channel by then.
+static Array<int, 2>& isolated_launcher_channel()
+{
+    static Array<int, 2> s_channel = [] {
+        auto sockets = Core::System::socketpair(AF_LOCAL, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (sockets.is_error()) {
+            warnln("Unable to make a channel for isolated processes: {}", sockets.error());
+            return Array<int, 2> { -1, -1 };
+        }
+        return Array<int, 2> { sockets.value()[0].release(), sockets.value()[1].release() };
+    }();
+    return s_channel;
+}
 
 bool HubConnection::give_isolated_process_launcher(int fd)
 {
-    if (s_isolated_launcher_channel < 0) {
+    auto channel = isolated_launcher_channel()[0];
+    if (channel < 0) {
         (void)Core::System::close(fd);
         return false;
     }
@@ -65,7 +81,7 @@ bool HubConnection::give_isolated_process_launcher(int fd)
     memcpy(CMSG_DATA(cmsg), &fd, sizeof(int));
     ssize_t sent;
     do {
-        sent = sendmsg(s_isolated_launcher_channel, &message, MSG_NOSIGNAL);
+        sent = sendmsg(channel, &message, MSG_NOSIGNAL);
     } while (sent < 0 && errno == EINTR);
     (void)Core::System::close(fd);
     return sent == 1;
@@ -108,10 +124,11 @@ ErrorOr<NonnullRefPtr<HubConnection>> HubConnection::launch(ByteString const& na
     spawn_options.inherited_handles.append({ "ipc"sv, sockets[1] });
 
     // The connections to the isolated processes that the app keeps ready for the Hub's helpers (IsolatedHelperService.kt).
-    Optional<Array<Core::SocketHandle, 2>> launcher_sockets;
-    if (!getenv("LADYBIRD_DISABLE_SANDBOX")) {
-        launcher_sockets = TRY(Core::System::socketpair(AF_LOCAL, SOCK_STREAM | SOCK_CLOEXEC, 0));
-        auto launcher_fd = (*launcher_sockets)[1].fd();
+    auto uses_isolated_processes = !getenv("LADYBIRD_DISABLE_SANDBOX");
+    if (uses_isolated_processes) {
+        auto launcher_fd = isolated_launcher_channel()[1];
+        if (launcher_fd < 0)
+            return Error::from_string_literal("There is no channel for isolated processes");
         spawn_options.file_actions.append(Core::FileAction::DupFd { .write_fd = launcher_fd, .fd = launcher_fd });
         TRY(Core::Environment::set("LADYBIRD_ISOLATED_LAUNCHERS"sv, ByteString::number(launcher_fd), Core::Environment::Overwrite::Yes));
     }
@@ -121,8 +138,9 @@ ErrorOr<NonnullRefPtr<HubConnection>> HubConnection::launch(ByteString const& na
     if (process.is_error())
         return process.release_error();
     sockets[1].close();
-    if (launcher_sockets.has_value())
-        s_isolated_launcher_channel = (*launcher_sockets)[0].release();
+    // NB: The app keeps no copy of the Hub's end, so that it notices when the Hub is gone.
+    if (uses_isolated_processes)
+        (void)Core::System::close(exchange(isolated_launcher_channel()[1], -1));
 
     auto transport = TRY(IPC::Transport::adopt_socket(move(sockets[0])));
     auto connection = adopt_ref(*new HubConnection(move(transport)));
@@ -680,6 +698,122 @@ void HubConnection::view_page_content(u64 view_id, u64 request_id, Optional<URL:
 void HubConnection::view_compositor_layers_change(u64 view_id, Compositing::CompositorLayersDescription layers)
 {
     FOR_VIEW(view_id, did_change_compositor_layers(layers));
+}
+
+void HubConnection::extension_actions_changed(Vector<Hub::ExtensionAction> actions, bool has_loaded_extensions)
+{
+    m_extension_names.clear();
+    for (auto const& action : actions)
+        m_extension_names.set(action.extension_id, action.display_name);
+    AndroidApplication::extension_actions_changed(actions, has_loaded_extensions);
+}
+
+// NB: The header of a popup names the extension as the Hub knows it, never as its page calls itself.
+void HubConnection::extension_popup_open(u64 view_id, u64 owner_view_id, String extension_id, Gfx::IntSize size)
+{
+    auto name = m_extension_names.get(extension_id).value_or(extension_id);
+    AndroidApplication::extension_popup_open(view_id, owner_view_id, name, size);
+}
+
+void HubConnection::extension_popup_resize(u64 view_id, Gfx::IntSize size)
+{
+    AndroidApplication::extension_popup_resize(view_id, size);
+}
+
+void HubConnection::extension_popup_show(u64 view_id)
+{
+    AndroidApplication::extension_popup_show(view_id);
+}
+
+void HubConnection::extension_popup_close(u64 view_id)
+{
+    AndroidApplication::extension_popup_close(view_id);
+}
+
+// The groups of what an extension may do, as lines under their headings.
+static void append_permission_groups(StringBuilder& builder, Vector<Hub::ExtensionPermissionGroup> const& groups)
+{
+    for (auto const& group : groups) {
+        builder.append("\n\n"sv);
+        builder.append(group.heading);
+        for (auto const& line : group.lines)
+            builder.appendff("\n• {}", line);
+    }
+}
+
+void HubConnection::extension_install_prompt(Hub::ExtensionInstallPrompt prompt)
+{
+    StringBuilder message;
+    if (!prompt.version_line.is_empty()) {
+        message.append(prompt.version_line);
+        message.append("\n\n"sv);
+    }
+    message.append(prompt.intro);
+    append_permission_groups(message, prompt.groups);
+    if (prompt.kept_intro.has_value()) {
+        message.append("\n\n"sv);
+        message.append(*prompt.kept_intro);
+        append_permission_groups(message, prompt.kept_groups);
+    }
+    if (!prompt.notice.is_empty()) {
+        message.append("\n\n"sv);
+        message.append(prompt.notice);
+    }
+    AndroidApplication::extension_prompt(prompt.request_id, true, prompt.title, message.to_string_without_validation());
+}
+
+void HubConnection::extension_permission_prompt(Hub::ExtensionPermissionPrompt prompt)
+{
+    StringBuilder message;
+    message.append(prompt.intro);
+    append_permission_groups(message, prompt.groups);
+    AndroidApplication::extension_prompt(prompt.request_id, false, prompt.title, message.to_string_without_validation());
+}
+
+void HubConnection::extension_permission_prompt_close(u64 request_id)
+{
+    AndroidApplication::extension_prompt_close(request_id);
+}
+
+void HubConnection::extension_notice(String title, String text)
+{
+    AndroidApplication::extension_notice(title, text);
+}
+
+void HubConnection::choose_extension_to_install()
+{
+    AndroidApplication::choose_extension_to_install();
+}
+
+// FIXME: Show the sidebars of extensions, as a sheet over the page.
+void HubConnection::extension_sidebar_open(u64 view_id, u64, String)
+{
+    async_destroy_view(view_id);
+}
+
+void HubConnection::window_request(WebView::WindowRequest request)
+{
+    AndroidApplication::window_request(request);
+}
+
+// FIXME: Let extensions search the history, read the bookmarks and the recently closed tabs, which the app keeps in
+//        BrowserStore.kt. Until then they find none, rather than waiting for an answer forever.
+void HubConnection::extension_history_search(WebView::ExtensionHistorySearch search)
+{
+    async_extension_history_search_done(search.id, {});
+}
+
+void HubConnection::extension_bookmarks_read(u64 request_id)
+{
+    async_extension_bookmarks_read(request_id, "[]"_string);
+}
+
+void HubConnection::extension_sessions_request(u64 request_id, bool restore, Optional<u64>)
+{
+    if (restore)
+        async_extension_closed_tab_restored(request_id, "There is no such closed tab"_string, 0);
+    else
+        async_extension_closed_tabs_read(request_id, "[]"_string);
 }
 
 }

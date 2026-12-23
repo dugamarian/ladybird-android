@@ -27,7 +27,7 @@
 #include <LibCrypto/OpenSSLForward.h>
 #include <LibFetch/Loader/GeneratedPagesLoader.h>
 #include <LibGC/Heap.h>
-#include <LibGfx/Font/SystemFallbackFonts.h>
+#include <LibGfx/Font/FontDatabase.h>
 #include <LibIPC/ConnectionFromClient.h>
 #include <LibIPC/TransportHandle.h>
 #include <LibMain/Main.h>
@@ -45,6 +45,7 @@
 #include <LibWeb/HTML/WindowOrWorkerGlobalScope.h>
 #include <LibWeb/Internals/Internals.h>
 #include <LibWeb/Loader/ResourceLoader.h>
+#include <LibWeb/MediaCapture/ScreenCaptureStream.h>
 #include <LibWeb/MediaClient/Client.h>
 #include <LibWeb/Painting/BoxViews.h>
 #include <LibWeb/Platform/EventLoopPlugin.h>
@@ -158,6 +159,10 @@ static LONG WINAPI crash_exception_filter(EXCEPTION_POINTERS* exception)
             exception->ExceptionRecord->ExceptionAddress);
     }
     dump_backtrace(2, 100);
+#    if defined(LADYBIRD_PGO_GENERATE)
+    // Writing the profile is not safe in a crashed process.
+    Core::Process::stop_writing_profile_counters();
+#    endif
     Core::Process::terminate_immediately(static_cast<int>(code));
 }
 
@@ -165,6 +170,10 @@ static void crash_abort_handler(int)
 {
     warnln("\n\033[31;1mCRASH\033[0m: Received signal SIGABRT ({})", SIGABRT);
     dump_backtrace(2, 100);
+#    if defined(LADYBIRD_PGO_GENERATE)
+    // Writing the profile is not safe in a crashed process.
+    Core::Process::stop_writing_profile_counters();
+#    endif
     Core::Process::terminate_immediately(128 + SIGABRT);
 }
 
@@ -318,8 +327,7 @@ NEVER_INLINE NO_STACK_PROTECTOR static ErrorOr<ProcessState> initialize_process(
         Web::Bindings::set_log_all_javascript_exceptions(true);
     }
 
-    // WebRTC and Web Audio encode and convert audio through FFmpeg, whose libraries load before the sandbox would keep
-    // them from reading their files.
+    // Load FFmpeg for received WebRTC audio and Web Audio track conversion before the sandbox blocks file access.
     TRY(Media::FFmpeg::load_bundled_ffmpeg());
 
     // Everything up to here is the same in every renderer of this Browser, and starts no thread. A zygote now waits to
@@ -392,6 +400,10 @@ NEVER_INLINE NO_STACK_PROTECTOR static ErrorOr<ProcessState> initialize_process(
     Camera::ClientConnection::set_transport_factory([webcontent_client] {
         return webcontent_client->request_camera_server_transport();
     });
+    // Displays are captured by the ScreenCaptureServer that Hub launches for this process, which Hub connects once.
+    Web::MediaCapture::ScreenCaptureStream::set_transport_factory([webcontent_client] {
+        return webcontent_client->request_screen_capture_server_transport_handle();
+    });
     // The sandbox keeps this process from spawning the WebRTC helper, so the Browser launches one for it.
     Web::WebRTC::WebRTCAgent::set_transport_factory([webcontent_client] {
         return webcontent_client->request_webrtc_client_transport();
@@ -402,7 +414,7 @@ NEVER_INLINE NO_STACK_PROTECTOR static ErrorOr<ProcessState> initialize_process(
             heap.add_stats(values);
             Web::HTML::main_thread_event_loop().add_stats(values);
             values.set("workers.agents"sv, Web::Bindings::worker_agent_count());
-            values.set("fonts.system_fallback_cache_entries"sv, Gfx::system_fallback_font_cache_size());
+            values.set("fonts.system_fallback_cache_entries"sv, Gfx::FontDatabase::fallback_typeface_count());
         });
     }
 

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The incognito new tab page, on the ladybird.org brand band (indigo gradient, white type, ruled columns). -->
+<!-- The incognito new tab page, on a flat charcoal band, with white type and ruled columns. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/bg_brand_band"
+    android:background="@color/incognito_toolbar"
     android:fillViewport="true">
 
     <!-- Starts below the status bar (padding set at runtime), which the band reaches up under. -->
@@ -18,10 +18,9 @@
         android:paddingBottom="32dp">
 
         <ImageView
+            style="@style/Widget.Ladybird.AppIcon"
             android:layout_width="56dp"
-            android:layout_height="56dp"
-            android:importantForAccessibility="no"
-            android:src="@drawable/ladybird_mark_on_dark" />
+            android:layout_height="56dp" />
 
         <TextView
             android:layout_width="wrap_content"

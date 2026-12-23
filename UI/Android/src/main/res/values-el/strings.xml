@@ -165,6 +165,8 @@
     <string name="search_engine">Μηχανή αναζήτησης</string>
     <string name="suggest_favorites">Προτάσεις αγαπημένων κατά την πληκτρολόγηση</string>
     <string name="theme">Θέμα</string>
+    <string name="page_zoom">Ζουμ σελίδας</string>
+    <string name="page_zoom_summary">%1$s σε κάθε ιστότοπο που δεν έχετε μεγεθύνει οι ίδιοι</string>
     <string name="autoplay">Αυτόματη αναπαραγωγή</string>
     <string name="external_links_incognito">Άνοιγμα συνδέσμων από άλλες εφαρμογές σε ανώνυμη περιήγηση</string>
     <string name="close_tabs_on_exit">Κλείσιμο καρτελών κατά την έξοδο</string>
@@ -292,7 +294,19 @@
     <string name="sandbox_off_title">Απενεργοποίηση του sandbox;</string>
     <string name="clear_data">Διαγραφή δεδομένων</string>
     <string name="history_empty">Το ιστορικό σας είναι κενό</string>
+    <string name="recently_closed_tabs">Πρόσφατα κλεισμένες καρτέλες</string>
+    <string name="recently_closed_tabs_empty">Δεν έκλεισαν καρτέλες πρόσφατα</string>
     <string name="bookmarks_empty">Δεν υπάρχουν σελιδοδείκτες ακόμη. Πατήστε ☆ στο μενού για να προσθέσετε μια σελίδα.</string>
+    <string name="extensions">Επεκτάσεις</string>
+    <string name="extensions_empty">Δεν υπάρχουν επεκτάσεις ακόμη. Στο addons.mozilla.org ανοίξτε μια επέκταση, δείτε όλες τις εκδόσεις και κατεβάστε το αρχείο. Έπειτα πατήστε «Εγκατάσταση» εδώ.</string>
+    <string name="manage_extensions">Διαχείριση επεκτάσεων</string>
+    <string name="manage_extensions_summary">Απενεργοποιήστε ή αφαιρέστε επεκτάσεις ή αλλάξτε τις επιλογές τους</string>
+    <string name="extension_open_popup">Πατήστε για άνοιγμα</string>
+    <string name="extension_needs_page">Ανοίξτε πρώτα μια σελίδα: η επέκταση λειτουργεί στη σελίδα της καρτέλας.</string>
+    <string name="extension_off_in_incognito">Απενεργοποιημένη στις καρτέλες ανώνυμης περιήγησης</string>
+    <string name="extension_allow_in_incognito">Για να χρησιμοποιήσετε αυτήν την επέκταση εδώ, ανοίξτε τη «Διαχείριση επεκτάσεων» και ενεργοποιήστε το «Run in private windows».</string>
+    <string name="extension_add">Προσθήκη</string>
+    <string name="extension_install_failed">Δεν ήταν δυνατή η ανάγνωση του αρχείου.</string>
     <string name="file_will_be_removed">Το αρχείο θα αφαιρεθεί από τη συσκευή σας.</string>
     <string name="delete">Διαγραφή</string>
     <string name="downloading_file_hub">Λήψη: %1$s</string>
@@ -350,6 +364,8 @@
     <string name="filter_annoyances">Ενοχλήσεις (αναδυόμενα, ενημερωτικά δελτία)</string>
     <string name="filter_social">Γραφικά στοιχεία κοινωνικών δικτύων</string>
     <string name="filter_adblock_warnings">Προειδοποιήσεις για αποκλεισμό διαφημίσεων</string>
+    <string name="filter_adguard_cookie_notices">AdGuard Cookie Notices (banner cookies)</string>
+    <string name="filter_adguard_annoyances">AdGuard Annoyances (αναδυόμενα, banner cookies, γραφικά στοιχεία)</string>
     <string name="filter_lang_dutch">Ολλανδικά</string>
     <string name="filter_lang_german">Γερμανικά</string>
     <string name="filter_lang_french">Γαλλικά</string>

@@ -56,6 +56,7 @@ use crate::html::key_input::{
     ClipboardAction, EventHandlerRef, EventHandlerStep, EventResult, InputType, KeyInputState, KeyScroll,
     KeyboardActivationStep, SelectedContentsCopy,
 };
+use crate::html::navigable::UserNavigationInvolvement;
 use crate::html::scroll_into_view::{ScrollIntoViewAlignment, ScrollIntoViewBehavior, ScrollIntoViewMode};
 use crate::html::text_control::SelectionSource;
 use crate::stage::MainThread;
@@ -697,12 +698,12 @@ pub struct ElementStepHooks {
     pub follow_the_hyperlink: unsafe extern "C" fn(
         element: RawNodeRef,
         hyperlink_suffix: usize,
-        user_involvement: u8,
+        user_involvement: UserNavigationInvolvement,
         in_new_top_level_traversable: u8,
     ),
     /// See [`download_the_hyperlink`].
     pub download_the_hyperlink:
-        unsafe extern "C" fn(element: RawNodeRef, hyperlink_suffix: usize, user_involvement: u8),
+        unsafe extern "C" fn(element: RawNodeRef, hyperlink_suffix: usize, user_involvement: UserNavigationInvolvement),
     /// See [`area_shape_changed`].
     pub area_shape_changed: unsafe extern "C" fn(area: RawNodeRef),
     /// See [`invalidate_style_after_validity_change`].
@@ -860,6 +861,8 @@ pub struct ElementStepHooks {
         continuation: ImageContinuation,
         state: &ImageContinuationState,
     ) -> u64,
+    /// See [`invoke_image_lazy_load_resumption_steps`].
+    pub invoke_image_lazy_load_resumption_steps: unsafe extern "C" fn(steps: NonNull<c_void>) -> bool,
     /// See [`decoded_image_vector_natural_size`].
     pub decoded_image_vector_natural_size:
         unsafe extern "C" fn(image_data: NonNull<c_void>, natural_size: &mut VectorNaturalSize),
@@ -1741,8 +1744,7 @@ pub struct FormNavigation {
     pub replace: bool,
     /// Whether referrerPolicy is "no-referrer", rather than the empty string.
     pub no_referrer: bool,
-    /// The userInvolvement, as HTML::UserNavigationInvolvement numbers it.
-    pub user_involvement: u8,
+    pub user_involvement: UserNavigationInvolvement,
 }
 
 /// Queues an element task on the DOM manipulation task source given `form` that sets its planned navigation to null
@@ -2037,9 +2039,6 @@ pub enum FocusAction {
     /// Sets the focus changed during ongoing navigation flag of the navigation API of the relevant global object of
     /// the node to the value, 0 or 1.
     SetFocusChangedDuringOngoingNavigation,
-    /// Has the focused element of the node, a document, indicate focus where the value is 1 and not where it is 0, as
-    /// focus()'s focusVisible option asks.
-    RequestFocusVisibilityForFocusedElement,
     /// Records, in the node document of the node, a new focus target, the FocusTrigger of the focus in the low four
     /// bits of the value, and the RequestedFocusVisibility for the node in the high four bits.
     RecordFocusTrigger,
@@ -2842,8 +2841,6 @@ pub enum ImageRequestStep {
     /// The result of encoding-parsing-and-serializing a URL given the string, relative to the node document, as a
     /// string whose reference passes to the caller, or 0 for failure.
     EncodingParseAndSerializeUrl,
-    /// Whether the will lazy load element steps given the img element return true, as 1 or 0.
-    WillLazyLoadElement,
     /// Stops delaying the load event of the node document for the img element.
     ClearLoadEventDelayer,
     /// Delays the load event of the node document for the img element.
@@ -2865,11 +2862,8 @@ pub enum ImageRequestStep {
     ImageDataChanged,
     /// https://html.spec.whatwg.org/multipage/rendering.html#restart-the-animation
     RestartTheAnimation,
-    /// Takes the lazy load resumption steps of the img element and invokes them, and returns 1, or returns 0 where they
-    /// are null.
-    RunLazyLoadResumptionSteps,
-    /// Rejects the decode() calls that wait for the lazy load resumption steps, as these were superseded.
-    RejectDecodesWaitingForLazyLoad,
+    /// Has the decode() calls that wait for lazy loading wait for the fetch if the number is 1, or reject if it is 0.
+    SettleDecodesWaitingForLazyLoad,
     /// Removes the shadow tree that shows the alternative text of the img element.
     RemoveAltTextShadowTree,
     /// Whether the shared resource request can be shared and is still the one the document has for its key, as 1 or 0.
@@ -2890,9 +2884,7 @@ pub const IMAGE_REQUEST_STATE_BROKEN: u8 = 3;
 /// Runs `step` for `img`, an img element, with `cell`, `string`, the raw word of a live string or 0, `number` and
 /// `document`.
 ///
-/// Firing events runs script, and so does running the lazy load resumption steps where they resume the fetch, as adding
-/// callbacks to a fetch that already failed fires an error event. Rejecting decode() calls queues tasks but runs no
-/// script; the other steps run no script either.
+/// Runs no script. Settling decode() calls queues tasks.
 #[inline]
 pub(crate) fn image_request_step(
     main_thread: &mut MainThread<'_>,
@@ -2929,7 +2921,7 @@ pub enum ImageContinuation {
     /// Fetches the image: creates the request for the selected source, adds callbacks for the fetch to the image
     /// request, and fetches the image.
     FetchTheImage,
-    /// Sets the lazy load resumption steps of the img element to fetch the image, and starts intersection-observing it.
+    /// Sets the lazy load resumption steps of the img element to fetch the image.
     DeferFetchingTheImage,
     /// The lazy load resumption steps.
     LazyLoadResumption,
@@ -3026,6 +3018,16 @@ pub(crate) fn queue_image_continuation(
 ) -> u64 {
     // SAFETY: The callback is called on the main thread with a live img element, its core and live strings.
     unsafe { (hooks(main_thread).element_steps.queue_image_continuation)(img, core, continuation, state) }
+}
+
+/// Returns whether `steps` resumed fetching the image. Can run script.
+#[inline]
+pub(crate) fn invoke_image_lazy_load_resumption_steps(
+    main_thread: &mut MainThread<'_>,
+    steps: NonNull<c_void>,
+) -> bool {
+    // SAFETY: The callback is called on the main thread with the live cell that ImageCore held.
+    unsafe { (hooks(main_thread).element_steps.invoke_image_lazy_load_resumption_steps)(steps) }
 }
 
 /// The natural size of the SVG image of the decoded image data `image_data`, see the bindings crate's
@@ -3299,8 +3301,8 @@ pub struct HyperlinkActivationFacts {
     pub opens_in_background_tab: bool,
     /// Whether the element is editable or an editing host.
     pub is_editable_or_editing_host: bool,
-    /// The user navigation involvement of the event, as HTML::UserNavigationInvolvement numbers it.
-    pub user_involvement: u8,
+    /// The user navigation involvement of the event.
+    pub user_involvement: UserNavigationInvolvement,
     /// The offset of a MouseEvent from the padding edge of its target, in CSS pixels in fixed point with 6 fractional
     /// bits, as CSSPixels has them.
     pub offset_x: i32,
@@ -3337,7 +3339,7 @@ pub(crate) fn follow_the_hyperlink(
     main_thread: &mut MainThread<'_>,
     element: NodeRef,
     hyperlink_suffix: Option<&ak::Utf16String>,
-    user_involvement: u8,
+    user_involvement: UserNavigationInvolvement,
     in_new_top_level_traversable: InNewTopLevelTraversable,
 ) {
     // SAFETY: The callback is called on the main thread with a live element, and the suffix lives for the call.
@@ -3359,7 +3361,7 @@ pub(crate) fn download_the_hyperlink(
     main_thread: &mut MainThread<'_>,
     element: NodeRef,
     hyperlink_suffix: Option<&ak::Utf16String>,
-    user_involvement: u8,
+    user_involvement: UserNavigationInvolvement,
 ) {
     // SAFETY: The callback is called on the main thread with a live element, and the suffix lives for the call.
     unsafe {
@@ -4532,6 +4534,10 @@ pub enum GeometryRead {
     HTMLImageElementX,
     /// Brings layout up to date for the element, as y of an image element reads it.
     HTMLImageElementY,
+    /// Brings layout up to date for the element, as width of an image element reads it.
+    HTMLImageElementWidth,
+    /// Brings layout up to date for the element, as height of an image element reads it.
+    HTMLImageElementHeight,
     /// Brings layout up to date for the element, as the SVG DOM text methods of a text content element read it.
     SVGTextContentElementTextQuery,
     /// Brings the whole layout of the node, a document, up to date, as a press that selects text reads it.

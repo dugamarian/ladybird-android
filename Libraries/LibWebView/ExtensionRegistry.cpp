@@ -138,6 +138,13 @@ static void append_string(void* context, FFI::FfiBytes string)
     static_cast<Vector<String>*>(context)->append(String::from_utf8_with_replacement_character({ reinterpret_cast<char const*>(string.data), string.length }));
 }
 
+Vector<String> ExtensionRegistry::disable_blocked_unsigned()
+{
+    Vector<String> ids;
+    FFI::web_extensions_registry_disable_blocked_unsigned(m_registry, &ids, append_string);
+    return ids;
+}
+
 Vector<String> ExtensionRegistry::take_installed_warnings()
 {
     Vector<String> warnings;
@@ -381,6 +388,19 @@ ExtensionRegistry::ManagementAnswer ExtensionRegistry::management_request(Extens
     return answer;
 }
 
+Vector<JsonObject> ExtensionRegistry::folder_extensions() const
+{
+    Vector<JsonObject> extensions;
+    for (auto const& extension : m_extensions) {
+        String details;
+        FFI::web_extensions_registry_folder_extension(m_registry, extension->ffi_extension({}), &details, set_error);
+        // NB: The crate made the JSON, so it is an object.
+        if (!details.is_empty())
+            extensions.append(MUST(JsonValue::from_string(details)).as_object());
+    }
+    return extensions;
+}
+
 Vector<InstalledExtension> ExtensionRegistry::installed() const
 {
     String list;
@@ -398,6 +418,8 @@ Vector<InstalledExtension> ExtensionRegistry::installed() const
             .is_loaded = object.get_bool("loaded"sv).value_or(false),
             .load_error = object.get_string("loadError"sv).copy(),
             .can_review = object.get_bool("canReview"sv).value_or(false),
+            .is_blocked = object.get_bool("blocked"sv).value_or(false),
+            .is_folder_copy_loaded = object.get_bool("folderCopyLoaded"sv).value_or(false),
             .install_time = object.get_u64("installTime"sv).value_or(0),
             .is_update_pending = object.get_bool("updatePending"sv).value_or(false),
             .removed = object.get_bool("removed"sv).value_or(false),
@@ -416,11 +438,20 @@ ErrorOr<InstalledExtensionChange, String> ExtensionRegistry::set_private_browsin
     return change_of(change, move(error));
 }
 
-ErrorOr<InstalledExtensionChange, String> ExtensionRegistry::set_installed_enabled(StringView id, bool enabled)
+ErrorOr<InstalledExtensionChange, String> ExtensionRegistry::set_installed_private_browsing_allowed(StringView id, bool allowed)
 {
     String error;
-    auto change = FFI::web_extensions_registry_set_installed_enabled(m_registry, bytes_of(id), enabled, &error, set_error);
+    auto change = FFI::web_extensions_registry_set_installed_private_browsing_allowed(m_registry, bytes_of(id), allowed, &error, set_error);
     return change_of(change, move(error));
+}
+
+ErrorOr<InstalledExtensionChange, ExtensionError> ExtensionRegistry::set_installed_enabled(StringView id, bool enabled)
+{
+    ExtensionError error;
+    auto change = FFI::web_extensions_registry_set_installed_enabled(m_registry, bytes_of(id), enabled, &error, set_error_message, set_error_detail);
+    if (change == FFI::FfiInstalledChange::Failed)
+        return error;
+    return MUST(change_of(change, {}));
 }
 
 ErrorOr<InstalledExtensionChange, String> ExtensionRegistry::remove_installed(StringView id)

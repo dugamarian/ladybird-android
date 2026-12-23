@@ -49,43 +49,38 @@ pub enum URL_OpaqueOriginType {
     SandboxedFile,
 }
 
+/// `URL::Origin::Tuple`.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct URL_OriginTuple {
+    pub scheme: Option<Utf8String>,
+    pub host: URL_Host,
+    pub port: Option<u16>,
+    pub domain: Option<URL_Host>,
+}
+
 /// `URL::Origin`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum URL_Origin {
     Opaque {
         nonce: [u8; 16],
         kind: URL_OpaqueOriginType,
+        precursor: Option<URL_OriginTuple>,
     },
-    Tuple {
-        scheme: Option<Utf8String>,
-        host: URL_Host,
-        port: Option<u16>,
-        domain: Option<URL_Host>,
-        identity: u64,
-    },
+    Tuple(URL_OriginTuple),
 }
 
 impl Encode for URL_Origin {
     fn encode(&self, encoder: &mut Encoder) -> Result<(), EncodeError> {
         match self {
-            Self::Opaque { nonce, kind } => {
+            Self::Opaque { nonce, kind, precursor } => {
                 encoder.encode(&true)?;
                 encoder.encode(nonce)?;
-                encoder.encode(kind)
+                encoder.encode(kind)?;
+                encoder.encode(precursor)
             }
-            Self::Tuple {
-                scheme,
-                host,
-                port,
-                domain,
-                identity,
-            } => {
+            Self::Tuple(tuple) => {
                 encoder.encode(&false)?;
-                encoder.encode(scheme)?;
-                encoder.encode(host)?;
-                encoder.encode(port)?;
-                encoder.encode(domain)?;
-                encoder.encode(identity)
+                encoder.encode(tuple)
             }
         }
     }
@@ -99,15 +94,10 @@ impl Decode for URL_Origin {
             return Ok(Self::Opaque {
                 nonce: decoder.decode()?,
                 kind: decoder.decode()?,
+                precursor: decoder.decode()?,
             });
         }
-        Ok(Self::Tuple {
-            scheme: decoder.decode()?,
-            host: decoder.decode()?,
-            port: decoder.decode()?,
-            domain: decoder.decode()?,
-            identity: decoder.decode()?,
-        })
+        Ok(Self::Tuple(decoder.decode()?))
     }
 }
 
