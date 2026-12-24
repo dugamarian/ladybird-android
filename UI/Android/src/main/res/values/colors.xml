@@ -25,14 +25,12 @@
     <color name="on_accent">#FFFFFFFF</color>
     <color name="accent_tint">#146A39DB</color>
 
-    <!-- Browser chrome: Ladybird's indigo around the page, with white icons and a violet loading bar and focus ring -->
-    <color name="toolbar_bg">@color/brand_indigo</color>
-    <color name="chrome_fg">#FFFFFFFF</color>
-    <color name="chrome_hint">@color/brand_violet_10</color>
-    <color name="chrome_omnibox">#2EFFFFFF</color>
-    <color name="chrome_omnibox_focused">#42FFFFFF</color>
-    <color name="chrome_focus_ring">@color/brand_violet_100</color>
-    <color name="chrome_progress">@color/brand_violet_100</color>
+    <!-- Browser chrome: as plain as the page, with a grey address field, neutral icons and a violet loading bar -->
+    <color name="toolbar_bg">@color/page_bg</color>
+    <color name="chrome_fg">@color/text_strong</color>
+    <color name="chrome_hint">@color/text_secondary</color>
+    <color name="chrome_omnibox">#FFF1F1F4</color>
+    <color name="chrome_progress">@color/accent</color>
     <color name="omnibox_bg">@color/subtle_bg</color>
     <color name="icon_tint">@color/text_strong</color>
     <color name="divider">@color/border_light</color>
@@ -50,6 +48,7 @@
     <!-- The new tab page: the site's brand band at the top, then the page with subtle cards for the tiles -->
     <color name="ntp_bg">@color/page_bg</color>
     <!-- The band at the top, the same in both themes: a deeper indigo and a violet light, after the dark theme's -->
+    <color name="ntp_hero_top">@color/brand_indigo</color>
     <color name="ntp_hero_bottom">#FF0D0628</color>
     <color name="ntp_hero_light">#338A64E5</color>
     <color name="ntp_search">@color/page_bg</color>
@@ -66,7 +65,7 @@
     <color name="tile_5">#FF7A52D6</color>
     <color name="tile_6">#FF4B4796</color>
 
-    <!-- Incognito: charcoal, so that it stands apart from the indigo of ordinary tabs -->
+    <!-- Incognito: charcoal, so that it stands apart from ordinary tabs -->
     <color name="incognito_toolbar">#FF1D1B24</color>
     <color name="incognito_omnibox">#FF2C2935</color>
     <color name="incognito_border">#FF403C4C</color>

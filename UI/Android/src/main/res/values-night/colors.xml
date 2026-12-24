@@ -10,8 +10,14 @@
     <color name="accent">#FFB496FF</color>
     <color name="on_accent">#FF0A0A0A</color>
     <color name="accent_tint">#24B496FF</color>
-    <!-- The chrome takes the brand band's darker indigo, around black pages as on ladybird.org -->
-    <color name="toolbar_bg">@color/brand_indigo_900</color>
+    <!-- Raised a little off black pages -->
+    <color name="toolbar_bg">@color/subtle_bg</color>
+    <color name="chrome_omnibox">#FF242428</color>
+    <color name="ntp_hero_top">@color/brand_indigo_900</color>
+    <!-- Violet enough to tell incognito from the ordinary dark toolbar at a glance -->
+    <color name="incognito_toolbar">#FF241D36</color>
+    <color name="incognito_omnibox">#FF352C4C</color>
+    <color name="incognito_border">#FF4A4163</color>
     <color name="menu_bg">@color/subtle_bg</color>
     <color name="menu_icon_row">#FF1A1A1D</color>
     <color name="ntp_search">@color/subtle_bg</color>

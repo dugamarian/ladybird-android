@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The new tab page, after ladybird.org: its brand band carries the toolbar's indigo into a hero with the logo and a
-     search field, followed by the user's favorite sites. -->
+<!-- The new tab page, after ladybird.org: its brand band is a hero with the logo and a search
+     field, followed by the user's favorite sites. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"

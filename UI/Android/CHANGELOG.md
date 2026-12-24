@@ -48,6 +48,10 @@ explains how releases are made.
 - Pages from your browsing history appear as suggestions only once you start typing in the address bar.
 - The address bar is at the bottom of the screen, in reach of the thumb, as in Safari. The menu opens up from it, and
   the suggestions list up from it too, the best one nearest to it. The keyboard covers it while you type into the page.
+- The address bar has a plainer look. It takes the color of the page area, light or dark, instead of indigo, with thinner
+  icons and a flat address field, and is a little lower, which leaves more room for the page. It shows only the site,
+  such as `example.org`. Tap it for the whole address. Sites that set a color still color the bar, and incognito keeps
+  its own.
 - The address bar slides away as you scroll down and returns when you scroll up. It stays in view on pages that
   fit the screen or have a bar pinned to the bottom, such as a checkout panel.
 - Pages start below the clock and battery. When a site's header stays pinned to the top, its background color fills

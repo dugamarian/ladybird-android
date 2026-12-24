@@ -1,6 +1,0 @@
-<!-- The address bar on the indigo toolbar while it's typed in: lighter, with a violet ring. -->
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="@color/chrome_omnibox_focused" />
-    <stroke android:width="1.5dp" android:color="@color/chrome_focus_ring" />
-    <corners android:radius="999dp" />
-</shape>
