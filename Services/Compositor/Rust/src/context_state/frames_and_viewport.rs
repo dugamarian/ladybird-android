@@ -9,6 +9,7 @@
 use super::*;
 use crate::layer_plan::LayerPlanForFrame;
 use std::fmt::Write;
+use std::rc::Rc;
 
 struct JsonWriter(String);
 
@@ -364,9 +365,10 @@ impl ContextState {
             layer_plan,
             raster_scale: raster.raster_scale,
             presented_scroll_state_snapshot,
+            device_pixels_per_css_pixel: self.async_scroll_tree.device_pixels_per_css_pixel(),
             scrollbars,
             painted_at: now,
-            overlays,
+            overlays: Rc::new(overlays),
         }
     }
 
@@ -605,6 +607,11 @@ impl ContextState {
             self.record_scroll_offset_report(stable_node_id, scroll_offset);
         }
         viewport_scroll_offset
+    }
+
+    /// See ScrollStateSnapshot::viewport_anchoring_total().
+    pub fn viewport_anchoring_total(&self) -> f64 {
+        self.scroll_state_snapshot.viewport_anchoring_total()
     }
 
     /// How far the scroll anchoring of the document moved the viewport down its page since the total of its adjustments

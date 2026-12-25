@@ -24,7 +24,9 @@ use crate::presenting::{ContextPresenting, FrameToPaint, PresentingEnvironment};
 use libcompositing_rust::display_list::layers::{LayerIndex, LayerStack, RasterSpaceIndex, SpaceToFrame};
 use libcompositing_rust::display_list::tile_keys::{LayerTileKeys, TileKeyingOfRasterSpace};
 use libcompositing_rust::display_list::tiles::{CellRange, TileCoord};
+use libcompositing_rust::scrolling::DisplayList;
 use libgfx_rust::{IntPoint, IntRect};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// Whether the compositor does this. Elsewhere, a frame has the time to raster the tiles that it is the first to show.
@@ -164,9 +166,18 @@ fn cells_ahead_of_scroll(shown_rect: IntRect, kept_rect: IntRect, movement: IntP
 }
 
 impl ContextPresenting {
-    /// Rasters the tile that the latest frame found its layers to lack where they scroll to, if it found one. Answers
+    /// Rasters the tile that the latest frame found its layers to lack where they scroll to, if it found one, or what the
+    /// frame put off the next stack for. `list_of_scene` is the list of the scene now, whose resources are held. Answers
     /// whether that drew anything.
-    pub fn raster_tile_ahead_of_scroll(&mut self, env: &PresentingEnvironment<'_>) -> bool {
+    pub fn raster_tile_ahead_of_scroll(
+        &mut self,
+        env: &PresentingEnvironment<'_>,
+        list_of_scene: Option<&Rc<DisplayList>>,
+    ) -> bool {
+        if let Some(next) = self.layers.tiles_of_next_stack.take() {
+            return list_of_scene.is_some_and(|list| next.are_of_list(list))
+                && self.raster_tiles_of_next_stack(env, &next);
+        }
         let Some(TileAheadOfScroll {
             stack,
             layer_index,
@@ -212,7 +223,7 @@ impl ContextPresenting {
             env,
             &like,
             LayerToRaster {
-                identity: stack.layer(layer_index).identity,
+                held_by: Some(stack.layer(layer_index).identity),
                 // The layer holds on to all of its other tiles, as none of them lies in this cell.
                 rect_shown_in_layer_space: tile.coord.cell_rect(),
                 shown: std::slice::from_ref(&tile),

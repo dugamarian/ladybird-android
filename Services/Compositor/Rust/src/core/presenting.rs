@@ -8,6 +8,7 @@
 
 use super::CompositorCore;
 use crate::backing_stores::{StorePublication, StoreResizeOutcome};
+use crate::context_state::ContextState;
 use crate::host::{PendingFrame, PresentScheduling, WebContentClientId};
 use crate::layer_plan::StackPreparationTask;
 use crate::presenting::pacing::{
@@ -686,9 +687,14 @@ impl CompositorCore {
                 .as_ref()
                 .is_some_and(|list| presenting.previous_display_list(list).is_none());
         let Some(prepared_frame) = prepared_frame else {
+            let next_stack_is_still_to_be_shown = presenting.next_stack_is_put_off_by_frame_that_shows_nothing_new();
             drop(presenting);
             if switched_lists {
                 self.keep_only_drawn_resources_inner(context_id, true);
+            }
+            if next_stack_is_still_to_be_shown {
+                self.schedule_pending_present_frame_if_unblocked(context_id, now);
+                self.raster_tile_ahead_of_scroll(context_id, now);
             }
             return;
         };
@@ -874,19 +880,24 @@ impl CompositorCore {
         self.raster_tile_ahead_of_scroll(context_id, now);
     }
 
-    // With the frame on its way, what is left of the refresh goes into a tile that the next frames are about to show.
+    // With the frame on its way, what is left of the refresh goes into a tile, or a few, that the next frames are about to
+    // show.
     fn raster_tile_ahead_of_scroll(&self, context_id: CompositorContextId, now: MonotonicTime) {
         let _trace = crate::trace::section(c"Compositor: raster tile ahead of scroll");
-        let Some(presenting) = self.presenting_of(context_id) else {
+        let (Some(context), Some(presenting)) = (self.context_if_present(context_id), self.presenting_of(context_id))
+        else {
             return;
         };
+        let list_of_scene = context.borrow().display_list();
         let nested_contexts = ContextsNestedIn {
             core: self,
             parent_context_id: context_id,
             now,
         };
         let environment = self.environment(context_id, now, &nested_contexts);
-        let drew_tile = presenting.borrow_mut().raster_tile_ahead_of_scroll(&environment);
+        let drew_tile = presenting
+            .borrow_mut()
+            .raster_tile_ahead_of_scroll(&environment, list_of_scene.as_ref());
         if drew_tile {
             // Skia only records what is drawn, and hands it to the GPU with the work that is submitted next. That would be
             // the next frame, which would take as long as if it had drawn the tile itself. Nobody waits for this work, so
@@ -1477,7 +1488,9 @@ impl CompositorCore {
         // INTEROP: Like Chromium's missed BeginFrame delivery, reuse a recent display tick when a context requests its
         //          next opportunity after the tick has already happened. This keeps heavy frames from waiting an extra
         //          tick.
-        if let Some(frame_time) = self.raster.most_recent_tick_time(display_id, now, display_refresh_rate) {
+        if !self.page_waits_for_next_stack(context, presenting, now)
+            && let Some(frame_time) = self.raster.most_recent_tick_time(display_id, now, display_refresh_rate)
+        {
             let delivery = presenting
                 .borrow_mut()
                 .rendering_opportunity_request
@@ -1493,6 +1506,18 @@ impl CompositorCore {
             }
         }
         self.raster.request_vsync(display_id, display_refresh_rate);
+    }
+
+    // Whether the page gets its next rendering opportunity only once a frame shows what it drew last.
+    fn page_waits_for_next_stack(
+        &self,
+        context: &RefCell<ContextState>,
+        presenting: &RefCell<ContextPresenting>,
+        now: MonotonicTime,
+    ) -> bool {
+        presenting
+            .borrow()
+            .page_waits_for_next_stack(context.borrow().viewport_anchoring_total(), now)
     }
 
     // Answers whether the context can have a display tick. A request that comes just after a tick takes that tick.
@@ -1609,8 +1634,15 @@ impl CompositorCore {
                 }
                 frame_interval
             };
-            let rendering_opportunity =
-                deliver_requested_tick(&mut presenting.borrow_mut().rendering_opportunity_request);
+            let page_waits_for_next_stack = self.page_waits_for_next_stack(context, presenting, now);
+            let rendering_opportunity = if page_waits_for_next_stack {
+                if presenting.borrow().rendering_opportunity_request.is_requested() && context_is_on_tick_display {
+                    self.raster.request_vsync(display_id, display_refresh_rate);
+                }
+                None
+            } else {
+                deliver_requested_tick(&mut presenting.borrow_mut().rendering_opportunity_request)
+            };
             if deliver_requested_tick(&mut presenting.borrow_mut().worker_display_tick_request).is_some() {
                 context.borrow().post_worker_display_tick();
             }
@@ -1681,6 +1713,18 @@ impl CompositorCore {
             }
             presenting.borrow_mut().latest_frame_tick_time = Some(frame_time);
             self.present_frame(context_id, pending_frame, now);
+            if page_waits_for_next_stack
+                && !self.page_waits_for_next_stack(context, presenting, now)
+                && let Some(frame_interval) =
+                    deliver_requested_tick(&mut presenting.borrow_mut().rendering_opportunity_request)
+            {
+                context.borrow_mut().post_rendering_opportunity(
+                    frame_time,
+                    frame_interval,
+                    display_refresh_rate,
+                    RenderingOpportunityFrameTime::DisplayTick,
+                );
+            }
         }
         self.finish_entry(now);
     }

@@ -13,8 +13,10 @@ use libcompositing_rust::display_list::replay::ScrollbarShownByFrame;
 use libcompositing_rust::scrolling::ScrollStateSnapshot;
 use libcompositing_rust::visual_context::VisualContextTree;
 use libgfx_rust::AffineTransform;
+use std::rc::Rc;
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub struct FrameInputs {
     /// The tree the frame rasters the page with. Its visual viewport transform can differ from the one the frame shows,
     /// which `raster_to_frame` then maps to.
@@ -28,11 +30,12 @@ pub struct FrameInputs {
     /// `raster_to_frame` maps to the frame's pixels.
     pub raster_scale: i32,
     pub presented_scroll_state_snapshot: ScrollStateSnapshot,
+    pub device_pixels_per_css_pixel: f64,
     /// The scrollbars of the page as the frame presents them, which replace the geometry the display list recorded for
     /// them.
     pub scrollbars: Vec<ScrollbarShownByFrame>,
     /// When the frame is painted, which is the time a blinking caret shows as of.
     pub painted_at: MonotonicTime,
     /// What the compositor draws over the page in the frame.
-    pub overlays: OverlayPicture,
+    pub overlays: Rc<OverlayPicture>,
 }

@@ -7,9 +7,11 @@
 //! The layers a frame is painted in, each cached as tiles from one frame and one list to the next, and what of them the
 //! window server shows above the frame by itself.
 
+mod next_stack;
 mod precomposited_effects;
 mod tiles_ahead;
 
+use next_stack::TilesOfNextStack;
 use precomposited_effects::precomposited_effects_of_frame;
 pub(super) use precomposited_effects::{PrecompositedEffect, SurfacesOfPrecompositedEffects};
 use tiles_ahead::{RASTERS_TILES_AHEAD_OF_SCROLL, TileAheadOfScroll};
@@ -240,6 +242,8 @@ pub struct LayerUpdate {
     /// or that was no layer of it, which the window server shows only once the frame is presented.
     pub(super) media_shown_by_window_server_changed: bool,
     tile_ahead_of_scroll: Option<TileAheadOfScroll>,
+    /// Where the frame draws the list painted last because the next stack lacks tiles, what the next stack lacks.
+    tiles_of_next_stack: Option<TilesOfNextStack>,
     work_counts: FrameWorkCounts,
 }
 
@@ -533,8 +537,11 @@ impl PaintedLayers {
 pub struct ContextLayers {
     /// The stack frames draw with and the geometry and keys they keep from earlier frames.
     live_stack: Option<StackOfFrames>,
-    /// The next stack, held while its first frame waits for the tile keying job.
+    /// The next stack, held while its first frame waits for the tile keying job, or is put off until its tiles are
+    /// rastered.
     pending_stack: Option<StackOfFrames>,
+    /// The stack of the frame painted last, while the frame worked on takes another one, which it can still put off.
+    displaced_stack: Option<StackOfFrames>,
     layering_obstacles_of_one_layer_frames: Option<LayeringObstaclesOfListAndTree>,
     pub(super) tiles: LayerTiles,
     pub(super) surfaces_of_precomposited_effects: SurfacesOfPrecompositedEffects,
@@ -544,19 +551,46 @@ pub struct ContextLayers {
     plan_showing_too_many_tiles: Option<(ArcWeak<LayerStack>, i32)>,
     /// What to raster once the latest frame is on its way.
     tile_ahead_of_scroll: Option<TileAheadOfScroll>,
+    /// What to raster then instead, where the latest frame put off the next stack.
+    tiles_of_next_stack: Option<TilesOfNextStack>,
 }
 
 impl ContextLayers {
-    fn defer_stack(&mut self, live_stack: Option<StackOfFrames>) {
-        self.pending_stack = std::mem::replace(&mut self.live_stack, live_stack);
+    /// Has the frame draw with `stack`, and holds on to the stack of the frame before it until the frame is painted.
+    fn replace_live_stack(&mut self, stack: Option<StackOfFrames>) {
+        let displaced_stack = std::mem::replace(&mut self.live_stack, stack);
+        if self.displaced_stack.is_none() {
+            self.displaced_stack = displaced_stack;
+        }
+    }
+
+    /// Puts off the stack that the frame took, so that the frame draws with the one of the frame before it.
+    fn put_off_live_stack(&mut self) {
+        self.pending_stack = std::mem::replace(&mut self.live_stack, self.displaced_stack.take());
     }
 
     pub(super) fn make_pending_stack_live(&mut self) {
-        self.live_stack = self.pending_stack.take();
+        let pending_stack = self.pending_stack.take();
+        self.replace_live_stack(pending_stack);
     }
 
     pub(super) fn discard_pending_stack(&mut self) {
         self.pending_stack = None;
+        self.tiles_of_next_stack = None;
+        self.tiles.keep_tiles_shown_by_next_stack(HashSet::new());
+    }
+
+    /// Has the frame go on with the live stack, or take up the one that was put off, where that is the stack it draws
+    /// with. Answers whether it took up the other one, or none where the frame draws with neither.
+    fn take_up_held_stack(&mut self, is_stack_of_frame: impl Fn(&StackOfFrames) -> bool) -> Option<bool> {
+        if self.live_stack.as_ref().is_some_and(&is_stack_of_frame) {
+            return Some(false);
+        }
+        if self.pending_stack.as_ref().is_some_and(&is_stack_of_frame) {
+            self.make_pending_stack_live();
+            return Some(true);
+        }
+        None
     }
 
     pub(super) fn live_layer_plan(
@@ -638,38 +672,42 @@ impl ContextLayers {
 
     /// Takes the stack a frame draws with: the compositor's plan, or for a plan that shows more tiles than a frame may,
     /// one layer that replays the whole list. Keeps what frames kept of the stack where the frame before drew with the
-    /// same plan, or with the same one layer of the same list, and answers whether the frame took another stack.
+    /// same plan, or with the same one layer of the same list, or put that stack off, and answers whether the frame took
+    /// another stack.
     fn take_stack_of_frame(
         &mut self,
         layer_plan: Option<&LayerPlan>,
         display_list: &Rc<DisplayList>,
         one_layer: impl FnOnce(&mut Self) -> LayerStack,
         raster_scale: i32,
-        displaced_live_stack: Option<&mut Option<StackOfFrames>>,
     ) -> bool {
-        if let Some(layer_plan) = layer_plan
-            && self.live_stack.as_ref().is_some_and(|latest| {
-                latest.stack.raster_scale == raster_scale
-                    && latest
-                        .layer_plan
-                        .as_ref()
-                        .is_some_and(|latest_plan| Arc::ptr_eq(&latest_plan.stack, &layer_plan.stack))
-            })
-        {
-            return false;
-        }
         let stack = match layer_plan {
-            Some(layer_plan) if raster_scale == 1 => layer_plan.stack.clone(),
-            Some(layer_plan) => Arc::new(layer_plan.stack.at_raster_scale(raster_scale)),
+            Some(layer_plan) => {
+                let took_up_other_stack = self.take_up_held_stack(|held| {
+                    held.stack.raster_scale == raster_scale
+                        && held
+                            .layer_plan
+                            .as_ref()
+                            .is_some_and(|plan_of_held_stack| Arc::ptr_eq(&plan_of_held_stack.stack, &layer_plan.stack))
+                });
+                if let Some(took_up_other_stack) = took_up_other_stack {
+                    return took_up_other_stack;
+                }
+                if raster_scale == 1 {
+                    layer_plan.stack.clone()
+                } else {
+                    Arc::new(layer_plan.stack.at_raster_scale(raster_scale))
+                }
+            }
             None => {
                 let one_layer = one_layer(self);
-                let latest_drew_same_one_layer = self.live_stack.as_ref().is_some_and(|latest| {
-                    latest.layer_plan.is_none()
-                        && std::ptr::eq(latest.display_list.as_ptr(), Rc::as_ptr(display_list))
-                        && *latest.stack == one_layer
+                let took_up_other_stack = self.take_up_held_stack(|held| {
+                    held.layer_plan.is_none()
+                        && std::ptr::eq(held.display_list.as_ptr(), Rc::as_ptr(display_list))
+                        && *held.stack == one_layer
                 });
-                if latest_drew_same_one_layer {
-                    return false;
+                if let Some(took_up_other_stack) = took_up_other_stack {
+                    return took_up_other_stack;
                 }
                 Arc::new(one_layer)
             }
@@ -677,10 +715,7 @@ impl ContextLayers {
         // Each stack checks its geometry against the frame and replaces its own cache entry if needed.
         // The worker gets immutable snapshots and builds its own transform cache.
         let next = StackOfFrames::new(layer_plan.cloned(), stack, display_list, self.live_stack.as_ref());
-        let latest = self.live_stack.replace(next);
-        if let Some(displaced_live_stack) = displaced_live_stack {
-            *displaced_live_stack = latest;
-        }
+        self.replace_live_stack(Some(next));
         true
     }
 
@@ -1330,7 +1365,6 @@ impl ContextPresenting {
         frame_allows_lcd_text: bool,
         tile_keying_attempt: &mut TileKeyingAttempt<'_>,
     ) -> Option<(LayerUpdate, IntRect)> {
-        let mut displaced_live_stack = None;
         if !matches!(tile_keying_attempt, TileKeyingAttempt::LiveStack) {
             let tree = &frame.frame_inputs.visual_context_tree;
             let layer_plan = frame
@@ -1350,7 +1384,6 @@ impl ContextPresenting {
                 frame.display_list,
                 one_layer,
                 raster_scale,
-                matches!(tile_keying_attempt, TileKeyingAttempt::MaySubmit(_)).then_some(&mut displaced_live_stack),
             );
         }
         let (mut layer_update, stale_rect) = match self.layer_update_of_stack(
@@ -1363,7 +1396,7 @@ impl ContextPresenting {
         ) {
             Ok(Some(update)) => update,
             Ok(None) => {
-                self.layers.defer_stack(displaced_live_stack);
+                self.layers.put_off_live_stack();
                 return None;
             }
             Err(TooManyTiles) if matches!(tile_keying_attempt, TileKeyingAttempt::LiveStack) => return None,
@@ -1871,6 +1904,7 @@ impl ContextPresenting {
             frame_allows_lcd_text,
             media_shown_by_window_server_changed,
             tile_ahead_of_scroll,
+            tiles_of_next_stack: None,
             work_counts,
         };
         Ok(Some((layer_update, stale_rect)))
@@ -2103,7 +2137,9 @@ impl ContextPresenting {
                 .collect();
             layers.tiles.keep_only_layers(&identities_in_stack);
         }
+        layers.displaced_stack = None;
         layers.tile_ahead_of_scroll = layer_update.tile_ahead_of_scroll;
+        layers.tiles_of_next_stack = layer_update.tiles_of_next_stack;
         layers.tiles.evict_spare_tiles_if_tiles_changed(env);
         painted_layers
     }
@@ -2285,7 +2321,7 @@ impl ContextPresenting {
                 env,
                 like,
                 LayerToRaster {
-                    identity: compositing.identity,
+                    held_by: Some(compositing.identity),
                     shown: layer_update.shown_tiles_of_layer(layer_index),
                     rect_shown_in_layer_space,
                     kept_tile_rect: rect_of_kept_tiles(
@@ -2806,7 +2842,7 @@ mod tests {
         display_list: &Rc<DisplayList>,
         one_layer: LayerStack,
     ) -> bool {
-        !layers.take_stack_of_frame(layer_plan, display_list, |_| one_layer, 1, None)
+        !layers.take_stack_of_frame(layer_plan, display_list, |_| one_layer, 1)
     }
 
     // Frames distinguish stack objects even where their plans have the same content.
@@ -2873,7 +2909,7 @@ mod tests {
         let display_list = empty_display_list(&tree);
         let resized_viewport = IntRect::new(0, 0, 400, 300);
         let mut layers = ContextLayers::default();
-        layers.take_stack_of_frame(None, &display_list, |_| one_layer_of(&display_list, VIEWPORT), 1, None);
+        layers.take_stack_of_frame(None, &display_list, |_| one_layer_of(&display_list, VIEWPORT), 1);
         let live_stack = layers.live_stack.as_mut().expect("the frame took a stack");
         let geometry = live_stack.geometries_of_spaces(&tree, &[]).remove(0);
 
@@ -2882,10 +2918,60 @@ mod tests {
             &display_list,
             |_| one_layer_of(&display_list, resized_viewport),
             1,
-            None,
         ));
         let resized = layers.live_stack.as_mut().expect("the frame took a stack");
         assert!(Rc::ptr_eq(&resized.geometries_of_spaces(&tree, &[])[0], &geometry));
+    }
+
+    // The next stack lacks tiles, so that the frame that took it puts it off, and draws with the stack painted last.
+    #[test]
+    fn a_stack_that_a_frame_put_off_is_taken_up_again_with_what_it_kept() {
+        let tree = tree_of_viewport();
+        let display_list = empty_display_list(&tree);
+        let (painted_plan, next_plan) = plan_and_copy(&display_list, &tree);
+        let (plan_after_next, _) = plan_and_copy(&display_list, &tree);
+        let mut layers = ContextLayers::default();
+        let take_stack_of = |layers: &mut ContextLayers, plan: &LayerPlan| {
+            layers.take_stack_of_frame(
+                Some(plan),
+                &display_list,
+                |_| unreachable!("a frame drawn with a plan takes its stack"),
+                1,
+            )
+        };
+        let is_of_plan = |held: &Option<StackOfFrames>, plan: &LayerPlan| {
+            held.as_ref().is_some_and(|held| Arc::ptr_eq(&held.stack, &plan.stack))
+        };
+        assert!(take_stack_of(&mut layers, &painted_plan));
+        layers.displaced_stack = None;
+
+        assert!(take_stack_of(&mut layers, &next_plan));
+        let next_stack = layers.live_stack.as_mut().expect("the frame took a stack");
+        let geometry = next_stack.geometries_of_spaces(&tree, &[]).remove(0);
+        layers.put_off_live_stack();
+        assert!(is_of_plan(&layers.live_stack, &painted_plan));
+        assert!(is_of_plan(&layers.pending_stack, &next_plan));
+
+        // The frame after it finds that the stack still lacks tiles.
+        assert!(take_stack_of(&mut layers, &next_plan));
+        assert!(is_of_plan(&layers.live_stack, &next_plan));
+        assert!(layers.pending_stack.is_none());
+        let next_stack = layers.live_stack.as_mut().expect("the frame took a stack");
+        assert!(Rc::ptr_eq(&next_stack.geometries_of_spaces(&tree, &[])[0], &geometry));
+        layers.put_off_live_stack();
+        assert!(is_of_plan(&layers.live_stack, &painted_plan));
+
+        // The page draws again before any frame showed that stack.
+        assert!(take_stack_of(&mut layers, &plan_after_next));
+        layers.put_off_live_stack();
+        assert!(is_of_plan(&layers.live_stack, &painted_plan));
+        assert!(is_of_plan(&layers.pending_stack, &plan_after_next));
+
+        // It has few tiles left to raster by the next frame, which shows it.
+        assert!(take_stack_of(&mut layers, &plan_after_next));
+        layers.discard_pending_stack();
+        layers.displaced_stack = None;
+        assert!(!take_stack_of(&mut layers, &plan_after_next));
     }
 
     // A red plane in front of a blue plane that covers the viewport, though the red plane comes first in the list, as
@@ -3167,6 +3253,7 @@ mod tests {
             frame_allows_lcd_text: false,
             media_shown_by_window_server_changed: false,
             tile_ahead_of_scroll: None,
+            tiles_of_next_stack: None,
             work_counts: FrameWorkCounts::default(),
         }
     }
@@ -3273,7 +3360,6 @@ mod tests {
             &display_list,
             |_| unreachable!("a frame drawn with a plan takes its stack"),
             1,
-            None,
         );
         assert!(!layers.plan_shows_too_many_tiles(&plan, 1));
         layers.draw_plan_of_frames_as_one_layer();
