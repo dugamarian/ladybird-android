@@ -36,6 +36,9 @@ impl AsyncScrollOffset {
         self.applied_scroll_request_id = later.applied_scroll_request_id;
         // How many times the compositor had scrolled the box for user input of its own when it reported this.
         self.user_input_scroll_count = later.user_input_scroll_count;
+        // The viewport anchoring total of the frame the compositor had when it reported this, which the offset of the
+        // viewport is as of.
+        self.viewport_anchoring_total = later.viewport_anchoring_total;
         // The scale the visual viewport was zoomed to, which only its scroll node reports.
         if later.visual_viewport_scale.is_some() {
             self.visual_viewport_scale = later.visual_viewport_scale;
@@ -612,6 +615,7 @@ impl crate::ipc_types::Compositing_ScrollRequest {
         }
         if later.jump_offset.is_some() {
             self.jump_offset = later.jump_offset;
+            self.viewport_anchoring_total_at_jump = later.viewport_anchoring_total_at_jump;
             if later.visual_viewport_scale.is_some() {
                 self.visual_viewport_scale = later.visual_viewport_scale;
             }
@@ -680,6 +684,7 @@ mod scroll_request_tests {
             },
             request_id,
             jump_offset: jump_offset.map(|y| FloatPoint { x: 0.0, y }),
+            viewport_anchoring_total_at_jump: 0.0,
             visual_viewport_scale: None,
             relative_scroll: Some(relative_scroll),
             relative_scroll_moves_visual_viewport_first: false,

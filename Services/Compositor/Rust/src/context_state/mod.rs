@@ -324,6 +324,13 @@ fn device_offset_at_another_scale(offset: FloatPoint, from_scale: f64, to_scale:
     }
 }
 
+/// Where a context keeps the boxes it scrolls, as of a frame of the main thread's.
+struct KnownScrollOffsets {
+    by_stable_id: HashMap<AsyncScrollNodeStableID, FloatPoint>,
+    /// The total of the scroll anchoring adjustments that the viewport's offset is as of.
+    viewport_anchoring_total: f64,
+}
+
 struct ActiveSmoothScrollAnimation {
     stable_node_id: AsyncScrollNodeStableID,
     operation_id: AsyncScrollOperationID,
@@ -1069,7 +1076,7 @@ impl ContextState {
         let Some(async_scrolling_state) = update.async_scrolling_state else {
             return false;
         };
-        let scroll_offsets_of_known_nodes = self.scroll_offsets_by_stable_id();
+        let known_scroll_offsets = self.known_scroll_offsets();
         self.scene.install(Rc::new(update.display_list), update.tree, now);
         self.keyboard_scroll_controller.forget_target();
         let previous_scroll_state = std::mem::replace(&mut self.scroll_state_snapshot, update.scroll_state_snapshot);
@@ -1085,11 +1092,7 @@ impl ContextState {
         if async_scrolling_state.document_id != self.async_scroll_tree.document_id() {
             self.pinch_gesture_was_let_through = false;
         }
-        self.adopt_scrolling_state(
-            async_scrolling_state,
-            &scroll_offsets_of_known_nodes,
-            Some(previous_scroll_state),
-        );
+        self.adopt_scrolling_state(async_scrolling_state, known_scroll_offsets, Some(previous_scroll_state));
         self.adopt_keyboard_scroll_state(update.keyboard_scroll_state);
         true
     }
@@ -1097,7 +1100,7 @@ impl ContextState {
     fn adopt_scrolling_state(
         &mut self,
         async_scrolling_state: AsyncScrollingState,
-        scroll_offsets_of_known_nodes: &HashMap<AsyncScrollNodeStableID, FloatPoint>,
+        mut known_scroll_offsets: KnownScrollOffsets,
         previous_scroll_state: Option<ScrollStateSnapshot>,
     ) {
         let mut async_scrolling_viewport_rect = async_scrolling_state.viewport_rect;
@@ -1117,9 +1120,8 @@ impl ContextState {
         self.scroll_snap_controller
             .did_install_scrolling_state(&self.async_scroll_tree);
         let device_pixels_per_css_pixel = self.async_scroll_tree.device_pixels_per_css_pixel();
-        let rescaled_scroll_offsets_of_known_nodes;
-        let scroll_offsets_of_known_nodes = if device_pixels_per_css_pixel != device_pixels_per_css_pixel_before {
-            for &stable_node_id in scroll_offsets_of_known_nodes.keys() {
+        if device_pixels_per_css_pixel != device_pixels_per_css_pixel_before {
+            for &stable_node_id in known_scroll_offsets.by_stable_id.keys() {
                 self.scroll_snap_controller.did_move_scroller(stable_node_id);
             }
             // The offsets kept and those of running scrolls are in device pixels of the scale before: a box keeps where
@@ -1130,15 +1132,11 @@ impl ContextState {
             for running in &mut self.smooth_scroll_animations {
                 running.animation.take_to_scale(device_pixels_per_css_pixel, to_scale);
             }
-            rescaled_scroll_offsets_of_known_nodes = scroll_offsets_of_known_nodes
-                .iter()
-                .map(|(&stable_node_id, &offset)| (stable_node_id, to_scale(offset)))
-                .collect::<HashMap<_, _>>();
-            &rescaled_scroll_offsets_of_known_nodes
-        } else {
-            scroll_offsets_of_known_nodes
-        };
-        if let Some(offset) = self.keep_scroll_offsets_of_known_nodes(scroll_offsets_of_known_nodes) {
+            for offset in known_scroll_offsets.by_stable_id.values_mut() {
+                *offset = to_scale(*offset);
+            }
+        }
+        if let Some(offset) = self.keep_known_scroll_offsets(&known_scroll_offsets) {
             async_scrolling_viewport_rect.x = offset.x as i32;
             async_scrolling_viewport_rect.y = offset.y as i32;
         }
@@ -1187,7 +1185,7 @@ impl ContextState {
         keyboard_scroll_state: KeyboardScrollState,
         now: MonotonicTime,
     ) -> bool {
-        let scroll_offsets_of_known_nodes = self.scroll_offsets_by_stable_id();
+        let known_scroll_offsets = self.known_scroll_offsets();
         let previous_visual_context_tree = self.scene.visual_context_tree().clone();
         if !self.scene.replace_visual_context_tree(visual_context_tree, now) {
             return false;
@@ -1204,7 +1202,7 @@ impl ContextState {
         self.update_scroll_state_with_known_offsets(
             scroll_state_snapshot,
             keyboard_scroll_state,
-            &scroll_offsets_of_known_nodes,
+            known_scroll_offsets,
             compositor_scroll_table_changed,
         );
         true
@@ -1226,11 +1224,11 @@ impl ContextState {
         {
             return false;
         }
-        let scroll_offsets_of_known_nodes = self.scroll_offsets_by_stable_id();
+        let known_scroll_offsets = self.known_scroll_offsets();
         self.update_scroll_state_with_known_offsets(
             scroll_state_snapshot,
             keyboard_scroll_state,
-            &scroll_offsets_of_known_nodes,
+            known_scroll_offsets,
             false,
         );
         true
@@ -1240,7 +1238,7 @@ impl ContextState {
         &mut self,
         scroll_state_snapshot: ScrollStateSnapshot,
         keyboard_scroll_state: KeyboardScrollState,
-        scroll_offsets_of_known_nodes: &HashMap<AsyncScrollNodeStableID, FloatPoint>,
+        known_scroll_offsets: KnownScrollOffsets,
         compositor_scroll_table_changed: bool,
     ) {
         // Newly adopted stable ids must start at the offsets in the snapshot that pairs with this tree.
@@ -1259,9 +1257,9 @@ impl ContextState {
                 self.scene.display_list().as_ref().unwrap(),
                 self.scene.visual_context_tree().as_ref().unwrap(),
             );
-            self.adopt_scrolling_state(async_scrolling_state, scroll_offsets_of_known_nodes, None);
+            self.adopt_scrolling_state(async_scrolling_state, known_scroll_offsets, None);
         } else {
-            let kept_viewport_scroll_offset = self.keep_scroll_offsets_of_known_nodes(scroll_offsets_of_known_nodes);
+            let kept_viewport_scroll_offset = self.keep_known_scroll_offsets(&known_scroll_offsets);
             self.rebuild_wheel_hit_test_targets();
             if let Some(offset) = kept_viewport_scroll_offset {
                 self.async_scrolling_viewport_rect.x = offset.x as i32;

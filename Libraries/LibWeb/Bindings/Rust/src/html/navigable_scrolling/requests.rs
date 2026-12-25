@@ -278,6 +278,7 @@ impl NavigableScrolling {
                     stable_node_id: id.into(),
                     request_id: last_scroll_request_id,
                     jump_offset: None,
+                    viewport_anchoring_total_at_jump: 0.0,
                     visual_viewport_scale: None,
                     relative_scroll: None,
                     relative_scroll_moves_visual_viewport_first: false,
@@ -397,8 +398,13 @@ impl NavigableScrolling {
         } else {
             None
         };
+        let viewport_anchoring_total = self
+            .active_document()
+            .filter(|_| id.kind == NodeKind::Viewport)
+            .map_or(0.0, |document| document.viewport_anchoring_total());
         self.unsent_request_mut(id, |request| {
             request.jump_offset = Some(jump_offset);
+            request.viewport_anchoring_total_at_jump = viewport_anchoring_total;
             request.relative_scroll = None;
             request.relative_scroll_moves_visual_viewport_first = false;
             request.instant_scroll_is_for_user_input = trigger != ScrollTrigger::Programmatic;

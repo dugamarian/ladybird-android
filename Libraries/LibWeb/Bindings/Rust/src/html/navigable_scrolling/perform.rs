@@ -855,6 +855,9 @@ impl NavigableScrolling {
             .active_document()
             .expect("a scrolled navigable has an active document");
 
+        // NB: Scroll anchoring moves the viewport along with the layout, and the delta goes from where that takes it.
+        self.update_layout_for_scroll(&document, ScrollLayoutUpdate::ViewportScroll);
+
         let in_flight_aware_page_position = || {
             let visual_viewport = document.visual_viewport();
             let mut page_position = point(
@@ -912,6 +915,10 @@ impl NavigableScrolling {
             self.extend_user_scroll_gesture_of(doc.viewport_id());
             self.extend_user_scroll_gesture_of(doc.visual_viewport_id());
         }
+
+        // NB: Must update layout before accessing paintables, and before reading where the viewport is, which scroll
+        //     anchoring moves along with the layout.
+        self.update_layout_for_scroll(&doc, ScrollLayoutUpdate::ViewportScroll);
 
         // 2. Let vv be the VisualViewport whose associated document is doc.
         let vv = doc.visual_viewport();
@@ -978,9 +985,6 @@ impl NavigableScrolling {
                 CssPixels::nearest_value_for(layout_dx),
                 CssPixels::nearest_value_for(layout_dy),
             );
-
-            // NB: Must update layout before accessing paintables.
-            self.update_layout_for_scroll(&doc, ScrollLayoutUpdate::ViewportScroll);
 
             let viewport_id = doc.viewport_id();
             let (minimum, maximum) = doc

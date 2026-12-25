@@ -4427,7 +4427,7 @@ void Document::try_to_scroll_to_the_fragment([[maybe_unused]] bool allow_text_di
         return;
     if (!m_text_fragment_ranges.is_empty()) {
         // AD-HOC: While a document is still loading, retain a successful directive so the parser's
-        //         load-completion pass can correct layout shifts in the absence of CSS scroll anchoring.
+        //         load-completion pass can correct the layout shifts that CSS scroll anchoring does not make up for.
         // https://drafts.csswg.org/css-scroll-anchoring/
         if (is_completely_loaded()) {
             clear_pending_text_directives();
@@ -4454,9 +4454,10 @@ void Document::try_to_scroll_to_the_fragment([[maybe_unused]] bool allow_text_di
     scroll_to_the_fragment();
 }
 
-// AD-HOC: Without CSS scroll anchoring, content that loads above the element a fragment scrolled to, while the document
-//         loads, moves the element down and out of view. So once the load completes, scroll the element into view
-//         again, unless something has scrolled the viewport since.
+// AD-HOC: Content that loads above the element a fragment scrolled to, while the document loads, moves the element down
+//         and out of view where CSS scroll anchoring does not make up for it, as it does not at the very top of the page
+//         or in a scroll container of an element. So once the load completes, scroll the element into view again, unless
+//         anything but scroll anchoring has scrolled the viewport since.
 // https://drafts.csswg.org/css-scroll-anchoring/
 void Document::scroll_to_the_element_fragment_again_if_nothing_scrolled_since()
 {
@@ -4467,6 +4468,12 @@ void Document::scroll_to_the_element_fragment_again_if_nothing_scrolled_since()
         || navigable->viewport_scroll_offset() != *scroll_offset)
         return;
     scroll_element_fragment_into_view(*this, *element);
+}
+
+void Document::did_anchor_viewport(Badge<HTML::LocalNavigable>, CSSPixelPoint distance)
+{
+    if (m_viewport_scroll_offset_after_element_fragment_scroll.has_value())
+        m_viewport_scroll_offset_after_element_fragment_scroll->translate_by(distance);
 }
 
 void Document::schedule_text_fragment_search_after_parser_progress(Badge<HTML::HTMLParser>)

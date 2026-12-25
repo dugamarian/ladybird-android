@@ -39,6 +39,7 @@ pub(crate) struct FfiAsyncScrollOffset {
     visual_viewport_scale: FfiOptionalFloat,
     applied_scroll_request_id: u64,
     user_input_scroll_count: u64,
+    viewport_anchoring_total: f64,
 }
 
 /// Laid out as Compositing::AppliedScrollRequest.
@@ -217,10 +218,19 @@ impl NavigableScrolling {
             let device_pixels_per_css_pixel = Some(async_scroll_offset.device_pixels_per_css_pixel)
                 .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
                 .unwrap_or(page_device_pixels_per_css_pixel);
-            let css_scroll_offset = async_scroll_offset_to_css_pixels(
+            let mut css_scroll_offset = async_scroll_offset_to_css_pixels(
                 async_scroll_offset.compositor_scroll_offset,
                 device_pixels_per_css_pixel,
             );
+            // The compositor has the viewport at an offset in the layout of the frame it has. Scroll anchoring moved
+            // the viewport on along with the layouts since, as the compositor does once it gets their frames.
+            if id == document.viewport_id() {
+                let anchored_by = document.viewport_anchoring_total() - async_scroll_offset.viewport_anchoring_total;
+                css_scroll_offset.y = CssPixels::nearest_value_for(
+                    f64::from(async_scroll_offset.compositor_scroll_offset.y) / device_pixels_per_css_pixel
+                        + anchored_by,
+                );
+            }
             let has_in_flight_smooth_scroll = self.has_pending_async_scroll_operation_for(id);
 
             if id.kind == NodeKind::VisualViewport && id.node_id != document.id() {

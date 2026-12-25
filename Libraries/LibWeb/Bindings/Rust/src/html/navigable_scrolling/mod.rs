@@ -573,6 +573,11 @@ impl Document {
         cssom_view::layout_is_usable(on_main_thread(), self.node())
     }
 
+    /// All that scroll anchoring moved the viewport by, in CSS pixels, which the viewport's scroll offset is as of.
+    fn viewport_anchoring_total(&self) -> f64 {
+        cssom_view::viewport_anchoring_total(on_main_thread(), self.node())
+    }
+
     fn record_relative_scroll(&self, id: StableId, delta: CssPixelPoint) {
         cssom_view::record_relative_scroll(on_main_thread(), self.node(), id, delta);
     }

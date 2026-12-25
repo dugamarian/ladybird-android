@@ -91,6 +91,10 @@ explains how releases are made.
 - The Ladybird engine as of the evening of 22 December 2026, which frees the memory of hidden tabs sooner.
 
 ### Fixed
+- What you look at stays where it is on the screen when something above it on the page changes its height, as in Chrome.
+  On sites whose header folds up as you scroll down and unfolds as you scroll up, text and pictures jumped by the height
+  of what folds each time you turned around, and seemed to shake as you scrolled up and down quickly. A page can opt out
+  with the CSS property `overflow-anchor`.
 - In dark mode, a light site that Ladybird darkens no longer shows a white strip behind the clock and battery as you
   scroll it, where the site has no background of its own. The clock and battery turn light over such a site.
 - When itsme returns to an eHealth sign-in, the browser keeps the waiting tab when available. It can

@@ -604,7 +604,10 @@ impl ContextState {
                 .scroll_offset_for_node(scroll_node_index, &self.scroll_state_snapshot)
                 .unwrap();
             let mut instant_scroll_destination = offset_before_instant_scroll;
-            if let Some(jump_offset) = scroll_request.jump_offset {
+            if let Some(mut jump_offset) = scroll_request.jump_offset {
+                if self.async_scroll_tree.scroll_node_is_viewport(scroll_node_index) {
+                    jump_offset.y += self.anchoring_adjustment_since(scroll_request.viewport_anchoring_total_at_jump);
+                }
                 instant_scroll_destination = self
                     .async_scroll_tree
                     .clamped_scroll_offset_for_node(scroll_node_index, jump_offset);
@@ -1035,6 +1038,7 @@ mod tests {
         ClipNodeIndex, CompositorContextId, ContextRef, EffectNodeIndex, UniqueNodeId,
     };
     use libcompositing_rust::display_list::storage::DisplayListStorage;
+    use libcompositing_rust::ipc_types::Compositing_RequestedSmoothScroll as RequestedSmoothScroll;
     use libcompositing_rust::node_slot_id::NodeSlotId;
     use libcompositing_rust::visual_context::{
         ScrollData, SpatialData, TransformData, TransformDataRole, VISUAL_VIEWPORT_NODE_INDEX, VisualContextTree,
@@ -1249,13 +1253,17 @@ mod tests {
         scroll_state
     }
 
-    fn keyboard_scroll_state_targeting_element() -> KeyboardScrollState {
+    fn keyboard_scroll_state_targeting(kind: AsyncScrollNodeKind) -> KeyboardScrollState {
         KeyboardScrollState {
             generation: 1,
-            target: Some(scroller_of_kind(AsyncScrollNodeKind::Element)),
+            target: Some(scroller_of_kind(kind)),
             page_scroll_distance: 100.0,
             arrow_scroll_distance: 40.0,
         }
+    }
+
+    fn keyboard_scroll_state_targeting_element() -> KeyboardScrollState {
+        keyboard_scroll_state_targeting(AsyncScrollNodeKind::Element)
     }
 
     #[test]
@@ -1327,6 +1335,7 @@ mod tests {
             stable_node_id: scroller_of_kind(AsyncScrollNodeKind::Element),
             request_id,
             jump_offset: Some(jump_offset),
+            viewport_anchoring_total_at_jump: 0.0,
             visual_viewport_scale: None,
             relative_scroll: None,
             relative_scroll_moves_visual_viewport_first: false,
@@ -1389,6 +1398,194 @@ mod tests {
         test.context
             .advance_smooth_scroll_animations(start + Duration::from_milliseconds(500));
         assert_eq!(test.offset(), FloatPoint { x: 0.0, y: 400.0 });
+    }
+
+    impl WheelTest {
+        /// A test with a box of the kind scrolled down to `offset`, which the main thread has only heard of at the top.
+        fn scrolled_to(kind: AsyncScrollNodeKind, offset: f32) -> Self {
+            let mut test = Self::new(kind);
+            test.context.has_async_scrolling_state = true;
+            test.context.scroll_node_by_wheel_delta(
+                test.node_index,
+                FloatPoint { x: 0.0, y: offset },
+                WheelDeltaPrecision::Precise,
+                ScrollGesturePhase::Ongoing,
+                AsyncScrollOperationTracking::No,
+                ScrollChaining::None,
+                MonotonicTime::default(),
+            );
+            assert_eq!(test.offset(), FloatPoint { x: 0.0, y: offset });
+            test.context.take_pending_async_scroll_updates();
+            test
+        }
+
+        /// Brings a frame of the main thread's whose layout the viewport was anchored in, which made `total` of all the
+        /// adjustments so far.
+        fn present_anchored_layout(&mut self, total: f64) {
+            let epoch = self.context.scene.current_visual_context_tree().structural_epoch;
+            assert!(self.context.update_scroll_state(
+                epoch,
+                ScrollStateSnapshot::default().with_viewport_anchoring_total(total),
+                keyboard_scroll_state_targeting(AsyncScrollNodeKind::Viewport),
+            ));
+        }
+    }
+
+    #[test]
+    fn the_viewport_moves_along_with_the_content_it_is_anchored_to() {
+        let mut test = WheelTest::scrolled_to(AsyncScrollNodeKind::Viewport, 500.0);
+        test.present_anchored_layout(-36.0);
+        assert_eq!(test.offset(), FloatPoint { x: 0.0, y: 464.0 });
+        test.present_anchored_layout(-36.0);
+        assert_eq!(test.offset(), FloatPoint { x: 0.0, y: 464.0 });
+        // The main thread made the adjustments, and knows of them.
+        assert!(!test.context.has_pending_async_scroll_updates());
+
+        test.present_anchored_layout(12.0);
+        assert_eq!(test.offset(), FloatPoint { x: 0.0, y: 512.0 });
+        assert_eq!(test.context.async_scrolling_viewport_rect.y, 512);
+
+        // No scroll goes past the ends of the page, which the main thread is told of.
+        test.present_anchored_layout(700.0);
+        assert_eq!(test.offset(), FloatPoint { x: 0.0, y: 1000.0 });
+        let updates = test.context.take_pending_async_scroll_updates();
+        assert_eq!(updates.scroll_offsets.len(), 1);
+        assert_eq!(
+            updates.scroll_offsets[0].compositor_scroll_offset,
+            FloatPoint { x: 0.0, y: 1000.0 }
+        );
+        assert_eq!(updates.scroll_offsets[0].viewport_anchoring_total, 700.0);
+        assert_eq!(
+            updates.scroll_offsets[0].last_relative_scroll_delta,
+            FloatPoint::default()
+        );
+
+        let mut test = WheelTest::scrolled_to(AsyncScrollNodeKind::Element, 500.0);
+        test.present_anchored_layout(-36.0);
+        assert_eq!(test.offset(), FloatPoint { x: 0.0, y: 500.0 });
+    }
+
+    #[test]
+    fn a_report_tells_which_layout_the_offset_of_the_viewport_is_as_of() {
+        let mut test = WheelTest::scrolled_to(AsyncScrollNodeKind::Viewport, 500.0);
+        let scroll_by = |test: &mut WheelTest, delta| {
+            test.context.scroll_node_by_wheel_delta(
+                test.node_index,
+                FloatPoint { x: 0.0, y: delta },
+                WheelDeltaPrecision::Precise,
+                ScrollGesturePhase::Ongoing,
+                AsyncScrollOperationTracking::No,
+                ScrollChaining::None,
+                MonotonicTime::default(),
+            );
+        };
+        scroll_by(&mut test, 10.0);
+        let updates = test.context.take_pending_async_scroll_updates();
+        assert_eq!(updates.scroll_offsets[0].viewport_anchoring_total, 0.0);
+
+        scroll_by(&mut test, 10.0);
+        test.present_anchored_layout(-36.0);
+        scroll_by(&mut test, 10.0);
+        let updates = test.context.take_pending_async_scroll_updates();
+        assert_eq!(updates.scroll_offsets.len(), 1);
+        assert_eq!(
+            updates.scroll_offsets[0].compositor_scroll_offset,
+            FloatPoint { x: 0.0, y: 494.0 }
+        );
+        assert_eq!(updates.scroll_offsets[0].viewport_anchoring_total, -36.0);
+    }
+
+    #[test]
+    fn a_jump_lands_where_a_later_scroll_anchoring_adjustment_took_its_destination() {
+        let mut test = WheelTest::scrolled_to(AsyncScrollNodeKind::Viewport, 500.0);
+        test.present_anchored_layout(48.0);
+        let jump_asked_for_at = |request_id, total| ScrollRequest {
+            stable_node_id: scroller_of_kind(AsyncScrollNodeKind::Viewport),
+            viewport_anchoring_total_at_jump: total,
+            ..scroll_request_jumping_to(request_id, FloatPoint { x: 0.0, y: 300.0 })
+        };
+        test.context
+            .apply_scroll_requests(&[jump_asked_for_at(1, 48.0)], MonotonicTime::default());
+        assert_eq!(test.offset(), FloatPoint { x: 0.0, y: 300.0 });
+        test.context
+            .apply_scroll_requests(&[jump_asked_for_at(2, 12.0)], MonotonicTime::default());
+        assert_eq!(test.offset(), FloatPoint { x: 0.0, y: 336.0 });
+    }
+
+    #[test]
+    fn a_scroll_of_the_users_ends_where_scroll_anchoring_took_its_destination() {
+        let mut test = WheelTest::scrolled_to(AsyncScrollNodeKind::Viewport, 500.0);
+        let start = MonotonicTime::from_nanoseconds(1_000_000_000);
+        let operation = test.step(start);
+        let halfway = start + Duration::from_milliseconds(50);
+        test.context.advance_smooth_scroll_animations(halfway);
+        let offset_before = test.offset().y;
+        assert!(offset_before > 500.0 && offset_before < 620.0);
+
+        test.present_anchored_layout(-36.0);
+        assert_eq!(test.offset().y, offset_before - 36.0);
+        test.context.advance_smooth_scroll_animations(halfway);
+        assert!((test.offset().y - (offset_before - 36.0)).abs() < 0.01);
+        test.context
+            .advance_smooth_scroll_animations(start + Duration::from_milliseconds(500));
+        assert_eq!(test.offset(), FloatPoint { x: 0.0, y: 584.0 });
+        test.assert_only_operation_completed_is(operation);
+    }
+
+    #[test]
+    fn a_scroll_of_a_scripts_ends_at_the_offset_it_asked_for_whatever_scroll_anchoring_does() {
+        let mut test = WheelTest::scrolled_to(AsyncScrollNodeKind::Viewport, 500.0);
+        let start = MonotonicTime::from_nanoseconds(1_000_000_000);
+        let operation_id = FIRST_OPERATION_ID_THE_MAIN_THREAD_REQUESTS;
+        test.context.apply_scroll_requests(
+            &[ScrollRequest {
+                stable_node_id: scroller_of_kind(AsyncScrollNodeKind::Viewport),
+                jump_offset: None,
+                smooth_scroll: Some(RequestedSmoothScroll {
+                    operation_id,
+                    destination_offset: FloatPoint { x: 0.0, y: 900.0 },
+                    destination_is_relative: false,
+                    relative_lower_bound: FloatPoint::default(),
+                    relative_upper_bound: FloatPoint::default(),
+                    animation_kind: ScrollAnimationKind::SmoothScroll,
+                    initiator: SmoothScrollInitiator::Programmatic,
+                    retargets_operation: false,
+                    settled_user_input_scroll_count: None,
+                }),
+                ..scroll_request_jumping_to(1, FloatPoint::default())
+            }],
+            start,
+        );
+        let halfway = start + Duration::from_milliseconds(100);
+        test.context.advance_smooth_scroll_animations(halfway);
+        let offset_before = test.offset().y;
+        assert!(offset_before > 500.0 && offset_before < 900.0);
+
+        test.present_anchored_layout(-36.0);
+        assert_eq!(test.offset().y, offset_before - 36.0);
+        test.context.advance_smooth_scroll_animations(halfway);
+        assert!((test.offset().y - (offset_before - 36.0)).abs() < 0.01);
+        test.context
+            .advance_smooth_scroll_animations(start + Duration::from_milliseconds(2000));
+        assert_eq!(test.offset(), FloatPoint { x: 0.0, y: 900.0 });
+        test.assert_only_operation_completed_is(operation_id);
+    }
+
+    #[test]
+    fn a_key_scroll_to_an_end_of_the_page_still_goes_there_after_scroll_anchoring() {
+        let start = MonotonicTime::from_nanoseconds(1_000_000_000);
+        for (key, destination) in [(KeyCode::Key_Home, 0.0), (KeyCode::Key_End, 1000.0)] {
+            let mut test = WheelTest::scrolled_to(AsyncScrollNodeKind::Viewport, 500.0);
+            test.context
+                .adopt_keyboard_scroll_state(keyboard_scroll_state_targeting(AsyncScrollNodeKind::Viewport));
+            assert!(test.context.handle_key_event(&scroll_key_down(key), start).accepted);
+            test.context
+                .advance_smooth_scroll_animations(start + Duration::from_milliseconds(50));
+            test.present_anchored_layout(48.0);
+            test.context
+                .advance_smooth_scroll_animations(start + Duration::from_milliseconds(500));
+            assert_eq!(test.offset(), FloatPoint { x: 0.0, y: destination });
+        }
     }
 
     #[test]

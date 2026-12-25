@@ -1178,6 +1178,16 @@ impl ContextPresenting {
         if painted.raster_size != self.raster_size() {
             return Err("raster");
         }
+        // Scroll anchoring moved the viewport along with the content of the next list, while the content of the list painted
+        // last is still where it was.
+        if painted
+            .frame_inputs
+            .presented_scroll_state_snapshot
+            .viewport_anchoring_total()
+            != inputs.presented_scroll_state_snapshot.viewport_anchoring_total()
+        {
+            return Err("scroll-anchoring");
+        }
         if painted
             .frame_inputs
             .visual_context_tree

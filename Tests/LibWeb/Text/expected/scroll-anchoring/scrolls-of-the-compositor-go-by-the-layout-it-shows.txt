@@ -1,0 +1,6 @@
+at first: page at 1500, compositor at 1500
+a box above grows by 300 as the user scrolls by 100: page at 1800, compositor at 1600
+once each has heard of the other: page at 1900, compositor at 1900
+the box shrinks again, and a script scrolls by 50: page at 1650, compositor at 1650
+a wheel step is on its way: true
+the box grew by 1000 meanwhile: page at 2750, compositor at 2750
