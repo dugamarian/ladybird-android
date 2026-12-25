@@ -311,6 +311,7 @@ outline-color: rgb(0, 0, 0)
 outline-offset: 0px
 outline-style: none
 outline-width: 3px
+overflow-anchor: auto
 overflow-block: visible
 overflow-clip-margin-block-end: 0px
 overflow-clip-margin-block-start: 0px
