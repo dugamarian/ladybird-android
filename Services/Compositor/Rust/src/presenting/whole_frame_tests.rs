@@ -8,7 +8,7 @@
 //! memory. What each frame shows is compared with its display list replayed whole, and the tiles the frames rastered
 //! are counted by layer and by why.
 
-use super::layer_overlay::RasterCountsByCause;
+use super::layer_overlay::{RasterCause, RasterCountsByCause};
 use super::{
     ContextPresenting, FrameToPaint, LayerPlanRequest, PresentingEnvironment, RasterCachesOfContexts, replay_into,
 };
@@ -28,6 +28,7 @@ use ak::time::{Duration, MonotonicTime};
 use libcompositing_rust::display_list::commands::{CompositorContextId, ContextRef, SpatialNodeIndex};
 use libcompositing_rust::display_list::layers::LayerStack;
 use libcompositing_rust::display_list::replay::{NoCompositedContexts, ReplaySelection};
+use libcompositing_rust::display_list::tile_keys::TileKeyChange;
 use libcompositing_rust::scrolling::{ScrollStateSnapshot, resolve_sticky_offsets};
 use libcompositing_rust::visual_context::{TransformDataRole, VisualContextTree};
 use libgfx_rust::{Color, FloatMatrix4x4, FloatPoint, IntRect, IntSize, scale_matrix, translation_matrix};
@@ -369,8 +370,29 @@ impl PresentedPage {
             .layers
             .iter()
             .filter(|layer| layer.raster_counts_since_reset.total() != 0)
-            .map(|layer| format!("{}: {}", layer.name, layer.raster_counts_since_reset.text()))
+            .map(|layer| {
+                let key_changes: Vec<_> = layer
+                    .key_changes_since_reset
+                    .iter()
+                    .map(|(change, tile_count)| format!("; {} x{tile_count}", change.text()))
+                    .collect();
+                format!(
+                    "{}: {}{}",
+                    layer.name,
+                    layer.raster_counts_since_reset.text(),
+                    key_changes.concat()
+                )
+            })
             .collect()
+    }
+
+    /// What changed the keys of the tiles rastered since the counts were zeroed.
+    fn key_changes(&self) -> Vec<(TileKeyChange, u64)> {
+        self.presenting
+            .layer_overlay
+            .latest_frame()
+            .map(|frame| frame.model.key_changes_since_reset.clone())
+            .unwrap_or_default()
     }
 
     fn reset_counts(&mut self) {
@@ -1569,6 +1591,84 @@ fn only_the_frosted_pills_in_view_filter_what_is_below_them() {
     }
 }
 
+// The layers overlay names what changed the key of each tile that is rastered anew. Where it could not, it would leave
+// whoever looks into why a page stutters with a count and no cause.
+#[test]
+fn the_layers_overlay_can_tell_what_changed_the_key_of_every_tile() {
+    only_count_work();
+    let mut scenarios_that_changed_keys = 0;
+    for mut scenario in scenarios(SMALL_VIEWPORT, 20) {
+        let mut presented = PresentedPage::new(&scenario.page, LayersOverlay::On);
+        for frame in 0..scenario.frame_count {
+            (scenario.change_before_frame)(&mut presented, frame);
+            presented.present();
+            let overlay = presented.presenting.layer_overlay.overlay_mut();
+            assert!(overlay.is_some_and(|overlay| overlay.notes_only_keys_of_layers_in_stack()));
+        }
+        let tiles_whose_key_changed = presented.raster_counts().of(RasterCause::ContentHashChanged);
+        let key_changes = presented.key_changes();
+        let changes_counted: u64 = key_changes.iter().map(|(_, tile_count)| tile_count).sum();
+        assert!(
+            changes_counted >= tiles_whose_key_changed
+                && key_changes
+                    .iter()
+                    .all(|(change, _)| *change != TileKeyChange::NotToldApart),
+            "{}: {tiles_whose_key_changed} tiles, {key_changes:?}",
+            scenario.name
+        );
+        scenarios_that_changed_keys += u32::from(tiles_whose_key_changed != 0);
+    }
+    assert!(scenarios_that_changed_keys >= 6, "{scenarios_that_changed_keys}");
+}
+
+#[test]
+fn the_layers_overlay_names_the_nodes_that_changed_the_keys_of_tiles() {
+    only_count_work();
+    let mut page = PageBuilder::new(SMALL_VIEWPORT, 600);
+    let document = page.document;
+    page.fill(IntRect::new(0, 0, 300, 600), color_of_part(7400), document);
+    let cards = [IntRect::new(20, 60, 200, 100), IntRect::new(20, 180, 200, 100)].map(|bounds| {
+        let card = page.box_to_move_without_a_word(document, bounds);
+        page.fill(bounds, color_of_part(7401), card);
+        card
+    });
+    let faded = page.group(document, 0.5);
+    page.fill(IntRect::new(20, 300, 200, 100), color_of_part(7402), faded);
+    let mut presented = PresentedPage::new(&page.finish(), LayersOverlay::On);
+    presented.present();
+    presented.reset_counts();
+
+    // Both cards are in one tile, whose key changed in one way as a whole.
+    for card in cards {
+        presented.move_box(card, down_by(20));
+    }
+    presented.present();
+    let change_of_cards = format!("s{} moved x1; s{} moved x1", cards[0].spatial.0, cards[1].spatial.0);
+    assert_eq!(presented.key_changes(), [(TileKeyChange::Moved(None), 1)]);
+    let lines = presented.lines_of_layers_rastered();
+    assert!(
+        lines.len() == 1 && lines[0].ends_with(&format!("; {change_of_cards}")),
+        "{lines:?}"
+    );
+
+    // Long enough after, for the page not to be taken to keep changing it.
+    for _ in 0..70 {
+        presented.present();
+    }
+    presented.fade_group(faded, 0.6);
+    presented.present();
+    let lines = presented.lines_of_layers_rastered();
+    let change_of_group = format!("effect e{} x1", faded.effect.0);
+    assert!(
+        lines.len() == 1 && lines[0].contains(&change_of_cards) && lines[0].contains(&change_of_group),
+        "{lines:?}"
+    );
+    assert_eq!(
+        presented.key_changes(),
+        [(TileKeyChange::Moved(None), 1), (TileKeyChange::Effect(None), 1)]
+    );
+}
+
 // A card that a script grows and shrinks by small steps, as pages do that zoom a picture in as it scrolls into view: its
 // pixels are drawn anew as the compositor notices that the script keeps changing it, and once it is at rest.
 #[test]
@@ -1638,6 +1738,9 @@ fn measure(mut scenario: Scenario) -> String {
     );
     for line in presented.lines_of_layers_rastered() {
         let _ = writeln!(report, "    {line}");
+    }
+    for (change, tile_count) in presented.key_changes() {
+        let _ = writeln!(report, "    {tile_count} keys changed: {}", change.text());
     }
 
     if std::env::var_os("SHOW_FRAMES_OF_MANY_TILES").is_some() {

@@ -43,6 +43,10 @@ pub(super) struct TileAheadOfScroll {
 }
 
 impl TileAheadOfScroll {
+    pub(super) fn tile_of_layer(&self, layer_index: LayerIndex) -> Option<&TileShownInFrame> {
+        (self.layer_index == layer_index).then_some(&self.tile)
+    }
+
     /// The nearest tile that the layer lacks where the frame scrolls it to, if that is nearer than `nearest_so_far` of
     /// the layers below it.
     #[allow(clippy::too_many_arguments)]

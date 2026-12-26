@@ -11,27 +11,31 @@
 //! compositor layers window, with the statistics of the frames.
 
 use super::frame_statistics::{FrameStatistics, FrameWorkCounts};
-use super::tiles::MemoryOfTiles;
+use super::tiles::{MemoryOfTiles, TileShownInFrame};
 use crate::overlays::{
     CompositorLayersOverlayState, OverlayLabel, OverlayLabelShaper, OverlayRecorder, OverlayRecords, font_family_name,
 };
 use ak::time::{Duration, MonotonicTime};
 use libcompositing_rust::display_list::layers::{LayerIdentity, LayerIndex, SpaceToFrame};
+use libcompositing_rust::display_list::storage::DisplayListStorage;
+use libcompositing_rust::display_list::tile_keys::{ContentHash, PartsOfTileKey, TileKeyChange};
 use libcompositing_rust::display_list::tiles::TileCoord;
 use libcompositing_rust::ipc_types::{
     Compositing_CompositorLayerDescription as CompositorLayerDescription,
     Compositing_CompositorLayerNodeDescription as CompositorLayerNodeDescription,
     Compositing_CompositorLayersDescription as CompositorLayersDescription,
     Compositing_CompositorTileHighlightDescription as CompositorTileHighlightDescription,
+    Compositing_CompositorTileKeyChangeDescription as CompositorTileKeyChangeDescription,
     Compositing_VisualContextNodeKind as VisualContextNodeKind,
 };
+use libcompositing_rust::visual_context::VisualContextTree;
 use libgfx_rust::{Color, FloatPoint, IntPoint, IntRect, IntSize};
 use libipc_rust::wire::Utf8String;
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap, HashSet, btree_map};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 pub const RASTER_HIGHLIGHT_FADE_DURATION: Duration = Duration::from_milliseconds(500);
 const MAXIMUM_CACHED_LABEL_COUNT: usize = 4096;
@@ -40,6 +44,12 @@ const SHORTEST_TIME_BETWEEN_PUBLISHED_DESCRIPTIONS: Duration = Duration::from_mi
 // The compositor layers window lists no more layers, and no longer names of them, than a person can read.
 const MAXIMUM_LISTED_LAYER_COUNT: usize = 256;
 const MAXIMUM_LISTED_LAYER_NAME_LENGTH: usize = 1024;
+// For each layer, the overlay tells apart no more changes of keys than this, and the layers window lists no more of them
+// than a person can take in.
+const MAXIMUM_COUNTED_KEY_CHANGE_COUNT: usize = 256;
+const MAXIMUM_LISTED_KEY_CHANGE_COUNT: usize = 5;
+// How many layers the overlay keeps the counts of, though some of them left the stack.
+const MAXIMUM_LAYER_COUNT_WITH_RASTER_COUNTS: usize = 1024;
 // A frame labels at most this many tiles of the selected layers, so that layers of very many tiles shape and place few
 // labels, which the cache of labels holds.
 const MAXIMUM_LABELED_TILE_COUNT: usize = 1024;
@@ -112,6 +122,11 @@ impl RasterCountsByCause {
         self.0[cause as usize] += 1;
     }
 
+    #[cfg(test)]
+    pub(super) fn of(&self, cause: RasterCause) -> u64 {
+        self.0[cause as usize]
+    }
+
     pub fn total(&self) -> u64 {
         self.0.iter().sum()
     }
@@ -130,6 +145,46 @@ impl RasterCountsByCause {
             .collect::<Vec<_>>()
             .join(", ")
     }
+}
+
+/// What the keys of tiles were changed by, and how many tiles each change had rastered. A tile whose key several changes
+/// went into counts for each of them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct KeyChangeCounts {
+    tiles_by_change: HashMap<TileKeyChange, u64>,
+}
+
+impl KeyChangeCounts {
+    fn add(&mut self, change: TileKeyChange, tile_count: u64) {
+        let told_apart =
+            self.tiles_by_change.len() < MAXIMUM_COUNTED_KEY_CHANGE_COUNT || self.tiles_by_change.contains_key(&change);
+        let change = if told_apart { change } else { change.without_node() };
+        *self.tiles_by_change.entry(change).or_default() += tile_count;
+    }
+
+    /// As the nodes that the changes name are no longer those of the tree.
+    fn forget_nodes(&mut self) {
+        for (change, tile_count) in std::mem::take(&mut self.tiles_by_change) {
+            self.add(change.without_node(), tile_count);
+        }
+    }
+
+    fn most_counted_first(&self) -> Vec<(TileKeyChange, u64)> {
+        let mut changes: Vec<_> = self
+            .tiles_by_change
+            .iter()
+            .map(|(&change, &tile_count)| (change, tile_count))
+            .collect();
+        changes.sort_by_key(|&(change, tile_count)| (std::cmp::Reverse(tile_count), change));
+        changes
+    }
+}
+
+/// The tiles rastered since the counts were last zeroed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct RasterCounts {
+    by_cause: RasterCountsByCause,
+    by_key_change: KeyChangeCounts,
 }
 
 /// How a canvas, video or nested context layer reaches the screen.
@@ -209,6 +264,17 @@ pub enum NamedVisualContextNode {
     Effect(u32),
 }
 
+impl NamedVisualContextNode {
+    /// The node that changed keys, where it is of a kind that the page names the element of.
+    fn of_key_change(change: TileKeyChange) -> Option<Self> {
+        match change {
+            TileKeyChange::Moved(node) | TileKeyChange::CameInOrLeft(node) => node.map(|node| Self::Spatial(node.0)),
+            TileKeyChange::Effect(node) => node.map(|node| Self::Effect(node.0)),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelLayer {
     pub identity: LayerIdentity,
@@ -228,6 +294,8 @@ pub struct ModelLayer {
     pub content: ModelLayerContent,
     /// The tiles of the layer rastered since the counts were last zeroed.
     pub raster_counts_since_reset: RasterCountsByCause,
+    /// What had the most of those tiles rastered whose key changed, the most counted first.
+    pub key_changes_since_reset: Vec<(TileKeyChange, u64)>,
 }
 
 impl ModelLayer {
@@ -294,6 +362,8 @@ pub struct LayerOverlayModel {
     pub raster_counts_since_reset: RasterCountsByCause,
     /// How many frames rastered tiles since the counts were last zeroed.
     pub frames_rastering_since_reset: u64,
+    /// What changed the keys of those tiles, whichever nodes it was, the most counted first.
+    pub key_changes_since_reset: Vec<(TileKeyChange, u64)>,
 }
 
 /// Per layer of a model, from the base layer up, given whether each is hidden, whether the layers window lists it: only
@@ -468,6 +538,35 @@ impl LayerOverlayModel {
         )
     }
 
+    /// Tells what the keys of the tiles rastered since the reset were changed by, or nothing if none was.
+    fn key_changes_since_reset(&self) -> Option<String> {
+        let changes: Vec<String> = self
+            .key_changes_since_reset
+            .iter()
+            .map(|(change, tile_count)| format!("{tile_count} {}", change.text()))
+            .collect();
+        (!changes.is_empty()).then(|| format!("keys changed since reset: {}", changes.join(", ")))
+    }
+
+    /// Tells of the tiles that layers rastered since the reset which have left the stack.
+    fn tiles_of_layers_that_left_the_stack(&self) -> Option<String> {
+        let tiles_of_layers_in_stack: u64 = self
+            .layers
+            .iter()
+            .map(|layer| layer.raster_counts_since_reset.total())
+            .sum();
+        let tile_count = self
+            .raster_counts_since_reset
+            .total()
+            .saturating_sub(tiles_of_layers_in_stack);
+        (tile_count != 0).then(|| {
+            format!(
+                "{} rastered since reset by layers that are no longer there",
+                count_with_noun(tile_count, "tile", "tiles")
+            )
+        })
+    }
+
     pub fn description_for_layers_window(&self) -> CompositorLayersDescription {
         let rgb_of_color =
             |color: Color| u32::from(color.red()) << 16 | u32::from(color.green()) << 8 | u32::from(color.blue());
@@ -492,7 +591,19 @@ impl LayerOverlayModel {
                 count_with_noun(unlisted_layer_count as u64, "layer", "layers")
             ));
         }
+        notes.extend(self.tiles_of_layers_that_left_the_stack());
         notes.extend(self.notes_of_layer_stack.iter().cloned());
+        let description_of_node = |node: NamedVisualContextNode| {
+            let (kind, index) = match node {
+                NamedVisualContextNode::Spatial(index) => (VisualContextNodeKind::Spatial, index),
+                NamedVisualContextNode::Effect(index) => (VisualContextNodeKind::Effect, index),
+            };
+            CompositorLayerNodeDescription {
+                kind,
+                index,
+                element: Default::default(),
+            }
+        };
         CompositorLayersDescription {
             layers: listed_layers
                 .into_iter()
@@ -506,23 +617,18 @@ impl LayerOverlayModel {
                     rgb_of_outline: rgb_of_color(layer.color()),
                     hidden: layer.hidden,
                     visible_rect_in_viewport: layer.shown_bounds_in_frame(self.viewport_rect),
-                    nodes: layer
-                        .nodes_named
-                        .iter()
-                        .map(|node| {
-                            let (kind, index) = match *node {
-                                NamedVisualContextNode::Spatial(index) => (VisualContextNodeKind::Spatial, index),
-                                NamedVisualContextNode::Effect(index) => (VisualContextNodeKind::Effect, index),
-                            };
-                            CompositorLayerNodeDescription {
-                                kind,
-                                index,
-                                element: Default::default(),
-                            }
-                        })
-                        .collect(),
+                    nodes: layer.nodes_named.iter().copied().map(description_of_node).collect(),
                     tiles_rastered_since_reset: layer.raster_counts_since_reset.total(),
                     raster_causes_since_reset: layer.raster_counts_since_reset.text().into(),
+                    key_changes_since_reset: layer
+                        .key_changes_since_reset
+                        .iter()
+                        .map(|&(change, tile_count)| CompositorTileKeyChangeDescription {
+                            what: change.text().into(),
+                            node: NamedVisualContextNode::of_key_change(change).map(description_of_node),
+                            tile_count,
+                        })
+                        .collect(),
                 })
                 .collect(),
             notes: notes.into_iter().map(Into::into).collect(),
@@ -601,6 +707,22 @@ struct RasterHistoryOfTile {
     last_rastered_at: MonotonicTime,
 }
 
+/// What a tile that a layer shows is keyed with.
+struct KeyOfTileShown {
+    content_hash: ContentHash,
+    parts: PartsOfTileKey,
+    list: Weak<DisplayListStorage>,
+    /// What changed since the layer showed a tile with another key at the cell, if it is known to have.
+    changes: Vec<TileKeyChange>,
+}
+
+/// The list and the tree that a frame shows.
+#[derive(Clone, Copy)]
+pub struct PageShownByFrame<'a> {
+    pub list: &'a Arc<DisplayListStorage>,
+    pub tree: &'a VisualContextTree,
+}
+
 #[derive(Default)]
 struct ShapedLabelCache {
     font_family: Option<Utf8String>,
@@ -653,16 +775,20 @@ pub struct LayerOverlayFrame {
     pub highlights_fade_until: Option<MonotonicTime>,
 }
 
-/// What the overlay keeps while it is switched on: how often each tile was rastered, and why last, how many tiles of
-/// each layer were rastered since the window last zeroed the counts, and what the compositor layers window was told
-/// last. A layer keeps the raster history of a tile while the layer holds the tile or the tile is highlighted. A frame
-/// that does neither drops that history, and the count starts again from zero.
+/// What the overlay keeps while it is switched on: how often each tile was rastered, and why last, what the tiles that
+/// the layers show are keyed with, how many tiles of each layer were rastered since the window last zeroed the counts,
+/// and what the compositor layers window was told last. A layer keeps the raster history of a tile while the layer
+/// holds the tile or the tile is highlighted. A frame that does neither drops that history, and the count starts again
+/// from zero.
 #[derive(Default)]
 pub struct LayerOverlay {
     state_from_ui: CompositorLayersOverlayState,
     raster_history_of_tiles_by_layer: HashMap<LayerIdentity, BTreeMap<TileCoord, RasterHistoryOfTile>>,
-    raster_counts_since_reset_by_layer: HashMap<LayerIdentity, RasterCountsByCause>,
-    raster_counts_since_reset: RasterCountsByCause,
+    keys_of_tiles_by_layer: HashMap<LayerIdentity, BTreeMap<TileCoord, KeyOfTileShown>>,
+    raster_counts_since_reset_by_layer: HashMap<LayerIdentity, RasterCounts>,
+    raster_counts_since_reset: RasterCounts,
+    /// The tree whose nodes the counts of changed keys name.
+    structural_epoch: u64,
     frames_rastering_since_reset: u64,
     painted_at_of_latest_frame_counted: Option<MonotonicTime>,
     frame_statistics: FrameStatistics,
@@ -675,6 +801,40 @@ pub struct LayerOverlay {
 }
 
 impl LayerOverlay {
+    /// Takes in which tiles a layer is about to show, and what each is keyed with, which `parts_of_key` tells. The layer
+    /// lets go of its tiles past `kept_rect`.
+    pub fn note_keys_of_tiles<'a>(
+        &mut self,
+        layer_identity: LayerIdentity,
+        tiles: impl Iterator<Item = &'a TileShownInFrame>,
+        kept_rect: IntRect,
+        page: PageShownByFrame<'_>,
+        parts_of_key: impl Fn(TileCoord) -> PartsOfTileKey,
+    ) {
+        let keys = self.keys_of_tiles_by_layer.entry(layer_identity).or_default();
+        keys.retain(|coord, _| !coord.cell_rect().intersected(kept_rect).is_empty());
+        for tile in tiles {
+            let earlier = keys.get(&tile.coord);
+            if earlier.is_some_and(|earlier| earlier.content_hash == tile.content_hash) {
+                continue;
+            }
+            let parts = parts_of_key(tile.coord);
+            let changes = earlier.map_or_else(Vec::new, |earlier| {
+                let draws_same_list = std::ptr::eq(earlier.list.as_ptr(), Arc::as_ptr(page.list));
+                parts.changes_since(&earlier.parts, page.tree, draws_same_list)
+            });
+            keys.insert(
+                tile.coord,
+                KeyOfTileShown {
+                    content_hash: tile.content_hash,
+                    parts,
+                    list: Arc::downgrade(page.list),
+                    changes,
+                },
+            );
+        }
+    }
+
     /// Takes in that a frame painted at `painted_at` rastered the tile at `coord` of the layer, or painted it straight
     /// into the frame.
     pub fn record_raster(
@@ -702,11 +862,39 @@ impl LayerOverlay {
         history.last_cause = cause;
         history.last_rect_in_layer_space = rect_in_layer_space;
         history.last_rastered_at = painted_at;
-        self.raster_counts_since_reset_by_layer
+        let counts_of_layer = self
+            .raster_counts_since_reset_by_layer
             .entry(layer_identity)
-            .or_default()
-            .count(cause);
-        self.raster_counts_since_reset.count(cause);
+            .or_default();
+        counts_of_layer.by_cause.count(cause);
+        self.raster_counts_since_reset.by_cause.count(cause);
+        if cause != RasterCause::ContentHashChanged {
+            return;
+        }
+        let key = self
+            .keys_of_tiles_by_layer
+            .get(&layer_identity)
+            .and_then(|keys| keys.get(&coord));
+        // The layer can hold a tile from before the overlay was switched on.
+        let changes = match key {
+            Some(key) if !key.changes.is_empty() => key.changes.as_slice(),
+            _ => &[TileKeyChange::NotToldApart],
+        };
+        for &change in changes {
+            counts_of_layer.by_key_change.add(change, 1);
+        }
+        let kinds: BTreeSet<_> = changes.iter().map(|change| change.without_node()).collect();
+        for kind in kinds {
+            self.raster_counts_since_reset.by_key_change.add(kind, 1);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn notes_only_keys_of_layers_in_stack(&self) -> bool {
+        let layers = self.latest_frame.as_ref().map_or(&[][..], |frame| &frame.model.layers);
+        self.keys_of_tiles_by_layer
+            .keys()
+            .all(|identity| layers.iter().any(|layer| layer.identity == *identity))
     }
 
     fn take_state_from_ui(&mut self, state_from_ui: &CompositorLayersOverlayState) {
@@ -721,7 +909,7 @@ impl LayerOverlay {
 
     fn reset_raster_counts(&mut self) {
         self.raster_counts_since_reset_by_layer.clear();
-        self.raster_counts_since_reset = RasterCountsByCause::default();
+        self.raster_counts_since_reset = RasterCounts::default();
         self.frames_rastering_since_reset = 0;
         self.frame_statistics.reset();
         for history in self
@@ -780,6 +968,7 @@ impl LayerOverlay {
         self.unpublished_description_waits_until = None;
         let mut description = latest_frame.model.description_for_layers_window();
         let mut frame_statistics = self.frame_statistics.lines(display_refresh_rate);
+        frame_statistics.extend(latest_frame.model.key_changes_since_reset());
         let memory = memory_of_tiles();
         frame_statistics.push(format!(
             "tiles hold {}, {} more is kept for later",
@@ -862,7 +1051,7 @@ impl LayerOverlay {
     }
 
     /// Gives the model of a frame painted at `painted_at` the counts of tiles rastered since the window last zeroed
-    /// them. The counts of a layer that left the stack stay only in those of all layers.
+    /// them.
     fn merge_raster_counts_since_reset_into(&mut self, model: &mut LayerOverlayModel, painted_at: MonotonicTime) {
         // A frame is worked out again where presenting to the window server fails, and counts once.
         if model.work_counts_of_frame.tiles_rastered != 0 && self.painted_at_of_latest_frame_counted != Some(painted_at)
@@ -871,16 +1060,29 @@ impl LayerOverlay {
             self.painted_at_of_latest_frame_counted = Some(painted_at);
         }
         let identities_of_layers: HashSet<LayerIdentity> = model.layers.iter().map(|layer| layer.identity).collect();
-        self.raster_counts_since_reset_by_layer
+        // A layer that leaves the stack lets go of its tiles, and has its counts again if it comes back.
+        self.keys_of_tiles_by_layer
             .retain(|identity, _| identities_of_layers.contains(identity));
-        for layer in &mut model.layers {
-            layer.raster_counts_since_reset = self
-                .raster_counts_since_reset_by_layer
-                .get(&layer.identity)
-                .copied()
-                .unwrap_or_default();
+        if self.raster_counts_since_reset_by_layer.len() > MAXIMUM_LAYER_COUNT_WITH_RASTER_COUNTS {
+            self.raster_counts_since_reset_by_layer
+                .retain(|identity, _| identities_of_layers.contains(identity));
         }
-        model.raster_counts_since_reset = self.raster_counts_since_reset;
+        if self.structural_epoch != model.visual_context_tree_structural_epoch {
+            self.structural_epoch = model.visual_context_tree_structural_epoch;
+            for counts in self.raster_counts_since_reset_by_layer.values_mut() {
+                counts.by_key_change.forget_nodes();
+            }
+        }
+        for layer in &mut model.layers {
+            let Some(counts) = self.raster_counts_since_reset_by_layer.get(&layer.identity) else {
+                continue;
+            };
+            layer.raster_counts_since_reset = counts.by_cause;
+            layer.key_changes_since_reset = counts.by_key_change.most_counted_first();
+            layer.key_changes_since_reset.truncate(MAXIMUM_LISTED_KEY_CHANGE_COUNT);
+        }
+        model.raster_counts_since_reset = self.raster_counts_since_reset.by_cause;
+        model.key_changes_since_reset = self.raster_counts_since_reset.by_key_change.most_counted_first();
         model.frames_rastering_since_reset = self.frames_rastering_since_reset;
     }
 
@@ -1300,6 +1502,7 @@ impl LayerOverlaySwitch {
 mod tests {
     use super::super::frame_statistics::CostOfFrame;
     use super::*;
+    use libcompositing_rust::display_list::commands::{ClipNodeIndex, EffectNodeIndex, SpatialNodeIndex};
     use libcompositing_rust::display_list::layers::CompositingIdentity;
 
     fn painted_layer_identity(node: u64) -> LayerIdentity {
@@ -1321,6 +1524,7 @@ mod tests {
             space_to_frame: SpaceToFrame::Offset(IntPoint::default()),
             composite_clip: None,
             raster_counts_since_reset: RasterCountsByCause::default(),
+            key_changes_since_reset: Vec::new(),
             content: ModelLayerContent::Painted {
                 presentation: PaintedLayerPresentation::ShownByWindowServer,
                 tiles: held_coords
@@ -1362,6 +1566,7 @@ mod tests {
             visual_context_tree_structural_epoch: 0,
             raster_counts_since_reset: RasterCountsByCause::default(),
             frames_rastering_since_reset: 0,
+            key_changes_since_reset: Vec::new(),
         }
     }
 
@@ -1500,6 +1705,129 @@ mod tests {
         assert_eq!(
             take_statistics_to_publish(&mut overlay, 400),
             Some(vec![line_of_memory.to_owned()])
+        );
+    }
+
+    fn moved(node: u32) -> TileKeyChange {
+        TileKeyChange::Moved(Some(SpatialNodeIndex(node)))
+    }
+
+    // A page can move thousands of boxes.
+    #[test]
+    fn changes_of_keys_past_those_told_apart_are_counted_without_their_nodes() {
+        let mut counts = KeyChangeCounts::default();
+        for node in 0..MAXIMUM_COUNTED_KEY_CHANGE_COUNT as u32 + 10 {
+            counts.add(moved(node), 1);
+        }
+        counts.add(moved(3), 4);
+        assert_eq!(
+            counts.most_counted_first()[..3],
+            [(TileKeyChange::Moved(None), 10), (moved(3), 5), (moved(0), 1)]
+        );
+        assert_eq!(counts.tiles_by_change.len(), MAXIMUM_COUNTED_KEY_CHANGE_COUNT + 1);
+        counts.forget_nodes();
+        assert_eq!(
+            counts.most_counted_first(),
+            [(TileKeyChange::Moved(None), MAXIMUM_COUNTED_KEY_CHANGE_COUNT as u64 + 14)]
+        );
+    }
+
+    #[test]
+    fn the_layers_window_is_told_what_changed_the_keys_of_tiles_while_their_layers_come_and_go() {
+        let [layer, layer_that_leaves] = [1, 2].map(painted_layer_identity);
+        let mut overlay = LayerOverlay::default();
+        let mut count = |identity: LayerIdentity, change: TileKeyChange, tile_count: u64| {
+            let counts = overlay.raster_counts_since_reset_by_layer.entry(identity).or_default();
+            for _ in 0..tile_count {
+                counts.by_cause.count(RasterCause::ContentHashChanged);
+                overlay
+                    .raster_counts_since_reset
+                    .by_cause
+                    .count(RasterCause::ContentHashChanged);
+            }
+            counts.by_key_change.add(change, tile_count);
+            overlay
+                .raster_counts_since_reset
+                .by_key_change
+                .add(change.without_node(), tile_count);
+        };
+        count(layer, moved(4), 7);
+        count(layer, TileKeyChange::Clip(Some(ClipNodeIndex(5))), 2);
+        count(layer, TileKeyChange::Effect(Some(EffectNodeIndex(6))), 3);
+        for node in 10..10 + MAXIMUM_LISTED_KEY_CHANGE_COUNT as u32 {
+            count(layer, moved(node), 1);
+        }
+        count(layer_that_leaves, moved(4), 8);
+
+        let mut describe = |layers: &[LayerIdentity], structural_epoch: u64| {
+            let layers = layers.iter().map(|&layer| painted_layer_holding(layer, &[])).collect();
+            let mut model = LayerOverlayModel {
+                visual_context_tree_structural_epoch: structural_epoch,
+                ..model_of(layers)
+            };
+            overlay.merge_raster_counts_since_reset_into(&mut model, MonotonicTime::default());
+            let description = model.description_for_layers_window();
+            let changes_of_layers: Vec<Vec<_>> = description
+                .layers
+                .iter()
+                .map(|layer| {
+                    layer
+                        .key_changes_since_reset
+                        .iter()
+                        .map(|change| {
+                            let node = change.node.as_ref().map(|node| (node.kind, node.index));
+                            (change.what.as_str().unwrap().to_owned(), node, change.tile_count)
+                        })
+                        .collect()
+                })
+                .collect();
+            let notes = description.notes.iter().map(|note| note.as_str().unwrap().to_owned());
+            (
+                changes_of_layers,
+                notes.collect::<Vec<_>>(),
+                model.key_changes_since_reset(),
+            )
+        };
+        let changes_of_all = "keys changed since reset: 20 moved, 3 effect, 2 clip";
+        let spatial = |index: u32| Some((VisualContextNodeKind::Spatial, index));
+        let changes_of_layer = [
+            ("s4 moved".to_owned(), spatial(4), 7),
+            ("effect e6".to_owned(), Some((VisualContextNodeKind::Effect, 6)), 3),
+            ("clip c5".to_owned(), None, 2),
+            ("s10 moved".to_owned(), spatial(10), 1),
+            ("s11 moved".to_owned(), spatial(11), 1),
+        ];
+        assert_eq!(
+            describe(&[layer, layer_that_leaves], 0),
+            (
+                vec![changes_of_layer.to_vec(), vec![("s4 moved".to_owned(), spatial(4), 8)]],
+                Vec::new(),
+                Some(changes_of_all.to_owned())
+            )
+        );
+        assert_eq!(
+            describe(&[layer], 0),
+            (
+                vec![changes_of_layer.to_vec()],
+                vec!["8 tiles rastered since reset by layers that are no longer there".to_owned()],
+                Some(changes_of_all.to_owned())
+            )
+        );
+        // The nodes of another tree have other names, and a layer that comes back still has what it counted.
+        assert_eq!(
+            describe(&[layer, layer_that_leaves], 1),
+            (
+                vec![
+                    vec![
+                        ("moved".to_owned(), None, 12),
+                        ("effect".to_owned(), None, 3),
+                        ("clip".to_owned(), None, 2),
+                    ],
+                    vec![("moved".to_owned(), None, 8)]
+                ],
+                Vec::new(),
+                Some(changes_of_all.to_owned())
+            )
         );
     }
 

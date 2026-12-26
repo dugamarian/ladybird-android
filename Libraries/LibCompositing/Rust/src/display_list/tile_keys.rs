@@ -54,11 +54,14 @@ use std::sync::Arc;
 
 mod chunk_placement;
 mod coverage;
+mod parts_of_key;
 
 pub(crate) use chunk_placement::ChunkRecord;
 pub use chunk_placement::{ChunkPlacedInRasterSpace, PlacedRecordRangeIndex, RecordIndexInChunk, RecordTable};
 use chunk_placement::{PlacedRecordRange, background_color_animation_effect_of};
 pub use coverage::TileCoverage;
+use parts_of_key::LiveContentRead;
+pub use parts_of_key::{LiveContentKind, PartsOfTileKey, TileKeyChange};
 
 pub type ContentHash = u128;
 
@@ -660,6 +663,32 @@ impl ContentHashesNearArea {
     }
 }
 
+fn write_records_of_placed_range_near_area(
+    hasher: &mut ContentHasher,
+    chunk: &ListChunk,
+    range: &PlacedRecordRange,
+    area: FloatRect,
+) {
+    match &range.device_aligned_fill {
+        Some(fill) => {
+            hasher.write_content_hash(fill.content_hash_except_rects);
+            fill.rect.write_part_within_or_whole_if_corner_reaches_in(hasher, area);
+            // The inner rect's corners curve only within the outer rect's, whose part tells of them.
+            if let Some(unfilled_inner_rect) = &fill.unfilled_inner_rect_of_ring {
+                unfilled_inner_rect.write_part_within_or_whole_if_corner_reaches_in(hasher, area);
+            }
+        }
+        None => {
+            for record in chunk
+                .record_table()
+                .records_in(range.first_record_index..range.end_record_index)
+            {
+                hasher.write_content_hash(record.content_hash_of_bytes);
+            }
+        }
+    }
+}
+
 /// Index in a binding's `held_chunks`. A layer can skip chunks, and a list can name the same chunk more than once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct HeldChunkIndex(u32);
@@ -688,6 +717,23 @@ pub struct KeyedTile {
 }
 
 impl KeyedTile {
+    /// The part of the rect that the rasters of the tile's space stay within that tiles of its cell read, or none where
+    /// they read nothing past the cell.
+    fn part_of_raster_extent_that_tiles_of_cell_read(
+        &self,
+        rect_rasters_stay_within: Option<IntRect>,
+    ) -> Option<IntRect> {
+        rect_rasters_stay_within.and_then(|within| match self.raster_margin_in_device_pixels {
+            Some(0) => None,
+            Some(margin) => {
+                Some(within.intersected(
+                    with_tile_border(self.coord.cell_rect()).inflated_edges(margin, margin, margin, margin),
+                ))
+            }
+            None => Some(within),
+        })
+    }
+
     pub fn content_hash_with_gain_map_headroom(&self, headroom: f32) -> ContentHash {
         let mut hasher = ContentHasher::new();
         hasher.write_content_hash(self.content_hash);
@@ -1317,6 +1363,12 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
     fn write_clip_node(&self, hasher: &mut ContentHasher, clip: ClipNodeIndex) {
         let node = &self.list.tree.clip_nodes[clip.0 as usize];
         hasher.write_content_hash(self.spatial_content_hash(node.spatial));
+        self.write_values_of_clip_node(hasher, clip);
+    }
+
+    /// What the page says of the clip, wherever the clip is.
+    fn write_values_of_clip_node(&self, hasher: &mut ContentHasher, clip: ClipNodeIndex) {
+        let node = &self.list.tree.clip_nodes[clip.0 as usize];
         hasher.write_bool(node.clips_everything);
         match &node.data {
             ClipNodeData::Rect(data) => {
@@ -1458,14 +1510,20 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
         output_clip_hash: ContentHash,
         scope: EffectHashScope,
     ) -> ContentHash {
-        let tree = self.list.tree;
-        let node = &tree.effect_nodes[effect.0 as usize];
         let mut hasher = ContentHasher::new();
         // Sibling nodes of equal values are composited as a group each, so the index tells them apart.
         hasher.write_u32(effect.0);
         hasher.write_content_hash(parent_hash);
-        hasher.write_content_hash(self.spatial_content_hash(node.spatial));
+        hasher.write_content_hash(self.spatial_content_hash(self.list.tree.effect_nodes[effect.0 as usize].spatial));
         hasher.write_content_hash(output_clip_hash);
+        self.write_values_of_effect_node(&mut hasher, effect, scope);
+        hasher.finish()
+    }
+
+    /// What the page says of the effect, wherever the effect is.
+    fn write_values_of_effect_node(&self, hasher: &mut ContentHasher, effect: EffectNodeIndex, scope: EffectHashScope) {
+        let tree = self.list.tree;
+        let node = &tree.effect_nodes[effect.0 as usize];
         hasher.write_bool(tree.root_isolation_effect == Some(effect));
         let tiles_leave_effect_out = self.list.compositor_composites(effect);
         hasher.write_bool(tiles_leave_effect_out);
@@ -1503,7 +1561,7 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
                     Some((chunk, record)) if scope != EffectHashScope::WhatPlacingReads => {
                         hasher.write_content_hash(record.content_hash_of_bytes);
                         if record.frame_state_read_flags != 0 {
-                            self.write_frame_state_read_by_record(&mut hasher, chunk, record);
+                            self.write_frame_state_read_by_record(hasher, chunk, record);
                         }
                     }
                     _ => hasher.write_u64(u64::MAX),
@@ -1512,7 +1570,6 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
             EffectNodeData::BackgroundColorAnimation => hasher.write_u32(3),
             EffectNodeData::Dead => hasher.write_u32(4),
         }
-        hasher.finish()
     }
 
     fn context_content_hash(&self, context: ContextRef, scope: EffectHashScope) -> ContentHash {
@@ -1533,29 +1590,21 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
         hasher.write_content_hash(self.spatial_content_hash(range.context.spatial));
         hasher.write_content_hash(self.clip_content_hash_near_area(range.context.clip, near_area));
         hasher.write_content_hash(self.effect_content_hash_inside_tiles_near_area(range.context.effect, near_area));
-        match &range.device_aligned_fill {
-            Some(fill) => {
-                hasher.write_content_hash(fill.content_hash_except_rects);
-                fill.rect
-                    .write_part_within_or_whole_if_corner_reaches_in(&mut hasher, near_area.area);
-                // The inner rect's corners curve only within the outer rect's, whose part tells of them.
-                if let Some(unfilled_inner_rect) = &fill.unfilled_inner_rect_of_ring {
-                    unfilled_inner_rect.write_part_within_or_whole_if_corner_reaches_in(&mut hasher, near_area.area);
-                }
-            }
-            None => {
-                for record in chunk
-                    .record_table()
-                    .records_in(range.first_record_index..range.end_record_index)
-                {
-                    hasher.write_content_hash(record.content_hash_of_bytes);
-                }
-            }
-        }
+        write_records_of_placed_range_near_area(&mut hasher, chunk, range, near_area.area);
         hasher.finish()
     }
 
     fn write_frame_state_read_by_record(&self, hasher: &mut ContentHasher, chunk: &ListChunk, record: &ChunkRecord) {
+        self.for_each_frame_state_read_by_record(chunk, record, |_, write_state| write_state(hasher));
+    }
+
+    /// Hands `visit` each piece of frame state that the record reads, as what writes it into a hasher.
+    fn for_each_frame_state_read_by_record(
+        &self,
+        chunk: &ListChunk,
+        record: &ChunkRecord,
+        mut visit: impl FnMut(LiveContentRead, &dyn Fn(&mut ContentHasher)),
+    ) {
         let list = self.list;
         let frame_state = &list.frame_state;
         let record_bytes = &chunk.records()[record.offset as usize..record.end_offset as usize];
@@ -1563,34 +1612,34 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
         let tree = list.tree;
         for_each_command_including_nested(record_bytes, &mut |command_type, _, payload| {
             if let Some(content) = live_content_of(command_type, payload) {
-                hasher.write_u32(match content {
-                    LiveContent::Canvas(_) => 1,
-                    LiveContent::VideoFrame(_) => 2,
-                    LiveContent::ImageFrame(_) => 3,
-                    LiveContent::CompositedContext(_) => 4,
-                    LiveContent::Caret => 5,
-                    LiveContent::ScrollBar { .. } => 6,
-                });
-                write_live_content_shown_by_frame(hasher, frame_state, content, command_type, payload);
-                match content {
-                    LiveContent::CompositedContext(_) => {
-                        let command = read_command::<DrawCompositedContext>(payload);
-                        hasher.write_bool(tree.translations_snap_to_device_pixels(command.spatial_node_index));
+                let read = LiveContentRead::of(content);
+                visit(read, &|hasher| {
+                    hasher.write_u32(read.kind as u32);
+                    write_live_content_shown_by_frame(hasher, frame_state, content, command_type, payload);
+                    match content {
+                        LiveContent::CompositedContext(_) => {
+                            let command = read_command::<DrawCompositedContext>(payload);
+                            hasher.write_bool(tree.translations_snap_to_device_pixels(command.spatial_node_index));
+                        }
+                        // A scroll bar that the frame does not show is drawn where the scroll offset its tiles are
+                        // rastered at puts it.
+                        LiveContent::ScrollBar { scroll_node, .. } => hasher.write_float_point(
+                            device_offset_for_index(self.geometry.raster_scroll_offsets(), scroll_node),
+                        ),
+                        _ => {}
                     }
-                    // A scroll bar that the frame does not show is drawn where the scroll offset its tiles are
-                    // rastered at puts it.
-                    LiveContent::ScrollBar { scroll_node, .. } => hasher.write_float_point(device_offset_for_index(
-                        self.geometry.raster_scroll_offsets(),
-                        scroll_node,
-                    )),
-                    _ => {}
-                }
+                });
             }
             let background_color_animation_effect = background_color_animation_effect_of(command_type, payload);
             if !background_color_animation_effect.is_none() {
                 let sampled = tree.sampled_background_color(background_color_animation_effect);
-                hasher.write_u32(sampled.map_or(u32::MAX, |color| color.0));
-                hasher.write_bool(sampled.is_some());
+                visit(
+                    LiveContentRead::of_background_color_animation(background_color_animation_effect),
+                    &|hasher| {
+                        hasher.write_u32(sampled.map_or(u32::MAX, |color| color.0));
+                        hasher.write_bool(sampled.is_some());
+                    },
+                );
             }
         });
     }
@@ -2146,31 +2195,20 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
         whole_list_hash: &OnceCell<FrameStateHash>,
     ) {
         let coord = tile.coord;
-        let raster_margin_of_cell = tile.raster_margin_in_device_pixels;
-        let part_of_rect_rasters_stay_within_that_tiles_of_cell_read =
-            rect_rasters_stay_within.and_then(|within| match raster_margin_of_cell {
-                Some(0) => None,
-                Some(margin) => {
-                    Some(within.intersected(
-                        with_tile_border(coord.cell_rect()).inflated_edges(margin, margin, margin, margin),
-                    ))
-                }
-                None => Some(within),
-            });
 
         let mut hasher = ContentHasher::new();
         hasher.write_content_hash(raster_settings_hash);
         hasher.write_i32(coord.column);
         hasher.write_i32(coord.row);
         hasher.write_bool(bound_layer.replays_every_record_into_every_tile);
-        match part_of_rect_rasters_stay_within_that_tiles_of_cell_read {
+        match tile.part_of_raster_extent_that_tiles_of_cell_read(rect_rasters_stay_within) {
             Some(part) => hasher.write_int_rect(part),
             None => hasher.write_u32(0),
         }
         if bound_layer.replays_every_record_into_every_tile {
             hasher.write_frame_state(*whole_list_hash.get_or_init(|| self.content_hash_of_whole_list()));
         } else {
-            let mut near_area = ContentHashesNearArea::of_cell(coord, raster_margin_of_cell);
+            let mut near_area = ContentHashesNearArea::of_cell(coord, tile.raster_margin_in_device_pixels);
             for &item in &tile.replay_items_in_paint_order {
                 self.write_replay_item(&mut hasher, bound_layer, item, near_area.as_mut());
             }

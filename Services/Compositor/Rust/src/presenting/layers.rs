@@ -17,7 +17,7 @@ use tiles_ahead::{RASTERS_TILES_AHEAD_OF_SCROLL, TileAheadOfScroll};
 use super::damage::{FrameDamage, RasterInFrame};
 use super::frame_statistics::{EffectsComposited, FrameWorkCounts, TileTotals};
 use super::layer_overlay::{
-    LayerOverlayModel, MediaPresentation, ModelLayer, ModelLayerContent, NamedVisualContextNode,
+    LayerOverlayModel, MediaPresentation, ModelLayer, ModelLayerContent, NamedVisualContextNode, PageShownByFrame,
     PaintedLayerPresentation, RasterCountsByCause, layers_whose_names_are_shown,
 };
 use super::tile_keying::{
@@ -1830,6 +1830,29 @@ impl ContextPresenting {
             rect_of_raster_shown,
             |identity| self.layer_overlay.hides_layer(identity),
         ) as u64;
+        if frame.updates_layer_overlay
+            && let Some(overlay) = self.layer_overlay.overlay_mut()
+        {
+            let started_at = MonotonicTime::now();
+            for compositing in &compositing_of_layers {
+                let layer_index = compositing.layer_index;
+                let Some(LayerTileKeysOfFrame { tile_keys, .. }) = &tile_keys_by_layer[layer_index.0] else {
+                    continue;
+                };
+                let tile_ahead = tile_ahead_of_scroll
+                    .as_ref()
+                    .and_then(|ahead| ahead.tile_of_layer(layer_index));
+                let tile_keying = &tile_keying_by_raster_space[stack.space_of_layer(layer_index).0];
+                overlay.note_keys_of_tiles(
+                    compositing.identity,
+                    shown_tiles_by_layer[layer_index.0].iter().chain(tile_ahead),
+                    keying_inputs_of_layer(layer_index, compositing.composite_clip).kept_rect,
+                    PageShownByFrame { list: storage, tree },
+                    |coord| tile_keying.parts_of_key(tile_keys, tile_keys.tile(coord).expect("the tile is keyed")),
+                );
+            }
+            self.layer_overlay.note_time_spent_since(started_at);
+        }
         // A tile is drawn wherever its content is, also past what the plan took the layer to reach.
         for compositing in &mut compositing_of_layers {
             let read_reach = composited_filter_read_reach_by_layer[compositing.layer_index.0];
@@ -2072,6 +2095,7 @@ impl ContextPresenting {
                     composite_clip,
                     content,
                     raster_counts_since_reset: RasterCountsByCause::default(),
+                    key_changes_since_reset: Vec::new(),
                 }
             })
             .collect();
@@ -2087,6 +2111,7 @@ impl ContextPresenting {
             visual_context_tree_structural_epoch: frame.frame_inputs.visual_context_tree.structural_epoch,
             raster_counts_since_reset: RasterCountsByCause::default(),
             frames_rastering_since_reset: 0,
+            key_changes_since_reset: Vec::new(),
         };
         let painted_at = frame.frame_inputs.painted_at;
         let device_pixel_ratio = self.device_pixel_ratio;

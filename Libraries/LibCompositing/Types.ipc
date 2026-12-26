@@ -253,6 +253,15 @@ struct Compositing::CompositorLayerNodeDescription {
     String element;
 }
 
+// Something that changed what tiles are keyed with, and how many tiles were rastered anew for it.
+[Equatable, RustDerive=Eq]
+struct Compositing::CompositorTileKeyChangeDescription {
+    String what;
+    // The node of the visual context tree that `what` names, if the page can name its element.
+    Optional<Compositing::CompositorLayerNodeDescription> node;
+    u64 tile_count;
+}
+
 [Equatable, RustDerive=Eq+Default]
 struct Compositing::CompositorLayerDescription {
     u64 id;
@@ -270,6 +279,8 @@ struct Compositing::CompositorLayerDescription {
     Vector<Compositing::CompositorLayerNodeDescription> nodes;
     u64 tiles_rastered_since_reset;
     String raster_causes_since_reset;
+    // Of the tiles rastered as their key changed, the most counted first. A tile counts for all that changed its key.
+    Vector<Compositing::CompositorTileKeyChangeDescription> key_changes_since_reset;
 }
 
 [Equatable, RustDerive=Eq+Default]

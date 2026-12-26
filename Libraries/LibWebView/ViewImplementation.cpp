@@ -3468,6 +3468,19 @@ static u64 key_of_visual_context_node(Compositing::VisualContextNodeKind kind, u
     return (static_cast<u64>(kind) << 32) | index;
 }
 
+// The nodes that the layers are made for, and those that changed the keys of their tiles.
+static void for_each_visual_context_node_named_by(auto& layers, auto callback)
+{
+    for (auto& layer : layers) {
+        for (auto& node : layer.nodes)
+            callback(node);
+        for (auto& change : layer.key_changes_since_reset) {
+            if (change.node.has_value())
+                callback(*change.node);
+        }
+    }
+}
+
 void ViewImplementation::set_compositor_layer_hidden(u64 layer_id, bool hidden)
 {
     if (hidden == m_ids_of_hidden_compositor_layers.contains_slow(layer_id))
@@ -3547,15 +3560,13 @@ void ViewImplementation::did_update_compositor_layers(Badge<WebContentPage>, Com
     }
     Vector<u32> spatial_node_indices;
     Vector<u32> effect_node_indices;
-    for (auto const& layer : layers.layers) {
-        for (auto const& node : layer.nodes) {
-            auto key = key_of_visual_context_node(node.kind, node.index);
-            if (owners.owner_by_node.contains(key) || owners.nodes_asked.contains(key))
-                continue;
-            owners.nodes_asked.set(key);
-            (node.kind == Compositing::VisualContextNodeKind::Spatial ? spatial_node_indices : effect_node_indices).append(node.index);
-        }
-    }
+    for_each_visual_context_node_named_by(layers.layers, [&](auto const& node) {
+        auto key = key_of_visual_context_node(node.kind, node.index);
+        if (owners.owner_by_node.contains(key) || owners.nodes_asked.contains(key))
+            return;
+        owners.nodes_asked.set(key);
+        (node.kind == Compositing::VisualContextNodeKind::Spatial ? spatial_node_indices : effect_node_indices).append(node.index);
+    });
     if (!spatial_node_indices.is_empty() || !effect_node_indices.is_empty())
         page().async_describe_owners_of_visual_context_nodes(move(spatial_node_indices), move(effect_node_indices));
 
@@ -3592,12 +3603,10 @@ void ViewImplementation::tell_of_compositor_layers_with_owners_of_nodes()
     if (!on_compositor_layers_change || !m_latest_compositor_layers.has_value())
         return;
     auto layers = *m_latest_compositor_layers;
-    for (auto& layer : layers.layers) {
-        for (auto& node : layer.nodes) {
-            if (auto owner = m_owners_of_visual_context_nodes.owner_by_node.get(key_of_visual_context_node(node.kind, node.index)); owner.has_value())
-                node.element = *owner;
-        }
-    }
+    for_each_visual_context_node_named_by(layers.layers, [&](auto& node) {
+        if (auto owner = m_owners_of_visual_context_nodes.owner_by_node.get(key_of_visual_context_node(node.kind, node.index)); owner.has_value())
+            node.element = *owner;
+    });
     on_compositor_layers_change(layers);
 }
 
