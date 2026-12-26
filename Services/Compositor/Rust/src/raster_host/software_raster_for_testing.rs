@@ -212,6 +212,11 @@ impl DeviceShape {
     }
 }
 
+fn part_of_pixel_within(rect: FloatRect, x: i32, y: i32) -> f32 {
+    let part_of_side = |start: i32, from: f32, to: f32| (to.min(start as f32 + 1.0) - from.max(start as f32)).max(0.0);
+    part_of_side(x, rect.x, rect.right()) * part_of_side(y, rect.y, rect.bottom())
+}
+
 fn sizes_of_corner_radii(radii: CornerRadii) -> [FloatSize; 4] {
     [radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left].map(|radius| FloatSize {
         width: radius.horizontal_radius as f32,
@@ -350,8 +355,20 @@ impl Canvas {
             )),
             kind => panic!("tests fill no {kind:?}"),
         };
-        let within = shape.map_or(self.clip.bounds, |shape| shape.pixels());
         let is_rect = shape.is_none_or(|shape| shape.is_rect());
+        // Of the edges that a painter antialiases, those of rects are the ones that tests look at.
+        if let Some(rect) = shape.filter(|_| is_rect && paint.anti_aliased).map(|shape| shape.rect) {
+            let filled = self.paint_pixels(enclosing_int_rect(rect), |x, y, below| {
+                let filled = source_over(color, below);
+                let coverage = part_of_pixel_within(rect, x, y);
+                Some(std::array::from_fn(|channel| {
+                    below[channel] * (1.0 - coverage) + filled[channel] * coverage
+                }))
+            });
+            count_work(|work| work.pixels_filled += filled);
+            return;
+        }
+        let within = shape.map_or(self.clip.bounds, |shape| shape.pixels());
         let filled = self.paint_pixels(within, |x, y, below| {
             (is_rect || shape.is_some_and(|shape| shape.holds_pixel_within_rect(x, y)))
                 .then(|| source_over(color, below))

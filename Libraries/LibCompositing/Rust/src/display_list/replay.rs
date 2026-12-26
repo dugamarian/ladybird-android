@@ -403,19 +403,12 @@ impl<'p, Painter: ReplayPainter + ?Sized> ReplayCanvas<'p, Painter> {
         self.painter.pop();
     }
 
-    fn fill_rect_remembering_opaque_text_background(
-        &mut self,
-        rect: IntRect,
-        color: Color,
-        compositing_and_blending_operator: CompositingAndBlendingOperator,
-    ) {
-        let paint = Paint {
-            compositing_and_blending_operator,
-            ..color_paint(color, 1.0, ShouldAntiAlias::Yes)
-        };
-        self.painter.fill(&Shape::Rect(rect.to_float()), &paint);
-        if color.alpha() == 255
-            && compositing_and_blending_operator == CompositingAndBlendingOperator::Normal
+    fn fill_rect_remembering_opaque_text_background(&mut self, rect: IntRect, paint: &Paint<'_, Painter::Raster>) {
+        self.painter.fill(&Shape::Rect(rect.to_float()), paint);
+        let is_opaque = matches!(paint.source, PaintSource::Color(color) if color.alpha() == 255)
+            && paint.opacity == 1.0
+            && paint.compositing_and_blending_operator == CompositingAndBlendingOperator::Normal;
+        if is_opaque
             && self.saved.is_empty()
             && self.level.draws_onto_lcd_text_target
             && let Some(translation) = translation_if_only_translates(&self.level.matrix.flattened())
@@ -1518,11 +1511,11 @@ fn play_record_resolving_frame_state<'t, Painter: ReplayPainter + ?Sized>(
                 tree.sampled_background_color(command.background_color_animation_effect)
                     .unwrap_or(command.color)
             };
-            canvas.fill_rect_remembering_opaque_text_background(
-                command.rect,
-                color,
-                command.compositing_and_blending_operator,
-            );
+            let paint = Paint {
+                compositing_and_blending_operator: command.compositing_and_blending_operator,
+                ..color_paint(color, 1.0, ShouldAntiAlias::Yes)
+            };
+            canvas.fill_rect_remembering_opaque_text_background(command.rect, &paint);
         }
         DisplayListCommandType::DrawGlyphRun => {
             let command = read_command::<DrawGlyphRun>(payload);
@@ -3159,7 +3152,8 @@ impl<Painter: ReplayPainter + ?Sized> CompositingInsideEffects<'_, '_, Painter> 
     }
 
     /// Fills `rect` of the surface with `color` over what is below, within `clips` of the surface, inside the
-    /// innermost effect entered, as a raster all of that color would draw.
+    /// innermost effect entered, as a raster all of that color would draw: its edges are not antialiased either, or
+    /// what is below would show through where it meets the raster beside it at a fraction of a pixel.
     pub fn fill_rect(
         &mut self,
         rect: IntRect,
@@ -3167,8 +3161,9 @@ impl<Painter: ReplayPainter + ?Sized> CompositingInsideEffects<'_, '_, Painter> 
         clips: CompositeClipsOfRaster<'_>,
         rect_to_surface: Option<FloatMatrix4x4>,
     ) {
+        let paint = color_paint(color, 1.0, ShouldAntiAlias::No);
         self.draw_at_raster_pixels_inside_innermost_effect(clips, rect, rect_to_surface, |canvas| {
-            canvas.fill_rect_remembering_opaque_text_background(rect, color, CompositingAndBlendingOperator::Normal);
+            canvas.fill_rect_remembering_opaque_text_background(rect, &paint);
         });
     }
 
@@ -3477,6 +3472,7 @@ mod tests {
         masked_layers_starting_with_backdrop: Vec<bool>,
         run_record_sizes: Vec<usize>,
         filled_rects: Vec<FloatRect>,
+        antialiased_fills: Vec<bool>,
     }
 
     impl RecordingPainter {
@@ -3491,6 +3487,7 @@ mod tests {
                 masked_layers_starting_with_backdrop: Vec::new(),
                 run_record_sizes: Vec::new(),
                 filled_rects: Vec::new(),
+                antialiased_fills: Vec::new(),
             }
         }
 
@@ -3558,9 +3555,10 @@ mod tests {
             None
         }
         fn draw_raster(&mut self, _raster: &(), _draw: &RasterDraw) {}
-        fn fill(&mut self, shape: &Shape<'_>, _paint: &Paint<'_, ()>) {
+        fn fill(&mut self, shape: &Shape<'_>, paint: &Paint<'_, ()>) {
             if let Shape::Rect(rect) = shape {
                 self.filled_rects.push(*rect);
+                self.antialiased_fills.push(paint.anti_aliased);
             }
         }
         fn stroke(&mut self, _shape: &Shape<'_>, _stroke: &Stroke<'_>, _paint: &Paint<'_, ()>) {}
@@ -5040,6 +5038,32 @@ mod tests {
             0.5, 0.0, 0.0
         )));
         assert!(!matrix_translates_by_whole_device_pixels(&scale_matrix(2.0, 2.0, 1.0)));
+    }
+
+    #[test]
+    fn a_raster_of_one_color_is_filled_without_antialiased_edges_as_a_raster_is_drawn() {
+        let tree = identity_tree();
+        let mut painter = RecordingPainter::new();
+        let rect = IntRect::new(10, 20, 30, 40);
+        composite_inside_effects(
+            &tree,
+            &list_of_runs(&[]),
+            Color::TRANSPARENT,
+            &ReplayFrame::unscrolled(0),
+            CompositedInto::SurfaceOfFrame,
+            ReplayCanvas::new(painter.start(), &mut painter, &mut RasterCaches::default()),
+            |compositing| {
+                let half_a_pixel_down = translation_matrix(0.0, 0.5, 0.0);
+                compositing.fill_rect(
+                    rect,
+                    Color::from_rgb(0, 0, 0),
+                    Default::default(),
+                    Some(half_a_pixel_down),
+                );
+            },
+        );
+        assert_eq!(painter.filled_rects, [rect.to_float()]);
+        assert_eq!(painter.antialiased_fills, [false]);
     }
 
     fn size(width: i32, height: i32) -> IntSize {

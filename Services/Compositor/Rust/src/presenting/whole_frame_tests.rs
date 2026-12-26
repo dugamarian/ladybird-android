@@ -1614,6 +1614,41 @@ fn a_card_that_a_script_leaves_between_two_pixels_is_shown_as_its_list_has_it() 
     }
 }
 
+// A panel larger than a tile, whose tiles hold a surface where it shows something and are a color where it does not. They
+// meet without a line between them wherever a script moves the panel.
+#[test]
+fn a_panel_moved_by_a_fraction_of_a_pixel_shows_no_lines_between_its_tiles() {
+    let mut page = PageBuilder::new(SMALL_VIEWPORT, 1200);
+    let document = page.document;
+    let bounds = IntRect::new(-20, 60, 1100, 1000);
+    let panel = page.box_to_move(document, bounds);
+    let color = color_of_part(7100);
+    page.fill(bounds, color, panel);
+    page.fill(IntRect::new(60, 100, 50, 20), color_of_part(7101), panel);
+    let mut presented = PresentedPage::new(&page.finish(), LayersOverlay::Off);
+    let distances = [0.0, 0.3, 0.5, 1.7, 2.25];
+    for distance in distances {
+        presented.move_box(panel, FloatPoint { x: 0.0, y: distance });
+        presented.present();
+    }
+    for distance in distances {
+        presented.move_box(
+            panel,
+            FloatPoint {
+                x: distance,
+                y: distance,
+            },
+        );
+        presented.present();
+        let surface = presented.latest_surface.clone().expect("a frame was presented");
+        let pixels_down_panel: Vec<_> = (70..SMALL_VIEWPORT.height)
+            .map(|y| pixels_of(&surface).pixel_at(200, y))
+            .collect();
+        let differing = pixels_down_panel.iter().filter(|pixel| **pixel != pixels_down_panel[0]);
+        assert_eq!(differing.count(), 0, "with the panel moved by {distance}");
+    }
+}
+
 // A card that a script grows and shrinks by small steps, as pages do that zoom a picture in as it scrolls into view: its
 // pixels are drawn anew as the compositor notices that the script keeps changing it, and once it is at rest.
 #[test]
