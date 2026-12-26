@@ -1,0 +1,27 @@
+<!doctype html>
+<style>
+    body { margin: 0; }
+    button { width: 200px; height: 100px; }
+</style>
+<button>Slide</button>
+<script src="../include.js"></script>
+<script>
+asyncTest(async done => {
+    const pointer = { pointerId: 2, pointerType: "touch", pressure: 0.5 };
+    const released = { ...pointer, pressure: 0 };
+    const events = [];
+    for (const type of ["touchstart", "touchmove", "touchend", "mousedown", "mouseup", "click"])
+        document.addEventListener(type, () => events.push(type));
+
+    await internals.mouseEventThroughUIProcess("mousedown", 150, 50, { pointer, clickCount: 0 });
+    await internals.mouseEventThroughUIProcess("mousemove", 50, 50, { pointer, buttons: 1 });
+    await internals.mouseEventThroughUIProcess("mouseup", 50, 50, { pointer: released, clickCount: 0 });
+    println("drag: " + events.join(" "));
+
+    events.length = 0;
+    await internals.mouseEventThroughUIProcess("mousedown", 50, 50, { pointer });
+    await internals.mouseEventThroughUIProcess("mouseup", 50, 50, { pointer: released });
+    println("tap: " + events.join(" "));
+    done();
+});
+</script>

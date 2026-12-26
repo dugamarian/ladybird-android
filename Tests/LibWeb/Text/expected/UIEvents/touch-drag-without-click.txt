@@ -1,0 +1,2 @@
+drag: touchstart touchmove touchend
+tap: touchstart touchend mousedown mouseup click

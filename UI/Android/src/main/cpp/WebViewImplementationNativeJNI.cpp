@@ -10,6 +10,7 @@
 #include "RemoteViewAndroid.h"
 #include <AK/AllOf.h>
 #include <AK/CharacterTypes.h>
+#include <AK/StdLibExtras.h>
 #include <LibCore/AndroidTrace.h>
 #include <LibIPC/File.h>
 #include <LibURL/Parser.h>
@@ -333,6 +334,15 @@ LADYBIRD_JNI(void, nativeEndScrollGesture, JNIEnv*, jobject, jlong instance, jfl
     if (lift_frame_time_nanoseconds > 0)
         lift_frame_time = MonotonicTime {} + AK::Duration::from_nanoseconds(lift_frame_time_nanoseconds);
     view_from(instance).end_scroll_gesture(x, y, raw_x, raw_y, { .velocity_x = velocity_x, .velocity_y = velocity_y, .deceleration = deceleration, .lift_frame_time = lift_frame_time });
+}
+
+// A drag uses the same touch pointer as a tap, with the primary button held through the moves and no click on release.
+LADYBIRD_JNI(jlong, nativeTouchDrag, JNIEnv*, jobject, jlong instance, jint event_type, jfloat x, jfloat y, jfloat raw_x, jfloat raw_y)
+{
+    static constexpr Web::MouseEvent::Type types[] { Web::MouseEvent::Type::MouseDown, Web::MouseEvent::Type::MouseMove, Web::MouseEvent::Type::MouseUp, Web::MouseEvent::Type::MouseCancel };
+    if (event_type < 0 || event_type >= static_cast<jint>(array_size(types)))
+        return 0;
+    return static_cast<jlong>(view_from(instance).mouse_event(types[event_type], x, y, raw_x, raw_y, Web::UIEvents::MouseButton::Primary, 0, 0, true, 0));
 }
 
 // Mouse event types, mirrored in WebViewImplementation.kt.

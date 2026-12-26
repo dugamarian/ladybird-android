@@ -206,14 +206,33 @@ class SmokeTest {
     }
 
     @Test
-    fun slowVerticalDragOverHorizontalCarouselScrollsThePage() {
+    fun slowVerticalDragOverHorizontalCarouselScrollsThePage() = checkCarousel("carousel")
+
+    @Test
+    fun swipeOverPassiveGalleryChangesSlideAndVerticalDragStillScrolls() = checkCarousel("gallery")
+
+    @Test
+    fun swipeClaimedByGalleryDoesNotAlsoScrollItsContainer() = checkCarousel("claimed")
+
+    private fun checkCarousel(path: String) {
         PageServer().use { server ->
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(server.url + "carousel"))
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(server.url + path))
                 .setClass(instrumentation.targetContext, LadybirdActivity::class.java)
             ActivityScenario.launch<LadybirdActivity>(intent).use { scenario ->
                 dismissDefaultBrowserPrompt()
                 val area = visiblePageArea(scenario)
                 assertTrue("Carousel never painted", waitUntil(LOAD_TIMEOUT_SECONDS) { pageColorCovers(area) })
+                val sideways = GeneralSwipeAction(Swipe.SLOW, GeneralLocation.CENTER, { view ->
+                    val start = GeneralLocation.CENTER.calculateCoordinates(view)
+                    floatArrayOf(start[0] - view.width * 0.35f, start[1] - view.width * 0.02f)
+                }, Press.FINGER)
+                onView(withId(R.id.web_container)).perform(sideways)
+                assertTrue("The horizontal swipe did not advance $path", server.advanced.await(PAINT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                scenario.onActivity {
+                    val page = it.findViewById<ViewGroup>(R.id.web_container).getChildAt(0) as WebView
+                    assertTrue("The horizontal swipe scrolled the page", page.isScrolledToTop)
+                }
+
                 val drag = GeneralSwipeAction(Swipe.SLOW, GeneralLocation.CENTER, { view ->
                     val start = GeneralLocation.CENTER.calculateCoordinates(view)
                     floatArrayOf(start[0] + view.width * 0.02f, start[1] - view.height * 0.3f)
@@ -608,6 +627,7 @@ class SmokeTest {
         private val socket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
         val url = "http://127.0.0.1:${socket.localPort}/"
         val scriptRan = CountDownLatch(1)
+        val advanced = CountDownLatch(1)
         val hidden = CountDownLatch(1)
         val visible = CountDownLatch(1)
         @Volatile
@@ -664,6 +684,40 @@ class SmokeTest {
                 div { width: 300vw; height: 100vh; }
             </style>
             <section><div></div></section>
+            <script>
+                const gallery = document.querySelector("section");
+                const track = gallery.firstElementChild;
+                let clicked = false;
+                gallery.onclick = () => clicked = true;
+                if (location.pathname === "/carousel") {
+                    gallery.onscroll = () => {
+                        if (gallery.scrollLeft > 20) {
+                            gallery.onscroll = null;
+                            fetch("/advanced");
+                        }
+                    };
+                } else if ("ontouchstart" in window) {
+                    const claim = location.pathname === "/claimed";
+                    if (!claim) {
+                        gallery.style.overflowX = "hidden";
+                        gallery.style.touchAction = "pan-y";
+                    }
+                    let start, moved = false, pointerMoved = false;
+                    gallery.onpointermove = e => pointerMoved = e.pointerType === "touch" && e.buttons === 1;
+                    gallery.ontouchstart = e => start = e.touches[0];
+                    gallery.addEventListener("touchmove", e => {
+                        const distance = start.clientX - e.touches[0].clientX;
+                        if (Math.abs(distance) <= Math.abs(start.clientY - e.touches[0].clientY)) return;
+                        if (claim) e.preventDefault();
+                        moved = distance > 20;
+                        track.style.transform = "translateX(" + -distance + "px)";
+                    }, { passive: !claim });
+                    gallery.ontouchend = () => requestAnimationFrame(() => {
+                        if (moved && pointerMoved && !clicked && !gallery.scrollLeft)
+                            fetch("/advanced");
+                    });
+                }
+            </script>
         """.trimIndent().toByteArray()
 
         private val pulse = """
@@ -806,7 +860,11 @@ class SmokeTest {
                     }
                     Triple("204 No Content", "text/plain", ByteArray(0))
                 }
-                path == "/carousel" -> Triple("200 OK", "text/html; charset=utf-8", carousel)
+                path == "/carousel" || path == "/gallery" || path == "/claimed" -> Triple("200 OK", "text/html; charset=utf-8", carousel)
+                path == "/advanced" -> {
+                    advanced.countDown()
+                    Triple("204 No Content", "text/plain", ByteArray(0))
+                }
                 path == "/pulse" -> Triple("200 OK", "text/html; charset=utf-8", pulse)
                 path == "/toolbar" -> Triple("200 OK", "text/html; charset=utf-8", toolbar)
                 path == "/headers" -> Triple("200 OK", "text/html; charset=utf-8", headers)

@@ -256,6 +256,10 @@ namespace AttributeNames {
     __ENUMERATE_HTML_ATTRIBUTE(onsuspend, "onsuspend")                                             \
     __ENUMERATE_HTML_ATTRIBUTE(ontimeupdate, "ontimeupdate")                                       \
     __ENUMERATE_HTML_ATTRIBUTE(ontoggle, "ontoggle")                                               \
+    __ENUMERATE_HTML_ATTRIBUTE(ontouchcancel, "ontouchcancel")                                     \
+    __ENUMERATE_HTML_ATTRIBUTE(ontouchend, "ontouchend")                                           \
+    __ENUMERATE_HTML_ATTRIBUTE(ontouchmove, "ontouchmove")                                         \
+    __ENUMERATE_HTML_ATTRIBUTE(ontouchstart, "ontouchstart")                                       \
     __ENUMERATE_HTML_ATTRIBUTE(ontransitioncancel, "ontransitioncancel")                           \
     __ENUMERATE_HTML_ATTRIBUTE(ontransitionend, "ontransitionend")                                 \
     __ENUMERATE_HTML_ATTRIBUTE(ontransitionrun, "ontransitionrun")                                 \

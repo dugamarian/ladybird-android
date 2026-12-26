@@ -44,6 +44,7 @@ static struct {
     jmethodID on_top_bar_color_change;
     jmethodID on_address_bar_visibility_change;
     jmethodID on_scrolled_to_top_change;
+    jmethodID on_touch_drag_handled;
     jmethodID on_scroll_gesture_route;
     jmethodID on_focused_editable_change;
     jmethodID on_autofill_form;
@@ -97,6 +98,7 @@ void RemoteViewAndroid::cache_java_methods(JNIEnv* env, jclass clazz)
     s_methods.on_top_bar_color_change = get("onTopBarColorChange", "(I)V");
     s_methods.on_address_bar_visibility_change = get("onAddressBarVisibilityChange", "(Z)V");
     s_methods.on_scrolled_to_top_change = get("onScrolledToTopChange", "(Z)V");
+    s_methods.on_touch_drag_handled = get("onTouchDragHandled", "(JZ)V");
     s_methods.on_scroll_gesture_route = get("onScrollGestureRoute", "(Z)V");
     s_methods.on_focused_editable_change = get("onFocusedEditableChange", "(ZLjava/lang/String;)V");
     s_methods.on_autofill_form = get("onAutofillForm", "(JJLjava/lang/String;Ljava/lang/String;[J[Ljava/lang/String;[IIZ)V");
@@ -517,7 +519,7 @@ void RemoteViewAndroid::set_visible(bool visible)
         hub.async_active_view_changed(m_view_id);
 }
 
-void RemoteViewAndroid::mouse_event(Web::MouseEvent::Type type, float x, float y, float screen_x, float screen_y, Web::UIEvents::MouseButton button, int wheel_delta_x, int wheel_delta_y, bool is_touch, int click_count)
+u64 RemoteViewAndroid::mouse_event(Web::MouseEvent::Type type, float x, float y, float screen_x, float screen_y, Web::UIEvents::MouseButton button, int wheel_delta_x, int wheel_delta_y, bool is_touch, int click_count)
 {
     auto buttons = Web::UIEvents::MouseButton::None;
     if (type == Web::MouseEvent::Type::MouseDown || (type == Web::MouseEvent::Type::MouseMove && button != Web::UIEvents::MouseButton::None))
@@ -550,7 +552,14 @@ void RemoteViewAndroid::mouse_event(Web::MouseEvent::Type type, float x, float y
         } };
     }
 
-    HubConnection::the().async_view_enqueue_mouse_event(m_view_id, m_next_input_id++, event);
+    auto input_id = m_next_input_id++;
+    HubConnection::the().async_view_enqueue_mouse_event(m_view_id, input_id, event);
+    return input_id;
+}
+
+void RemoteViewAndroid::did_handle_touch_drag(u64 input_id, bool keep_touch)
+{
+    call_java(s_methods.on_touch_drag_handled, static_cast<jlong>(input_id), static_cast<jboolean>(keep_touch));
 }
 
 void RemoteViewAndroid::scroll_gesture_step(float x, float y, float screen_x, float screen_y, double delta_x, double delta_y)

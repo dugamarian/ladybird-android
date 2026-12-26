@@ -90,11 +90,12 @@ explains how releases are made.
   starts, rather than once it is done.
 - **Download link** downloads with the site's cookies, as a download that the page starts does, so a link that needs
   you to be signed in to the site gets the file.
-- A drag on a page always scrolls it, without waiting for the page to say whether it takes the drag. Version 0.4.1.3
-  asked the page first, so dragging along a YouTube video's progress bar no longer moves through the video.
+- A vertical drag scrolls immediately, without waiting for the page to answer.
 - The Ladybird engine as of the evening of 22 December 2026, which frees the memory of hidden tabs sooner.
 
 ### Fixed
+- Swiping sideways changes slides in galleries controlled by JavaScript. Swiping up or down over the same gallery
+  still scrolls the page.
 - In dark mode, a light site that Ladybird darkens no longer shows a white strip behind the clock and battery as you
   scroll it, where the site has no background of its own. The clock and battery turn light over such a site.
 - When itsme returns to an eHealth sign-in, the browser keeps the waiting tab when available. It can

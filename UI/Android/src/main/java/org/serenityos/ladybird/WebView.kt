@@ -96,8 +96,7 @@ interface WebViewClient {
 }
 
 /**
- * Shows one page and turns touch and keyboard input into the mouse, wheel and key events Ladybird understands:
- * a tap is a click, a drag or fling scrolls, a long press opens the context menu, and a pinch zooms.
+ * Shows one page and turns touch and keyboard input into touch, mouse, wheel and key events.
  */
 // FIXME: This should (eventually) implement NestedScrollingChild3 and ScrollingView
 //
@@ -171,6 +170,7 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
 
     fun dispose() {
         onNextFullSizeFrame = null
+        horizontalDrag?.cancel()
         removeCallbacks(stopPreferringFastRefresh)
         scrollGestureActive = false
         mayBeFlinging = false
@@ -479,21 +479,28 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     private val flingDeceleration
         get() = ViewConfiguration.getScrollFriction() * SensorManager.GRAVITY_EARTH * INCHES_PER_METER * density * 160 * 0.84f
 
+    private fun scrollStepTime(event: MotionEvent) =
+        if (Build.VERSION.SDK_INT >= 34) event.eventTimeNanos else event.eventTime * 1_000_000L
+
     /**
      * Touch scrolls go to the Compositor as the steps of a gesture, in CSS pixels. These are the ones at the zoom level 1:
      * the engine takes the zoom level into account.
      */
-    private fun sendScrollGestureStep(dx: Float, dy: Float, event: MotionEvent) {
+    private fun sendScrollGestureStep(dx: Float, dy: Float, event: MotionEvent, time: Long = scrollStepTime(event)) {
         val scale = pageDensity()
         // The Compositor routes each gesture afresh.
         if (!scrollGestureActive)
             gestureGoesToThePage = null
         scrollGestureActive = true
-        lastScrollStepTime = if (Build.VERSION.SDK_INT >= 34) event.eventTimeNanos else event.eventTime * 1_000_000L
+        lastScrollStepTime = time
         impl.scrollGestureStep(event.x, event.y, event.rawX, event.rawY, dx / scale, dy / scale)
     }
 
     private fun sendTouchScrollStep(event: MotionEvent) {
+        horizontalDrag?.let {
+            it.move(event)
+            return
+        }
         if (touchScroll.dx == 0f && touchScroll.dy == 0f)
             return
         sendScrollGestureStep(touchScroll.dx, touchScroll.dy, event)
@@ -580,6 +587,95 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         impl.mouseEvent(WebViewImplementation.MOUSE_UP, x, y, event.rawX, event.rawY, button)
     }
 
+    // Only a sideways drag asks the page whether it takes the gesture. A vertical drag, even over a gallery
+    // that cancels every touch, goes straight to the Compositor. Taps and long presses follow their usual paths.
+    private var horizontalDrag: HorizontalDrag? = null
+
+    private fun sendTouch(type: Int, event: MotionEvent) =
+        impl.touchDrag(type, event.x, event.y, event.rawX, event.rawY)
+
+    private inner class HorizontalDrag(down: MotionEvent) : Runnable {
+        val firstInputId = sendTouch(WebViewImplementation.TOUCH_DOWN, down)
+        private var waiting = true
+        // The finger may already have left the original scroller when the page answers.
+        private var origin: MotionEvent? = MotionEvent.obtainNoHistory(down)
+        private var lastStepTime = 0L
+        private var lift: MotionEvent? = null
+        private var dx = 0f
+        private var dy = 0f
+        var velocityX = 0f
+        var velocityY = 0f
+
+        init {
+            postDelayed(this, HORIZONTAL_DRAG_TIMEOUT_MS)
+        }
+
+        fun move(event: MotionEvent) {
+            sendTouch(WebViewImplementation.TOUCH_MOVE, event)
+            if (!waiting)
+                return
+            dx += touchScroll.dx
+            dy += touchScroll.dy
+            lastStepTime = scrollStepTime(event)
+        }
+
+        // Even a quick flick that ends before the answer can turn a slide. Keep its velocity for a native scroll.
+        fun release(event: MotionEvent) {
+            if (waiting) {
+                lift = MotionEvent.obtainNoHistory(event)
+                return
+            }
+            sendTouch(WebViewImplementation.TOUCH_UP, event)
+            horizontalDrag = null
+        }
+
+        fun resolve(keepTouch: Boolean) {
+            if (!waiting)
+                return
+            waiting = false
+            removeCallbacks(this)
+            if (keepTouch) {
+                lift?.let { release(it) }
+            } else {
+                cancelTouch()
+                origin?.let {
+                    if (dx != 0f || dy != 0f)
+                        sendScrollGestureStep(dx, dy, it, lastStepTime)
+                }
+                lift?.let { endScrollGesture(it, velocityX, velocityY) }
+            }
+            recycleEvents()
+        }
+
+        // A busy renderer cannot hold up scrolling indefinitely.
+        override fun run() = resolve(keepTouch = false)
+
+        fun cancel() {
+            removeCallbacks(this)
+            cancelTouch()
+            recycleEvents()
+        }
+
+        private fun cancelTouch() {
+            // LibWeb uses the contact's last position for touchcancel.
+            impl.touchDrag(WebViewImplementation.TOUCH_CANCEL, 0f, 0f, 0f, 0f)
+            horizontalDrag = null
+        }
+
+        private fun recycleEvents() {
+            origin?.recycle()
+            origin = null
+            lift?.recycle()
+            lift = null
+        }
+    }
+
+    fun onTouchDragHandled(inputId: Long, keepTouch: Boolean) {
+        val drag = horizontalDrag ?: return
+        if (inputId >= drag.firstInputId)
+            drag.resolve(keepTouch)
+    }
+
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean {
             touchScroll.reset()
@@ -611,6 +707,8 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
                 pullDistance = 0f
             }
             touchScroll.start(e2.x, e2.y, distanceX, distanceY, ViewConfiguration.get(context).scaledTouchSlop, e2.eventTime, FIRST_SCROLL_STEP_DP * density)
+            if (touchScroll.startedHorizontally && e1 != null)
+                horizontalDrag = HorizontalDrag(e1)
             sendTouchScrollStep(e2)
             return true
         }
@@ -618,13 +716,18 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         // The finger lifts with a flick: the gesture ends, and the page scrolls on. A page stretched past an edge springs
         // back instead, as fast as the finger went.
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-            if (!scrollGestureActive)
+            if (!scrollGestureActive && horizontalDrag == null)
                 return false
             // A slow release goes through the normal gesture end below, with no momentum.
             if (!touchScroll.canFling(e2.eventTime, velocityX, velocityY, ViewConfiguration.get(context).scaledMinimumFlingVelocity))
                 return true
             val flingX = touchScroll.alongX(velocityX)
             val flingY = touchScroll.alongY(velocityY)
+            horizontalDrag?.let {
+                it.velocityX = flingX
+                it.velocityY = flingY
+                return true
+            }
             endScrollGesture(e2, flingX, flingY)
             return true
         }
@@ -837,6 +940,7 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         lastUserInputAt = SystemClock.uptimeMillis()
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                horizontalDrag?.cancel()
                 fingerDown = true
                 longPress = null
                 selectionToolbar?.finish()
@@ -861,6 +965,7 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
             MotionEvent.ACTION_DOWN -> touchIsMultiFinger = false
             MotionEvent.ACTION_POINTER_DOWN -> if (!touchIsMultiFinger) {
                 touchIsMultiFinger = true
+                horizontalDrag?.cancel()
                 endScrollGesture(event)
                 touchScroll.reset()
                 endPull(false)
@@ -880,6 +985,10 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         }
         val handled = gestureDetector.onTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            if (event.actionMasked == MotionEvent.ACTION_UP)
+                horizontalDrag?.release(event)
+            else
+                horizontalDrag?.cancel()
             endScrollGesture(event)
             touchScroll.reset()
             releasePull(event.actionMasked == MotionEvent.ACTION_UP)
@@ -996,6 +1105,7 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
 
     override fun onDetachedFromWindow() {
         // The tab is no longer on screen, and the user with it.
+        horizontalDrag?.cancel()
         autofill.cancel()
         super.onDetachedFromWindow()
     }
@@ -1080,6 +1190,7 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     }
 
     companion object {
+        private const val HORIZONTAL_DRAG_TIMEOUT_MS = 300L
         private const val SELECTION_SHARE = 1
         private const val SELECTION_SEARCH = 2
         /** How long after the user touched the page or pressed a key a field that gets the focus counts as theirs. */
