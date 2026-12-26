@@ -7,6 +7,7 @@
 use super::reconcile::BoxNodeWriter;
 use super::scroll_state::NO_SCROLL_STATE_SLOT;
 use super::*;
+use crate::css::css_pixels::CssPixels;
 use crate::layout::node_data::{NodeFlag, NodeKind, NodeSlotId};
 use crate::painting::paintable_data::*;
 use crate::painting::paintable_geometry;
@@ -288,10 +289,48 @@ impl PositionedDescendants {
 // Android shows what scrolled past the viewport behind the status icons. A header can hide itself
 // there with a negative sticky inset or a transform. Keep the clip in viewport space, outside both
 // the scroll and the header's own transform, so it stays put even on compositor-only frames.
-fn clip_at_viewport_top(sink: &mut impl VisualContextNodeSink, context: &mut ContextRef) {
+fn clip_at_viewport_top(sink: &mut impl VisualContextNodeSink, context: &mut ContextRef, top: f32) {
     let extent = crate::css::css_pixels::MAX_INTEGER_VALUE as f32;
-    let rect = libgfx_rust::FloatRect::new(-extent / 2.0, 0.0, extent, extent);
+    let rect = libgfx_rust::FloatRect::new(-extent / 2.0, top, extent, extent);
     context.clip = sink.append_clip_node(ClipNodeData::rect_clip(rect), context.clip, VISUAL_VIEWPORT_NODE_INDEX);
+}
+
+/// How many CSS pixels at the top of the viewport still show the edge of a header that hides above it, or zero.
+///
+/// Sites often hide a header by moving it up by its height, without the line or the thin shadow that it draws below
+/// itself. Those stay at the top of the viewport, where a browser with its toolbar above the page hides them well. On
+/// Android the page goes on above the viewport, so they cross it below the status icons.
+///
+/// `top` is where the header's border box is held in the viewport, before its transform, which has to be that of a pixel
+/// ratio of one.
+pub(super) fn edge_left_by_hidden_header(top: CssPixels, height: CssPixels, transform: Option<&TransformData>) -> f32 {
+    // A bar thinner than this can be a reading progress indicator, which may well be a line on purpose.
+    const MINIMUM_HEADER_HEIGHT: f32 = 12.0;
+    // The header's own border can be what stays. Anything more is there on purpose, such as a strip to pull it down by.
+    const MAXIMUM_BORDER: f32 = 1.0;
+    // Sizes in percentages don't come out at whole pixels.
+    const TOLERANCE: f32 = 1.0 / 16.0;
+    // As far as a shadow of `0 2px 2px` reaches. Whatever else hangs below the header hardly misses this much.
+    const EDGE: f32 = 4.0;
+
+    let translation = match transform {
+        None => 0.0,
+        Some(transform) if !transform.matrix.is_2d_affine() => return 0.0,
+        Some(transform) => {
+            let affine = transform.matrix.extract_2d_affine();
+            if !affine.is_identity_or_translation() {
+                return 0.0;
+            }
+            affine.f()
+        }
+    };
+    let height = height.to_float();
+    let bottom = top.to_float() + height + translation;
+    if height >= MINIMUM_HEADER_HEIGHT && (-TOLERANCE..=MAXIMUM_BORDER + TOLERANCE).contains(&bottom) {
+        EDGE
+    } else {
+        0.0
+    }
 }
 
 pub(crate) fn build_box_visual_context_nodes<Arena: PaintableRowsRead>(
@@ -348,18 +387,30 @@ pub(crate) fn build_box_visual_context_nodes<Arena: PaintableRowsRead>(
     // Build this element's own state from inherited state.
     let mut own_state = inherited_chain.with_effect(inherited.effect);
 
-    if cfg!(target_os = "android") {
+    if cfg!(target_os = "android") && (is_fixed || is_sticky) {
+        let border_box = paintable_geometry::absolute_border_box_rect(layout_arena, slot);
         let fixed_to_viewport = is_fixed && own_state.spatial == VISUAL_VIEWPORT_NODE_INDEX;
-        let sticks_to_viewport_top = is_sticky
-            && matches!(
-                &sink.spatial_node_at(inherited_chain.nearest_scroll_like_node).data,
-                SpatialData::Scroll(scroll) if layout_arena.node_kind_if_live(scroll.owner_paintable) == Some(NodeKind::Viewport)
-            )
-            && layout_arena
-                .node_style_if_live(slot)
-                .is_some_and(|style| !style.surround().inset.top.is_auto());
-        if fixed_to_viewport || sticks_to_viewport_top {
-            clip_at_viewport_top(sink, &mut own_state);
+        let top_in_viewport = if fixed_to_viewport {
+            Some(border_box.y)
+        } else if is_sticky
+            && let SpatialData::Scroll(scroll) = &sink.spatial_node_at(inherited_chain.nearest_scroll_like_node).data
+            && layout_arena.node_kind_if_live(scroll.owner_paintable) == Some(NodeKind::Viewport)
+        {
+            super::refresh::sticky_inset_top(layout_arena, slot, scroll.owner_paintable)
+        } else {
+            None
+        };
+        if let Some(top) = top_in_viewport {
+            let transform = super::node_values::compute_transform(layout_arena, slot, 1.0).map(|(data, _)| data);
+            // The inset that holds a sticky header above the viewport takes its edge along. A lower clip would also
+            // cut the header where it isn't held, at the top of the page.
+            let is_held_above_viewport = is_sticky && edge_left_by_hidden_header(top, border_box.height, None) > 0.0;
+            let edge = if is_held_above_viewport {
+                0.0
+            } else {
+                edge_left_by_hidden_header(top, border_box.height, transform.as_ref())
+            };
+            clip_at_viewport_top(sink, &mut own_state, edge * env.pixel_ratio as f32);
         }
     }
 
@@ -709,6 +760,69 @@ mod tests {
     use super::*;
     use libgfx_rust::FloatRect;
 
+    fn translation(x: f32, y: f32) -> TransformData {
+        TransformData {
+            matrix: libgfx_rust::translation_matrix(x, y, 0.0),
+            origin: FloatPoint::default(),
+            sorting_context_root_index: None,
+            flattens_inherited_transform: false,
+            role: TransformDataRole::CssTransform,
+            synthetic_plane: false,
+            establishes_sorting_context: false,
+            bounds: FloatRect::default(),
+        }
+    }
+
+    #[test]
+    fn a_header_hidden_by_no_more_than_its_height_leaves_its_edge() {
+        let edge = |top: f32, height: f32, transform: Option<TransformData>| {
+            edge_left_by_hidden_header(
+                CssPixels::nearest_value_for_f32(top),
+                CssPixels::nearest_value_for_f32(height),
+                transform.as_ref(),
+            )
+        };
+        // As on aljazeera.com, whose header draws a line right below its 60px.
+        assert_eq!(edge(0.0, 60.0, Some(translation(0.0, -60.0))), 4.0);
+        assert_eq!(edge(-60.02, 60.0, None), 4.0);
+        // A header moved up by the height of its content, without its bottom border.
+        assert_eq!(edge(-60.0, 61.0, None), 4.0);
+        assert_eq!(edge(0.0, 61.0, Some(translation(0.0, -60.0))), 4.0);
+
+        // A header in view, on its way out, back in view by its transform, or far above leaves none.
+        assert_eq!(edge(0.0, 60.0, None), 0.0);
+        assert_eq!(edge(0.0, 60.0, Some(translation(0.0, -30.0))), 0.0);
+        assert_eq!(edge(-60.0, 60.0, Some(translation(0.0, 60.0))), 0.0);
+        assert_eq!(edge(-100.0, 60.0, None), 0.0);
+        // More than a border stays on purpose.
+        assert_eq!(edge(-57.0, 60.0, None), 0.0);
+        // A thin bar can be a line on purpose.
+        assert_eq!(edge(-1.0, 2.0, None), 0.0);
+        assert_eq!(edge(0.0, 1.0, None), 0.0);
+        // Anything but a translation can leave the header anywhere.
+        let mut scaled = translation(0.0, -60.0);
+        scaled.matrix.elements[1][1] = 0.5;
+        assert_eq!(edge(0.0, 60.0, Some(scaled)), 0.0);
+    }
+
+    #[test]
+    fn the_edge_of_a_hidden_header_is_clipped_without_the_page_below_it() {
+        // At a pixel ratio of 3, a header of 60px that its transform moves up leaves a line of 3 pixels.
+        let mut tree = VisualContextTree::create_identity();
+        let mut header = ContextRef::default();
+        clip_at_viewport_top(&mut tree, &mut header, 12.0);
+        header = tree.append_spatial_node_under(header, SpatialData::Transform(translation(0.0, -180.0)));
+        let offsets = [FloatPoint::default(); 2];
+        let world = WorldTransforms::new(&tree, &offsets, None);
+        let hit = |context, y| {
+            tree.transform_point_for_hit_test(&world, context, FloatPoint { x: 180.0, y }, ClipBehavior::Respect)
+        };
+        assert!(hit(header, 0.5).is_none());
+        assert!(hit(header, 2.5).is_none());
+        assert_eq!(hit(header, 13.0).unwrap().y, 193.0);
+        assert_eq!(hit(ContextRef::default(), 0.5).unwrap().y, 0.5);
+    }
+
     #[test]
     fn a_header_can_hide_above_the_viewport_without_hiding_the_scrolled_page() {
         let mut tree = VisualContextTree::create_identity();
@@ -722,7 +836,7 @@ mod tests {
         // A clip from the document must still apply after adding one rooted at the viewport.
         let mut header =
             tree.append_clip_node_under(page, ClipNodeData::rect_clip(FloatRect::new(0.0, 0.0, 360.0, 1000.0)));
-        clip_at_viewport_top(&mut tree, &mut header);
+        clip_at_viewport_top(&mut tree, &mut header, 0.0);
         header = tree.append_spatial_node_under(
             header,
             SpatialData::Sticky(StickyData::unconstrained(
@@ -733,7 +847,7 @@ mod tests {
             )),
         );
         let mut fixed = ContextRef::default();
-        clip_at_viewport_top(&mut tree, &mut fixed);
+        clip_at_viewport_top(&mut tree, &mut fixed, 0.0);
 
         // At scrollY 200 the sticky offset puts a 40px header at -40px or at the top of the page.
         for offset in [160.0, 200.0] {

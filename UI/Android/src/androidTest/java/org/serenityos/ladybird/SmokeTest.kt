@@ -453,6 +453,14 @@ class SmokeTest {
                     expectBar(Color.TRANSPARENT)
                     val strip = Rect()
                     scenario.onActivity { it.findViewById<View>(R.id.status_bar_background).getGlobalVisibleRect(strip) }
+                    // The first 4 CSS pixels of the viewport, where the menu's line and shadow would stay.
+                    val edge = Rect(strip).apply {
+                        top = bottom
+                        bottom += (4 * instrumentation.targetContext.resources.displayMetrics.density).toInt()
+                    }
+                    assertTrue("The hidden menu left its edge across the article", waitUntil(PAINT_TIMEOUT_SECONDS) {
+                        pageColorCovers(edge, minimumPercent = 100)
+                    })
                     if (strip.isEmpty) return
                     strip.top += strip.height() / 2
                     assertTrue("The hidden menu covered the article under the clock", waitUntil(PAINT_TIMEOUT_SECONDS) {
@@ -460,14 +468,15 @@ class SmokeTest {
                     })
                 }
 
-                // Hide a sticky menu with a negative top inset and slide it back on screen.
+                // Hide a sticky menu with a negative top inset and slide it back on screen. The inset is the height
+                // of its content, which would leave its bottom border at the top of the viewport.
                 onView(withId(R.id.web_container)).perform(click())
                 expectArticleUnderClock()
                 onView(withId(R.id.web_container)).perform(click())
                 expectBar(Color.rgb(0x54, 0x25, 0x41))
                 onView(withId(R.id.web_container)).perform(click())
                 expectArticleUnderClock()
-                // A fixed menu translated above the viewport must disappear too.
+                // A fixed menu translated above the viewport must disappear too, with the line and the shadow below it.
                 onView(withId(R.id.web_container)).perform(click())
                 expectBar(Color.rgb(0x17, 0x39, 0x69))
                 onView(withId(R.id.web_container)).perform(click())
@@ -715,7 +724,9 @@ class SmokeTest {
                 #fixed { position: fixed; inset: 0 0 auto; height: 48px; background: #173969; z-index: 1; }
                 #fixed div { height: 100%; }
                 #sticky { position: sticky; top: 0; height: 48px; background: #186336; }
-                #sticky.sliding { top: -40px; height: 40px; contain: strict; transition: transform .2s; }
+                #sticky.sliding { top: -40px; height: 40px; border-bottom: 1px solid #e5e5e5; contain: strict; transition: transform .2s; }
+                #sticky.underlined { box-shadow: 0 2px 2px rgba(0, 0, 0, .5); }
+                #sticky.underlined::after { content: ""; position: absolute; top: 100%; width: 100%; border-bottom: 1px solid #e5e5e5; }
                 #track { position: sticky; top: 0; height: 4px; background: #244856; contain: strict; z-index: 2; }
                 #track div { height: 100%; background: #108060; transform: translateX(-75%); }
                 article { background: rgb($PAGE_RED, $PAGE_GREEN, $PAGE_BLUE); height: 300vh; }
@@ -745,12 +756,13 @@ class SmokeTest {
                         case 6: menu.style.transform = "translateY(40px)"; break;
                         case 7: menu.style.transform = "none"; break;
                         case 8:
-                            menu.className = "";
+                            menu.className = "underlined";
                             menu.style.cssText = "position:fixed; inset:0 0 auto; background:#173969";
                             break;
-                        case 9: menu.style.transform = "translateY(-100%)"; break;
+                        case 9: menu.style.transform = "translate3d(0, -100%, 0)"; break;
                         case 10:
                             track.hidden = false;
+                            menu.className = "";
                             menu.style.cssText = "position:fixed; inset:4px 0 auto; height:56px; background:#422678";
                             break;
                         case 11:

@@ -4,12 +4,13 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+use super::box_build::edge_left_by_hidden_header;
 use super::scroll_state::{NO_SCROLL_STATE_SLOT, ScrollState, ScrollStateSlot};
 use super::{SpatialData, SpatialNodeIndex, StickyData, UniqueNodeId, VisualContextTree};
 use crate::css::computed_value_types::ComputedLengthPercentageOrAuto;
 use crate::css::css_pixels::{CssPixelPoint, CssPixelRect, CssPixelSize, CssPixels};
 use crate::layout::geometry::{Frame, Side};
-use crate::layout::node_data::NodeSlotId;
+use crate::layout::node_data::{NodeKind, NodeSlotId};
 use crate::painting::host::FfiVisualContextTreeInputs;
 use crate::painting::paintable_data::FfiPixelBox;
 use crate::painting::paintable_geometry;
@@ -125,6 +126,17 @@ fn resolve_sticky_insets_in_css_pixels(
     }
 }
 
+/// The top inset that a sticky box keeps from `scroller`, if it sticks to its top at all.
+pub(super) fn sticky_inset_top(
+    layout_arena: &impl PaintableRowsRead,
+    slot: NodeSlotId,
+    scroller: NodeSlotId,
+) -> Option<CssPixels> {
+    let scrollport_size = paintable_geometry::absolute_rect(layout_arena, scroller).size();
+    let border_box_size = paintable_geometry::absolute_border_box_rect(layout_arena, slot).size();
+    resolve_sticky_insets_in_css_pixels(layout_arena, slot, scrollport_size, border_box_size).top
+}
+
 // NB: The computed margins, with auto as zero. The used margins of a block include the space its width leaves free.
 fn computed_margins_in_css_pixels(
     layout_arena: &impl PaintableRowsRead,
@@ -200,6 +212,26 @@ fn nearest_sticky_holding_containing_block(
         slot = state.parent_slot;
     }
     None
+}
+
+/// The inset that holds a header which hides above the viewport far enough up to take along the edge that it would leave
+/// at the top of the viewport.
+fn inset_top_taking_edge_along(
+    layout_arena: &impl PaintableRowsRead,
+    slot: NodeSlotId,
+    top: CssPixels,
+    height: CssPixels,
+) -> CssPixels {
+    let edge = edge_left_by_hidden_header(top, height, None);
+    if edge == 0.0 {
+        return top;
+    }
+    // A transform can bring the header back into the viewport.
+    let transform = super::node_values::compute_transform(layout_arena, slot, 1.0).map(|(data, _)| data);
+    if edge_left_by_hidden_header(top, height, transform.as_ref()) == 0.0 {
+        return top;
+    }
+    top - CssPixels::nearest_value_for_f32(edge)
 }
 
 // The geometry stays zero while either row has been replaced by a subtree relayout: the pending
@@ -286,12 +318,19 @@ pub(crate) fn compute_sticky_data(
         height: size.height.to_float() * scale,
     };
     let device_inset = |inset: Option<CssPixels>| inset.map(|inset| inset.to_float() * scale);
-    let insets = resolve_sticky_insets_in_css_pixels(
+    let mut insets = resolve_sticky_insets_in_css_pixels(
         layout_arena,
         paintable,
         scroller_rect.size(),
         sticky_border_box_rect.size(),
     );
+    if cfg!(target_os = "android")
+        && data.parent_sticky.is_none()
+        && layout_arena.node_kind_if_live(scroller) == Some(NodeKind::Viewport)
+        && let Some(top) = insets.top.as_mut()
+    {
+        *top = inset_top_taking_edge_along(layout_arena, paintable, *top, sticky_border_box_rect.height);
+    }
     let region_location = device_point(containing_block_region.location());
     let region_size = device_size(containing_block_region.size());
 

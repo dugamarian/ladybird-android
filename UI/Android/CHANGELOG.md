@@ -119,6 +119,8 @@ explains how releases are made.
 - The page no longer flashes or stretches when the address bar slides in or out while scrolling.
 - When a site slides a fixed or sticky header off the top of the page, the menu no longer shows behind the
   clock and battery. The article can still scroll through that area.
+- When a site slides its header off the top of the page but not the line below it, as Al Jazeera does, the line no
+  longer stays across the page below the clock and battery. The same goes for a thin shadow below the header.
 - A badge that pulses or blinks forever no longer keeps a still page drawing frames. Android leaves these
   CSS decorations still during scrolling too. Videos and animations tied to scrolling keep playing.
 - Scrolling past text and images takes less work when a header icon pulses or a picture updates. The browser
