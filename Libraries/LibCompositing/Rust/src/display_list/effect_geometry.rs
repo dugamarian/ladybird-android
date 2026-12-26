@@ -16,6 +16,7 @@ use crate::display_list::placement::{
     ANTIALIASING_MARGIN_IN_DEVICE_PIXELS, RasterSpaceGeometry, enclosing_int_rect_within_extent_limit, is_finite_rect,
 };
 use crate::display_list::reach::Reach;
+use crate::display_list::window_server_placement::backdrop_holds_what_is_drawn_outside_every_layer;
 use crate::easing::Easing;
 use crate::filter_bytes::filter_functions_graph;
 use crate::host::FfiVisualAnimationTargetKind;
@@ -97,6 +98,29 @@ pub fn backdrop_filter_read_reach(
         read_reach_in_device_pixels,
         read_reach_in_device_pixels,
     ))
+}
+
+/// Whether a backdrop filter reads nothing past each pixel, or only through blurs that mirror at the edge of what they
+/// read, so that what it reads past the edge of the frame does not show.
+pub(crate) fn backdrop_filter_reads_nothing_past_mirrored_edge(filter: &[u8]) -> bool {
+    let probe = FloatRect::new(0.0, 0.0, 1.0, 1.0);
+    let reads_past_each_pixel = Filter::serialized_changed_output_bounds(filter, probe) != Some(probe);
+    !reads_past_each_pixel || Filter::serialized_has_mirroring_blur(filter)
+}
+
+/// Whether an effect filters the page below it, and reads nothing past the edge it mirrors at. As far as the tree tells,
+/// the compositor composites such an effect wherever it is, and the frame draws its backdrop filter through the
+/// transforms and within the clips of the frame. A raster of what the effect holds can so be moved and clipped as any
+/// other, though the filter reads what is below it.
+pub(crate) fn effect_filters_page_within_mirrored_edge(tree: &VisualContextTree, effect: EffectNodeIndex) -> bool {
+    let EffectNodeData::Effects(effects) = &tree.effect_nodes[effect.0 as usize].data else {
+        return false;
+    };
+    effects
+        .backdrop_filter
+        .as_ref()
+        .is_some_and(|backdrop_filter| backdrop_filter_reads_nothing_past_mirrored_edge(&backdrop_filter.filter))
+        && backdrop_holds_what_is_drawn_outside_every_layer(tree, effect)
 }
 
 /// The rect a mask lets what it masks show within, in the raster coordinates of the space. None for an effect that is

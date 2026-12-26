@@ -507,7 +507,7 @@ pub struct PaintedLayers {
     /// From the pixels of the raster, which the layers are composited in, to those of the frame, where the frame shows
     /// the raster through a transform.
     pub(super) raster_to_frame: Option<AffineTransform>,
-    content_hash_by_composited_node: HashMap<CompositingIdentity, ContentHash>,
+    composited_effect_by_node: HashMap<CompositingIdentity, CompositedEffectInFrame>,
     media_replayed_by_identity: HashMap<LayerIdentity, MediaRecordsReplayedInFrame>,
 }
 
@@ -1146,10 +1146,23 @@ fn damage_of_layers_moved_by_animated_transforms(
     Some(damage)
 }
 
+/// An effect as a frame composites it. A frame that composites it alike draws the same of the same layers and the same
+/// backdrop.
+#[derive(Clone, Copy, PartialEq)]
+struct CompositedEffectInFrame {
+    content_hash: ContentHash,
+    space_to_frame: SpaceToFrame,
+    composite_clip: Option<IntRect>,
+    /// Where it draws in the frame, and what it reads there of what is below it.
+    reach_in_frame: IntRect,
+}
+
 struct CompositedEffectsOfFrame {
+    /// Where the effects that the frame composites otherwise than the frame painted before it, or that only one of them
+    /// composites, are in it and were in the frame before.
     stale_rect: IntRect,
     read_reaches_in_frame: Vec<IntRect>,
-    content_hash_by_composited_node: HashMap<CompositingIdentity, ContentHash>,
+    composited_effect_by_node: HashMap<CompositingIdentity, CompositedEffectInFrame>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1161,12 +1174,12 @@ fn composited_effects_of_frame(
     composite_offsets: &[IntPoint],
     spaces_to_frame: &[SpaceToFrame],
     viewport_rect: IntRect,
-    content_hash_by_composited_node_of_painted_frame: Option<&HashMap<CompositingIdentity, ContentHash>>,
+    composited_effect_by_node_of_painted_frame: Option<&HashMap<CompositingIdentity, CompositedEffectInFrame>>,
 ) -> CompositedEffectsOfFrame {
     let mut effects = CompositedEffectsOfFrame {
         stale_rect: IntRect::default(),
         read_reaches_in_frame: Vec::new(),
-        content_hash_by_composited_node: HashMap::new(),
+        composited_effect_by_node: HashMap::new(),
     };
     for composited in stack.groups() {
         let node = composited;
@@ -1181,17 +1194,22 @@ fn composited_effects_of_frame(
             viewport_rect.intersected(composite_clip)
         });
         let node_reach_in_frame = rect_in_frame_of_reach(node.reach, viewport_rect_within_composite_clip);
-        let content_hash = tile_keying_by_raster_space[node.placement.raster_space_index.0]
-            .content_hash_of_composited_effect(composited.effect);
-        if content_hash_by_composited_node_of_painted_frame
-            .and_then(|content_hashes| content_hashes.get(&node.identity))
-            != Some(&content_hash)
-        {
-            effects.stale_rect = effects.stale_rect.united(node_reach_in_frame);
+        let effect_in_frame = CompositedEffectInFrame {
+            content_hash: tile_keying_by_raster_space[node.placement.raster_space_index.0]
+                .content_hash_of_composited_effect(composited.effect),
+            space_to_frame,
+            composite_clip,
+            reach_in_frame: node_reach_in_frame,
+        };
+        let effect_in_painted_frame =
+            composited_effect_by_node_of_painted_frame.and_then(|effects| effects.get(&node.identity));
+        if effect_in_painted_frame != Some(&effect_in_frame) {
+            effects.stale_rect = effects
+                .stale_rect
+                .united(node_reach_in_frame)
+                .united(effect_in_painted_frame.map_or(IntRect::default(), |effect| effect.reach_in_frame));
         }
-        effects
-            .content_hash_by_composited_node
-            .insert(node.identity, content_hash);
+        effects.composited_effect_by_node.insert(node.identity, effect_in_frame);
         if composited.filter_spreads_what_it_composites {
             effects.read_reaches_in_frame.push(node_reach_in_frame);
         } else if composited.reads_what_is_composited_below_it {
@@ -1203,6 +1221,11 @@ fn composited_effects_of_frame(
             effects
                 .read_reaches_in_frame
                 .push(rect_in_frame_of_reach(backdrop_read_reach, node_reach_in_frame));
+        }
+    }
+    for (identity, effect_in_painted_frame) in composited_effect_by_node_of_painted_frame.into_iter().flatten() {
+        if !effects.composited_effect_by_node.contains_key(identity) {
+            effects.stale_rect = effects.stale_rect.united(effect_in_painted_frame.reach_in_frame);
         }
     }
     effects
@@ -1772,7 +1795,7 @@ impl ContextPresenting {
             &composite_offsets,
             &spaces_to_frame,
             rect_of_raster_shown,
-            painted.map(|painted| &painted.content_hash_by_composited_node),
+            painted.map(|painted| &painted.composited_effect_by_node),
         );
         let mut stale_rect = composited_effects.stale_rect;
         work_counts.tiles_covered_by_opaque_tiles_above = hide_tiles_covered_by_opaque_tiles_above(
@@ -1860,7 +1883,7 @@ impl ContextPresenting {
                 window_server_placements_of_effects,
                 window_server_compositing,
                 raster_to_frame: frame.frame_inputs.raster_to_frame,
-                content_hash_by_composited_node: composited_effects.content_hash_by_composited_node,
+                composited_effect_by_node: composited_effects.composited_effect_by_node,
                 media_replayed_by_identity,
             },
             read_reaches_of_composited_effects_in_frame: composited_effects.read_reaches_in_frame,
@@ -3160,7 +3183,7 @@ mod tests {
                 window_server_placements_of_effects: WindowServerPlacementsOfEffects::default(),
                 window_server_compositing: Err(WhyMediaIsReplayed::ContextBelongsToNoRemoteLayer),
                 raster_to_frame: None,
-                content_hash_by_composited_node: HashMap::new(),
+                composited_effect_by_node: HashMap::new(),
                 media_replayed_by_identity: HashMap::new(),
             },
             read_reaches_of_composited_effects_in_frame,

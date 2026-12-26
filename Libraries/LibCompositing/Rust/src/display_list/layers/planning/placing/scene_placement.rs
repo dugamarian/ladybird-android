@@ -679,6 +679,8 @@ impl ScenePlacement<'_, '_> {
     // A reader sees only the earlier children of its nearest isolation scope. Resolve it while those
     // siblings are available. An animated reader that needs a composited backdrop must draw in its
     // parent space, where the compositor can sample the backdrop at the current animation position.
+    // One that filters the page can stay in its own space, as the frame filters the page where the
+    // reader is in the frame.
     fn pack_children(&mut self, children: &[usize], enclosing: Option<EffectNodeIndex>) -> Option<PaintedPrefix> {
         let mut siblings: Vec<SiblingBounds> = Vec::new();
         if enclosing.is_none() {
@@ -735,6 +737,7 @@ impl ScenePlacement<'_, '_> {
             let (mut target, mut needs_backdrop_layer) = self.destination(child, &siblings);
             if let SceneItem::EffectScope { effect, .. } = item.kind
                 && child.read != Reach::Nothing
+                && !self.placing.tables.frame_draws_backdrop_filter_of(effect)
             {
                 let p = self.placing;
                 let native = p

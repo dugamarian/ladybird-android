@@ -228,10 +228,9 @@ impl ListBeingPlaced<'_> {
     }
 
     /// Where content of a run can show, in the raster coordinates of a space, or none where it draws nothing: where the
-    /// run reaches within its clips, and where the backdrop filters around it read, or
-    /// for a run of a space whose anchor the compositor animates, wherever the animation takes the space's content,
-    /// which holds what the effects around the run that only blend draw. Where that is not known, it is the whole
-    /// viewport.
+    /// run reaches within its clips, and where the backdrop filters around it read, or for a run of a space whose anchor
+    /// the compositor animates, wherever the animation takes the space's content, which holds what the effects around
+    /// the run that only blend draw, and what those filters read. Where that is not known, it is the whole viewport.
     fn where_content_of_run_can_show(
         &self,
         placed: &PlacedScene,
@@ -246,6 +245,7 @@ impl ListBeingPlaced<'_> {
         let space = runs[run_index].location.raster_space_index;
         let space_is_animated = is_animated_space(&spaces[space.0]);
         let mut reach = runs[run_index].reach;
+        let mut read_by_filters_in_animated_space = IntRect::default();
         for effect in self.tree.effect_chain_from(self.list.run(run_index).context.effect) {
             let Some(indices) = placed.reads_by_effect.get(effect.0 as usize) else {
                 continue;
@@ -267,7 +267,7 @@ impl ListBeingPlaced<'_> {
                     if !space_is_animated {
                         reach = reach.united(read_reach);
                     } else if !reads_only_pixels_it_draws {
-                        return anywhere_in_viewport;
+                        read_by_filters_in_animated_space = read_by_filters_in_animated_space.united(read_reach);
                     }
                 }
                 _ => return anywhere_in_viewport,
@@ -289,14 +289,19 @@ impl ListBeingPlaced<'_> {
         if !space_is_animated {
             return Some((space, reach));
         }
-        match placed.swept[space.0] {
-            Some(swept_reach) => Some((spaces[space.0].parent_index, swept_reach)),
+        let swept_read = if read_by_filters_in_animated_space.is_empty() {
+            Some(IntRect::default())
+        } else {
+            self.sweep_animated_rect(&spaces[space.0], read_by_filters_in_animated_space)
+        };
+        match placed.swept[space.0].zip(swept_read) {
+            Some((swept_reach, swept_read)) => Some((spaces[space.0].parent_index, swept_reach.united(swept_read))),
             None => anywhere_in_viewport,
         }
     }
 
-    // How far a backdrop reader reads past each pixel it draws, in device pixels, or none where that is not known. One
-    // that only blends reads the pixel it draws.
+    // How far a backdrop reader reads past each pixel it draws, in device pixels, or none where that is not known, as
+    // where a transform the compositor animates can scale it. One that only blends reads the pixel it draws.
     fn how_far_backdrop_reader_reads_past_each_pixel(
         &self,
         space: RasterSpaceIndex,
@@ -313,10 +318,15 @@ impl ListBeingPlaced<'_> {
             return None;
         };
         let backdrop_filter = effects.backdrop_filter.as_ref()?;
-        if is_animated_space(&self.tables.spaces()[space.0])
-            || self
-                .tables
-                .animation_samples_move_spatial_within_space(effect_node.spatial, space)
+        // The space of a transform that the page says will change has a scale of its own, and the space around it has
+        // the transform as it is now.
+        let mut space = space;
+        while is_animated_space(&self.tables.spaces()[space.0]) {
+            space = self.tables.spaces()[space.0].parent_index;
+        }
+        if self
+            .tables
+            .animation_samples_move_spatial_within_space(effect_node.spatial, space)
         {
             return None;
         }

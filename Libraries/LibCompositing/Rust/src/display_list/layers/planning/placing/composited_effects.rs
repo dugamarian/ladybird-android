@@ -11,15 +11,6 @@ use super::*;
 /// How many effects whose opacity or filter the compositor animates get layers of their own, first in paint order.
 pub const MAXIMUM_ANIMATED_NODES_WITH_LAYERS: usize = 32;
 
-/// Whether a backdrop filter reads nothing past each pixel, or only through blurs that mirror at the edge of what they
-/// read, so that what it reads past the edge of the frame does not show.
-fn backdrop_filter_reads_nothing_past_mirrored_edge(filter: &[u8]) -> bool {
-    let probe = FloatRect::new(0.0, 0.0, 1.0, 1.0);
-    let reads_past_each_pixel =
-        libgfx_rust::filter::Filter::serialized_changed_output_bounds(filter, probe) != Some(probe);
-    !reads_past_each_pixel || libgfx_rust::filter::Filter::serialized_has_mirroring_blur(filter)
-}
-
 impl ListBeingPlaced<'_> {
     /// Per effect, whether the compositor composites it wherever it is placed, as it filters the page below it. The
     /// frame then draws its backdrop filter, and no tile does. One that reads past the edge of its clips is left out,
@@ -30,14 +21,7 @@ impl ListBeingPlaced<'_> {
             let facts = self.facts_of(effect);
             frame_draws_filter[effect.0 as usize] = facts.why_compositor_cannot_composite_it_or_effect_around.is_none()
                 && scene.has_scope_by_effect_index[effect.0 as usize]
-                && facts
-                    .backdrop_reader
-                    .is_some_and(|reader| reader.effect_with_backdrop_filter == Some(effect))
-                && backdrop_holds_what_is_drawn_outside_every_layer(self.tree, effect)
-                && matches!(&self.tree.effect_nodes[effect.0 as usize].data, EffectNodeData::Effects(effects)
-                if effects.backdrop_filter.as_ref().is_some_and(|backdrop_filter| {
-                    backdrop_filter_reads_nothing_past_mirrored_edge(&backdrop_filter.filter)
-                }));
+                && effect_filters_page_within_mirrored_edge(self.tree, effect);
         }
         frame_draws_filter
     }

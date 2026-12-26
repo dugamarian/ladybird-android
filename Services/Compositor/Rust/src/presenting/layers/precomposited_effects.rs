@@ -303,7 +303,12 @@ impl ContextPresenting {
             for group_index in stack.groups_around_layer(layer_index) {
                 let node = &stack.group(group_index);
                 hasher.write(node.identity);
-                hasher.write(painted.content_hash_by_composited_node.get(&node.identity));
+                hasher.write(
+                    painted
+                        .composited_effect_by_node
+                        .get(&node.identity)
+                        .map(|effect| effect.content_hash),
+                );
                 hasher.write_space_to_frame(layer_update.spaces_to_frame[node.placement.raster_space_index.0]);
                 hasher.write_rect_in_raster(
                     stack.composite_clip_of_node_in_viewport(node.placement, &layer_update.composite_offsets),

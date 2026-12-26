@@ -22,8 +22,9 @@ use crate::display_list::commands::{
     VISUAL_VIEWPORT_NODE_INDEX,
 };
 use crate::display_list::effect_geometry::{
-    FiltersOfEffects, KeyframeFiltersOfEffects, backdrop_filter_read_reach, filter_may_spread_at_some_sample,
-    filter_read_reach_in_device_pixels,
+    FiltersOfEffects, KeyframeFiltersOfEffects, backdrop_filter_read_reach,
+    backdrop_filter_reads_nothing_past_mirrored_edge, effect_filters_page_within_mirrored_edge,
+    filter_may_spread_at_some_sample, filter_read_reach_in_device_pixels,
 };
 use crate::display_list::layers::{
     AnimatedContentReach, CompositingNode, LARGEST_SUMMED_READ_REACH_OF_COMPOSITED_FILTERS_IN_DEVICE_PIXELS,
@@ -75,7 +76,7 @@ fn plan_holds_too_many_nodes_or_spans(plan: &LayeredPlan) -> bool {
 }
 
 /// Choose raster spaces and pack the list. A reader moving with an animated transform can use that space
-/// only if its tiles replay the reader with its backdrop.
+/// only if its tiles replay the reader with its backdrop, or if the frame draws what the reader makes of the page.
 pub(super) fn place_list(
     inputs: &LayerStackInputs<'_>,
     spaces: RasterSpacesForPlacing,

@@ -7,7 +7,10 @@
 //! What placing a list reads of the raster spaces at a set of anchors: the clips that rasters of each visual context
 //! leave to apply when they are composited, and the effects that keep content out of a space.
 
-use crate::display_list::animated_transform_spaces::spatial_nodes_under_transform_animations;
+use super::is_animated_space;
+use crate::display_list::animated_transform_spaces::{
+    anchors_space_of_transform_that_will_change, spatial_nodes_under_transform_animations,
+};
 use crate::display_list::commands::{ClipMode, ClipNodeIndex, ContextRef, EffectNodeIndex, SpatialNodeIndex};
 use crate::display_list::effect_geometry::backdrop_filter_read_reach;
 use crate::display_list::layers::planning::raster_spaces_for_placing::{
@@ -15,7 +18,7 @@ use crate::display_list::layers::planning::raster_spaces_for_placing::{
 };
 use crate::display_list::placement::{
     CompositeClip, CompositeClipPath, EXTENT_LIMIT_IN_DEVICE_PIXELS,
-    MAXIMUM_ROUNDED_OR_PATH_COMPOSITE_CLIP_COUNT_OF_NODE, RasterSpace, RasterSpaceAnchorKind, RasterSpaceIndex,
+    MAXIMUM_ROUNDED_OR_PATH_COMPOSITE_CLIP_COUNT_OF_NODE, RasterSpace, RasterSpaceIndex,
     enclosing_int_rect_within_extent_limit, space_is_ancestor_or_self, translation_if_only_translates,
 };
 use crate::display_list::reach::Reach;
@@ -148,6 +151,9 @@ pub(super) struct PlacementTables {
     /// in, as it is under a node whose transform the compositor animates that anchors no space. Empty where the tree
     /// has no transform animations.
     spatial_node_moves_with_animation_samples: Vec<bool>,
+    /// Per space, whether the compositor animates the transform of its anchor, rather than only the page saying that it
+    /// will change.
+    compositor_animates_anchor_of_space: Vec<bool>,
     nearest_backdrop_to_keep_uncut: Vec<EffectNodeIndex>,
     /// Per effect, whether the frame filters the page below it whatever layers the list gets, so that only the frame
     /// ever draws its backdrop filter.
@@ -168,6 +174,11 @@ impl PlacementTables {
         let spatial_node_moves_with_animation_samples = spatial_nodes_under_transform_animations(tree, |node| {
             spaces.spaces().iter().skip(1).all(|space| space.anchor != node)
         });
+        let compositor_animates_anchor_of_space = spaces
+            .spaces()
+            .iter()
+            .map(|space| is_animated_space(space) && !anchors_space_of_transform_that_will_change(tree, space.anchor))
+            .collect();
         let nearest_backdrop_to_keep_uncut =
             crate::display_list::effect_geometry::nearest_effects_at_or_above_where(tree, |effect, node| {
                 Some(effect) != tree.root_isolation_effect
@@ -195,6 +206,7 @@ impl PlacementTables {
         Self {
             spaces,
             spatial_node_moves_with_animation_samples,
+            compositor_animates_anchor_of_space,
             nearest_backdrop_to_keep_uncut,
             frame_draws_backdrop_filter_of_effect: vec![false; tree.effect_nodes.len()],
             deepest_space_and_backdrop_filter_read_rect_by_effect,
@@ -209,6 +221,10 @@ impl PlacementTables {
     pub fn leave_backdrop_filters_to_frame(&mut self, frame_draws_backdrop_filter_of_effect: Vec<bool>) {
         debug_assert!(self.cached_composite_clips.borrow().is_empty());
         self.frame_draws_backdrop_filter_of_effect = frame_draws_backdrop_filter_of_effect;
+    }
+
+    pub fn frame_draws_backdrop_filter_of(&self, effect: EffectNodeIndex) -> bool {
+        self.frame_draws_backdrop_filter_of_effect[effect.0 as usize]
     }
 
     pub fn spaces(&self) -> &[RasterSpace] {
@@ -242,7 +258,7 @@ impl PlacementTables {
         // Once the item moves with the space, only its clips and the backdrop they must leave uncut matter.
         let mut backdrop = self.nearest_backdrop_to_keep_uncut(context.effect);
         if filters_drawn_in_tiles == BackdropFiltersDrawnInTiles::LeftToTilesByFrame {
-            while !backdrop.is_none() && self.frame_draws_backdrop_filter_of_effect[backdrop.0 as usize] {
+            while !backdrop.is_none() && self.frame_draws_backdrop_filter_of(backdrop) {
                 backdrop = self.nearest_backdrop_to_keep_uncut(tree.effect_nodes[backdrop.0 as usize].parent);
             }
         }
@@ -423,10 +439,7 @@ impl PlacementTables {
         let spaces = self.spaces.spaces();
         let mut space_of_spatial = self.deepest_space_of(spatial);
         while space_of_spatial != space && space_of_spatial != RasterSpaceIndex::VIEWPORT {
-            if matches!(
-                spaces[space_of_spatial.0].anchor_kind,
-                RasterSpaceAnchorKind::AnimatedTransform { .. }
-            ) {
+            if self.compositor_animates_anchor_of_space[space_of_spatial.0] {
                 return true;
             }
             space_of_spatial = spaces[space_of_spatial.0].parent_index;

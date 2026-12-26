@@ -280,21 +280,23 @@ pub fn element_with_filter(
     )
 }
 
-pub fn frosted_glass(tree: &mut VisualContextTree, parent: ContextRef, region: IntRect) -> ContextRef {
-    tree.append_effect_node_under(
-        parent,
-        EffectNodeData::Effects(EffectsData {
-            isolation: false,
-            opacity: 1.0,
-            blend_mode: CompositingAndBlendingOperator::Normal,
-            filter: None,
-            backdrop_filter: Some(BackdropFilterData {
-                filter: Arc::new(libgfx_rust::filter::Filter::blur(4.0, 4.0, None).serialize()),
-                region,
-                corner_radii: CornerRadii::default(),
-            }),
+pub fn effects_filtering_backdrop(filter: &libgfx_rust::filter::Filter, region: IntRect) -> EffectNodeData {
+    EffectNodeData::Effects(EffectsData {
+        isolation: false,
+        opacity: 1.0,
+        blend_mode: CompositingAndBlendingOperator::Normal,
+        filter: None,
+        backdrop_filter: Some(BackdropFilterData {
+            filter: Arc::new(filter.serialize()),
+            region,
+            corner_radii: CornerRadii::default(),
         }),
-    )
+    })
+}
+
+pub fn frosted_glass(tree: &mut VisualContextTree, parent: ContextRef, region: IntRect) -> ContextRef {
+    let blur = libgfx_rust::filter::Filter::blur(4.0, 4.0, None);
+    tree.append_effect_node_under(parent, effects_filtering_backdrop(&blur, region))
 }
 
 #[derive(Default)]

@@ -26,9 +26,10 @@ use crate::display_list::reach::Reach;
 use crate::display_list::summary::LiveContent;
 use crate::display_list::test_fixtures::{
     GREEN, ListOfOneChunk, VIEWPORT, animation_of, box_sticking_to_top_of_document, canvas, caret, chunk_of, effects,
-    element_with_filter, fill, frosted_glass, nested_context, opacity_animation_of, scroll_bar, scroll_node,
-    scroll_record, spinner_in, spinning, transform, transform_animation_of, transform_that_will_change,
-    tree_with_document_scroll, tree_with_document_scroller, tree_with_root_isolation_effect,
+    effects_filtering_backdrop, element_with_filter, fill, frosted_glass, nested_context, opacity_animation_of,
+    scroll_bar, scroll_node, scroll_record, spinner_in, spinning, transform, transform_animation_of,
+    transform_that_will_change, tree_with_document_scroll, tree_with_document_scroller,
+    tree_with_root_isolation_effect,
 };
 use crate::display_list::tiles::{CellRange, TILE_HEIGHT_IN_DEVICE_PIXELS};
 use crate::node_slot_id::NodeSlotId;
@@ -1794,14 +1795,85 @@ fn transforms_that_stay_in_the_plane_get_spaces_and_one_that_leaves_it_keeps_its
 }
 
 #[test]
-fn a_backdrop_filter_moved_by_a_transform_animation_reads_anywhere() {
+fn a_backdrop_filter_of_the_page_moves_in_the_space_of_a_transform_animation() {
+    for animated in [Animated::Translation, Animated::Rotation, Animated::Scale] {
+        let (tree, list, element) = page_with_animated_element(animated, UnderAnimatedNode::BackdropFilter);
+        let viewport = ContextRef {
+            effect: tree.root_isolation_effect.unwrap(),
+            ..ContextRef::default()
+        };
+        let below_what_the_filter_reads = IntRect::new(0, 590, 10, 10);
+        let list = list
+            .with(fill(below_what_the_filter_reads, GREEN), viewport)
+            .with(fill(ELEMENT, GREEN), viewport);
+        let planned = layers_planned_alike_for_every_sample(&list, &tree);
+        assert!(planned.placement.animations_without_layers.is_empty());
+        assert_eq!(
+            space_names(&planned.stack),
+            ["viewport", &format!("animated@s{} in viewport", element.spatial.0)]
+        );
+        let glass = planned.stack.groups().next().expect("the frame draws the filter");
+        assert_eq!(glass.placement.raster_space_index, RasterSpaceIndex(1));
+        assert_eq!(
+            planned.placement.composited_effects_by_group_index[glass.group_index.0].map(|(why, _)| why),
+            Some(WhyEffectIsComposited::ItFiltersThePageBelowIt)
+        );
+        assert_eq!(
+            planned.stack.layer(glass.first_layer).placement.raster_space_index,
+            RasterSpaceIndex(1)
+        );
+        // What is painted after the filter is composited above it only where the animation can take what it reads.
+        let base_layer = Some(planned.stack.base_layer);
+        assert_eq!(planned.stack.layer_of_run(0), base_layer, "{animated:?}");
+        assert_eq!(planned.stack.layer_of_run(3), base_layer, "{animated:?}");
+        assert_ne!(planned.stack.layer_of_run(4), base_layer, "{animated:?}");
+    }
+}
+
+#[test]
+fn a_transform_animation_reaches_where_it_takes_what_a_backdrop_filter_of_the_page_reads() {
     let (tree, list, _) = page_with_animated_element(Animated::Translation, UnderAnimatedNode::BackdropFilter);
     let planned = layers_planned_alike_for_every_sample(&list, &tree);
-    assert_eq!(space_names(&planned.stack), ["viewport"]);
-    assert_eq!(
-        planned.stack.reach_of_animated_content,
-        Some(vec![reach_in_viewport(0, VIEWPORT)])
-    );
+    let glass = planned.stack.groups().next().unwrap();
+    let Reach::Within(read) = planned.placement.composited_effects_by_group_index[glass.group_index.0]
+        .unwrap()
+        .1
+    else {
+        panic!("the filter reads within its reach");
+    };
+    let read_at_the_end = read.translated(100, 0);
+    let reach = planned.stack.reach_of_animated_content.as_deref().unwrap();
+    let [animated_content] = reach else {
+        panic!("the animation reaches one space: {reach:?}");
+    };
+    assert_eq!(animated_content.raster_space_index, RasterSpaceIndex::VIEWPORT);
+    assert!(animated_content.reach.contains_rect(read.intersected(VIEWPORT)));
+    assert!(animated_content.reach.contains_rect(read_at_the_end));
+    assert!(animated_content.reach.width < VIEWPORT.width);
+}
+
+#[test]
+fn a_transform_animation_that_moves_another_reader_of_the_page_has_no_space() {
+    let blur_that_mirrors_nowhere = libgfx_rust::filter::Filter::Blur {
+        radius_x: 4.0,
+        radius_y: 4.0,
+        mirrors_at_backdrop_edge: false,
+        input: None,
+    };
+    for reader in [
+        effects(1.0, CompositingAndBlendingOperator::Multiply),
+        effects_filtering_backdrop(&blur_that_mirrors_nowhere, ELEMENT),
+    ] {
+        let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
+        let slide = transformed_context(&mut tree, viewport, ELEMENT.to_float());
+        let reader = tree.append_effect_node_under(slide, reader);
+        tree.set_visual_animations(vec![slide_played_once_after_a_delay(slide.spatial)]);
+        let list = ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 200, 200), GREEN), viewport)
+            .with(fill(ELEMENT, GREEN), reader);
+        let planned = layers_planned_alike_for_every_sample(&list, &tree);
+        assert_eq!(space_names(&planned.stack), ["viewport"]);
+    }
 }
 
 #[test]
@@ -3645,6 +3717,42 @@ fn boxes_whose_transform_will_change_are_rastered_in_spaces_of_their_own() {
 }
 
 // A card that a page grows past its size, as a spring does, and then lets settle and shrinks.
+#[test]
+fn a_box_whose_transform_will_change_is_rastered_in_its_own_space_around_a_filter_of_the_page() {
+    let (mut tree, viewport, document) = tree_with_document_scroll();
+    let rect = IntRect::new(100, 100, 200, 100);
+    let moved = moved_by_transform_that_will_change(
+        &mut tree,
+        document,
+        rect.to_float(),
+        libgfx_rust::translation_matrix(0.0, 300.0, 0.0),
+    );
+    let region = IntRect::new(120, 120, 60, 40);
+    let glass = frosted_glass(&mut tree, moved, region);
+    let spinner = spinner_in(&mut tree, viewport, FloatRect::new(700.0, 500.0, 40.0, 40.0));
+    let planned = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(IntRect::new(700, 500, 40, 40), GREEN), spinner)
+        .with(fill(rect, GREEN), moved)
+        .with(fill(region, GREEN), glass)
+        .planned(&tree, &[]);
+    let space = planned.placement.runs[2].location.raster_space_index;
+    assert_eq!(planned.stack.spaces[space.0].anchor, moved.spatial);
+    assert_eq!(planned.placement.runs[3].location.raster_space_index, space);
+    let group = planned.stack.groups().next().expect("the frame draws the filter");
+    assert_eq!(
+        (group.effect, group.placement.raster_space_index),
+        (glass.effect, space)
+    );
+    // The filter spreads what the spinner draws below it by how far it reads, and nothing makes it read anywhere.
+    let reach = planned.stack.reach_of_animated_content.as_deref().unwrap();
+    let [animated_content] = reach else {
+        panic!("the animation reaches one space: {reach:?}");
+    };
+    assert_eq!(animated_content.raster_space_index, RasterSpaceIndex::VIEWPORT);
+    assert!(animated_content.reach.width < 200);
+}
+
 #[test]
 fn a_transform_that_will_change_keeps_the_step_of_its_scale_it_was_rastered_at_while_that_suits_it() {
     let (mut tree, _, document) = tree_with_document_scroll();

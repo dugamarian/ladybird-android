@@ -24,6 +24,7 @@ use crate::raster_host::software_raster_for_testing::{
 };
 use crate::surfaces::painting_surface::{PaintingSurface, PixelRange};
 use ak::time::{Duration, MonotonicTime};
+use libcompositing_rust::animation_timing::{AnimationEffectTiming, TimeValue};
 use libcompositing_rust::display_list::builder::DisplayListBuilder;
 use libcompositing_rust::display_list::commands::{
     ClipMode, ClipNodeIndex, CompositorContextId, ContextRef, EffectNodeIndex, FillRect, FillRectWithRoundedCorners,
@@ -31,8 +32,13 @@ use libcompositing_rust::display_list::commands::{
 };
 use libcompositing_rust::display_list::replay::{NoCompositedContexts, ReplaySelection};
 use libcompositing_rust::display_list::storage::DisplayListStorage;
+use libcompositing_rust::easing::Easing;
+use libcompositing_rust::host::{FfiVisualAnimationTargetKind, FfiVisualAnimationTransformOperationKind};
 use libcompositing_rust::node_slot_id::NodeSlotId;
 use libcompositing_rust::scrolling::{DisplayList, ScrollStateSnapshot, resolve_sticky_offsets};
+use libcompositing_rust::visual_animation::{
+    VisualAnimation, VisualAnimationKeyframe, VisualAnimationTransformOperation, VisualAnimationValue,
+};
 use libcompositing_rust::visual_context::scroll_state::NO_SCROLL_STATE_SLOT;
 use libcompositing_rust::visual_context::{
     BackdropFilterData, ClipData, ClipNodeData, CompositorScrollNodeRecord, CompositorScrollTable, EffectNode,
@@ -230,6 +236,35 @@ impl PageBuilder {
             ),
             ..parent
         }
+    }
+
+    /// Has the compositor move a box down over half a second, over and over, in steps that show each position between.
+    fn animate_down_in_steps(&mut self, moved_box: ContextRef, by: f32, step_count: i32) {
+        const POSITION_WHERE_THE_FIRST_STEP_IS_AT_THE_START: u8 = 1;
+        let keyframe = |offset: f64, translation: f32| VisualAnimationKeyframe {
+            offset,
+            easing: Easing::Steps {
+                interval_count: step_count,
+                position: POSITION_WHERE_THE_FIRST_STEP_IS_AT_THE_START,
+            },
+            value: VisualAnimationValue::Transform(vec![
+                VisualAnimationTransformOperation::new(
+                    FfiVisualAnimationTransformOperationKind::TranslateY,
+                    &[translation],
+                )
+                .unwrap(),
+            ]),
+        };
+        self.tree.set_visual_animations(vec![VisualAnimation {
+            target_kind: FfiVisualAnimationTargetKind::Transform,
+            node_indices: vec![moved_box.spatial.0],
+            timing: AnimationEffectTiming {
+                iteration_duration: TimeValue::milliseconds(500.0),
+                ..VisualAnimation::default().timing
+            },
+            keyframes: vec![keyframe(0.0, 0.0), keyframe(1.0, by)],
+            ..VisualAnimation::default()
+        }]);
     }
 
     fn group(&mut self, parent: ContextRef, opacity: f32) -> ContextRef {
@@ -847,26 +882,42 @@ fn frosted_bar(viewport_size: IntSize, step: i32, is_fixed: bool) -> Scenario {
     }
 }
 
+/// A panel within `bounds` with stripes, frosted pills and a frosted box that draws far more than the label in it,
+/// whose transform the page says will change.
+fn add_panel_with_pills(page: &mut PageBuilder, bounds: IntRect) -> ContextRef {
+    let panel = page.box_to_move(page.document, bounds);
+    for part in 0..10 {
+        let stripe = IntRect::new(
+            bounds.x,
+            bounds.y + part * bounds.height / 10,
+            bounds.width,
+            bounds.height / 20,
+        );
+        page.fill(stripe, color_of_part(3000 + part), panel);
+    }
+    for pill in 0..3 {
+        let rect = IntRect::new(
+            bounds.x + 10 + pill * bounds.width / 3,
+            bounds.y + bounds.height / 3,
+            bounds.width / 4,
+            44,
+        );
+        page.frosted_pill(panel, rect, 5.0);
+    }
+    let box_past_panel = IntRect::new(bounds.x - 20, bounds.bottom() - 30, bounds.width / 2, 50);
+    let glass = page.frosted(panel, box_past_panel, 8, 5.0);
+    let label = IntRect::new(box_past_panel.x + 30, box_past_panel.y + 20, 20, 10);
+    page.fill(label, Color::from_rgb(20, 20, 20), glass);
+    panel
+}
+
 /// A panel that a script moves at each frame, whose transform the page says will change, with frosted pills in it.
 fn panel_with_pills_moved_by_script(viewport_size: IntSize, step: i32) -> Scenario {
     let mut page = PageBuilder::new(viewport_size, 3 * viewport_size.height);
     let document = page.document;
     let (width, height) = (viewport_size.width, viewport_size.height);
     let bounds = IntRect::new(width / 8, height / 2, width * 3 / 4, height);
-    let panel = page.box_to_move(document, bounds);
-    for part in 0..10 {
-        let stripe = IntRect::new(bounds.x, bounds.y + part * height / 10, bounds.width, height / 20);
-        page.fill(stripe, color_of_part(3000 + part), panel);
-    }
-    for pill in 0..3 {
-        let rect = IntRect::new(
-            bounds.x + 10 + pill * bounds.width / 3,
-            bounds.y + height / 3,
-            bounds.width / 4,
-            44,
-        );
-        page.frosted_pill(panel, rect, 5.0);
-    }
+    let panel = add_panel_with_pills(&mut page, bounds);
     Scenario {
         name: "panel with pills moved by script",
         page: page.finish(),
@@ -880,6 +931,59 @@ fn panel_with_pills_moved_by_script(viewport_size: IntSize, step: i32) -> Scenar
             };
             presented.move_box(panel, bounds, by);
         }),
+    }
+}
+
+/// How far a panel is from its place at a frame that moves it back and forth in a page at rest.
+fn move_of_panel_in_page_at_rest(frame: i32) -> FloatPoint {
+    FloatPoint {
+        x: offset_down_and_up(frame, 6, 40) as f32,
+        y: offset_down_and_up(frame, 10, 150) as f32,
+    }
+}
+
+/// A panel with frosted pills that a script moves at each frame while nothing scrolls, so that frames repaint only what
+/// the panel and what its pills read leave and reach. A card of the page is above the panel, and below some of what the
+/// pills read.
+fn panel_with_pills_moved_in_page_at_rest(viewport_size: IntSize) -> Scenario {
+    let mut page = PageBuilder::new(viewport_size, 2 * viewport_size.height);
+    let document = page.document;
+    let (width, height) = (viewport_size.width, viewport_size.height);
+    let bounds = IntRect::new(width / 6, height / 4, width / 2, height / 3);
+    let panel = add_panel_with_pills(&mut page, bounds);
+    page.fill(
+        IntRect::new(width / 2, height / 2, width / 3, height / 5),
+        color_of_part(3100),
+        document,
+    );
+    Scenario {
+        name: "panel with pills moved in a page at rest",
+        page: page.finish(),
+        frame_count: 60,
+        change_before_frame: Box::new(move |presented, frame| {
+            presented.move_box(panel, bounds, move_of_panel_in_page_at_rest(frame));
+        }),
+    }
+}
+
+/// A panel with frosted pills that the compositor animates by itself while nothing scrolls, by whole pixels.
+fn panel_with_pills_animated_in_page_at_rest(viewport_size: IntSize) -> Scenario {
+    let mut page = PageBuilder::new(viewport_size, 2 * viewport_size.height);
+    let document = page.document;
+    let (width, height) = (viewport_size.width, viewport_size.height);
+    let bounds = IntRect::new(width / 6, height / 4, width / 2, height / 3);
+    let panel = add_panel_with_pills(&mut page, bounds);
+    page.fill(
+        IntRect::new(width / 2, height / 2, width / 3, height / 5),
+        color_of_part(3100),
+        document,
+    );
+    page.animate_down_in_steps(panel, 160.0, 16);
+    Scenario {
+        name: "panel with pills animated in a page at rest",
+        page: page.finish(),
+        frame_count: 120,
+        change_before_frame: Box::new(|_, _| {}),
     }
 }
 
@@ -916,6 +1020,8 @@ fn scenarios(viewport_size: IntSize, step: i32) -> Vec<Scenario> {
         frosted_bar(viewport_size, step, false),
         frosted_bar(viewport_size, step, true),
         panel_with_pills_moved_by_script(viewport_size, step),
+        panel_with_pills_moved_in_page_at_rest(viewport_size),
+        panel_with_pills_animated_in_page_at_rest(viewport_size),
         section_faded_by_script(viewport_size, step),
     ]
 }
@@ -967,6 +1073,16 @@ fn frames_with_a_fixed_frosted_bar_show_their_list() {
 #[test]
 fn frames_with_a_panel_with_pills_moved_by_script_show_their_list() {
     assert_frames_show_page(panel_with_pills_moved_by_script(SMALL_VIEWPORT, 90));
+}
+
+#[test]
+fn frames_with_a_panel_with_pills_moved_in_a_page_at_rest_show_their_list() {
+    assert_frames_show_page(panel_with_pills_moved_in_page_at_rest(SMALL_VIEWPORT));
+}
+
+#[test]
+fn frames_with_a_panel_with_pills_animated_in_a_page_at_rest_show_their_list() {
+    assert_frames_show_page(panel_with_pills_animated_in_page_at_rest(SMALL_VIEWPORT));
 }
 
 #[test]

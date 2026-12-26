@@ -8,6 +8,7 @@
 //! content is rastered at, and where that content can show around the node wherever the animation takes it.
 
 use crate::display_list::commands::{EffectNodeIndex, SpatialNodeIndex, VISUAL_VIEWPORT_NODE_INDEX};
+use crate::display_list::effect_geometry::effect_filters_page_within_mirrored_edge;
 use crate::display_list::placement::{EXTENT_LIMIT_IN_DEVICE_PIXELS, ValuesFoldedDownSpatialChains};
 use crate::display_list::plane_spaces::raster_scale_in_steps;
 use crate::host::{FfiVisualAnimationTargetKind, FfiVisualAnimationTransformOperationKind};
@@ -279,8 +280,8 @@ fn transform_will_change_in_plane(data: &SpatialData) -> bool {
 /// their own, as the tree alone decides, in tree order up to as many as get one: first the outermost of the nodes the
 /// compositor animates whose animations stay in the plane, then the outermost of the nodes whose transform will change
 /// and stays in the plane, under no node of either kind and holding no node the compositor animates, so that a hint
-/// never takes a space from an animation. Each is under 2D affine transforms and holds no effect that reads the root
-/// group and no part of a 3D sorting context.
+/// never takes a space from an animation. Each is under 2D affine transforms and holds no part of a 3D sorting context,
+/// and no effect that reads the root group but for those that filter the page as the frame draws it.
 pub fn animated_transform_anchors(tree: &VisualContextTree) -> Vec<SpatialNodeIndex> {
     let mut is_animated_by_spatial_index = vec![false; tree.spatial_nodes.len()];
     let mut stays_in_plane_by_spatial_index = vec![true; tree.spatial_nodes.len()];
@@ -385,7 +386,8 @@ pub fn animated_transform_anchors(tree: &VisualContextTree) -> Vec<SpatialNodeIn
 
 // Per spatial node, whether its subtree holds part of a 3D sorting context, whether it holds an effect that reads the
 // root group, which rasters of a space of its own would not hold, and whether it holds a node whose transform the
-// compositor animates. An effect that reads a group isolated inside the subtree reads only what moves with it.
+// compositor animates. An effect that reads a group isolated inside the subtree reads only what moves with it, and one
+// that filters the page reads the frame rather than a raster.
 struct SubtreesThatKeepNodesFromAnchoringSpaces {
     touch_sorting_context_by_spatial_index: Vec<bool>,
     hold_effect_reading_root_group_by_spatial_index: Vec<bool>,
@@ -400,9 +402,10 @@ impl SubtreesThatKeepNodesFromAnchoringSpaces {
             .map(Option::is_some)
             .collect();
         let mut hold_effect_reading_root_group_by_spatial_index = vec![false; tree.spatial_nodes.len()];
-        for effect_node in &tree.effect_nodes {
+        for (index, effect_node) in tree.effect_nodes.iter().enumerate() {
             let reads_root_group = effect_reads_what_is_below_it(&effect_node.data)
-                && tree.content_under_effect_composites_into_root_group(effect_node.parent);
+                && tree.content_under_effect_composites_into_root_group(effect_node.parent)
+                && !effect_filters_page_within_mirrored_edge(tree, EffectNodeIndex(index as u32));
             if reads_root_group
                 && let Some(holds) =
                     hold_effect_reading_root_group_by_spatial_index.get_mut(effect_node.spatial.0 as usize)
