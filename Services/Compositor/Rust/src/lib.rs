@@ -55,4 +55,6 @@ pub mod wheel_gesture_routing;
 pub mod window_server;
 
 #[cfg(test)]
+mod page_for_testing;
+#[cfg(test)]
 mod test_stubs;

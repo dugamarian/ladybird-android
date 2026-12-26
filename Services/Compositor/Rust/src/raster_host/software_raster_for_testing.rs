@@ -38,7 +38,7 @@ use libgfx_rust::{
     FloatVector3, IntPoint, IntRect, IntSize, WindingRule, affine_to_matrix, enclosing_int_rect, multiply_affine,
 };
 use libmedia_rust::video_frame::VideoFrame;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void};
 use std::rc::Rc;
 
@@ -67,6 +67,7 @@ pub(crate) struct RasterWork {
 
 thread_local! {
     static PAINTS_PIXELS: Cell<bool> = const { Cell::new(true) };
+    static DISPLAY_TICK_IS_REQUESTED: Cell<bool> = const { Cell::new(false) };
     static WORK: Cell<RasterWork> = const { Cell::new(RasterWork {
         surfaces_made: 0,
         pixels_of_surfaces_made: 0,
@@ -82,6 +83,11 @@ thread_local! {
 
 pub(crate) fn take_work() -> RasterWork {
     WORK.take()
+}
+
+/// Whether a tick of the display was asked for since a test last took the request.
+pub(crate) fn take_request_for_display_tick() -> bool {
+    DISPLAY_TICK_IS_REQUESTED.take()
 }
 
 /// Has the raster hosts of the thread only count what they are asked to do from now on, for a test that measures the
@@ -922,11 +928,19 @@ unsafe extern "C" fn create_store(
     size: IntSize,
     store: *mut FfiNewStore,
 ) -> bool {
-    assert!(kind == StoreKind::Offscreen, "tests present to nobody");
+    unsafe extern "C" fn destroy_nothing(_: *mut c_void) {}
+    // NB: The images of a store go to publish_stores(), which looks at none of them.
+    let shared_image = match kind {
+        StoreKind::Offscreen => std::ptr::null_mut(),
+        StoreKind::SharedBitmap | StoreKind::SharedGpuImage => std::ptr::dangling_mut::<c_void>(),
+        StoreKind::ShownByWindowServer => panic!("tests have no window server"),
+    };
     // SAFETY: The core passes where to write the store.
     unsafe {
         store.write(FfiNewStore {
             surface: new_surface(size),
+            shared_image,
+            destroy_shared_image: Some(destroy_nothing),
             ..FfiNewStore::default()
         });
     }
@@ -935,9 +949,24 @@ unsafe extern "C" fn create_store(
 
 thread_local! {
     static NEXT_SUBMISSION: Cell<u64> = const { Cell::new(1) };
+    static LATEST_SUBMITTED_SURFACE: RefCell<Option<Rc<PaintingSurface>>> = const { RefCell::new(None) };
 }
 
-unsafe extern "C" fn submit_frame(_: *mut c_void, _: u64, _: *const PaintingSurface) -> u64 {
+/// The surface that the latest frame was painted into which the thread submitted.
+pub(crate) fn latest_submitted_surface() -> Option<Rc<PaintingSurface>> {
+    LATEST_SUBMITTED_SURFACE.with_borrow(Clone::clone)
+}
+
+unsafe extern "C" fn submit_frame(_: *mut c_void, _: u64, surface: *const PaintingSurface) -> u64 {
+    // A frame that paints nothing new comes without a surface.
+    if !surface.is_null() {
+        // SAFETY: The core lends a surface that it holds a reference to.
+        let surface = unsafe {
+            Rc::increment_strong_count(surface);
+            Rc::from_raw(surface)
+        };
+        LATEST_SUBMITTED_SURFACE.set(Some(surface));
+    }
     NEXT_SUBMISSION.replace(NEXT_SUBMISSION.get() + 1)
 }
 
@@ -954,14 +983,28 @@ unsafe extern "C" fn read_back_surface(
 }
 
 unsafe extern "C" fn flush_surface(_: *const PaintingSurface) {}
+
+thread_local! {
+    static FIRST_STORE_PUBLISHED: Cell<Option<i32>> = const { Cell::new(None) };
+}
+
+/// The first of the stores that replaced those the UI had, if any did since a test last asked. The UI shows it until it is
+/// handed a frame.
+pub(crate) fn take_first_store_published() -> Option<i32> {
+    FIRST_STORE_PUBLISHED.take()
+}
+
 unsafe extern "C" fn publish_stores(
     _: *mut c_void,
     _: u64,
     _: u64,
-    _: bool,
-    _: ak::Span<'_, i32>,
+    added: bool,
+    bitmap_ids: ak::Span<'_, i32>,
     _: ak::Span<'_, *mut c_void>,
 ) {
+    if !added {
+        FIRST_STORE_PUBLISHED.set(bitmap_ids.as_slice().first().copied());
+    }
 }
 unsafe extern "C" fn retire_published_stores(_: *mut c_void, _: u64, _: u64, _: ak::Span<'_, i32>) {}
 unsafe extern "C" fn create_presentable_surface(
@@ -1001,7 +1044,9 @@ unsafe extern "C" fn purge_unused_gpu_resources_once_idle(_: *mut c_void) {}
 unsafe extern "C" fn forget_images_of_image_frames(_: *mut c_void, _: u64) {}
 unsafe extern "C" fn log_presented_frame(_: *mut c_void, _: u64, _: IntRect) {}
 unsafe extern "C" fn release_store_later(_: *mut c_void, _: u64, _: i32) {}
-unsafe extern "C" fn request_vsync(_: *mut c_void, _: bool, _: u64, _: f64) {}
+unsafe extern "C" fn request_vsync(_: *mut c_void, _: bool, _: u64, _: f64) {
+    DISPLAY_TICK_IS_REQUESTED.set(true);
+}
 unsafe extern "C" fn most_recent_tick_time(_: *mut c_void, _: bool, _: u64, _: i64, _: f64, _: *mut i64) -> bool {
     false
 }

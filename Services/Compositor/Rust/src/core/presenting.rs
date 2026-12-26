@@ -37,7 +37,7 @@ use std::rc::Rc;
 /// A frame submitted to the GPU, which is delivered once its work is done, or once it is scheduled where the window
 /// server waits for it.
 pub(crate) struct PendingAsyncPresent {
-    token: u64,
+    pub(super) token: u64,
     submitted_at: MonotonicTime,
     was_cancelled: bool,
     was_delivered: bool,

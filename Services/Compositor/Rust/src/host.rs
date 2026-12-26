@@ -24,10 +24,10 @@ pub struct WebContentClientId(pub u64);
 /// One reference to the C++ wake object, handed over by the host.
 #[repr(C)]
 pub struct FfiClientWorkQueueHost {
-    wake: FfiCppObject,
-    wake_client: unsafe extern "C" fn(*mut c_void, u64),
-    stack_preparation_completed: unsafe extern "C" fn(*mut c_void, u64, u64),
-    worker_started: extern "C" fn(),
+    pub wake: FfiCppObject,
+    pub wake_client: unsafe extern "C" fn(*mut c_void, u64),
+    pub stack_preparation_completed: unsafe extern "C" fn(*mut c_void, u64, u64),
+    pub worker_started: extern "C" fn(),
 }
 
 pub struct ClientWorkQueueHost {

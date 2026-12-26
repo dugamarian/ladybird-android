@@ -17,6 +17,8 @@ mod remote_layers;
 mod testing;
 pub mod video_sinks;
 mod wheel;
+#[cfg(test)]
+mod whole_compositor_tests;
 
 use crate::client_work_queues::ClientWorkQueues;
 use crate::context_scene::PreparedVisualContextTree;

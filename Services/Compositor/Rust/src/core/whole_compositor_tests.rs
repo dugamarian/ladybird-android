@@ -1,0 +1,859 @@
+/*
+ * Copyright (c) 2026-present, the Ladybird developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+//! Runs the whole compositor as a phone does: with a display that refreshes 120 times a second, a finger that scrolls,
+//! flicks and pinches, workers that plan layers meanwhile, and a GPU that takes its time over each frame. The clock is
+//! the test's own, so that a run goes the same way however busy the machine is.
+
+use super::CompositorCore;
+use super::presenting::PresentationCapabilities;
+use crate::context_scene::PreparedVisualContextTree;
+use crate::context_state::PreparedDisplayListInstallation;
+use crate::cpp_object::FfiCppObject;
+use crate::host::{
+    ClientWorkQueueHost, FfiClientWorkQueueHost, FfiCompositorCoreHost, FfiOverlayLabel, Host, PresentationId,
+    WebContentClientId,
+};
+use crate::overlays::{CompositorLayersOverlayState, UIOverlays};
+use crate::page_for_testing::{Page, PageBuilder, color_of_part, set_matrix, set_opacity};
+use crate::raster_host::software_raster_for_testing::{
+    bounds_of_differing_pixels, latest_submitted_surface, pixels_of, software_raster_host, take_first_store_published,
+    take_request_for_display_tick, take_work,
+};
+use crate::surfaces::painting_surface::PixelRange;
+use ak::time::{Duration, MonotonicTime};
+use libcompositing_rust::display_list::commands::CompositorContextId;
+use libcompositing_rust::ipc_types::{
+    Compositing_CompositorLayersDescription as CompositorLayersDescription,
+    Compositing_ContextVisibility as ContextVisibility, Web_ScrollFlick as ScrollFlick, compositor_presentation_client,
+};
+use libcompositing_rust::scrolling::{
+    DevicePixelPoint, KeyModifier, KeyboardScrollState, MouseButton, MouseEvent, MouseEventType, PinchEvent,
+    PointerInputData, ScrollGesturePhase, ScrollStateSnapshot, WheelDeltaPrecision,
+};
+use libcompositing_rust::visual_context::{ContextRef, VisualContextTree};
+use libgfx_rust::{IntPoint, IntRect, IntSize, translation_matrix};
+use libipc_rust::cpp_connection::RawAttachment;
+use libipc_rust::wire::{Decoder, EndpointMessage, decode_message_header};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::ffi::c_void;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, mpsc};
+
+const CONTEXT: CompositorContextId = CompositorContextId(1);
+const CLIENT: WebContentClientId = WebContentClientId(1);
+const PRESENTATION: PresentationId = PresentationId(1);
+const DISPLAY: Option<u64> = Some(1);
+const REFRESH_RATE: f64 = 120.0;
+
+/// When the step of the finger that Android samples for a refresh is with the compositor, after the refresh.
+const TIME_OF_INPUT: Duration = Duration::from_microseconds(1500);
+/// When the compositor turns to the frame of a refresh, after the refresh.
+const TIME_OF_TICK: Duration = Duration::from_microseconds(1600);
+/// When what the page draws for a refresh is with the compositor, after the refresh.
+const TIME_OF_PAGE: Duration = Duration::from_microseconds(5000);
+
+type DidPresentFrame = compositor_presentation_client::messages::DidPresentFrame;
+type DidUpdateCompositorLayers = compositor_presentation_client::messages::DidUpdateCompositorLayers;
+
+/// What the compositor tells the UI and asks of its host.
+#[derive(Default)]
+struct World {
+    now: Cell<MonotonicTime>,
+    /// When each timer is due that is set, by its number.
+    timers: RefCell<BTreeMap<u64, MonotonicTime>>,
+    frames_delivered: RefCell<Vec<DidPresentFrame>>,
+    latest_layers: RefCell<Option<CompositorLayersDescription>>,
+}
+
+/// # Safety
+///
+/// `world` must be the live world of a phone.
+unsafe fn world_of<'a>(world: *mut c_void) -> &'a World {
+    // SAFETY: The phone keeps its world until after its compositor is gone.
+    unsafe { &*world.cast::<World>() }
+}
+
+unsafe extern "C" fn post_to_page(_: *mut c_void, _: u64, _: ak::Span<'_, u8>, _: ak::Span<'_, RawAttachment>) {}
+
+unsafe extern "C" fn post_to_ui(
+    world: *mut c_void,
+    _: u64,
+    bytes: ak::Span<'_, u8>,
+    attachments: ak::Span<'_, RawAttachment>,
+) {
+    assert!(attachments.as_slice().is_empty());
+    // SAFETY: The host is the world of the phone.
+    let world = unsafe { world_of(world) };
+    let mut decoder = Decoder::new(bytes.as_slice(), []);
+    let header = decode_message_header(&mut decoder).unwrap();
+    if header == (DidPresentFrame::ENDPOINT_MAGIC, DidPresentFrame::MESSAGE_ID) {
+        world.frames_delivered.borrow_mut().push(decoder.decode().unwrap());
+    } else if header
+        == (
+            DidUpdateCompositorLayers::ENDPOINT_MAGIC,
+            DidUpdateCompositorLayers::MESSAGE_ID,
+        )
+    {
+        let update: DidUpdateCompositorLayers = decoder.decode().unwrap();
+        *world.latest_layers.borrow_mut() = Some(update.layers);
+    }
+}
+
+unsafe extern "C" fn set_timer(world: *mut c_void, number: u64, delay_in_nanoseconds: i64) {
+    // SAFETY: The host is the world of the phone.
+    let world = unsafe { world_of(world) };
+    let due_at = world.now.get() + Duration::from_nanoseconds(delay_in_nanoseconds);
+    world.timers.borrow_mut().insert(number, due_at);
+}
+
+unsafe extern "C" fn drop_timer(world: *mut c_void, number: u64) {
+    // SAFETY: The host is the world of the phone.
+    unsafe { world_of(world) }.timers.borrow_mut().remove(&number);
+}
+
+unsafe extern "C" fn shape_overlay_label(
+    _: *mut c_void,
+    _: u64,
+    _: bool,
+    _: ak::Span<'_, u8>,
+    _: f32,
+    _: f64,
+    _: ak::Span<'_, u8>,
+    _: *mut c_void,
+    _: unsafe extern "C" fn(*mut c_void, *const FfiOverlayLabel<'_>),
+) {
+}
+
+unsafe extern "C" fn video_sinks_may_have_caught_up(_: *mut c_void) {}
+
+fn keyboard_that_scrolls_nothing() -> KeyboardScrollState {
+    KeyboardScrollState {
+        generation: 0,
+        target: None,
+        page_scroll_distance: 0.0,
+        arrow_scroll_distance: 0.0,
+    }
+}
+
+/// How many plans the workers are done with that the compositor has not heard of yet.
+type PlansDone = Mutex<usize>;
+
+fn work_queue_host(plans_done: Arc<PlansDone>) -> ClientWorkQueueHost {
+    unsafe extern "C" fn destroy_plans_done(plans_done: *mut c_void) {
+        // SAFETY: This is the reference handed over with the function.
+        drop(unsafe { Arc::from_raw(plans_done.cast::<PlansDone>()) });
+    }
+    unsafe extern "C" fn plan_is_done(plans_done: *mut c_void, _: u64, _: u64) {
+        // SAFETY: The work queue host holds a reference.
+        *unsafe { &*plans_done.cast::<PlansDone>() }.lock().unwrap() += 1;
+    }
+    unsafe extern "C" fn wake_client(_: *mut c_void, _: u64) {}
+    extern "C" fn worker_started() {}
+    // SAFETY: The reference is handed over with the function that drops it, and the counter is safe to use on any thread.
+    unsafe {
+        ClientWorkQueueHost::new(FfiClientWorkQueueHost {
+            wake: FfiCppObject {
+                object: Arc::into_raw(plans_done).cast_mut().cast(),
+                destroy: Some(destroy_plans_done),
+            },
+            wake_client,
+            stack_preparation_completed: plan_is_done,
+            worker_started,
+        })
+    }
+}
+
+/// What is to happen at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Event {
+    CompositorHearsOfPlan,
+    GpuIsDoneWithFrame(u64),
+    TimerFires(u64),
+}
+
+/// A frame that the compositor presented.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PresentedFrame {
+    /// The number of the refresh that the frame came with or after.
+    refresh: i32,
+    /// How far the document was scrolled down.
+    offset: f32,
+}
+
+/// A page on a phone that shows it.
+struct Phone {
+    core: CompositorCore,
+    page: Page,
+    viewport_size: IntSize,
+    /// How long a worker plans layers and keys their tiles for.
+    time_of_a_plan: Duration,
+    /// How long the GPU works on a frame for.
+    time_of_the_gpu: Duration,
+    plans_done: Arc<PlansDone>,
+    start: MonotonicTime,
+    latest_refresh: i32,
+    refresh_of_latest_step: i32,
+    first_refresh_to_look_at: i32,
+    events: Vec<(MonotonicTime, Event)>,
+    latest_token: u64,
+    next_input_id: u64,
+    presented_frames: Vec<PresentedFrame>,
+    store_shown: Option<i32>,
+    // NB: The compositor goes before the world that it tells of its frames.
+    world: Rc<World>,
+}
+
+impl Phone {
+    /// A phone that shows the page, once the page has come to rest.
+    fn showing(page: Page) -> Self {
+        let world = Rc::new(World::default());
+        // What the compositor measures itself, on the clock of the machine, is over before the clock of the test starts.
+        let start = MonotonicTime::now() + Duration::from_milliseconds(60_000);
+        world.now.set(start);
+        // SAFETY: The world outlives the host, and the functions never call back into the core.
+        let host = unsafe {
+            Host::new(FfiCompositorCoreHost {
+                host: Rc::as_ptr(&world).cast_mut().cast(),
+                post_message_to_web_content: post_to_page,
+                post_message_to_render_clock_of_web_content: post_to_page,
+                post_message_to_presentation: post_to_ui,
+                set_timer,
+                cancel_timer: drop_timer,
+                destroy_timer: drop_timer,
+                shape_overlay_label,
+                video_sinks_may_have_caught_up,
+            })
+        };
+        let plans_done = Arc::new(PlansDone::default());
+        take_request_for_display_tick();
+        let mut core = CompositorCore::new(
+            work_queue_host(plans_done.clone()),
+            Rc::new(host),
+            software_raster_host(),
+            Rc::default(),
+            false,
+            true,
+        );
+        core.paces_ambient_frames = true;
+        core.create_context(CONTEXT, Some(CONTEXT.0), CLIENT, start);
+        core.register_presentation(
+            PRESENTATION,
+            PresentationCapabilities {
+                synthesizes_scroll_momentum: true,
+                ..PresentationCapabilities::default()
+            },
+        );
+        core.bind_presentation(CONTEXT, PRESENTATION, start);
+        core.set_display_metadata(CONTEXT, DISPLAY, REFRESH_RATE, None, start);
+        let mut phone = Self {
+            core,
+            viewport_size: page.viewport_size,
+            page,
+            time_of_a_plan: Duration::from_microseconds(2000),
+            time_of_the_gpu: Duration::from_microseconds(3000),
+            plans_done,
+            start,
+            latest_refresh: 0,
+            refresh_of_latest_step: 0,
+            first_refresh_to_look_at: 1,
+            events: Vec::new(),
+            latest_token: 0,
+            next_input_id: 1,
+            presented_frames: Vec::new(),
+            store_shown: None,
+            world,
+        };
+        phone
+            .core
+            .viewport_size_updated(CONTEXT, phone.viewport_size, 1.0, false, start);
+        phone.page_draws();
+        phone.rest_for(REFRESH_RATE as i32);
+        phone.take_refreshes_without_frame();
+        phone
+    }
+
+    fn now(&self) -> MonotonicTime {
+        self.world.now.get()
+    }
+
+    fn time_of_refresh(&self, refresh: i32) -> MonotonicTime {
+        self.start + Duration::from_seconds_f64(f64::from(refresh) / REFRESH_RATE)
+    }
+
+    /// Has the page send its list, as after it laid out its content.
+    fn page_draws(&mut self) {
+        let update = PreparedDisplayListInstallation::new(
+            self.page.list_for_scrolling(),
+            PreparedVisualContextTree::new(self.page.tree.clone()),
+            ScrollStateSnapshot::default(),
+            keyboard_that_scrolls_nothing(),
+        );
+        assert!(self.core.install_display_list_update(CONTEXT, update, self.now()));
+        self.page_presents();
+    }
+
+    /// Has the page send its tree with some nodes changed, as after a script moved or faded a box.
+    fn page_changes_tree(&mut self, change: impl FnOnce(&mut VisualContextTree)) {
+        let mut tree = (*self.page.tree).clone();
+        change(&mut tree);
+        self.page.tree = Arc::new(tree);
+        assert!(self.core.update_visual_context_tree(
+            CONTEXT,
+            PreparedVisualContextTree::new(self.page.tree.clone()),
+            ScrollStateSnapshot::default(),
+            keyboard_that_scrolls_nothing(),
+            self.now()
+        ));
+        self.page_presents();
+    }
+
+    fn page_presents(&mut self) {
+        self.take_in_what_was_started();
+        let viewport = IntRect::new(0, 0, self.viewport_size.width, self.viewport_size.height);
+        self.core.present_frame_of_page(CONTEXT, viewport, self.now());
+        self.take_in_what_was_started();
+    }
+
+    /// Turns the phone, whose page lays itself out anew a little later.
+    fn turn(&mut self, page: Page) {
+        self.viewport_size = page.viewport_size;
+        self.core
+            .viewport_size_updated(CONTEXT, self.viewport_size, 1.0, false, self.now());
+        self.take_in_what_was_started();
+        self.rest_for(3);
+        self.page = page;
+        self.page_draws();
+    }
+
+    fn offset(&self) -> f32 {
+        let context = self.core.context_if_present(CONTEXT).unwrap().borrow();
+        context.scroll_offsets()[0].offset.y.to_float()
+    }
+
+    /// Notes when the work is done that the compositor gave to its workers and the GPU, and has the UI show the frames it
+    /// was handed.
+    fn take_in_what_was_started(&mut self) {
+        let (done, workers_are_done) = mpsc::channel();
+        self.core.client_work_queues.submit_detached(CLIENT, move || {
+            let _ = done.send(());
+        });
+        workers_are_done.recv().unwrap();
+        for _ in 0..std::mem::take(&mut *self.plans_done.lock().unwrap()) {
+            self.events
+                .push((self.now() + self.time_of_a_plan, Event::CompositorHearsOfPlan));
+        }
+
+        let tokens: Vec<u64> = self
+            .core
+            .async_presents
+            .borrow()
+            .iter()
+            .map(|present| present.token)
+            .filter(|token| *token > self.latest_token)
+            .collect();
+        for token in tokens {
+            self.latest_token = token;
+            self.events
+                .push((self.now() + self.time_of_the_gpu, Event::GpuIsDoneWithFrame(token)));
+            self.presented_frames.push(PresentedFrame {
+                refresh: self.latest_refresh,
+                offset: self.offset(),
+            });
+        }
+
+        if let Some(first_store) = take_first_store_published() {
+            self.store_shown = Some(first_store);
+        }
+        let frames_delivered = std::mem::take(&mut *self.world.frames_delivered.borrow_mut());
+        for frame in frames_delivered {
+            let previous_store = self.store_shown.replace(frame.bitmap_id);
+            if let Some(previous_store) = previous_store
+                && previous_store != frame.bitmap_id
+            {
+                self.core.presented_store_released(CONTEXT, previous_store, self.now());
+            }
+        }
+    }
+
+    /// Has happen what is due until the time, in turn.
+    fn live_until(&mut self, time: MonotonicTime) {
+        loop {
+            let next_timer = {
+                let timers = self.world.timers.borrow();
+                let next_timer = timers.iter().min_by_key(|(_, due_at)| **due_at);
+                next_timer.map(|(&number, &due_at)| (due_at, Event::TimerFires(number)))
+            };
+            let next_event = self.events.iter().copied().chain(next_timer).min();
+            let Some((due_at, event)) = next_event.filter(|(due_at, _)| *due_at <= time) else {
+                break;
+            };
+            self.world.now.set(due_at.max(self.now()));
+            self.events.retain(|other| *other != (due_at, event));
+            match event {
+                Event::CompositorHearsOfPlan => self.core.stack_preparation_completed(CLIENT, CONTEXT, self.now()),
+                Event::GpuIsDoneWithFrame(token) => self.core.gpu_work_finished(token, self.now()),
+                Event::TimerFires(number) => {
+                    self.world.timers.borrow_mut().remove(&number);
+                    self.core.timer_fired(number, self.now());
+                }
+            }
+            self.take_in_what_was_started();
+        }
+        self.world.now.set(time);
+    }
+
+    /// Lives through a refresh of the display, with the input that is of it.
+    fn refresh_with(&mut self, input: impl FnOnce(&mut Self)) {
+        let refresh = self.time_of_refresh(self.latest_refresh + 1);
+        self.live_until(refresh);
+        self.latest_refresh += 1;
+        self.live_until(refresh + TIME_OF_INPUT);
+        input(self);
+        self.core.finish_message(self.now());
+        self.take_in_what_was_started();
+        self.live_until(refresh + TIME_OF_TICK);
+        if take_request_for_display_tick() {
+            self.core.vsync(DISPLAY, refresh, self.now());
+            self.take_in_what_was_started();
+        }
+    }
+
+    fn rest_for(&mut self, refresh_count: i32) {
+        for _ in 0..refresh_count {
+            self.refresh_with(|_| {});
+        }
+    }
+
+    fn send_wheel_event(&mut self, delta_y: f64, phase: ScrollGesturePhase, flick: Option<ScrollFlick>) {
+        let position = DevicePixelPoint {
+            x: self.viewport_size.width / 2,
+            y: self.viewport_size.height / 2,
+        };
+        let event = MouseEvent {
+            r#type: MouseEventType::MouseWheel,
+            position,
+            screen_position: position,
+            button: MouseButton::None,
+            buttons: MouseButton::None,
+            modifiers: KeyModifier::Mod_None,
+            wheel_delta_x: 0.0,
+            wheel_delta_y: delta_y,
+            wheel_tick_120ths_x: 0.0,
+            wheel_tick_120ths_y: 0.0,
+            wheel_delta_precision: WheelDeltaPrecision::Precise,
+            scroll_gesture_phase: phase,
+            click_count: 0,
+            async_scroll_performed_default_action: false,
+            id: self.next_input_id,
+            scrollbar_dragged_by_compositor: None,
+            pointer_data: PointerInputData { properties: None },
+            wheel_gesture_mark: None,
+            locked_pointer_movement: None,
+            scroll_flick: flick,
+            ends_middle_button_scroll: false,
+            is_touch_scroll: true,
+        };
+        self.next_input_id += 1;
+        self.core.handle_and_dispatch_mouse_event(CONTEXT, event, self.now());
+    }
+
+    /// Lives through a refresh in which the page changes its tree, in time for the next refresh.
+    fn refresh_in_which_page_changes(
+        &mut self,
+        input: impl FnOnce(&mut Self),
+        change: impl FnOnce(&mut VisualContextTree),
+    ) {
+        self.refresh_with(input);
+        self.live_until(self.time_of_refresh(self.latest_refresh) + TIME_OF_PAGE);
+        self.page_changes_tree(change);
+    }
+
+    /// Has the finger scroll the page down by `distance` in its step for the latest refresh.
+    fn finger_moves_by(&mut self, distance: f64) {
+        self.send_wheel_event(distance, ScrollGesturePhase::Ongoing, None);
+        self.refresh_of_latest_step = self.latest_refresh;
+    }
+
+    /// Lives through a refresh whose step of the finger scrolls the page down by `distance`.
+    fn drag(&mut self, distance: f64) {
+        self.refresh_with(|phone| phone.finger_moves_by(distance));
+    }
+
+    /// Lives through a refresh by whose frame the finger has lifted, going at `velocity` pixels a second.
+    fn lift_at(&mut self, velocity: f64) {
+        self.refresh_with(|phone| {
+            let flick = ScrollFlick {
+                velocity_x: 0.0,
+                velocity_y: velocity,
+                deceleration: 2000.0,
+                lift_frame_time: Some(phone.time_of_refresh(phone.refresh_of_latest_step)),
+            };
+            phone.send_wheel_event(0.0, ScrollGesturePhase::Ended, Some(flick));
+        });
+    }
+
+    fn pinch_by(&mut self, scale_delta: f64, continues_gesture: bool) {
+        self.refresh_with(|phone| {
+            let event = PinchEvent {
+                position: DevicePixelPoint {
+                    x: phone.viewport_size.width / 2,
+                    y: phone.viewport_size.height / 2,
+                },
+                modifiers: KeyModifier::Mod_None,
+                scale_delta,
+                async_zoom_performed_default_action: false,
+                wheel_event_was_dispatched: false,
+                continues_gesture,
+                id: phone.next_input_id,
+            };
+            phone.next_input_id += 1;
+            phone.core.handle_and_dispatch_pinch_event(CONTEXT, event);
+        });
+    }
+
+    /// Turns the compositor layers overlay on, with its counts zeroed `raster_count_reset_generation` times.
+    fn show_layers_overlay(&mut self, raster_count_reset_generation: u64) {
+        let overlays = UIOverlays {
+            compositor_layers: Some(CompositorLayersOverlayState {
+                raster_count_reset_generation,
+                ..CompositorLayersOverlayState::default()
+            }),
+            ..UIOverlays::default()
+        };
+        self.core.set_ui_overlays(CONTEXT, overlays, self.now());
+        self.take_in_what_was_started();
+    }
+
+    /// The table of statistics that the UI heard of last, line by line.
+    fn lines_of_statistics(&self) -> Vec<String> {
+        let layers = self.world.latest_layers.borrow();
+        let layers = layers.as_ref().expect("the overlay is on");
+        layers
+            .frame_statistics
+            .iter()
+            .map(|line| line.as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// What the table tells in the row, for each of its spans.
+    fn statistics(&self, row: &str) -> Vec<String> {
+        let lines = self.lines_of_statistics();
+        let line = lines
+            .iter()
+            .find(|line| line.trim_start().starts_with(row))
+            .unwrap_or_else(|| panic!("no row {row} in {lines:?}"));
+        line.trim_start()[row.len()..]
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The refreshes since the latest call that no frame came with, though the finger or the page moved something.
+    fn take_refreshes_without_frame(&mut self) -> Vec<i32> {
+        let frames = std::mem::take(&mut self.presented_frames);
+        let refreshes =
+            std::mem::replace(&mut self.first_refresh_to_look_at, self.latest_refresh + 1)..=self.latest_refresh;
+        refreshes
+            .filter(|refresh| !frames.iter().any(|frame| frame.refresh == *refresh))
+            .collect()
+    }
+
+    /// The bounds of the pixels that the latest frame shows otherwise than a frame painted from nothing does.
+    fn difference_from_frame_painted_anew(&mut self) -> IntRect {
+        let shown = latest_submitted_surface().expect("a frame was presented");
+        let painted_anew = self
+            .core
+            .raster()
+            .create_surface(self.viewport_size, None, false, PixelRange::Standard)
+            .expect("a surface in memory");
+        let origin = IntPoint { x: 0, y: 0 };
+        assert!(self.core.paint_screenshot(CONTEXT, &painted_anew, origin, self.now()));
+        bounds_of_differing_pixels(pixels_of(&shown), pixels_of(&painted_anew))
+    }
+
+    fn assert_latest_frame_is_as_painted_anew(&mut self, when: &str) {
+        let differing = self.difference_from_frame_painted_anew();
+        assert!(
+            differing.is_empty(),
+            "the frame {when} differs from one painted anew within {differing:?}"
+        );
+    }
+}
+
+const VIEWPORT: IntSize = IntSize {
+    width: 300,
+    height: 600,
+};
+
+const PAGE_HEIGHT: i32 = 12_000;
+
+fn page_with_a_frosted_bar(viewport_size: IntSize) -> Page {
+    let mut page = PageBuilder::new(viewport_size, PAGE_HEIGHT);
+    let viewport = page.viewport;
+    page.frosted_pill(viewport, IntRect::new(20, 40, viewport_size.width - 40, 48), 4.0);
+    page.finish()
+}
+
+#[test]
+fn a_page_that_the_finger_scrolls_gets_a_frame_with_each_refresh() {
+    let mut phone = Phone::showing(page_with_a_frosted_bar(VIEWPORT));
+    let first_refresh = phone.latest_refresh + 1;
+    for step in 0..60 {
+        phone.drag(12.0);
+        if step % 10 == 0 {
+            phone.assert_latest_frame_is_as_painted_anew(&format!("after step {step}"));
+        }
+    }
+    let expected: Vec<PresentedFrame> = (0..60)
+        .map(|step| PresentedFrame {
+            refresh: first_refresh + step,
+            offset: 12.0 * (step + 1) as f32,
+        })
+        .collect();
+    assert_eq!(phone.presented_frames, expected);
+}
+
+#[test]
+fn a_flick_takes_over_from_the_finger_without_a_leap_and_slows_down_to_rest() {
+    let mut phone = Phone::showing(page_with_a_frosted_bar(VIEWPORT));
+    // The finger goes at the velocity that it lifts with.
+    let distance_a_refresh = 20.0;
+    for _ in 0..10 {
+        phone.drag(distance_a_refresh);
+    }
+    phone.lift_at(distance_a_refresh * REFRESH_RATE);
+    phone.rest_for(3 * REFRESH_RATE as i32);
+
+    let frames = std::mem::take(&mut phone.presented_frames);
+    // How far each frame moves the page in how many refreshes. A step that moves nothing on the screen needs no frame.
+    let steps: Vec<(f32, i32)> = frames
+        .windows(2)
+        .map(|pair| (pair[1].offset - pair[0].offset, pair[1].refresh - pair[0].refresh))
+        .collect();
+    assert!(
+        steps.iter().all(|&(step, refreshes)| refreshes == 1 || step < 1.0),
+        "a refresh goes without a frame: {steps:?}"
+    );
+    let velocities: Vec<f32> = steps.iter().map(|&(step, refreshes)| step / refreshes as f32).collect();
+    let velocity_after_lift = velocities[9];
+    assert!(velocity_after_lift > 0.95 * distance_a_refresh as f32, "{steps:?}");
+    assert!(
+        velocities.windows(2).all(|pair| pair[1] <= pair[0]),
+        "the page speeds up: {steps:?}"
+    );
+    assert!(steps.len() > 60, "{steps:?}");
+    assert!(frames.last().unwrap().refresh < phone.latest_refresh - 100);
+    assert!((phone.offset() - frames.last().unwrap().offset).abs() < 1.0);
+    phone.assert_latest_frame_is_as_painted_anew("after the page came to rest");
+}
+
+#[test]
+fn a_finger_that_turns_back_and_forth_finds_the_tiles_that_it_left() {
+    let mut phone = Phone::showing(page_with_a_frosted_bar(VIEWPORT));
+    for _ in 0..40 {
+        phone.drag(30.0);
+    }
+    phone.take_refreshes_without_frame();
+    take_work();
+    for turn in 0..6 {
+        for step in 0..12 {
+            phone.drag(if turn % 2 == 0 { -30.0 } else { 30.0 });
+            if step == 5 {
+                phone.assert_latest_frame_is_as_painted_anew(&format!("in turn {turn}"));
+                take_work();
+            }
+        }
+        // What lies ahead in the direction of the first turn was let go of on the way down.
+        let work = take_work();
+        assert!(turn == 0 || work.surfaces_made == 0, "in turn {turn}: {work:?}");
+    }
+    assert_eq!(phone.take_refreshes_without_frame(), []);
+}
+
+#[test]
+fn a_page_that_two_fingers_zoom_gets_a_frame_with_each_refresh_and_is_sharp_once_they_rest() {
+    let mut phone = Phone::showing(page_with_a_frosted_bar(VIEWPORT));
+    for _ in 0..20 {
+        phone.drag(12.0);
+    }
+    phone.take_refreshes_without_frame();
+    for step in 0..30 {
+        phone.pinch_by(0.03, step != 0);
+    }
+    assert_eq!(phone.take_refreshes_without_frame(), []);
+    phone.rest_for(REFRESH_RATE as i32);
+    phone.assert_latest_frame_is_as_painted_anew("after the zoom");
+    phone.take_refreshes_without_frame();
+    for step in 0..30 {
+        phone.drag(12.0);
+        if step % 10 == 0 {
+            phone.assert_latest_frame_is_as_painted_anew(&format!("after step {step} over the zoomed page"));
+        }
+    }
+    assert_eq!(phone.take_refreshes_without_frame(), []);
+}
+
+#[test]
+fn a_page_shows_right_after_the_phone_is_turned_and_after_it_was_hidden() {
+    let mut phone = Phone::showing(page_with_a_frosted_bar(VIEWPORT));
+    for _ in 0..20 {
+        phone.drag(12.0);
+    }
+    phone.turn(page_with_a_frosted_bar(IntSize {
+        width: VIEWPORT.height,
+        height: VIEWPORT.width,
+    }));
+    phone.rest_for(10);
+    phone.assert_latest_frame_is_as_painted_anew("after the turn");
+    phone.take_refreshes_without_frame();
+    for step in 0..30 {
+        phone.drag(12.0);
+        if step % 10 == 0 {
+            phone.assert_latest_frame_is_as_painted_anew(&format!("after step {step} on the turned phone"));
+        }
+    }
+    assert_eq!(phone.take_refreshes_without_frame(), []);
+
+    let now = phone.now();
+    phone.core.set_visibility(CONTEXT, ContextVisibility::Hidden, now);
+    phone.rest_for(20);
+    assert_eq!(phone.presented_frames, []);
+    let now = phone.now();
+    phone.core.set_visibility(CONTEXT, ContextVisibility::Visible, now);
+    phone.rest_for(10);
+    phone.assert_latest_frame_is_as_painted_anew("after the page was hidden");
+    phone.take_refreshes_without_frame();
+    for _ in 0..10 {
+        phone.drag(-12.0);
+    }
+    phone.assert_latest_frame_is_as_painted_anew("after the page was scrolled back");
+    assert_eq!(phone.take_refreshes_without_frame(), []);
+}
+
+/// A page whose script moves a panel of frosted pills and fades a section as the page scrolls.
+struct PageWithScript {
+    page: Page,
+    panel: ContextRef,
+    section: ContextRef,
+}
+
+fn page_with_script() -> PageWithScript {
+    let mut page = PageBuilder::new(VIEWPORT, PAGE_HEIGHT);
+    let document = page.document;
+    let panel = page.box_to_move_without_a_word(document, IntRect::new(60, 0, 180, PAGE_HEIGHT));
+    for part in 0..PAGE_HEIGHT / 400 {
+        page.fill(
+            IntRect::new(60, part * 400 + 40, 180, 160),
+            color_of_part(part + 3),
+            panel,
+        );
+        page.frosted_pill(panel, IntRect::new(80, part * 400 + 80, 140, 40), 4.0);
+    }
+    let section = page.group(document, 0.0);
+    page.fill(IntRect::new(20, 700, 260, 300), color_of_part(1), section);
+    PageWithScript {
+        page: page.finish(),
+        panel,
+        section,
+    }
+}
+
+impl PageWithScript {
+    /// How the script leaves the tree in its so-manieth step.
+    fn step_of_script(panel: ContextRef, section: ContextRef, step: i32) -> impl FnOnce(&mut VisualContextTree) {
+        move |tree| {
+            set_matrix(tree, panel, translation_matrix(0.0, step as f32 * 3.0, 0.0));
+            set_opacity(tree, section, (step as f32 / 40.0).min(1.0));
+        }
+    }
+}
+
+#[test]
+fn a_page_whose_script_moves_and_fades_boxes_gets_a_frame_with_each_refresh_that_the_finger_scrolls() {
+    let PageWithScript { page, panel, section } = page_with_script();
+    let mut phone = Phone::showing(page);
+    // The worker is done with a plan well after the refresh that comes next.
+    phone.time_of_a_plan = Duration::from_microseconds(8000);
+    for step in 0..60 {
+        phone.refresh_in_which_page_changes(
+            |phone| phone.finger_moves_by(12.0),
+            PageWithScript::step_of_script(panel, section, step),
+        );
+    }
+    assert_eq!(phone.take_refreshes_without_frame(), []);
+    phone.rest_for(3);
+    phone.assert_latest_frame_is_as_painted_anew("after the page and the finger came to rest");
+}
+
+#[test]
+fn the_statistics_tell_which_refreshes_went_without_a_frame_and_why() {
+    let PageWithScript { page, panel, section } = page_with_script();
+    let mut phone = Phone::showing(page);
+    let mut generation = 0;
+    let mut start_counting = |phone: &mut Phone| {
+        phone.rest_for(20);
+        phone.show_layers_overlay(generation);
+        generation += 1;
+        phone.take_refreshes_without_frame();
+    };
+
+    start_counting(&mut phone);
+    for _ in 0..30 {
+        phone.drag(12.0);
+    }
+    assert_eq!(phone.take_refreshes_without_frame(), []);
+    // While the page rests, the highlights of the overlay fade in frames of their own.
+    phone.rest_for(30);
+    assert_ne!(phone.presented_frames, []);
+    assert!(phone.lines_of_statistics()[0].starts_with("120 Hz"));
+    assert_eq!(phone.statistics("fps"), ["120.0"; 3]);
+    assert_eq!(phone.statistics("missed"), ["0"; 3]);
+    assert_eq!(phone.statistics("janky"), ["0.0%"; 3]);
+    assert_eq!(phone.statistics("interval ms"), ["8.3/8.3/8.3"; 3]);
+
+    // The GPU takes longer over a frame than the display takes to refresh.
+    start_counting(&mut phone);
+    phone.time_of_the_gpu = Duration::from_microseconds(12_000);
+    for _ in 0..30 {
+        phone.drag(12.0);
+    }
+    assert_eq!(phone.take_refreshes_without_frame().len(), 15);
+    phone.rest_for(20);
+    assert_eq!(phone.statistics("fps"), ["60.0"; 3]);
+    assert_eq!(
+        phone
+            .lines_of_statistics()
+            .iter()
+            .rfind(|line| line.starts_with("missed")),
+        Some(&"missed since reset: 15 as a store is being rendered into".to_owned())
+    );
+
+    // The worker takes so long over a plan that the held one no longer shows what the script reveals.
+    start_counting(&mut phone);
+    phone.time_of_the_gpu = Duration::from_microseconds(3000);
+    phone.time_of_a_plan = Duration::from_microseconds(30_000);
+    for step in 0..30 {
+        phone.refresh_in_which_page_changes(
+            |phone| phone.finger_moves_by(12.0),
+            PageWithScript::step_of_script(panel, section, step),
+        );
+    }
+    let missed = phone.take_refreshes_without_frame().len();
+    assert_ne!(missed, 0);
+    phone.rest_for(20);
+    assert_eq!(phone.statistics("missed"), vec![missed.to_string(); 3]);
+    assert_eq!(
+        phone
+            .lines_of_statistics()
+            .iter()
+            .rfind(|line| line.starts_with("missed")),
+        Some(&format!(
+            "missed since reset: {missed} as the stack of layers is being prepared"
+        ))
+    );
+}
