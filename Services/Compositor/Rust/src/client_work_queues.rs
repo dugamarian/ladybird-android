@@ -158,6 +158,31 @@ impl<T: Send + 'static> ClientWorkQueues<T> {
     }
 }
 
+#[cfg(test)]
+impl<T: Send + 'static> ClientWorkQueues<T> {
+    /// Queues whose jobs wait until the test does them, so that no job ends at a time that the test does not choose.
+    pub fn without_workers() -> Self {
+        Self::start(0, |_| {})
+    }
+
+    pub fn count_of_waiting_jobs(&self, client: WebContentClientId) -> usize {
+        let state = self.pool.state.lock().unwrap();
+        state.queues.get(&client).map_or(0, |queue| queue.jobs.len())
+    }
+
+    /// Does the next job of the client on the calling thread. The job must be a detached one.
+    pub fn do_next_job(&self, client: WebContentClientId) {
+        let job = {
+            let mut state = self.pool.state.lock().unwrap();
+            state.queues.get_mut(&client).and_then(|queue| queue.jobs.pop_front())
+        };
+        let Some(Job::Detached(run)) = job else {
+            panic!("no detached job of the client is next");
+        };
+        run();
+    }
+}
+
 impl<T> Drop for ClientWorkQueues<T> {
     fn drop(&mut self) {
         let queues = {

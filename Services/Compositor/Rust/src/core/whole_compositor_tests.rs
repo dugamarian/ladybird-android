@@ -10,6 +10,7 @@
 
 use super::CompositorCore;
 use super::presenting::PresentationCapabilities;
+use crate::client_work_queues::ClientWorkQueues;
 use crate::context_scene::PreparedVisualContextTree;
 use crate::context_state::PreparedDisplayListInstallation;
 use crate::cpp_object::FfiCppObject;
@@ -42,7 +43,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 
 const CONTEXT: CompositorContextId = CompositorContextId(1);
 const CLIENT: WebContentClientId = WebContentClientId(1);
@@ -140,7 +141,7 @@ fn keyboard_that_scrolls_nothing() -> KeyboardScrollState {
     }
 }
 
-/// How many plans the workers are done with that the compositor has not heard of yet.
+/// How many plans the worker is done with that the compositor has not heard of yet.
 type PlansDone = Mutex<usize>;
 
 fn work_queue_host(plans_done: Arc<PlansDone>) -> ClientWorkQueueHost {
@@ -171,7 +172,7 @@ fn work_queue_host(plans_done: Arc<PlansDone>) -> ClientWorkQueueHost {
 /// What is to happen at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Event {
-    CompositorHearsOfPlan,
+    WorkerIsDoneWithJob,
     GpuIsDoneWithFrame(u64),
     TimerFires(u64),
 }
@@ -190,8 +191,9 @@ struct Phone {
     core: CompositorCore,
     page: Page,
     viewport_size: IntSize,
-    /// How long a worker plans layers and keys their tiles for.
+    /// How long the worker takes over each job, which plans layers or keys their tiles.
     time_of_a_plan: Duration,
+    worker_is_busy_until: MonotonicTime,
     /// How long the GPU works on a frame for.
     time_of_the_gpu: Duration,
     plans_done: Arc<PlansDone>,
@@ -239,6 +241,7 @@ impl Phone {
             false,
             true,
         );
+        core.client_work_queues = ClientWorkQueues::without_workers();
         core.paces_ambient_frames = true;
         core.create_context(CONTEXT, Some(CONTEXT.0), CLIENT, start);
         core.register_presentation(
@@ -255,6 +258,7 @@ impl Phone {
             viewport_size: page.viewport_size,
             page,
             time_of_a_plan: Duration::from_microseconds(2000),
+            worker_is_busy_until: start,
             time_of_the_gpu: Duration::from_microseconds(3000),
             plans_done,
             start,
@@ -335,17 +339,15 @@ impl Phone {
         context.scroll_offsets()[0].offset.y.to_float()
     }
 
-    /// Notes when the work is done that the compositor gave to its workers and the GPU, and has the UI show the frames it
-    /// was handed.
+    /// Notes when the work will be done that the compositor gave to its worker and the GPU, and has the UI show the frames
+    /// it was handed.
     fn take_in_what_was_started(&mut self) {
-        let (done, workers_are_done) = mpsc::channel();
-        self.core.client_work_queues.submit_detached(CLIENT, move || {
-            let _ = done.send(());
-        });
-        workers_are_done.recv().unwrap();
-        for _ in 0..std::mem::take(&mut *self.plans_done.lock().unwrap()) {
+        let is_job = |(_, event): &&(MonotonicTime, Event)| *event == Event::WorkerIsDoneWithJob;
+        let jobs_noted = self.events.iter().filter(is_job).count();
+        for _ in jobs_noted..self.core.client_work_queues.count_of_waiting_jobs(CLIENT) {
+            self.worker_is_busy_until = self.worker_is_busy_until.max(self.now()) + self.time_of_a_plan;
             self.events
-                .push((self.now() + self.time_of_a_plan, Event::CompositorHearsOfPlan));
+                .push((self.worker_is_busy_until, Event::WorkerIsDoneWithJob));
         }
 
         let tokens: Vec<u64> = self
@@ -395,7 +397,12 @@ impl Phone {
             self.world.now.set(due_at.max(self.now()));
             self.events.retain(|other| *other != (due_at, event));
             match event {
-                Event::CompositorHearsOfPlan => self.core.stack_preparation_completed(CLIENT, CONTEXT, self.now()),
+                Event::WorkerIsDoneWithJob => {
+                    self.core.client_work_queues.do_next_job(CLIENT);
+                    if std::mem::take(&mut *self.plans_done.lock().unwrap()) != 0 {
+                        self.core.stack_preparation_completed(CLIENT, CONTEXT, self.now());
+                    }
+                }
                 Event::GpuIsDoneWithFrame(token) => self.core.gpu_work_finished(token, self.now()),
                 Event::TimerFires(number) => {
                     self.world.timers.borrow_mut().remove(&number);
@@ -775,19 +782,34 @@ impl PageWithScript {
 
 #[test]
 fn a_page_whose_script_moves_and_fades_boxes_gets_a_frame_with_each_refresh_that_the_finger_scrolls() {
-    let PageWithScript { page, panel, section } = page_with_script();
-    let mut phone = Phone::showing(page);
-    // The worker is done with a plan well after the refresh that comes next.
-    phone.time_of_a_plan = Duration::from_microseconds(8000);
-    for step in 0..60 {
-        phone.refresh_in_which_page_changes(
-            |phone| phone.finger_moves_by(12.0),
-            PageWithScript::step_of_script(panel, section, step),
-        );
-    }
-    assert_eq!(phone.take_refreshes_without_frame(), []);
-    phone.rest_for(3);
-    phone.assert_latest_frame_is_as_painted_anew("after the page and the finger came to rest");
+    // The section comes to show in full in step 40.
+    let steps_without_a_frame = |time_of_a_plan| {
+        let PageWithScript { page, panel, section } = page_with_script();
+        let mut phone = Phone::showing(page);
+        phone.time_of_a_plan = time_of_a_plan;
+        let refresh_of_first_step = phone.latest_refresh + 1;
+        for step in 0..60 {
+            phone.refresh_in_which_page_changes(
+                |phone| phone.finger_moves_by(12.0),
+                PageWithScript::step_of_script(panel, section, step),
+            );
+        }
+        let refreshes = phone.take_refreshes_without_frame();
+        phone.rest_for(3);
+        phone.assert_latest_frame_is_as_painted_anew("after the page and the finger came to rest");
+        refreshes
+            .into_iter()
+            .map(|refresh| refresh - refresh_of_first_step)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(steps_without_a_frame(Duration::from_microseconds(3000)), []);
+    // Where a plan is done only after the refresh that comes next, the page waits for the plans it needs as the script
+    // sets in and as the section shows in full. It needs none in between.
+    let steps = steps_without_a_frame(Duration::from_microseconds(8000));
+    assert!(
+        steps.iter().all(|step| [2, 3, 41].contains(step)),
+        "steps {steps:?} went without a frame"
+    );
 }
 
 #[test]
