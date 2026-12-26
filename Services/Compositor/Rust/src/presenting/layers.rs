@@ -65,8 +65,8 @@ use libcompositing_rust::visual_context::{
     EffectNodeData, EntriesWorkedOutAsRead, SpatialNodeTransforms, VisualContextTree, WorldTransformsWorkedOutAsRead,
 };
 use libgfx_rust::{
-    AffineTransform, Color, CompositingAndBlendingOperator, CornerRadii, FloatMatrix4x4, FloatPoint, FloatRect,
-    FloatSize, IntPoint, IntRect, affine_to_matrix, enclosing_int_rect, multiply_affine,
+    AffineTransform, Color, CornerRadii, FloatMatrix4x4, FloatPoint, FloatRect, FloatSize, IntPoint, IntRect,
+    affine_to_matrix, enclosing_int_rect, multiply_affine,
 };
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -1075,11 +1075,7 @@ fn layer_reaches_into_frame(
     stack.groups_around_layer(compositing.layer_index).any(|group_index| {
         let group = stack.group(group_index);
         let draws_only_what_it_holds = match &tree.effect_nodes[group.effect.0 as usize].data {
-            EffectNodeData::Effects(effects) => {
-                effects.filter.is_none()
-                    && effects.backdrop_filter.is_none()
-                    && effects.blend_mode == CompositingAndBlendingOperator::Normal
-            }
+            EffectNodeData::Effects(effects) => effects.at_most_fades(),
             _ => false,
         };
         if draws_only_what_it_holds {
@@ -1261,6 +1257,19 @@ pub(super) enum CompositionStep<Composited> {
     EnterGroup(GroupIndex),
     LeaveGroup,
     Composite(Composited),
+}
+
+/// Whether the group that the first of `steps` enters holds nothing but the tiles of one layer, which do not overlap.
+fn holds_only_tiles_of_one_layer(stack: &LayerStack, steps: &[CompositionStep<&LayerCompositingInFrame>]) -> bool {
+    matches!(
+        steps,
+        [
+            CompositionStep::EnterGroup(_),
+            CompositionStep::Composite(compositing),
+            CompositionStep::LeaveGroup,
+            ..
+        ] if compositing.layer_in(stack).content.placed_media().is_none()
+    )
 }
 
 /// Visit the selected leaves and precomposited surfaces in tree order. An empty subtree must not enter an
@@ -2519,11 +2528,12 @@ impl ContextPresenting {
         layers_to_composite: LayersToComposite,
     ) {
         let (stack, compositing_of_layers) = (&painted_layers.stack, &painted_layers.compositing_of_layers);
-        if !compositing_of_layers
-            .iter()
-            .skip(1)
-            .any(|compositing| layers_to_composite.includes(compositing))
-        {
+        // A group that holds no layer to composite is not entered, or an element with a backdrop filter that is
+        // nowhere near the viewport would filter what is below it in every frame.
+        let is_composited = |compositing: &LayerCompositingInFrame| {
+            compositing.reaches_into_frame && layers_to_composite.includes(compositing)
+        };
+        if !compositing_of_layers.iter().skip(1).any(is_composited) {
             return;
         }
         // The window server composites the effects around a precomposited effect, around the surface of that effect.
@@ -2553,7 +2563,7 @@ impl ContextPresenting {
                     };
                     let layer = &compositing_of_layers[index.0];
                     (index != stack.base_layer
-                        && layers_to_composite.includes(layer)
+                        && is_composited(layer)
                         && !self.layer_overlay.hides_layer(&layer.identity))
                     .then_some(layer)
                 },
@@ -2573,6 +2583,9 @@ impl ContextPresenting {
                     continue;
                 }
                 match steps[index] {
+                    CompositionStep::EnterGroup(group) if holds_only_tiles_of_one_layer(stack, &steps[index..]) => {
+                        compositing_session.enter_effect_around_one_raster(stack.group(group).effect);
+                    }
                     CompositionStep::EnterGroup(group) => compositing_session.enter_effect(stack.group(group).effect),
                     CompositionStep::LeaveGroup => compositing_session.leave_effect(),
                     CompositionStep::Composite(compositing) => self.composite_layer(
@@ -2785,7 +2798,7 @@ mod tests {
     use libcompositing_rust::display_list::storage::DisplayListStorage;
     use libcompositing_rust::display_list::tiles::TileCoord;
     use libcompositing_rust::visual_context::{SpatialData, TransformData, TransformDataRole};
-    use libgfx_rust::{AffineTransform, FloatRect};
+    use libgfx_rust::{AffineTransform, CompositingAndBlendingOperator, FloatRect};
     use std::sync::Arc;
 
     const VIEWPORT: IntRect = IntRect::new(0, 0, 800, 600);

@@ -431,6 +431,7 @@ impl OverlayPicture {
                     source_rect: IntRect::new(0, 0, size.width, size.height),
                     target_rect: drag_image.rect,
                     filtered: true,
+                    opacity: 1.0,
                 });
             });
         }

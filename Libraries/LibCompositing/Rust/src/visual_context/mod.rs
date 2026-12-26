@@ -165,6 +165,13 @@ impl EffectsData {
             || self.filter.is_some()
             || self.backdrop_filter.is_some()
     }
+
+    /// Whether the effect at most fades what is inside it, and so draws nothing where that draws nothing.
+    pub fn at_most_fades(&self) -> bool {
+        self.blend_mode == CompositingAndBlendingOperator::Normal
+            && self.filter.is_none()
+            && self.backdrop_filter.is_none()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]

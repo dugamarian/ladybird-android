@@ -532,8 +532,10 @@ bool PaintingSurface::draw_into(SkCanvas& canvas, IntRect const& source_rect, In
     if (!image)
         return false;
     if (filtered) {
-        SkCanvas::ImageSetEntry tile(image, src, dst, 1.0f, SkCanvas::kNone_QuadAAFlags);
-        canvas.experimental_DrawEdgeAAImageSet(&tile, 1, nullptr, nullptr, SkSamplingOptions { SkFilterMode::kLinear }, &paint, SkCanvas::kFast_SrcRectConstraint);
+        SkPaint paint_of_set = paint;
+        paint_of_set.setAlphaf(1);
+        SkCanvas::ImageSetEntry tile(image, src, dst, paint.getAlphaf(), SkCanvas::kNone_QuadAAFlags);
+        canvas.experimental_DrawEdgeAAImageSet(&tile, 1, nullptr, nullptr, SkSamplingOptions { SkFilterMode::kLinear }, &paint_of_set, SkCanvas::kFast_SrcRectConstraint);
     } else if (can_draw_at_offset && !image->isTextureBacked()) {
         // On the CPU, drawing the whole image clipped to the target rect lets Skia copy the pixels instead of
         // sampling them one by one through a shader when the source rect starts inside the tile's border.

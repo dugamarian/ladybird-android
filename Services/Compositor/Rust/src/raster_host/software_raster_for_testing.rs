@@ -383,6 +383,7 @@ impl Canvas {
         target_rect: IntRect,
         blend: SurfaceBlend,
         sampling: SurfaceSampling,
+        opacity: f32,
     ) {
         let target_shape = DeviceShape::of(target_rect.to_float(), Default::default(), self.matrix);
         let (target, source_rect) = (target_shape.rect, source_rect.to_float());
@@ -413,7 +414,7 @@ impl Canvas {
             };
             Some(match blend {
                 SurfaceBlend::Source => sample,
-                SurfaceBlend::SourceOver => source_over(sample, below),
+                SurfaceBlend::SourceOver => source_over(sample.map(|channel| channel * opacity), below),
             })
         });
         count_work(|work| work.pixels_drawn_from_surfaces += drawn);
@@ -723,7 +724,7 @@ unsafe extern "C" fn surface_draw_surface(
     assert!(!std::ptr::eq(target, source), "a surface is not drawn into itself");
     // SAFETY: All three live through the call, and the surfaces differ.
     let (mut canvas, source) = unsafe { (Canvas::of_surface(bitmap_of(target), &*state), &*bitmap_of(source)) };
-    canvas.draw_bitmap(source, source_rect, target_rect, blend, sampling);
+    canvas.draw_bitmap(source, source_rect, target_rect, blend, sampling, 1.0);
     true
 }
 
@@ -900,6 +901,7 @@ unsafe extern "C" fn draw_surface(context: *mut c_void, draw: *const SurfaceDraw
         draw.target_rect,
         SurfaceBlend::SourceOver,
         sampling,
+        draw.opacity,
     );
 }
 

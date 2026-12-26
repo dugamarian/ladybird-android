@@ -250,6 +250,7 @@ void SkiaPainter::draw_surface(RustFFI::SurfaceDraw const& draw)
     auto const& source = *static_cast<Gfx::PaintingSurface const*>(draw.surface);
     SkPaint paint;
     paint.setBlendMode(SkBlendMode::kSrcOver);
+    paint.setAlphaf(draw.opacity);
     source.draw_into(canvas_for_drawing(), draw.source_rect, draw.target_rect, draw.filtered, paint);
 }
 

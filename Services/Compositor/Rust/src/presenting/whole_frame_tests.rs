@@ -42,9 +42,8 @@ use libcompositing_rust::visual_animation::{
 };
 use libcompositing_rust::visual_context::scroll_state::NO_SCROLL_STATE_SLOT;
 use libcompositing_rust::visual_context::{
-    BackdropFilterData, ClipData, ClipNodeData, CompositorScrollNodeRecord, CompositorScrollTable, EffectNode,
-    EffectNodeData, EffectsData, ScrollData, SpatialData, StickyData, TransformData, TransformDataRole,
-    VisualContextTree,
+    BackdropFilterData, ClipData, ClipNodeData, CompositorScrollNodeRecord, CompositorScrollTable, EffectNodeData,
+    EffectsData, ScrollData, SpatialData, StickyData, TransformData, TransformDataRole, VisualContextTree,
 };
 use libgfx_rust::filter::Filter;
 use libgfx_rust::{
@@ -319,11 +318,12 @@ impl PageBuilder {
     }
 
     /// A pill that filters what is below it and holds a label, as the buttons over a gallery do.
-    fn frosted_pill(&mut self, parent: ContextRef, rect: IntRect, blur: f32) {
+    fn frosted_pill(&mut self, parent: ContextRef, rect: IntRect, blur: f32) -> ContextRef {
         let pill = self.frosted(parent, rect, rect.height / 2, blur);
         self.fill_rounded(rect, rect.height / 2, Color::from_rgba(255, 255, 255, 96), pill);
         let label = rect.inflated_edges(-rect.height / 3, -rect.height / 2, -rect.height / 3, -rect.height / 2);
         self.fill(label, Color::from_rgb(20, 20, 20), pill);
+        pill
     }
 
     fn finish(mut self) -> Page {
@@ -369,10 +369,11 @@ fn set_matrix(tree: &mut VisualContextTree, moved_box: ContextRef, matrix: Float
 }
 
 fn set_opacity(tree: &mut VisualContextTree, group: ContextRef, opacity: f32) {
-    let node = EffectNode {
-        data: group_of_opacity(opacity),
-        ..tree.effect_nodes[group.effect.0 as usize].clone()
+    let mut node = tree.effect_nodes[group.effect.0 as usize].clone();
+    let EffectNodeData::Effects(effects) = &mut node.data else {
+        unreachable!("the group has an opacity")
     };
+    effects.opacity = opacity;
     assert!(tree.replace_effect_node(group.effect, node));
 }
 
@@ -1230,6 +1231,40 @@ fn section_faded_by_script(viewport_size: IntSize, step: i32) -> Scenario {
     }
 }
 
+/// Sections down a page, each with frosted pills that a script fades in as the section comes into view.
+fn pills_faded_in_by_script(viewport_size: IntSize, step: i32) -> Scenario {
+    const SECTION_COUNT: i32 = 4;
+    let (width, height) = (viewport_size.width, viewport_size.height);
+    let mut page = PageBuilder::new(viewport_size, SECTION_COUNT * height);
+    let document = page.document;
+    let mut pills = Vec::new();
+    for section in 0..SECTION_COUNT {
+        let top = section * height;
+        let bounds = IntRect::new(0, top + height / 4, width, height / 2);
+        add_stripes(&mut page, bounds, 6000 + 10 * section, document);
+        for pill in 0..3 {
+            let rect = IntRect::new(10 + pill * width / 3, top + height * 2 / 5, width / 4, 44);
+            pills.push((rect.y, page.frosted_pill(document, rect, 5.0)));
+        }
+    }
+    let largest_offset = (SECTION_COUNT - 1) * height;
+    Scenario {
+        name: "pills faded in by script",
+        page: page.finish(),
+        frame_count: 2 * largest_offset / step,
+        change_before_frame: Box::new(move |presented, frame| {
+            let offset = offset_down_and_up(frame, step, largest_offset);
+            presented.scroll_to(document.spatial, offset);
+            presented.change_tree(|tree| {
+                for &(top, pill) in &pills {
+                    let part_of_way_up = (offset + height - top) as f32 / height as f32;
+                    set_opacity(tree, pill, part_of_way_up.clamp(0.1, 1.0));
+                }
+            });
+        }),
+    }
+}
+
 /// A page of many cards, each clipped to rounded corners, with a group and boxes of its own, and among them a section
 /// that a script fades and a card that it moves with the scroll.
 fn many_cards_around_section_faded_by_script(viewport_size: IntSize, step: i32) -> Scenario {
@@ -1300,6 +1335,7 @@ fn scenarios(viewport_size: IntSize, step: i32) -> Vec<Scenario> {
         panel_with_pills_animated_in_page_at_rest(viewport_size),
         section_faded_by_script(viewport_size, step),
         section_revealed_by_script(viewport_size, step),
+        pills_faded_in_by_script(viewport_size, step),
         cards_moved_by_script_without_a_word(viewport_size, step),
         last_of_many_cards_moved_by_script(viewport_size, step),
         many_cards_around_section_faded_by_script(viewport_size, step),
@@ -1378,6 +1414,11 @@ fn frames_with_a_section_faded_by_script_show_their_list() {
 #[test]
 fn frames_with_a_section_revealed_by_script_show_their_list() {
     assert_frames_show_page(section_revealed_by_script(SMALL_VIEWPORT, 70));
+}
+
+#[test]
+fn frames_with_pills_faded_in_by_script_show_their_list() {
+    assert_frames_show_page(pills_faded_in_by_script(SMALL_VIEWPORT, 70));
 }
 
 #[test]
@@ -1646,6 +1687,91 @@ fn a_panel_moved_by_a_fraction_of_a_pixel_shows_no_lines_between_its_tiles() {
             .collect();
         let differing = pixels_down_panel.iter().filter(|pixel| **pixel != pixels_down_panel[0]);
         assert_eq!(differing.count(), 0, "with the panel moved by {distance}");
+    }
+}
+
+#[test]
+fn a_section_that_only_fades_is_composited_without_a_surface_of_its_own() {
+    let mut page = PageBuilder::new(SMALL_VIEWPORT, 1800);
+    let document = page.document;
+    let section = page.group(document, 0.5);
+    add_stripes(&mut page, IntRect::new(0, 200, 300, 900), 7200, section);
+    let mut presented = PresentedPage::new(&page.finish(), LayersOverlay::Off);
+    let mut present_faded = |frame: i32| {
+        presented.scroll_to(document.spatial, 5 * frame);
+        presented.fade_group(section, 0.2 + 0.05 * frame as f32);
+        take_work();
+        presented.present();
+        let work = take_work();
+        presented.assert_latest_frame_shows_page(&format!("{frame} of the section"));
+        work
+    };
+    for frame in 0..4 {
+        present_faded(frame);
+    }
+    for frame in 4..12 {
+        let work = present_faded(frame);
+        assert_eq!((work.layers_opened, work.pixels_filled), (0, 0), "in frame {frame}");
+    }
+}
+
+#[test]
+fn a_group_that_fades_layers_over_each_other_fades_them_as_one() {
+    let mut page = PageBuilder::new(SMALL_VIEWPORT, 1200);
+    let document = page.document;
+    let section = page.group(document, 0.5);
+    add_stripes(&mut page, IntRect::new(0, 100, 300, 400), 7250, section);
+    let bounds = IntRect::new(40, 150, 160, 200);
+    let card = page.box_to_move(section, bounds);
+    page.fill(bounds, color_of_part(7260), card);
+    let mut presented = PresentedPage::new(&page.finish(), LayersOverlay::Off);
+    for frame in 0..12 {
+        presented.move_box(card, down_by(7 * frame));
+        presented.fade_group(section, 0.2 + 0.05 * frame as f32);
+        take_work();
+        presented.present();
+        let work = take_work();
+        presented.assert_latest_frame_shows_page(&format!("{frame} of the section"));
+        if frame >= 4 {
+            assert_eq!((work.layers_opened, work.pixels_filled), (1, 0), "in frame {frame}");
+        }
+    }
+}
+
+#[test]
+fn only_the_frosted_pills_in_view_filter_what_is_below_them() {
+    let mut page = PageBuilder::new(SMALL_VIEWPORT, 3000);
+    let document = page.document;
+    add_stripes(&mut page, IntRect::new(0, 0, 300, 3000), 7300, document);
+    let pills = [100, 900, 1700].map(|y| page.frosted_pill(document, IntRect::new(40, y, 120, 44), 5.0));
+    let mut presented = PresentedPage::new(&page.finish(), LayersOverlay::Off);
+    let mut present_at = |scroll_offset: i32, opacity: f32| {
+        presented.scroll_to(document.spatial, scroll_offset);
+        presented.change_tree(|tree| {
+            for pill in pills {
+                set_opacity(tree, pill, opacity);
+            }
+        });
+        presented.present();
+        take_work();
+        // The second frame at the place finds all of its tiles.
+        presented.scroll_to(document.spatial, scroll_offset + 1);
+        presented.present();
+        let work = take_work();
+        presented.assert_latest_frame_shows_page(&format!("at {scroll_offset} with pills of opacity {opacity}"));
+        work
+    };
+    for opacity in [1.0, 0.5] {
+        for (scroll_offset, pills_in_view) in [(0, 1), (200, 0), (700, 1), (1000, 0)] {
+            let work = present_at(scroll_offset, opacity);
+            assert_eq!(work.backdrops_filtered, pills_in_view, "at {scroll_offset}");
+            // Each layer holds little more than the pill.
+            let largest_layer = if opacity == 1.0 { 0 } else { 130 * 54 };
+            assert!(
+                work.pixels_of_layers <= pills_in_view * largest_layer,
+                "{work:?} at {scroll_offset} with pills of opacity {opacity}"
+            );
+        }
     }
 }
 

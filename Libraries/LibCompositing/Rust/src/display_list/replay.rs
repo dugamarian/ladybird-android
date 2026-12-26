@@ -2163,6 +2163,8 @@ struct ReplayDriver<'a, Painter: ReplayPainter + ?Sized> {
     clips_left_to_composite_around_composited_effect: Vec<bool>,
     content_reads_layer_by_effect_index: Option<Vec<bool>>,
     first_backdrop_drawn_by_masks_by_reading_mask: std::cell::OnceCell<Vec<EffectNodeIndex>>,
+    /// The effect that is entered without a layer, as what is drawn inside it is drawn with its opacity.
+    effect_whose_opacity_draws_have: Option<EffectNodeIndex>,
 }
 
 fn effects_and_clips_left_to_composite_around(
@@ -2374,6 +2376,7 @@ impl<Painter: ReplayPainter + ?Sized> ReplayDriver<'_, Painter> {
     fn effect_layer_is_pushed(&self, effect: EffectNodeIndex) -> bool {
         self.tree.effect_pushes_layer_at_replay(effect)
             && !(self.selection.skip_root_isolation_layer && self.tree.root_isolation_effect == Some(effect))
+            && self.effect_whose_opacity_draws_have != Some(effect)
     }
 
     fn ensure_canvas_matrix_in_draw_space_of(&mut self, spatial: SpatialNodeIndex) {
@@ -2403,6 +2406,11 @@ impl<Painter: ReplayPainter + ?Sized> ReplayDriver<'_, Painter> {
         let Extent::Within(content) = self.effect_geometry(effect).content else {
             return None;
         };
+        self.bounds_of_layer_holding(content, effect_space)
+    }
+
+    /// `content`, which is in `effect_space`, with room for what antialiasing touches around it.
+    fn bounds_of_layer_holding(&self, content: FloatRect, effect_space: SpatialNodeIndex) -> Option<FloatRect> {
         let effect_space_to_root = self.world.draw_matrix(effect_space);
         if !effect_space_to_root.is_2d_affine() {
             let content_in_root = self.world.bounds_in_root_of_rect_drawn_in(effect_space, content)?;
@@ -2429,6 +2437,38 @@ impl<Painter: ReplayPainter + ?Sized> ReplayDriver<'_, Painter> {
         .into_iter()
         .all(f32::is_finite);
         bounds_are_finite.then_some(content_bounds_with_margin)
+    }
+
+    /// The rect to clip the layer of an effect to that starts with the filtered backdrop, where the effect does no more
+    /// than fade the backdrop and what is inside it. A painter gives a layer that reads the backdrop the size of the
+    /// clip, which without this is that of the frame for a pill in one corner of it.
+    fn clip_around_layer_starting_with_backdrop(&mut self, effect: EffectNodeIndex) -> Option<FloatRect> {
+        let tree = self.tree;
+        let node = &tree.effect_nodes[effect.0 as usize];
+        let EffectNodeData::Effects(effects) = &node.data else {
+            return None;
+        };
+        let backdrop = effects.backdrop_filter.as_ref()?;
+        let fades_backdrop_and_content = effects.opacity < 1.0
+            && effects.blend_mode == CompositingAndBlendingOperator::Normal
+            && effects.filter.is_none()
+            && !backdrop_is_drawn_by_masks(tree, effect);
+        // A rect that is turned would clip with slanted edges.
+        let effect_to_target = self.world.draw_matrix(node.spatial);
+        if !fades_backdrop_and_content || !effect_to_target.is_2d_affine() {
+            return None;
+        }
+        let effect_to_target = effect_to_target.extract_2d_affine();
+        if effect_to_target.b() != 0.0 || effect_to_target.c() != 0.0 {
+            return None;
+        }
+        let region = backdrop.region.to_float();
+        let held_by_layer = match self.effect_geometry(effect).content {
+            Extent::Nothing => region,
+            Extent::Within(content) => region.united(content),
+            Extent::Anywhere => return None,
+        };
+        self.bounds_of_layer_holding(held_by_layer, node.spatial)
     }
 
     // https://drafts.fxtf.org/filter-effects-2/#backdrop-filter-operation
@@ -2624,6 +2664,9 @@ impl<Painter: ReplayPainter + ?Sized> ReplayDriver<'_, Painter> {
                                     self.canvas.pop();
                                 }
                                 self.canvas.pop();
+                                if self.clip_around_layer_starting_with_backdrop(effect).is_some() {
+                                    self.canvas.pop();
+                                }
                             }
                         }
                         EffectNodeData::Mask(mask) => {
@@ -2730,6 +2773,9 @@ impl<Painter: ReplayPainter + ?Sized> ReplayDriver<'_, Painter> {
                                 } else if effects.backdrop_filter.is_some() {
                                     layer.backdrop_base_color = self.backdrop_base_color(effect);
                                     layer.backdrop_blur_edge = self.backdrop_blur_edge(effect);
+                                    if let Some(rect) = self.clip_around_layer_starting_with_backdrop(effect) {
+                                        self.canvas.push_clip(&aliased_clip_to(rect));
+                                    }
                                 } else if effects.filter.is_some()
                                     && effects.opacity == 1.0
                                     && effects.blend_mode == CompositingAndBlendingOperator::Normal
@@ -3075,6 +3121,7 @@ impl<'a, Painter: ReplayPainter + ?Sized> ReplayDriver<'a, Painter> {
             clips_left_to_composite_around_composited_effect: clips_left_to_composite,
             content_reads_layer_by_effect_index: None,
             first_backdrop_drawn_by_masks_by_reading_mask: OnceCell::new(),
+            effect_whose_opacity_draws_have: None,
         }
     }
 
@@ -3097,6 +3144,8 @@ pub struct CompositingInsideEffects<'d, 'a, Painter: ReplayPainter + ?Sized> {
     driver: &'d mut ReplayDriver<'a, Painter>,
     canvas_matrix_of_raster_pixels: FloatMatrix4x4,
     canvas_stack_lengths_inside_entered_effects: Vec<usize>,
+    /// The opacity to draw rasters with, that of the innermost effect entered where it was entered around one raster.
+    opacity_of_rasters: f32,
 }
 
 impl<Painter: ReplayPainter + ?Sized> CompositingInsideEffects<'_, '_, Painter> {
@@ -3113,10 +3162,25 @@ impl<Painter: ReplayPainter + ?Sized> CompositingInsideEffects<'_, '_, Painter> 
             .push(self.driver.canvas_stack.len());
     }
 
+    /// Enters `effect` to draw one raster inside it and leave it. The raster can be drawn in parts that do not overlap.
+    /// Where the effect does no more than fade it, the parts are drawn with its opacity, which gives the pixels that
+    /// fading a layer that holds them gives, without the layer.
+    pub fn enter_effect_around_one_raster(&mut self, effect: EffectNodeIndex) {
+        if let EffectNodeData::Effects(effects) = &self.driver.tree.effect_nodes[effect.0 as usize].data
+            && effects.at_most_fades()
+        {
+            self.driver.effect_whose_opacity_draws_have = Some(effect);
+            self.opacity_of_rasters = effects.opacity;
+        }
+        self.enter_effect(effect);
+    }
+
     /// Leaves the innermost effect entered, which composites what was drawn inside it.
     pub fn leave_effect(&mut self) {
         self.canvas_stack_lengths_inside_entered_effects.pop();
         self.return_to_innermost_entered_effect();
+        self.driver.effect_whose_opacity_draws_have = None;
+        self.opacity_of_rasters = 1.0;
     }
 
     fn return_to_innermost_entered_effect(&mut self) {
@@ -3141,12 +3205,14 @@ impl<Painter: ReplayPainter + ?Sized> CompositingInsideEffects<'_, '_, Painter> 
     ) {
         let filtered = target_to_surface.is_some()
             || !matrix_translates_by_whole_device_pixels(&self.canvas_matrix_of_raster_pixels);
+        let opacity = self.opacity_of_rasters;
         self.draw_at_raster_pixels_inside_innermost_effect(clips, target_rect, target_to_surface, |canvas| {
             canvas.painter.draw_surface(&SurfaceDraw {
                 surface,
                 source_rect,
                 target_rect,
                 filtered,
+                opacity,
             });
         });
     }
@@ -3161,7 +3227,7 @@ impl<Painter: ReplayPainter + ?Sized> CompositingInsideEffects<'_, '_, Painter> 
         clips: CompositeClipsOfRaster<'_>,
         rect_to_surface: Option<FloatMatrix4x4>,
     ) {
-        let paint = color_paint(color, 1.0, ShouldAntiAlias::No);
+        let paint = color_paint(color, self.opacity_of_rasters, ShouldAntiAlias::No);
         self.draw_at_raster_pixels_inside_innermost_effect(clips, rect, rect_to_surface, |canvas| {
             canvas.fill_rect_remembering_opaque_text_background(rect, &paint);
         });
@@ -3334,6 +3400,7 @@ pub fn composite_inside_effects<Painter: ReplayPainter + ?Sized>(
         driver: &mut driver,
         canvas_matrix_of_raster_pixels,
         canvas_stack_lengths_inside_entered_effects: Vec::new(),
+        opacity_of_rasters: 1.0,
     };
     composite(&mut compositing);
     driver.restore_canvas_stack_to_length(0);
@@ -3473,6 +3540,7 @@ mod tests {
         run_record_sizes: Vec<usize>,
         filled_rects: Vec<FloatRect>,
         antialiased_fills: Vec<bool>,
+        opacities_of_fills_and_surfaces: Vec<f32>,
     }
 
     impl RecordingPainter {
@@ -3488,6 +3556,7 @@ mod tests {
                 run_record_sizes: Vec::new(),
                 filled_rects: Vec::new(),
                 antialiased_fills: Vec::new(),
+                opacities_of_fills_and_surfaces: Vec::new(),
             }
         }
 
@@ -3559,10 +3628,13 @@ mod tests {
             if let Shape::Rect(rect) = shape {
                 self.filled_rects.push(*rect);
                 self.antialiased_fills.push(paint.anti_aliased);
+                self.opacities_of_fills_and_surfaces.push(paint.opacity);
             }
         }
         fn stroke(&mut self, _shape: &Shape<'_>, _stroke: &Stroke<'_>, _paint: &Paint<'_, ()>) {}
-        fn draw_surface(&mut self, _draw: &SurfaceDraw) {}
+        fn draw_surface(&mut self, draw: &SurfaceDraw) {
+            self.opacities_of_fills_and_surfaces.push(draw.opacity);
+        }
 
         fn execute_run<'t>(
             canvas: &mut ReplayCanvas<'_, Self>,
@@ -5064,6 +5136,118 @@ mod tests {
         );
         assert_eq!(painter.filled_rects, [rect.to_float()]);
         assert_eq!(painter.antialiased_fills, [false]);
+    }
+
+    #[test]
+    fn a_raster_alone_in_a_group_that_at_most_fades_is_drawn_with_the_opacity_of_the_group() {
+        let mut tree = identity_tree();
+        let mut group = |data| effect_under(&mut tree, data, EffectNodeIndex::NONE, ClipNodeIndex::NONE);
+        let (fading, blurred) = (group(effects(0.5)), group(blurring(2.0)));
+        let runs = [fading, blurred].map(|effect| {
+            let context = context_of(ClipNodeIndex::NONE, effect);
+            run(VISUAL_VIEWPORT_NODE_INDEX, context, visible_bounds())
+        });
+        let mut painter = RecordingPainter::new();
+        composite_inside_effects(
+            &tree,
+            &list_of_runs(&runs),
+            Color::TRANSPARENT,
+            &ReplayFrame::unscrolled(0),
+            CompositedInto::SurfaceOfFrame,
+            ReplayCanvas::new(painter.start(), &mut painter, &mut RasterCaches::default()),
+            |compositing| {
+                let rect = visible_bounds();
+                compositing.enter_effect_around_one_raster(fading);
+                compositing.draw_raster(std::ptr::null_mut(), rect, rect, Default::default(), None);
+                compositing.fill_rect(rect, Color::from_rgb(0, 0, 0), Default::default(), None);
+                compositing.leave_effect();
+                compositing.enter_effect(fading);
+                compositing.draw_raster(std::ptr::null_mut(), rect, rect, Default::default(), None);
+                compositing.leave_effect();
+                compositing.enter_effect_around_one_raster(blurred);
+                compositing.draw_raster(std::ptr::null_mut(), rect, rect, Default::default(), None);
+                compositing.leave_effect();
+            },
+        );
+        painter
+            .events
+            .retain(|event| !matches!(event, PainterEvent::SetMatrix(_)));
+        assert_eq!(
+            painter.events,
+            [
+                PainterEvent::PushLayer(0.5),
+                PainterEvent::Pop,
+                PainterEvent::PushLayer(1.0),
+                PainterEvent::Pop,
+            ]
+        );
+        assert_eq!(painter.opacities_of_fills_and_surfaces, [0.5, 0.5, 1.0, 1.0]);
+    }
+
+    // The painter gives a layer that starts with the backdrop the size of the clip.
+    #[test]
+    fn a_layer_that_fades_a_box_and_its_filtered_backdrop_is_clipped_to_the_two() {
+        let events_of_box = |change: &dyn Fn(&mut EffectsData), space: SpatialData| {
+            let mut tree = identity_tree();
+            let space = tree.append_spatial(space, VISUAL_VIEWPORT_NODE_INDEX);
+            let mut frosted = with_backdrop_filter(Filter::blur(2.0, 2.0, None).serialize());
+            let EffectNodeData::Effects(effects) = &mut frosted else {
+                unreachable!()
+            };
+            change(effects);
+            let frosted = tree.append_effect(frosted, EffectNodeIndex::NONE, space, ClipNodeIndex::NONE);
+            let content = IntRect::new(5, 2, 30, 4);
+            let mut painter = RecordingPainter::new();
+            replay(
+                &tree,
+                &[run(space, context_of(ClipNodeIndex::NONE, frosted), content)],
+                &mut painter,
+            );
+            painter
+                .events
+                .retain(|event| !matches!(event, PainterEvent::SetMatrix(_)));
+            painter.events
+        };
+        let fade = |effects: &mut EffectsData| effects.opacity = 0.5;
+        let at = |matrix| transform(matrix, None);
+
+        let region_and_content = FloatRect::new(0.0, 0.0, 35.0, 10.0);
+        let layer_within = |margin: f32| {
+            vec![
+                PainterEvent::PushClip(region_and_content.inflated(2.0 * margin, 2.0 * margin)),
+                PainterEvent::PushLayer(0.5),
+                PainterEvent::Run(0),
+                PainterEvent::Pop,
+                PainterEvent::Pop,
+            ]
+        };
+        let margin = LAYER_CONTENT_MARGIN_IN_DEVICE_PIXELS;
+        assert_eq!(
+            events_of_box(&fade, at(translation_matrix(3.0, 4.0, 0.0))),
+            layer_within(margin)
+        );
+        assert_eq!(
+            events_of_box(&fade, at(scale_matrix(2.0, 2.0, 1.0))),
+            layer_within(margin / 2.0)
+        );
+
+        let layer_as_large_as_the_clip = |opacity| {
+            vec![
+                PainterEvent::PushLayer(opacity),
+                PainterEvent::Run(0),
+                PainterEvent::Pop,
+            ]
+        };
+        let turned = libgfx_rust::rotation_matrix([0.0, 0.0, 1.0], std::f32::consts::FRAC_PI_4);
+        assert_eq!(events_of_box(&fade, at(turned)), layer_as_large_as_the_clip(0.5));
+        let blend = |effects: &mut EffectsData| {
+            effects.opacity = 0.5;
+            effects.blend_mode = CompositingAndBlendingOperator::Multiply;
+        };
+        assert_eq!(
+            events_of_box(&blend, at(FloatMatrix4x4::identity())),
+            layer_as_large_as_the_clip(0.5)
+        );
     }
 
     fn size(width: i32, height: i32) -> IntSize {

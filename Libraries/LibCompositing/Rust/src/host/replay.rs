@@ -24,7 +24,8 @@ use std::sync::Arc;
 /// Pixels of a surface of the compositor, such as a tile of a layer, drawn without resampling where the two rects have
 /// one size and the painter's matrix only translates by whole pixels: those of `source_rect`, over `target_rect`.
 /// Drawn `filtered`, they are sampled bilinearly, as a tile of a layer that the frame composites through a transform
-/// is, never past `source_rect` and without antialiasing its edges, so that tiles meet without seams.
+/// is, never past `source_rect` and without antialiasing its edges, so that tiles meet without seams. They are composited
+/// over what is below them with `opacity`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 pub struct SurfaceDraw {
@@ -32,6 +33,7 @@ pub struct SurfaceDraw {
     pub source_rect: IntRect,
     pub target_rect: IntRect,
     pub filtered: bool,
+    pub opacity: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
