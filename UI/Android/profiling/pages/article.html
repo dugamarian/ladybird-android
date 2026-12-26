@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Article</title>
+<style>
+    body {
+        margin: 0 auto;
+        max-width: 720px;
+        padding: 16px;
+        font: 18px/1.6 serif;
+    }
+    img {
+        display: block;
+        width: 100%;
+        aspect-ratio: 3 / 2;
+        border-radius: 12px;
+    }
+</style>
+<body>
+<h1>Article</h1>
+<script>
+    // Pictures of more pixels than a phone shows, each of its own, so that no two share a decoded one.
+    const words = "scrolling a page should only move what was drawn before and draw what comes into view".split(" ");
+    const paragraph = seed => Array.from({ length: 90 }, (_, i) => words[(i * seed + (i >> 2)) % words.length]).join(" ");
+    const canvas = document.createElement("canvas");
+    canvas.width = 1800;
+    canvas.height = 1200;
+    const context = canvas.getContext("2d");
+    function draw(seed) {
+        const gradient = context.createLinearGradient(0, 0, canvas.width, canvas.height);
+        gradient.addColorStop(0, `hsl(${seed * 47} 70% 55%)`);
+        gradient.addColorStop(1, `hsl(${seed * 47 + 90} 70% 30%)`);
+        context.fillStyle = gradient;
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        for (let i = 0; i < 400; ++i) {
+            context.fillStyle = `hsl(${seed * 31 + i * 7} 80% 60% / 0.5)`;
+            context.beginPath();
+            context.arc((i * 397 * seed) % canvas.width, (i * 211 * seed) % canvas.height, 10 + (i % 60), 0, 2 * Math.PI);
+            context.fill();
+        }
+        return canvas.toDataURL("image/jpeg", 0.9);
+    }
+    for (let seed = 1; seed <= 30; ++seed) {
+        const image = document.createElement("img");
+        image.src = draw(seed);
+        const text = document.createElement("p");
+        text.textContent = paragraph(seed);
+        document.body.append(image, text);
+    }
+</script>
+</html>

@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scrollers</title>
+<style>
+    body {
+        margin: 0;
+        font: 18px/1.5 sans-serif;
+    }
+    h2 {
+        padding: 0 16px;
+    }
+    .gallery {
+        display: flex;
+        gap: 16px;
+        overflow-x: auto;
+        scroll-snap-type: x mandatory;
+        padding: 16px;
+        scroll-padding: 16px;
+    }
+    .card {
+        position: relative;
+        flex: none;
+        width: 75vw;
+        height: 60vw;
+        overflow: hidden;
+        scroll-snap-align: start;
+        border-radius: 24px;
+    }
+    .card span {
+        position: absolute;
+        left: 16px;
+        bottom: 16px;
+        padding: 8px 16px;
+        border-radius: 20px;
+        background: rgb(255 255 255 / 0.4);
+        backdrop-filter: blur(12px);
+    }
+</style>
+<body>
+<script>
+    for (let gallery = 1; gallery <= 12; ++gallery) {
+        const heading = document.createElement("h2");
+        heading.textContent = `Gallery ${gallery}`;
+        const element = document.createElement("div");
+        element.className = "gallery";
+        for (let i = 1; i <= 12; ++i) {
+            const card = document.createElement("div");
+            card.className = "card";
+            card.style.background = `repeating-linear-gradient(${i * 30}deg, hsl(${gallery * 40 + i * 15} 70% 55%) 0 24px, hsl(${gallery * 40 + i * 15} 70% 45%) 24px 48px)`;
+            const label = document.createElement("span");
+            label.textContent = `Card ${i}`;
+            card.append(label);
+            element.append(card);
+        }
+        document.body.append(heading, element);
+    }
+</script>
+</html>

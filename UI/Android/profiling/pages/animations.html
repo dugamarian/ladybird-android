@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Animations</title>
+<style>
+    body {
+        margin: 0;
+        padding: 24px;
+        font: 18px/1.5 sans-serif;
+    }
+    .turning,
+    .pulsing,
+    .colored {
+        width: 120px;
+        height: 120px;
+        border-radius: 24px;
+        background: linear-gradient(45deg, crimson, orange);
+    }
+    .turning {
+        animation: turn 4s linear infinite;
+    }
+    .pulsing {
+        animation: pulse 1.5s ease-in-out infinite alternate;
+    }
+    .colored {
+        animation: color 3s linear infinite alternate;
+    }
+    .marquee {
+        overflow: hidden;
+        margin: 24px -24px;
+        background: #eee;
+        white-space: nowrap;
+    }
+    .marquee span {
+        display: inline-block;
+        animation: slide 12s linear infinite;
+    }
+    @keyframes turn {
+        to { transform: rotate(1turn); }
+    }
+    @keyframes pulse {
+        to { opacity: 0.2; }
+    }
+    @keyframes color {
+        to { background: teal; }
+    }
+    @keyframes slide {
+        from { transform: translateX(100vw); }
+        to { transform: translateX(-100%); }
+    }
+</style>
+<body>
+<script>
+    for (let i = 1; i <= 20; ++i) {
+        const section = document.createElement("section");
+        section.innerHTML = `
+            <h2>Section ${i}</h2>
+            <p>${"What is around an animation has nothing to do with it. ".repeat(12)}</p>
+            <div class="${["turning", "pulsing", "colored"][i % 3]}"></div>
+            <div class="marquee"><span>This line slides through as long as the page is open.</span></div>`;
+        document.body.append(section);
+    }
+</script>
+</html>

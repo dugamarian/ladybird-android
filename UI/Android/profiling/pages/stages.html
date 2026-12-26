@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stages</title>
+<style>
+    body {
+        margin: 0;
+        font: 16px/1.5 sans-serif;
+        color: white;
+        background: #111;
+    }
+    .section {
+        height: 260vh;
+        clip-path: inset(0);
+    }
+    .stage {
+        position: sticky;
+        top: 0;
+        height: 100vh;
+        overflow: clip;
+    }
+    .controls {
+        position: sticky;
+        top: calc(100vh - 80px);
+        display: flex;
+        justify-content: center;
+        gap: 12px;
+        height: 80px;
+    }
+    .pill {
+        position: relative;
+        height: 32px;
+        padding: 12px 20px;
+        border-radius: 28px;
+    }
+    .pill::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        z-index: -1;
+        border-radius: inherit;
+        background: rgb(66 66 69 / 0.7);
+        backdrop-filter: saturate(180%) blur(20px);
+    }
+    .cards {
+        display: grid;
+        gap: 24px;
+        padding: 24px;
+    }
+    .card {
+        position: relative;
+        height: 70vh;
+        overflow: hidden;
+        border-radius: 28px;
+    }
+    .card .pill {
+        position: absolute;
+        right: 16px;
+        bottom: 16px;
+        isolation: isolate;
+    }
+    .controls .pill {
+        isolation: isolate;
+    }
+</style>
+<body>
+<script>
+    const picture = seed => `
+        repeating-radial-gradient(circle at ${(seed * 37) % 100}% ${(seed * 53) % 100}%, hsl(${seed * 50} 80% 60% / 0.6) 0 12px, transparent 12px 48px),
+        linear-gradient(${seed * 40}deg, hsl(${seed * 50} 70% 40%), hsl(${seed * 50 + 120} 70% 20%))`;
+    const pill = text => {
+        const element = document.createElement("div");
+        element.className = "pill";
+        element.textContent = text;
+        return element;
+    };
+    for (let seed = 1; seed <= 6; ++seed) {
+        const section = document.createElement("div");
+        section.className = "section";
+        const stage = document.createElement("div");
+        stage.className = "stage";
+        stage.style.background = picture(seed);
+        const controls = document.createElement("div");
+        controls.className = "controls";
+        controls.append(pill("Play"), pill("Colors"), pill("Close"));
+        stage.append(controls);
+        section.append(stage);
+
+        const cards = document.createElement("div");
+        cards.className = "cards";
+        for (let i = 1; i <= 4; ++i) {
+            const card = document.createElement("div");
+            card.className = "card";
+            card.style.background = picture(seed * 7 + i);
+            card.append(pill("More"));
+            cards.append(card);
+        }
+        document.body.append(section, cards);
+    }
+</script>
+</html>
