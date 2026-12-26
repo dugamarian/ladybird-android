@@ -292,6 +292,27 @@ impl PageBuilder {
         }]);
     }
 
+    /// Has the compositor fade a group out and back in over a second, over and over.
+    pub(crate) fn animate_opacity(&mut self, group: ContextRef) {
+        let keyframe = |offset: f64, opacity: f32| VisualAnimationKeyframe {
+            offset,
+            easing: Easing::default(),
+            value: VisualAnimationValue::Opacity(opacity),
+        };
+        let mut animations = self.tree.visual_animations().to_vec();
+        animations.push(VisualAnimation {
+            target_kind: FfiVisualAnimationTargetKind::Opacity,
+            node_indices: vec![group.effect.0],
+            timing: AnimationEffectTiming {
+                iteration_duration: TimeValue::milliseconds(1000.0),
+                ..VisualAnimation::default().timing
+            },
+            keyframes: vec![keyframe(0.0, 1.0), keyframe(0.5, 0.0), keyframe(1.0, 1.0)],
+            ..VisualAnimation::default()
+        });
+        self.tree.set_visual_animations(animations);
+    }
+
     pub(crate) fn group(&mut self, parent: ContextRef, opacity: f32) -> ContextRef {
         self.tree.append_effect_node_under(parent, group_of_opacity(opacity))
     }

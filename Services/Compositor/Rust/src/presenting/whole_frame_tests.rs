@@ -1096,6 +1096,71 @@ fn many_cards_around_section_faded_by_script(viewport_size: IntSize, step: i32) 
     }
 }
 
+/// Boxes down a page that the compositor fades out and back in by itself, each with texts above and below it.
+fn boxes_faded_by_the_compositor(viewport_size: IntSize, step: i32) -> Scenario {
+    let (width, height) = (viewport_size.width, viewport_size.height);
+    let mut page = PageBuilder::new(viewport_size, 4 * height);
+    let document = page.document;
+    for part in 0..8 {
+        let bounds = IntRect::new(width / 8, part * height / 2 + height / 8, width / 3, height / 6);
+        let group = page.group(document, 1.0);
+        add_stripes(&mut page, bounds, 6200 + 10 * part, group);
+        page.animate_opacity(group);
+        let text = IntRect::new(width / 2, bounds.y + height / 12, width / 3, height / 24);
+        page.fill(text, color_of_part(6300 + part), document);
+    }
+    Scenario {
+        name: "boxes faded by the compositor",
+        page: page.finish(),
+        frame_count: 2 * 3 * height / step,
+        change_before_frame: Box::new(move |presented, frame| {
+            presented.scroll_to(document.spatial, offset_down_and_up(frame, step, 3 * height));
+        }),
+    }
+}
+
+/// A stage that a script moves against the scroll, and in it cards that it moves at rates of their own, as pages do
+/// whose parts lie at different depths.
+fn cards_moved_in_stage_moved_by_script(viewport_size: IntSize, step: i32) -> Scenario {
+    let (width, height) = (viewport_size.width, viewport_size.height);
+    let mut page = PageBuilder::new(viewport_size, 4 * height);
+    let document = page.document;
+    let bounds_of_stage = IntRect::new(0, height / 2, width, 2 * height);
+    let stage = page.box_to_move_without_a_word(document, bounds_of_stage);
+    page.fill(bounds_of_stage, color_of_part(6400), stage);
+    let cards: Vec<ContextRef> = (0..3)
+        .map(|card| {
+            let bounds = IntRect::new(
+                width / 20 + card * width * 3 / 10,
+                bounds_of_stage.y + height / 6 + card * height / 3,
+                width / 4,
+                height / 3,
+            );
+            let moved = page.box_to_move_without_a_word(stage, bounds);
+            add_stripes(&mut page, bounds, 6410 + 10 * card, moved);
+            moved
+        })
+        .collect();
+    let caption = IntRect::new(width / 10, bounds_of_stage.y + height * 3 / 2, width / 2, height / 10);
+    page.fill(caption, color_of_part(6450), stage);
+    Scenario {
+        name: "cards moved in a stage moved by script",
+        page: page.finish(),
+        frame_count: 2 * 3 * height / step,
+        change_before_frame: Box::new(move |presented, frame| {
+            let offset = offset_down_and_up(frame, step, 3 * height);
+            presented.scroll_to(document.spatial, offset);
+            presented.change_tree(|tree| {
+                set_matrix(tree, stage, translation_matrix(0.0, (offset / 4) as f32, 0.0));
+                for (card, &moved) in cards.iter().enumerate() {
+                    let by = -(offset / (8 + 4 * card as i32));
+                    set_matrix(tree, moved, translation_matrix(0.0, by as f32, 0.0));
+                }
+            });
+        }),
+    }
+}
+
 fn scenarios(viewport_size: IntSize, step: i32) -> Vec<Scenario> {
     vec![
         page_nobody_touches(viewport_size),
@@ -1117,6 +1182,8 @@ fn scenarios(viewport_size: IntSize, step: i32) -> Vec<Scenario> {
         cards_moved_by_script_without_a_word(viewport_size, step),
         last_of_many_cards_moved_by_script(viewport_size, step),
         many_cards_around_section_faded_by_script(viewport_size, step),
+        boxes_faded_by_the_compositor(viewport_size, step),
+        cards_moved_in_stage_moved_by_script(viewport_size, step),
     ]
 }
 
@@ -1212,6 +1279,16 @@ fn frames_with_slides_cross_faded_in_a_stuck_stage_show_their_list() {
 #[test]
 fn frames_with_cards_moved_by_script_without_a_word_show_their_list() {
     assert_frames_show_page(cards_moved_by_script_without_a_word(SMALL_VIEWPORT, 70));
+}
+
+#[test]
+fn frames_with_boxes_faded_by_the_compositor_show_their_list() {
+    assert_frames_show_page(boxes_faded_by_the_compositor(SMALL_VIEWPORT, 23));
+}
+
+#[test]
+fn frames_with_cards_moved_in_a_stage_moved_by_script_show_their_list() {
+    assert_frames_show_page(cards_moved_in_stage_moved_by_script(SMALL_VIEWPORT, 23));
 }
 
 #[test]
