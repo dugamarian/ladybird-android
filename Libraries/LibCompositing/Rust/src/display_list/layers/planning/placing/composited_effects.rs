@@ -21,6 +21,27 @@ fn backdrop_filter_reads_nothing_past_mirrored_edge(filter: &[u8]) -> bool {
 }
 
 impl ListBeingPlaced<'_> {
+    /// Per effect, whether the compositor composites it wherever it is placed, as it filters the page below it. The
+    /// frame then draws its backdrop filter, and no tile does. One that reads past the edge of its clips is left out,
+    /// as what a clip leaves to the frame would be cut off from what it reads.
+    pub(super) fn backdrop_filters_that_only_the_frame_draws(&self, scene: &Scene) -> Vec<bool> {
+        let mut frame_draws_filter = vec![false; self.tree.effect_nodes.len()];
+        for &effect in &self.effects_in_paint_order_with_outer_before_inner {
+            let facts = self.facts_of(effect);
+            frame_draws_filter[effect.0 as usize] = facts.why_compositor_cannot_composite_it_or_effect_around.is_none()
+                && scene.has_scope_by_effect_index[effect.0 as usize]
+                && facts
+                    .backdrop_reader
+                    .is_some_and(|reader| reader.effect_with_backdrop_filter == Some(effect))
+                && backdrop_holds_what_is_drawn_outside_every_layer(self.tree, effect)
+                && matches!(&self.tree.effect_nodes[effect.0 as usize].data, EffectNodeData::Effects(effects)
+                if effects.backdrop_filter.as_ref().is_some_and(|backdrop_filter| {
+                    backdrop_filter_reads_nothing_past_mirrored_edge(&backdrop_filter.filter)
+                }));
+        }
+        frame_draws_filter
+    }
+
     pub(super) fn animated_effects_with_layers(
         &self,
         scene: &Scene,

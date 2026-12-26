@@ -7,7 +7,6 @@
 use super::super::packing::{SiblingBounds, SpaceGraph, merge_target};
 use super::*;
 use crate::display_list::layers::GroupChildren;
-use crate::display_list::window_server_placement::backdrop_holds_what_is_drawn_outside_every_layer;
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -98,19 +97,29 @@ struct ScenePlacement<'a, 'tree> {
 }
 
 impl ListBeingPlaced<'_> {
-    fn common_location(&self, runs: Range<usize>, space: RasterSpaceIndex) -> LayerPlacement {
-        self.location_for_contexts(runs.map(|i| (i, self.list.run(i).context)), space)
+    fn common_location(
+        &self,
+        runs: Range<usize>,
+        space: RasterSpaceIndex,
+        filters_drawn_in_tiles: BackdropFiltersDrawnInTiles,
+    ) -> LayerPlacement {
+        self.location_for_contexts(
+            runs.map(|i| (i, self.list.run(i).context)),
+            space,
+            filters_drawn_in_tiles,
+        )
     }
 
     fn location_for_contexts(
         &self,
         runs: impl Iterator<Item = (usize, ContextRef)> + Clone,
         mut space: RasterSpaceIndex,
+        filters_drawn_in_tiles: BackdropFiltersDrawnInTiles,
     ) -> LayerPlacement {
         loop {
             let mut clips = runs
                 .clone()
-                .map(|(i, context)| self.composite_clips_of_run_in(i, context, space));
+                .map(|(i, context)| self.composite_clips_of_run_in(i, context, space, filters_drawn_in_tiles));
             if let Some(Some(first)) = clips.next()
                 && clips.all(|other| other.as_deref() == Some(&*first))
             {
@@ -130,7 +139,11 @@ impl ListBeingPlaced<'_> {
     }
 
     fn place_run_at_or_above(&self, index: usize, run: &DisplayListCommandRun, space: RasterSpaceIndex) -> PlacedRun {
-        let location = self.location_for_contexts(std::iter::once((index, run.context)), space);
+        let location = self.location_for_contexts(
+            std::iter::once((index, run.context)),
+            space,
+            BackdropFiltersDrawnInTiles::LeftToTilesByFrame,
+        );
         self.placed_run(run, location)
     }
 
@@ -270,10 +283,13 @@ impl ScenePlacement<'_, '_> {
     fn effect_location(&self, context: ContextRef, mut space: RasterSpaceIndex) -> LayerPlacement {
         loop {
             if (!is_animated_space(&self.graph.spaces[space.0]) || self.result.swept[space.0].is_some())
-                && let Some(clips) =
-                    self.placing
-                        .tables
-                        .composite_clips_in(self.placing.tree, self.placing.geometries, context, space)
+                && let Some(clips) = self.placing.tables.composite_clips_in(
+                    self.placing.tree,
+                    self.placing.geometries,
+                    context,
+                    space,
+                    BackdropFiltersDrawnInTiles::LeftToTilesByFrame,
+                )
             {
                 return LayerPlacement {
                     raster_space_index: space,
@@ -476,7 +492,8 @@ impl ScenePlacement<'_, '_> {
                 for i in runs.clone() {
                     space = self.lca(space, self.result.placement.runs[i].location.raster_space_index);
                 }
-                result.location = p.common_location(runs.clone(), space);
+                result.location =
+                    p.common_location(runs.clone(), space, BackdropFiltersDrawnInTiles::LeftToTilesByFrame);
                 let space = result.location.raster_space_index;
                 result.reach = self.rasterize(runs.clone(), &result.location);
                 // Only a reader of the enclosing scope needs pixels from before this atomic interval.
@@ -591,7 +608,8 @@ impl ScenePlacement<'_, '_> {
                     space = result.location.raster_space_index;
                 }
                 if !root && result.group.is_none() && (!all_in_own_space || !same_clips) {
-                    result.location = p.common_location(runs.clone(), space);
+                    result.location =
+                        p.common_location(runs.clone(), space, BackdropFiltersDrawnInTiles::LeftToTilesByFrame);
                     result.reach = self.rasterize(runs.clone(), &result.location);
                 } else {
                     result.reach = IntRect::default();
@@ -750,7 +768,9 @@ impl ScenePlacement<'_, '_> {
                     .fold(child.location.raster_space_index, |space, sibling| {
                         self.lca(space, sibling.location.raster_space_index)
                     });
-                let location = self.placing.common_location(runs.clone(), space);
+                let location = self
+                    .placing
+                    .common_location(runs.clone(), space, BackdropFiltersDrawnInTiles::All);
                 self.rasterize(runs.clone(), &location);
                 // The raster-only reader and everything it can sample are one indivisible painted prefix.
                 siblings.truncate(usize::from(enclosing.is_none()));

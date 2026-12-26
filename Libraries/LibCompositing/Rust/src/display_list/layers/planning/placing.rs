@@ -38,7 +38,7 @@ use crate::display_list::placement::{
 use crate::display_list::reach::Reach;
 use crate::display_list::storage::{DisplayListStorage, RunIndexInList};
 use crate::display_list::summary::LiveContent;
-
+use crate::display_list::window_server_placement::backdrop_holds_what_is_drawn_outside_every_layer;
 use crate::fast_hash::FastMap;
 use crate::host::FfiVisualAnimationTargetKind;
 use crate::visual_context::queries::{BackdropReader, NestingOfLiveEffects, backdrop_reader_by_reading_effect_index};
@@ -58,7 +58,7 @@ mod scene_placement;
 pub use composited_effects::MAXIMUM_ANIMATED_NODES_WITH_LAYERS;
 
 use crate::display_list::layers::LayerPlacement;
-use placement_tables::{PlacementTables, lowest_common_ancestor_space};
+use placement_tables::{BackdropFiltersDrawnInTiles, PlacementTables, lowest_common_ancestor_space};
 use scene::{Scene, SceneItem};
 use scene_placement::PlacedScene;
 
@@ -89,11 +89,15 @@ pub(super) fn place_list(
         tree,
         filters: &filters_at_some_sample,
     };
-    let placing = ListBeingPlaced::new(inputs, spaces, geometries, nesting_of_live_effects, filters_and_clips);
+    let mut placing = ListBeingPlaced::new(inputs, spaces, geometries, nesting_of_live_effects, filters_and_clips);
     let scene = match Scene::new(&placing) {
         Ok(scene) => scene,
         Err(why) => return (ListPlacement::default(), Err(why)),
     };
+    let frame_draws_backdrop_filter_of_effect = placing.backdrop_filters_that_only_the_frame_draws(&scene);
+    placing
+        .tables
+        .leave_backdrop_filters_to_frame(frame_draws_backdrop_filter_of_effect);
     let (placed, groups) = placing.place_scene(&scene);
     let groups = match groups {
         Ok(groups) => groups,
@@ -384,6 +388,7 @@ impl<'a> ListBeingPlaced<'a> {
         run_index: usize,
         context: ContextRef,
         space: RasterSpaceIndex,
+        filters_drawn_in_tiles: BackdropFiltersDrawnInTiles,
     ) -> Option<Arc<[CompositeClip]>> {
         if self.scrollbar_nodes_by_run.get(&run_index).is_some_and(|scroll_node| {
             let spaces = self.tables.spaces();
@@ -393,7 +398,7 @@ impl<'a> ListBeingPlaced<'a> {
             return None;
         }
         self.tables
-            .composite_clips_in(self.tree, self.geometries, context, space)
+            .composite_clips_in(self.tree, self.geometries, context, space, filters_drawn_in_tiles)
     }
 
     fn facts_of(&self, effect: EffectNodeIndex) -> &EffectFacts {

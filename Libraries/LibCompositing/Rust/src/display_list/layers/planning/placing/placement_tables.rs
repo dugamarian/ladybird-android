@@ -125,6 +125,15 @@ pub(super) fn lowest_common_ancestor_space(
 
 type CompositeClipsInSpace = Option<Arc<[CompositeClip]>>;
 
+/// Which of the backdrop filters around content the tiles that hold the content draw.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BackdropFiltersDrawnInTiles {
+    /// Those that the frame may leave to the tiles.
+    LeftToTilesByFrame,
+    /// All of them, as the tiles hold everything the list draws up to the content.
+    All,
+}
+
 struct ClipsAsANodeKeepsThem {
     clips: Vec<CompositeClip>,
     kept_clips: Arc<[CompositeClip]>,
@@ -140,6 +149,9 @@ pub(super) struct PlacementTables {
     /// has no transform animations.
     spatial_node_moves_with_animation_samples: Vec<bool>,
     nearest_backdrop_to_keep_uncut: Vec<EffectNodeIndex>,
+    /// Per effect, whether the frame filters the page below it whatever layers the list gets, so that only the frame
+    /// ever draws its backdrop filter.
+    frame_draws_backdrop_filter_of_effect: Vec<bool>,
     deepest_space_and_backdrop_filter_read_rect_by_effect: Vec<Option<(RasterSpaceIndex, IntRect)>>,
     cached_composite_clips: RefCell<FastMap<(ClipNodeIndex, EffectNodeIndex, RasterSpaceIndex), CompositeClipsInSpace>>,
     /// The clips a node keeps of each list of clips asked about so far. The contexts of a list are under few lists of
@@ -184,10 +196,19 @@ impl PlacementTables {
             spaces,
             spatial_node_moves_with_animation_samples,
             nearest_backdrop_to_keep_uncut,
+            frame_draws_backdrop_filter_of_effect: vec![false; tree.effect_nodes.len()],
             deepest_space_and_backdrop_filter_read_rect_by_effect,
             cached_composite_clips: RefCell::default(),
             cached_clips_as_a_node_keeps_them: RefCell::new(Vec::new()),
         }
+    }
+
+    /// Leaves the backdrop filters of the effects to the frame, which draws them within their clips wherever those are.
+    /// Such a filter keeps nothing it filters, and nothing drawn above it, out of a space that leaves clips to apply
+    /// when its rasters are composited.
+    pub fn leave_backdrop_filters_to_frame(&mut self, frame_draws_backdrop_filter_of_effect: Vec<bool>) {
+        debug_assert!(self.cached_composite_clips.borrow().is_empty());
+        self.frame_draws_backdrop_filter_of_effect = frame_draws_backdrop_filter_of_effect;
     }
 
     pub fn spaces(&self) -> &[RasterSpace] {
@@ -203,13 +224,14 @@ impl PlacementTables {
     }
 
     /// Clips to apply to the item's layer, or none if the space cannot represent its spatial node,
-    /// its clips, or the area an enclosing backdrop filter needs to sample.
+    /// its clips, or the area that an enclosing backdrop filter drawn in the same tiles needs to sample.
     pub fn composite_clips_in(
         &self,
         tree: &VisualContextTree,
         geometries: &[RasterSpaceGeometryForPlacing],
         context: ContextRef,
         space: RasterSpaceIndex,
+        filters_drawn_in_tiles: BackdropFiltersDrawnInTiles,
     ) -> CompositeClipsInSpace {
         if !self.moves_with(context.spatial, space) {
             return None;
@@ -218,7 +240,12 @@ impl PlacementTables {
             return Some(Arc::default());
         }
         // Once the item moves with the space, only its clips and the backdrop they must leave uncut matter.
-        let backdrop = self.nearest_backdrop_to_keep_uncut(context.effect);
+        let mut backdrop = self.nearest_backdrop_to_keep_uncut(context.effect);
+        if filters_drawn_in_tiles == BackdropFiltersDrawnInTiles::LeftToTilesByFrame {
+            while !backdrop.is_none() && self.frame_draws_backdrop_filter_of_effect[backdrop.0 as usize] {
+                backdrop = self.nearest_backdrop_to_keep_uncut(tree.effect_nodes[backdrop.0 as usize].parent);
+            }
+        }
         self.cached_composite_clips
             .borrow_mut()
             .entry((context.clip, backdrop, space))

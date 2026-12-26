@@ -22,6 +22,7 @@ use crate::display_list::layers::{
     WindowServerCompositing, WindowServerPresentationOfMedia, media_name,
 };
 use crate::display_list::placement::{RasterSpaceAnchorKind, RasterSpaceIndex, RasterSpaces, raster_space_anchors};
+use crate::display_list::reach::Reach;
 use crate::display_list::summary::LiveContent;
 use crate::display_list::test_fixtures::{
     GREEN, ListOfOneChunk, VIEWPORT, animation_of, box_sticking_to_top_of_document, canvas, caret, chunk_of, effects,
@@ -32,7 +33,8 @@ use crate::display_list::test_fixtures::{
 use crate::display_list::tiles::{CellRange, TILE_HEIGHT_IN_DEVICE_PIXELS};
 use crate::node_slot_id::NodeSlotId;
 use crate::visual_context::{
-    CompositorScrollNodeRecord, CompositorScrollTable, SpatialData, SpatialNodeTransforms, TransformData,
+    CompositorScrollNodeRecord, CompositorScrollTable, EffectNodeData, EffectsData, SpatialData, SpatialNodeTransforms,
+    TransformData,
 };
 use libgfx_rust::{Color, CompositingAndBlendingOperator, FloatMatrix4x4, FloatRect};
 
@@ -2323,8 +2325,120 @@ fn scroller_with_record(
     }
 }
 
+// The controls of a gallery: frosted glass in a box that sticks to the top of the viewport within a section that clips
+// what overflows it. The box comes to rest at the end of the section, where the filter reads past the clip.
+fn frosted_glass_stuck_in_clipped_section(
+    context_of_glass_in_stuck_box: impl FnOnce(&mut VisualContextTree, ContextRef) -> ContextRef,
+) -> (VisualContextTree, ListOfOneChunk, ContextRef, ContextRef) {
+    let section = IntRect::new(0, 700, 800, 1000);
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let in_section = clipped_context(&mut tree, document, section, Default::default());
+    let mut controls = box_sticking_to_top_of_document(document.spatial, 700.0, 60.0);
+    controls.containing_block_region = section.to_float();
+    let stuck = ContextRef {
+        spatial: tree.append_spatial(SpatialData::Sticky(controls), document.spatial),
+        ..in_section
+    };
+    let around_glass = context_of_glass_in_stuck_box(&mut tree, stuck);
+    let glass = frosted_glass(&mut tree, around_glass, IntRect::new(100, 710, 200, 50));
+    let list = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(section, GREEN), in_section)
+        .with(fill(IntRect::new(100, 710, 200, 50), GREEN), glass);
+    (tree, list, stuck, glass)
+}
+
 #[test]
-fn a_backdrop_filter_that_the_compositor_scrolls_within_a_space_is_not_placed_under_its_composite_clips() {
+fn a_filter_of_the_page_in_a_sticky_box_moves_with_the_box_under_the_clip_of_its_section() {
+    let (tree, list, stuck, glass) = frosted_glass_stuck_in_clipped_section(|_, stuck| stuck);
+    let planned = list.planned(&tree, &[]);
+    let stack = &planned.stack;
+    let space_of_box = stack
+        .spaces
+        .iter()
+        .position(|space| space.anchor == stuck.spatial)
+        .expect("the sticky box anchors a space");
+
+    let run_of_glass = planned.placement.runs.last().expect("the run of the glass is placed");
+    assert_eq!(run_of_glass.location.raster_space_index.0, space_of_box);
+    assert!(!run_of_glass.moves_within_space);
+    // It reads as far as its blur does around it, wherever the box is held.
+    let reads: Vec<_> = planned
+        .composited_effects_with_why_and_backdrop_read_reach()
+        .map(|(group, why, read_reach)| {
+            assert_eq!(group.placement.raster_space_index.0, space_of_box);
+            assert_eq!(group.placement.composite_clips.len(), 1);
+            (group.effect, why, read_reach)
+        })
+        .collect();
+    assert_eq!(
+        reads,
+        [(
+            glass.effect,
+            WhyEffectIsComposited::ItFiltersThePageBelowIt,
+            Reach::Within(IntRect::new(85, 695, 230, 80)),
+        )]
+    );
+}
+
+// A filter that the tiles may draw needs what it reads to be rastered with it as the frame shows it, clips and all.
+#[test]
+fn a_filter_of_a_group_in_a_sticky_box_stays_out_of_the_space_of_the_box_under_the_clip_of_its_section() {
+    let (tree, list, stuck, _) = frosted_glass_stuck_in_clipped_section(|tree, stuck| {
+        tree.append_effect_node_under(stuck, effects(0.9, CompositingAndBlendingOperator::Normal))
+    });
+    let planned = list.planned(&tree, &[]);
+    let run_of_glass = planned.placement.runs.last().expect("the run of the glass is placed");
+    assert_ne!(
+        planned.stack.spaces[run_of_glass.location.raster_space_index.0].anchor,
+        stuck.spatial
+    );
+}
+
+// What a filter that only tiles can draw reads is rastered together with it, and with the filters in it.
+#[test]
+fn a_filter_of_the_page_rastered_together_with_what_reads_it_is_drawn_within_its_clips() {
+    let (mut tree, _, contexts) = tree_with_document_scroller(&[VIEWPORT]);
+    let scroller = contexts[1];
+    let in_scrollport = clipped_context(&mut tree, contexts[0], VIEWPORT, Default::default());
+    let scrolled = ContextRef {
+        spatial: scroller.spatial,
+        ..in_scrollport
+    };
+    let glass = frosted_glass(&mut tree, scrolled, ELEMENT);
+    let list_with = |reader: ContextRef| {
+        ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 800, 1100), GREEN), scrolled)
+            .with(fill(ELEMENT, GREEN), glass)
+            .with(fill(ELEMENT, GREEN), reader)
+    };
+    let space_of_glass = |tree: &VisualContextTree, reader: ContextRef| {
+        let planned = list_with(reader).planned(tree, &[]);
+        assert_eq!(planned.stack.why_list_is_one_layer, None);
+        planned.stack.spaces[planned.placement.runs[1].location.raster_space_index.0].anchor
+    };
+    assert_eq!(space_of_glass(&tree, scrolled), scroller.spatial);
+
+    let offset = libgfx_rust::filter::Filter::Offset {
+        dx: 32.0,
+        dy: 0.0,
+        input: None,
+    };
+    let reader_only_tiles_can_draw = tree.append_effect_node_under(
+        scrolled,
+        EffectNodeData::Effects(EffectsData {
+            isolation: false,
+            opacity: 1.0,
+            blend_mode: CompositingAndBlendingOperator::Multiply,
+            filter: Some(Arc::new(offset.serialize())),
+            backdrop_filter: None,
+        }),
+    );
+    assert_eq!(space_of_glass(&tree, reader_only_tiles_can_draw), contexts[0].spatial);
+}
+
+#[test]
+fn a_backdrop_filter_that_the_compositor_scrolls_within_a_space_is_composited_within_the_clips_of_the_space() {
     let (mut tree, _, document) = tree_with_document_scroll();
     let mut records = tree.compositor_scroll_table().nodes.to_vec();
     let outer_scroller = scroller_with_record(&mut tree, &mut records, document, IntRect::new(0, 0, 400, 400), 10.0);
@@ -2369,10 +2483,14 @@ fn a_backdrop_filter_that_the_compositor_scrolls_within_a_space_is_not_placed_un
             .iter()
             .all(|space| space.anchor != inner_scroller.spatial)
     );
-    // Scrolled to the end of its range, the inner scroller moves the glass far past the outer scrollport, which
-    // would cut what the glass reads where it is composited in the space of the outer scroller.
+    // Scrolled to the end of its range, the inner scroller moves the glass far past the outer scrollport. The frame
+    // enters the glass within that scrollport, wherever the glass is, and draws its filter there.
     let run_of_glass = planned.placement.runs.last().expect("the run of the glass is placed");
-    assert_ne!(run_of_glass.location.raster_space_index.0, space_of_outer_scroller);
+    assert_eq!(run_of_glass.location.raster_space_index.0, space_of_outer_scroller);
+    assert!(run_of_glass.moves_within_space);
+    let group = planned.stack.groups().next().expect("the glass is composited");
+    assert_eq!(group.effect, glass.effect);
+    assert_eq!(group.placement.raster_space_index.0, space_of_outer_scroller);
 }
 
 #[test]
