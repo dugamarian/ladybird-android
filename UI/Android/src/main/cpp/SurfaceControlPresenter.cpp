@@ -27,8 +27,9 @@ SurfaceControlPresenter::SharedState::SharedState(NonnullRefPtr<Core::WeakEventL
 {
 }
 
-SurfaceControlPresenter::SurfaceControlPresenter(Function<void(BufferID)> on_buffer_released)
-    : m_on_buffer_released(move(on_buffer_released))
+SurfaceControlPresenter::SurfaceControlPresenter(TimesOfShownFrames& times_of_shown_frames, Function<void(BufferID)> on_buffer_released)
+    : m_times_of_shown_frames(times_of_shown_frames)
+    , m_on_buffer_released(move(on_buffer_released))
     , m_shared_state(adopt_ref(*new SharedState(Core::EventLoop::current_weak())))
 {
     m_shared_state->presenter = this;
@@ -82,6 +83,8 @@ struct TransactionCompletion {
     NonnullRefPtr<SurfaceControlPresenter::SharedState> state;
     // The buffer that the transaction replaced on screen, if any.
     Optional<SurfaceControlPresenter::BufferID> replaced;
+    // Whether the transaction shows a frame, and when the display does so is kept.
+    bool keeps_time_of_frame { false };
 #ifdef LADYBIRD_ANDROID_FRAME_TRACING
     Optional<i32> trace_cookie {};
 #endif
@@ -118,9 +121,18 @@ void SurfaceControlPresenter::did_complete_transaction(void* raw_completion, ASu
         ASurfaceTransactionStats_releaseASurfaceControls(surface_controls);
     }
 
+    IPC::File present_fence;
+    i64 taken_at = 0;
+    if (completion->keeps_time_of_frame) {
+        present_fence = IPC::File::adopt_fd(ASurfaceTransactionStats_getPresentFenceFd(stats));
+        taken_at = ASurfaceTransactionStats_getLatchTime(stats);
+    }
+
     auto event_loop = completion->state->event_loop;
-    auto posted = event_loop->deferred_invoke([completion = move(completion), release_fence]() {
+    auto posted = event_loop->deferred_invoke([completion = move(completion), release_fence, present_fence = move(present_fence), taken_at]() mutable {
         auto* presenter = completion->state->presenter;
+        if (presenter && completion->keeps_time_of_frame)
+            presenter->m_times_of_shown_frames.add_frame_with_present_fence(move(present_fence), taken_at);
         if (!presenter || !completion->replaced.has_value()) {
             if (release_fence >= 0)
                 ::close(release_fence);
@@ -183,6 +195,7 @@ void SurfaceControlPresenter::show(BufferID buffer_id, AHardwareBuffer* buffer, 
         if (frame_timeline.has_value())
             set_frame_timeline(transaction, *frame_timeline);
         completion->replaced = m_shown;
+        completion->keeps_time_of_frame = TimesOfShownFrames::are_kept();
         if (!m_buffers_in_use.contains_slow(buffer_id))
             m_buffers_in_use.append(buffer_id);
         m_shown = buffer_id;

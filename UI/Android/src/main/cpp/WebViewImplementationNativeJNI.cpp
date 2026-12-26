@@ -420,6 +420,21 @@ LADYBIRD_JNI(void, nativeTakeFullScreenshot, JNIEnv*, jobject, jlong instance, j
     view_from(instance).take_full_screenshot(request_id);
 }
 
+// In nanoseconds of the clock that System.nanoTime() reads.
+LADYBIRD_JNI(jlongArray, nativeTakeTimesOfShownFrames, JNIEnv* env, jobject, jlong instance)
+{
+    auto times = view_from(instance).take_times_of_shown_frames();
+    auto array = env->NewLongArray(times.size());
+    static_assert(IsSame<jlong, i64>);
+    env->SetLongArrayRegion(array, 0, times.size(), times.data());
+    return array;
+}
+
+LADYBIRD_JNI(void, nativeResetCompositorLayerRasterCounts, JNIEnv*, jobject, jlong instance)
+{
+    view_from(instance).reset_compositor_layer_raster_counts();
+}
+
 LADYBIRD_JNI(void, nativeRequestSelectedText, JNIEnv*, jobject, jlong instance, jlong request_id)
 {
     view_from(instance).request_selected_text(request_id);

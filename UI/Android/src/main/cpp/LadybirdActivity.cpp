@@ -1018,6 +1018,13 @@ Java_org_serenityos_ladybird_LadybirdActivity_nativeSetShowsCompositorLayers(JNI
         s_hub_connection->async_set_shows_compositor_layers(shows);
 }
 
+// Has the views keep when the display shows their frames, for the frame rate overlay.
+extern "C" JNIEXPORT void JNICALL
+Java_org_serenityos_ladybird_LadybirdActivity_nativeSetKeepsTimesOfShownFrames(JNIEnv*, jobject, jboolean keeps)
+{
+    Ladybird::TimesOfShownFrames::set_kept(keeps);
+}
+
 // Whether the CPU tags memory, and the system lets processes use it.
 extern "C" JNIEXPORT jboolean JNICALL Java_org_serenityos_ladybird_LadybirdActivity_00024Companion_nativeSupportsMemoryTagging(JNIEnv*, jobject);
 extern "C" JNIEXPORT jboolean JNICALL

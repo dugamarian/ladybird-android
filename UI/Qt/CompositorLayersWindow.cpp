@@ -11,6 +11,7 @@
 #include <UI/Qt/StringUtils.h>
 
 #include <QEvent>
+#include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -49,6 +50,8 @@ constexpr int SWATCH_SIZE = 12;
 constexpr int INITIAL_WIDTH_OF_LAYER_COLUMN = 200;
 constexpr int INITIAL_WIDTH_OF_RASTER_SPACE_COLUMN = 180;
 constexpr int MAXIMUM_VISIBLE_DETAIL_LINE_COUNT = 10;
+// Of the table that the compositor makes of how the frames came and what they cost.
+constexpr int CHARACTERS_PER_LINE_OF_FRAME_STATISTICS = 54;
 
 QIcon swatch_of(u32 rgb)
 {
@@ -137,6 +140,19 @@ QString nodes_of_layer_with_elements(Compositing::CompositorLayerDescription con
     return lines.join('\n');
 }
 
+// What changed the keys of the layer's tiles, so that they were rastered anew, and of how many.
+QStringList key_changes_of_layer(Compositing::CompositorLayerDescription const& layer)
+{
+    QStringList lines;
+    for (auto const& change : layer.key_changes_since_reset) {
+        auto what = qstring_from_ak_string(change.what);
+        if (change.node.has_value() && !change.node->element.is_empty())
+            what += QString(" (%1)").arg(qstring_from_ak_string(change.node->element));
+        lines.append(QString("%1: %2").arg(what).arg(change.tile_count));
+    }
+    return lines;
+}
+
 QString whether_window_server_shows_layer(Compositing::CompositorLayerDescription const& layer)
 {
     if (!layer.why_window_server_does_not_show_it.has_value())
@@ -156,7 +172,7 @@ CompositorLayersWindow::CompositorLayersWindow(Source source)
     , m_source(AK::move(source))
 {
     setWindowTitle("Compositor Layers");
-    resize(1240, 560);
+    resize(1600, 700);
 
     m_pick_button = new QPushButton("Pick on Page", this);
     m_pick_button->setCheckable(true);
@@ -166,8 +182,8 @@ CompositorLayersWindow::CompositorLayersWindow(Source source)
     m_show_only_selected_button->setEnabled(false);
     m_show_all_button = new QPushButton("Show All", this);
     m_show_all_button->setToolTip("Check every layer.");
-    m_reset_button = new QPushButton("Reset Raster Counts", this);
-    m_reset_button->setToolTip("Count the tiles rastered from now on.");
+    m_reset_button = new QPushButton("Reset Counts", this);
+    m_reset_button->setToolTip("Count the frames and the tiles rastered from now on.");
     auto* buttons = new QHBoxLayout;
     buttons->addWidget(m_pick_button);
     buttons->addWidget(m_show_only_selected_button);
@@ -203,8 +219,15 @@ CompositorLayersWindow::CompositorLayersWindow(Source source)
     m_layer_tree->setSortingEnabled(true);
     m_layer_tree->sortByColumn(Number, Qt::DescendingOrder);
 
-    // The details and the summaries show text from other processes. Do not read that text as markup. The details of a
-    // layer can run long, so they scroll within a few lines.
+    // The statistics, the details and the summaries show text from other processes. Do not read that text as markup. The
+    // details of a layer can run long, so they scroll within a few lines.
+    m_frame_statistics = new QLabel(this);
+    m_frame_statistics->setTextFormat(Qt::PlainText);
+    m_frame_statistics->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_frame_statistics->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    m_frame_statistics->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    m_frame_statistics->setWordWrap(true);
+    m_frame_statistics->setFixedWidth(m_frame_statistics->fontMetrics().horizontalAdvance(QString(CHARACTERS_PER_LINE_OF_FRAME_STATISTICS + 1, '0')));
     m_details = new QPlainTextEdit(this);
     m_details->setReadOnly(true);
     auto margins_of_details = 2 * (m_details->frameWidth() + static_cast<int>(m_details->document()->documentMargin()));
@@ -219,9 +242,13 @@ CompositorLayersWindow::CompositorLayersWindow(Source source)
     m_tile_highlight_legend->setTextFormat(Qt::RichText);
     m_tile_highlight_legend->setWordWrap(true);
 
+    auto* layers_and_statistics = new QHBoxLayout;
+    layers_and_statistics->addWidget(m_layer_tree, 1);
+    layers_and_statistics->addWidget(m_frame_statistics);
+
     auto* layout = new QVBoxLayout(this);
     layout->addLayout(buttons);
-    layout->addWidget(m_layer_tree, 1);
+    layout->addLayout(layers_and_statistics, 1);
     layout->addWidget(m_details);
     layout->addWidget(m_summary_of_last_frame);
     layout->addWidget(m_summary_since_reset);
@@ -456,7 +483,8 @@ void CompositorLayersWindow::refresh()
             item->setToolTip(ShownByWindowServer, shown_by_window_server);
             item->setData(Rastered, TilesRasteredSinceResetRole, QVariant::fromValue<qulonglong>(layer.tiles_rastered_since_reset));
             item->setText(Rastered, layer.tiles_rastered_since_reset == 0 ? QString {} : QString::number(layer.tiles_rastered_since_reset));
-            item->setToolTip(Rastered, qstring_from_ak_string(layer.raster_causes_since_reset));
+            auto raster_causes = qstring_from_ak_string(layer.raster_causes_since_reset);
+            item->setToolTip(Rastered, (QStringList { raster_causes } + key_changes_of_layer(layer)).join('\n'));
         }
     }
 
@@ -464,10 +492,18 @@ void CompositorLayersWindow::refresh()
     if (!m_shown_description.has_value()) {
         m_summary_of_last_frame->setText("The active tab has presented no frame since the layers were shown.");
         m_summary_since_reset->clear();
+        m_frame_statistics->clear();
         m_tile_highlight_legend->clear();
     } else {
         m_summary_of_last_frame->setText(qstring_from_ak_string(m_shown_description->summary_of_last_frame));
         m_summary_since_reset->setText(qstring_from_ak_string(m_shown_description->summary_since_reset));
+        QStringList frame_statistics;
+        for (auto const& line : m_shown_description->frame_statistics)
+            frame_statistics.append(qstring_from_ak_string(line));
+        // Setting the same text again would drop the selection.
+        auto text_of_frame_statistics = frame_statistics.join('\n');
+        if (m_frame_statistics->text() != text_of_frame_statistics)
+            m_frame_statistics->setText(text_of_frame_statistics);
         QStringList tile_highlight_legend_entries;
         for (auto const& highlight : m_shown_description->tile_highlights) {
             auto color = QColor::fromRgb(highlight.rgb).name();
@@ -516,6 +552,12 @@ void CompositorLayersWindow::show_details_of_selected_layer()
         lines.append("Shown by the window server: " + whether_window_server_shows_layer(*layer));
         auto raster_causes = qstring_from_ak_string(layer->raster_causes_since_reset);
         lines.append(QString("Tiles rastered since reset: %1%2").arg(layer->tiles_rastered_since_reset).arg(raster_causes.isEmpty() ? QString {} : QString(" (%1)").arg(raster_causes)));
+        auto key_changes = key_changes_of_layer(*layer);
+        if (!key_changes.isEmpty()) {
+            lines.append("What changed the keys of its tiles:");
+            for (auto const& change : key_changes)
+                lines.append("  " + change);
+        }
         auto rect = layer->visible_rect_in_viewport;
         if (rect.is_empty())
             lines.append("Not shown in the viewport");

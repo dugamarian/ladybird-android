@@ -416,6 +416,7 @@
     <string name="rename_note_text">It\'s the same browser, with your tabs, bookmarks and settings, under a new name and icon.\n\nThe name comes from the vedalia, the ladybird brought to California in the 1880s to save the citrus crop from pests.</string>
 
     <string name="compositor_layers_pending">Waiting for the compositor\'s layers…</string>
+    <string name="reset_counts">Reset</string>
     <string name="hide_cookie_banners">Hide cookie banners</string>
     <string name="block_ads_trackers_cookies">Block ads, trackers and cookie banners</string>
     <string name="keep_address_bar_visible">Keep address bar visible</string>

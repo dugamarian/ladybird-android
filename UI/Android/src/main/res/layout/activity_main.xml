@@ -94,22 +94,46 @@
                     android:text="@string/sad_tab_reload" />
             </LinearLayout>
 
-            <!-- Settings › Show frame rate: frames per second arriving from the active tab's WebContent. -->
-            <TextView
+            <!-- Settings › Show frame rate and Show compositor layers. Touches go on to the page, except on the button. -->
+            <LinearLayout
                 android:id="@+id/frame_rate"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="top|end"
                 android:layout_margin="8dp"
-                android:background="@drawable/bg_frame_rate"
-                android:fontFamily="monospace"
-                android:paddingStart="8dp"
-                android:paddingTop="3dp"
-                android:paddingEnd="8dp"
-                android:paddingBottom="3dp"
-                android:textColor="@android:color/white"
-                android:textSize="12sp"
-                android:visibility="gone" />
+                android:gravity="end"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <!-- As high as a finger needs it to be. -->
+                    <TextView
+                        android:id="@+id/frame_rate_reset"
+                        style="@style/FrameRateOverlay"
+                        android:paddingStart="16dp"
+                        android:paddingTop="9dp"
+                        android:paddingEnd="16dp"
+                        android:paddingBottom="9dp"
+                        android:text="@string/reset_counts" />
+
+                    <TextView
+                        android:id="@+id/frame_rate_text"
+                        style="@style/FrameRateOverlay"
+                        android:layout_marginStart="6dp" />
+                </LinearLayout>
+
+                <!-- The layers take many lines, which smaller text keeps off most of the page. -->
+                <TextView
+                    android:id="@+id/compositor_layers_text"
+                    style="@style/FrameRateOverlay"
+                    android:layout_marginTop="4dp"
+                    android:textSize="9sp" />
+            </LinearLayout>
 
             <!-- Listed up from the address bar, the best suggestion nearest to it. -->
             <androidx.recyclerview.widget.RecyclerView

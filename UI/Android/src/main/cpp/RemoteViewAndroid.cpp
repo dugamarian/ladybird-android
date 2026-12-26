@@ -195,7 +195,7 @@ RemoteViewAndroid::RemoteViewAndroid(jobject java_instance, WebView::IsPrivate i
     : m_java_instance(java_instance)
     , m_is_private(is_private)
     , m_device_pixel_ratio(device_pixel_ratio)
-    , m_surface_control_presenter([this](auto buffer) { did_stop_showing(buffer); })
+    , m_surface_control_presenter(m_times_of_shown_frames, [this](auto buffer) { did_stop_showing(buffer); })
 {
     auto& hub = HubConnection::the();
     if (existing_view_id.has_value()) {
@@ -785,6 +785,7 @@ void RemoteViewAndroid::present()
     }
     m_surface_control_presenter.hide();
     copy_frame_into_window();
+    m_times_of_shown_frames.add_frame_shown_now();
 }
 
 void RemoteViewAndroid::copy_frame_into_window()
@@ -1353,14 +1354,21 @@ void RemoteViewAndroid::did_receive_page_content(u64 request_id, Optional<URL::U
     }
 }
 
-// The developer tools show this over the page, beside the layers the compositor outlines on it: how many layers there
-// are, what the last frame and those since the layers were shown drew, the notes on the stack, such as why the page is
-// a single layer, and the layers rastered most since then, with the elements that made them.
+void RemoteViewAndroid::reset_compositor_layer_raster_counts()
+{
+    if (auto* hub = HubConnection::the_if_connected())
+        hub->async_view_reset_compositor_layer_raster_counts(m_view_id);
+}
+
+// The developer tools show this over the page, beside the layers the compositor outlines on it: how the frames came and
+// what they cost, what the last frame and those since the counts were zeroed drew, the layers rastered most since then,
+// with the elements that made them and what changed the keys of their tiles, and the notes on the stack, such as why the
+// page is a single layer.
 void RemoteViewAndroid::did_change_compositor_layers(Compositing::CompositorLayersDescription const& layers)
 {
-    static constexpr size_t maximum_line_count = 24;
+    static constexpr size_t maximum_line_count = 48;
     static constexpr size_t maximum_layer_line_count = 8;
-    static constexpr size_t maximum_code_points_per_line = 160;
+    static constexpr size_t maximum_code_points_per_line = 240;
     StringBuilder builder;
     size_t line_count = 0;
     auto append_line = [&](StringView line) {
@@ -1377,12 +1385,12 @@ void RemoteViewAndroid::did_change_compositor_layers(Compositing::CompositorLaye
             builder.append_code_point(code_point);
         }
     };
+    for (auto const& line : layers.frame_statistics)
+        append_line(line.bytes_as_string_view());
     auto layer_count = ByteString::formatted("{} {}", layers.layers.size(), layers.layers.size() == 1 ? "layer"sv : "layers"sv);
     append_line(layer_count);
     append_line(layers.summary_of_last_frame.bytes_as_string_view());
     append_line(layers.summary_since_reset.bytes_as_string_view());
-    for (auto const& note : layers.notes)
-        append_line(note.bytes_as_string_view());
 
     // The layers the page keeps drawing again are what makes it slow, so those come first, and the rest from the base up.
     Vector<Compositing::CompositorLayerDescription const*> layers_by_tiles_rastered;
@@ -1406,12 +1414,21 @@ void RemoteViewAndroid::did_change_compositor_layers(Compositing::CompositorLaye
             line.appendff(" · {} rastered", layer.tiles_rastered_since_reset);
         if (!layer.raster_causes_since_reset.is_empty())
             line.appendff(" ({})", layer.raster_causes_since_reset);
+        for (auto const& change : layer.key_changes_since_reset) {
+            line.append(&change == &layer.key_changes_since_reset.first() ? " · keys: "sv : ", "sv);
+            line.append(change.what);
+            if (change.node.has_value() && !change.node->element.is_empty())
+                line.appendff(" ({})", change.node->element);
+            line.appendff(" ×{}", change.tile_count);
+        }
         append_line(line.string_view());
     }
     if (layers_by_tiles_rastered.size() > maximum_layer_line_count) {
         auto more = ByteString::formatted("and {} more", layers_by_tiles_rastered.size() - maximum_layer_line_count);
         append_line(more);
     }
+    for (auto const& note : layers.notes)
+        append_line(note.bytes_as_string_view());
     call_java_with_string(s_methods.on_compositor_layers_change, builder.string_view());
 }
 

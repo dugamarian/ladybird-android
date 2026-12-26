@@ -156,6 +156,10 @@ public:
     void did_receive_page_content(u64 request_id, Optional<URL::URL> const& url, Optional<URL::URL> const& manifest_url, String const& title, String const& html);
     // What the compositor says of the page's layers while the developer tools show them, which the app shows as text.
     void did_change_compositor_layers(Compositing::CompositorLayersDescription const&);
+    // Zeroes the counts that this tells of.
+    void reset_compositor_layer_raster_counts();
+    // When the display showed the page's frames since this was last asked, see TimesOfShownFrames.
+    Vector<i64> take_times_of_shown_frames() { return m_times_of_shown_frames.take(); }
 
     // The answers to that. Keeping the state has the Hub check once more that the user would miss nothing.
     Optional<u64> keep_state_for_discarding();
@@ -207,6 +211,7 @@ private:
     u64 m_first_input_id_of_scroll_gesture { 0 };
     bool m_scroll_gesture_is_open { false };
 
+    TimesOfShownFrames m_times_of_shown_frames;
     // Frames the GPU painted are shown in their backing stores themselves. The others are copied into the window.
     SurfaceControlPresenter m_surface_control_presenter;
     Vector<SurfaceControlPresenter::BufferID> m_backing_stores_to_release_once_not_shown;

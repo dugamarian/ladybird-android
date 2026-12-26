@@ -210,7 +210,7 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
 
     fun zoom(direction: Int): Float = impl.zoom(direction)
 
-    /** Frames received from WebContent, for the frame rate overlay. */
+    /** Frames received from WebContent. */
     var framesReceived = 0L
         private set
 
@@ -232,6 +232,13 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
 
     fun onCompositorLayersChange(description: String) {
         compositorLayers = description
+    }
+
+    fun takeTimesOfShownFrames(): LongArray = if (impl.isInitialized) impl.takeTimesOfShownFrames() else LongArray(0)
+
+    fun resetCompositorLayerRasterCounts() {
+        if (impl.isInitialized)
+            impl.resetCompositorLayerRasterCounts()
     }
 
     /**

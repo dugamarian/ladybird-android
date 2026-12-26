@@ -157,6 +157,20 @@
         <item name="tint">@color/menu_icon</item>
     </style>
 
+    <!-- What the developer tools show over the page: the frame rate, and what the compositor says of its layers. -->
+    <style name="FrameRateOverlay">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:background">@drawable/bg_frame_rate</item>
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:paddingStart">8dp</item>
+        <item name="android:paddingTop">3dp</item>
+        <item name="android:paddingEnd">8dp</item>
+        <item name="android:paddingBottom">3dp</item>
+        <item name="android:textColor">@android:color/white</item>
+        <item name="android:textSize">12sp</item>
+    </style>
+
     <!-- A tab in a tab group's card in the tab switcher. -->
     <style name="TabGroupCell">
         <item name="android:layout_width">0dp</item>

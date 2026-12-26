@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "TimesOfShownFrames.h"
 #include <AK/AtomicRefCounted.h>
 #include <AK/Function.h>
 #include <AK/Noncopyable.h>
@@ -42,8 +43,8 @@ public:
         bool operator==(BufferID const&) const = default;
     };
 
-    // Runs on the main thread once the system's compositor no longer reads the buffer.
-    explicit SurfaceControlPresenter(Function<void(BufferID)> on_buffer_released);
+    // Runs on_buffer_released on the main thread once the system's compositor no longer reads the buffer.
+    SurfaceControlPresenter(TimesOfShownFrames&, Function<void(BufferID)> on_buffer_released);
     ~SurfaceControlPresenter();
 
     // Shows the frames over this window from now on, or nowhere while it is null.
@@ -76,6 +77,7 @@ private:
     void release_once_signalled(BufferID, int release_fence);
     void release(BufferID);
 
+    TimesOfShownFrames& m_times_of_shown_frames;
     Function<void(BufferID)> m_on_buffer_released;
     NonnullRefPtr<SharedState> m_shared_state;
     ANativeWindow* m_window { nullptr };

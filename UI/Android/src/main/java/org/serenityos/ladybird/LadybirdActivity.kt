@@ -26,7 +26,6 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.drawable.Icon
 import android.util.Rational
-import android.util.TypedValue
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -112,6 +111,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.temporal.IsoFields
 import java.util.zip.ZipFile
+import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.serenityos.ladybird.BrowserStore.SuggestionSource
 import org.serenityos.ladybird.databinding.ActivityMainBinding
@@ -865,6 +865,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         binding.securityIcon.setOnClickListener { if (!isEditingUrl) showPageInfo() }
         binding.clearButton.setOnClickListener { binding.urlField.setText("") }
         binding.sadTabReload.setOnClickListener { activeTab?.let { reloadCrashedTab(it) } }
+        binding.frameRateReset.setOnClickListener { resetFrameRateOverlay() }
 
         setupOmnibox()
         setupFindBar()
@@ -1032,25 +1033,41 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     /** The compositor outlines the layers on the page, and the overlay says what it drew of them. */
     private val showsCompositorLayers get() = store.developerTools && store.showCompositorLayers
 
+    /** The tab whose frames are counted, which starts anew with each tab that comes to the front. */
     private var frameRateView: WebView? = null
-    private var frameRateLastCount = 0L
+    private var shownFrames = ShownFrames()
     private val frameRateTicker = object : Runnable {
         override fun run() {
             if (!store.showFrameRate && !showsCompositorLayers)
                 return
             val view = activeTab?.view
-            val lines = mutableListOf<String>()
-            if (store.showFrameRate) {
-                val count = view?.framesReceived ?: 0L
-                val fps = if (view != null && view === frameRateView) count - frameRateLastCount else 0L
+            val times = view?.takeTimesOfShownFrames()
+            if (view !== frameRateView) {
+                // These frames are from before the tab was left, or the overlay hidden.
                 frameRateView = view
-                frameRateLastCount = count
-                lines += "$fps fps · ${if (store.cpuPainting) getString(R.string.cpu) else "GPU"}"
+                shownFrames = ShownFrames()
+            } else if (times != null) {
+                shownFrames.add(times)
             }
-            if (showsCompositorLayers)
-                lines += view?.compositorLayers?.ifEmpty { null } ?: getString(R.string.compositor_layers_pending)
-            binding.frameRate.text = lines.joinToString("\n")
+            showFrameRate()
             binding.frameRate.postDelayed(this, 1000)
+        }
+    }
+
+    private fun showFrameRate() {
+        // NB: Text that stays needs no new layout, which would take time from the page's next frame.
+        fun TextView.show(newText: String) {
+            if (text.toString() != newText)
+                text = newText
+        }
+        if (store.showFrameRate) {
+            val refreshRate = display?.refreshRate?.roundToInt() ?: 0
+            val renderer = if (store.cpuPainting) getString(R.string.cpu) else "GPU"
+            binding.frameRateText.show("${shownFrames.countInSecondBefore(System.nanoTime())} fps · $refreshRate Hz · $renderer")
+        }
+        if (showsCompositorLayers) {
+            val layers = frameRateView?.compositorLayers?.ifEmpty { null } ?: getString(R.string.compositor_layers_pending)
+            binding.compositorLayersText.show((shownFrames.linesOfTable() + layers).joinToString("\n"))
         }
     }
 
@@ -1059,11 +1076,23 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         // The first second counts from when the overlay is shown again, not from when it was hidden.
         frameRateView = null
         val shown = store.showFrameRate || showsCompositorLayers
+        nativeSetKeepsTimesOfShownFrames(shown)
         binding.frameRate.isVisible = shown
-        // The layers take many lines, which smaller text keeps off most of the page.
-        binding.frameRate.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (showsCompositorLayers) 9f else 12f)
+        binding.frameRateText.isVisible = store.showFrameRate
+        binding.frameRateReset.isVisible = showsCompositorLayers
+        binding.compositorLayersText.isVisible = showsCompositorLayers
         if (shown)
             binding.frameRate.post(frameRateTicker)
+    }
+
+    /** Has the overlay count from now on, such as to leave out how the page loaded from how it scrolls. */
+    private fun resetFrameRateOverlay() {
+        frameRateView?.let {
+            it.takeTimesOfShownFrames()
+            it.resetCompositorLayerRasterCounts()
+        }
+        shownFrames.reset()
+        showFrameRate()
     }
 
     private fun applyCompositorLayersOverlay() {
@@ -6214,6 +6243,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private external fun nativePauseAllMedia(resumeLater: Boolean)
     private external fun nativeSetUpgradesToHttps(upgrades: Boolean)
     private external fun nativeSetShowsCompositorLayers(shows: Boolean)
+    private external fun nativeSetKeepsTimesOfShownFrames(keeps: Boolean)
     private external fun nativeResumePausedMedia()
     private external fun nativeGeolocationAuthorizationChanged(authorization: Int)
     private external fun nativeCaptureAuthorizationChanged(device: Int, authorization: Int)

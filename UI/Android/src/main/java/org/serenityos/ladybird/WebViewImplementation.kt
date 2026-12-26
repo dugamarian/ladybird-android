@@ -74,6 +74,13 @@ class WebViewImplementation(private val view: WebView) {
         nativeReload(nativeInstance)
     }
 
+    /**
+     * When the display showed the page's frames since this was last asked, for [ShownFrames]. Only kept while the frame
+     * rate overlay is on.
+     */
+    fun takeTimesOfShownFrames(): LongArray = nativeTakeTimesOfShownFrames(nativeInstance)
+    fun resetCompositorLayerRasterCounts() = nativeResetCompositorLayerRasterCounts(nativeInstance)
+
     fun stopLoading() = nativeStopLoading(nativeInstance)
     fun traverseHistory(delta: Int) {
         view.autofill.cancel()
@@ -427,6 +434,8 @@ class WebViewImplementation(private val view: WebView) {
     private external fun nativeDenyFullscreenWindow(instance: Long)
     private external fun nativeExitFullscreen(instance: Long)
     private external fun nativeTakeFullScreenshot(instance: Long, requestId: Long)
+    private external fun nativeTakeTimesOfShownFrames(instance: Long): LongArray
+    private external fun nativeResetCompositorLayerRasterCounts(instance: Long)
     private external fun nativeRequestSelectedText(instance: Long, requestId: Long)
     private external fun nativeRequestPageContent(instance: Long, requestId: Long, renderedText: Boolean)
     private external fun nativeRequestContextMenuImage(instance: Long)

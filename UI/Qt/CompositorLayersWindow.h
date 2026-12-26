@@ -72,6 +72,7 @@ private:
     QPushButton* m_show_all_button { nullptr };
     QPushButton* m_reset_button { nullptr };
     QTreeWidget* m_layer_tree { nullptr };
+    QLabel* m_frame_statistics { nullptr };
     QPlainTextEdit* m_details { nullptr };
     QLabel* m_summary_of_last_frame { nullptr };
     QLabel* m_summary_since_reset { nullptr };
