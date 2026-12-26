@@ -12,7 +12,7 @@ use libcompositing_rust::display_list::layers::LayerStack;
 use libcompositing_rust::display_list::layers::planning::InputsOfLayerPlan;
 use libcompositing_rust::display_list::storage::DisplayListStorage;
 use libcompositing_rust::scrolling::DisplayList;
-use libcompositing_rust::visual_context::VisualContextTree;
+use libcompositing_rust::visual_context::{NodesThePageKeepsChanging, VisualContextTree};
 use libgfx_rust::{FloatPoint, IntRect};
 use std::borrow::Cow;
 use std::io::Write;
@@ -43,7 +43,8 @@ impl LayerPlanForFrame {
     }
 }
 
-/// A snapshot of the scene's inputs. The job works out the anchors if the previous plan's tree did not stand.
+/// A snapshot of the scene's inputs. The job works out the anchors unless `earlier`, the inputs of the plan before for a
+/// tree of the same structure, holds them for the same tree.
 pub(crate) struct WantedLayerPlan<'a> {
     pub list: Arc<DisplayListStorage>,
     pub tree: Arc<VisualContextTree>,
@@ -51,6 +52,7 @@ pub(crate) struct WantedLayerPlan<'a> {
     pub viewport_rect: IntRect,
     pub scrollers_in_use: Arc<[SpatialNodeIndex]>,
     pub still_canvases: Arc<[CanvasId]>,
+    pub nodes_the_page_keeps_changing: Arc<NodesThePageKeepsChanging>,
     pub earlier: Option<Arc<InputsOfLayerPlan>>,
 }
 
@@ -63,6 +65,7 @@ impl WantedLayerPlan<'_> {
             viewport_rect: self.viewport_rect,
             scrollers_in_use: self.scrollers_in_use,
             still_canvases: self.still_canvases,
+            nodes_the_page_keeps_changing: self.nodes_the_page_keeps_changing,
             earlier: self.earlier,
         }
     }
@@ -73,7 +76,7 @@ impl WantedLayerPlan<'_> {
             self.list.clone(),
             self.tree.clone(),
             self.scrollers_in_use.clone(),
-            Arc::default(),
+            self.nodes_the_page_keeps_changing.clone(),
             &self.scroll_offsets,
             self.viewport_rect,
         )
@@ -81,8 +84,8 @@ impl WantedLayerPlan<'_> {
     }
 
     pub fn matches(&self, inputs: &InputsOfLayerPlan) -> bool {
-        // With identical list and tree objects only the viewport, the scrollers in use, the still canvases and the
-        // offsets the plan reads can differ.
+        // With identical list and tree objects only the viewport, the scrollers in use, the still canvases, the nodes the
+        // page keeps changing and the offsets the plan reads can differ.
         Arc::ptr_eq(&self.list, inputs.list())
             && Arc::ptr_eq(&self.tree, inputs.tree())
             && self.viewport_rect == inputs.viewport_rect()
@@ -90,6 +93,10 @@ impl WantedLayerPlan<'_> {
                 || self.scrollers_in_use == *inputs.scrollers_in_use())
             && (Arc::ptr_eq(&self.still_canvases, inputs.still_canvases())
                 || self.still_canvases == *inputs.still_canvases())
+            && (Arc::ptr_eq(
+                &self.nodes_the_page_keeps_changing,
+                inputs.nodes_the_page_keeps_changing(),
+            ) || self.nodes_the_page_keeps_changing == *inputs.nodes_the_page_keeps_changing())
             && inputs.reads_same_offsets(&self.scroll_offsets)
     }
 }

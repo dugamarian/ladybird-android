@@ -467,6 +467,7 @@ pub struct ContextState {
     context_user_input_scroll_count: u64,
     wheel_steps_after_scroll_requests: HashMap<AsyncScrollNodeStableID, WheelStepsAfterScrollRequests>,
     scrollers_in_use: ScrollersInUse,
+    timer_until_transforms_come_to_rest_is_set: bool,
     // The boxes the last frame brought, whose offsets came from that frame's snapshot.
     scroll_nodes_seeded_by_last_frame: HashSet<AsyncScrollNodeStableID>,
     scroll_offsets_differ_from_last_frame: bool,
@@ -582,6 +583,7 @@ impl ContextState {
             user_input_scroll_counts: Default::default(),
             wheel_steps_after_scroll_requests: Default::default(),
             scrollers_in_use: Default::default(),
+            timer_until_transforms_come_to_rest_is_set: false,
             context_user_input_scroll_count: Default::default(),
             scroll_nodes_seeded_by_last_frame: Default::default(),
             scroll_offsets_differ_from_last_frame: Default::default(),
@@ -905,6 +907,13 @@ impl ContextState {
             // The frame plans layers for the scrollers now in use.
             ContextTimer::PointerRest => return self.pointer_came_to_rest(),
             ContextTimer::CheckOfScrollersInUse => return self.check_scrollers_in_use(),
+            // The frame shows what has come to rest as sharp as if it had never moved.
+            ContextTimer::TransformsComeToRest => {
+                self.timer_until_transforms_come_to_rest_is_set = false;
+                let some_transform_came_to_rest = self.scene.note_transforms_at_rest(now);
+                self.wait_for_transforms_to_come_to_rest(now);
+                return some_transform_came_to_rest;
+            }
             ContextTimer::CaretBlink => {
                 self.schedule_next_caret_blink(now);
                 // The frame finds what the blink changes in the content hashes of what draws each caret.
@@ -921,6 +930,18 @@ impl ContextState {
             | ContextTimer::TileRasterScratchSurfaceRelease => {}
         }
         false
+    }
+
+    // The timer stays set while a page changes a transform with every frame, and finds out how long it is to go on.
+    fn wait_for_transforms_to_come_to_rest(&mut self, now: MonotonicTime) {
+        if self.timer_until_transforms_come_to_rest_is_set {
+            return;
+        }
+        if let Some(time) = self.scene.time_until_a_transform_is_at_rest(now) {
+            self.host
+                .set_timer(self.context_id, ContextTimer::TransformsComeToRest, time);
+            self.timer_until_transforms_come_to_rest_is_set = true;
+        }
     }
 
     pub fn request_rendering_update(&mut self) {
@@ -1071,6 +1092,7 @@ impl ContextState {
         };
         let scroll_offsets_of_known_nodes = self.scroll_offsets_by_stable_id();
         self.scene.install(Rc::new(update.display_list), update.tree, now);
+        self.wait_for_transforms_to_come_to_rest(now);
         self.keyboard_scroll_controller.forget_target();
         let previous_scroll_state = std::mem::replace(&mut self.scroll_state_snapshot, update.scroll_state_snapshot);
         self.restart_caret_blink(update.caret_blink_cycle_start_time_ns, now);
@@ -1192,6 +1214,7 @@ impl ContextState {
         if !self.scene.replace_visual_context_tree(visual_context_tree, now) {
             return false;
         }
+        self.wait_for_transforms_to_come_to_rest(now);
         let compositor_scroll_table_changed = previous_visual_context_tree.is_some_and(|previous| {
             previous.compositor_scroll_table()
                 != self

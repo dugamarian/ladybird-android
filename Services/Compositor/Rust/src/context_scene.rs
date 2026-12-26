@@ -6,8 +6,9 @@
 
 //! What WebContent last sent a context to draw, and the visual context tree it is drawn with: the one WebContent sent, with the visual viewport this context has pinch-zoomed or panned since, and with its visual animations sampled.
 
+use crate::changes_by_page::ChangesByPage;
 use crate::layer_plan::{LayerPlan, PreparedLayerPlan, WantedLayerPlan};
-use ak::time::MonotonicTime;
+use ak::time::{Duration, MonotonicTime};
 use libcompositing_rust::display_list::commands::{CanvasId, SpatialNodeIndex};
 use libcompositing_rust::scrolling::{DisplayList, ScrollStateSnapshot, TransformWithOrigin};
 use libcompositing_rust::visual_animation::VisualAnimationSample;
@@ -66,6 +67,7 @@ pub struct ContextScene {
     scrollers_in_use: Arc<[SpatialNodeIndex]>,
     /// The canvases the display list draws that are still, in the order of their IDs.
     still_canvases: Arc<[CanvasId]>,
+    changes_by_page: ChangesByPage,
 }
 
 /// The values the visual animations took when the compositor last sampled them, and the time of that sample. A sample
@@ -186,7 +188,7 @@ impl ContextScene {
     }
 
     fn take_visual_context_tree(&mut self, visual_context_tree: PreparedVisualContextTree, now: MonotonicTime) {
-        self.take_visual_context_tree_unless_content_is_unchanged(visual_context_tree);
+        self.take_visual_context_tree_unless_content_is_unchanged(visual_context_tree, now);
         let visual_context_tree = self.visual_context_tree.as_ref().unwrap();
         self.has_active_visual_animations = visual_context_tree.has_active_visual_animation_at(now.nanoseconds());
         // A replacement tree can be presented before the next vsync. Keep the time of the most recent sample so that
@@ -233,13 +235,16 @@ impl ContextScene {
 
     // Keeping the held tree keeps what frames cached under the number of its copy, and the main thread publishes most
     // lists with the content of the tree before.
-    fn take_visual_context_tree_unless_content_is_unchanged(&mut self, tree: PreparedVisualContextTree) {
-        if self
-            .visual_context_tree
-            .as_ref()
-            .is_some_and(|held| held.has_same_content_as(&tree.published))
-        {
-            return;
+    fn take_visual_context_tree_unless_content_is_unchanged(
+        &mut self,
+        tree: PreparedVisualContextTree,
+        now: MonotonicTime,
+    ) {
+        if let Some(held) = &self.visual_context_tree {
+            if held.has_same_content_as(&tree.published) {
+                return;
+            }
+            self.changes_by_page.tree_was_replaced(held, &tree.published, now);
         }
         self.invalidate_visual_context_tree_for_compositing();
         self.tree_of_layer_plans = Some(VisualContextTree::tree_of_layer_plans_for(
@@ -294,7 +299,7 @@ impl ContextScene {
             .layer_plan
             .as_ref()
             .map(|held| &held.plan.inputs)
-            .filter(|inputs| Arc::ptr_eq(inputs.tree(), tree))
+            .filter(|inputs| inputs.tree().structural_epoch == tree.structural_epoch)
             .cloned();
         Some((
             Rc::downgrade(list),
@@ -305,6 +310,7 @@ impl ContextScene {
                 viewport_rect,
                 scrollers_in_use: self.scrollers_in_use.clone(),
                 still_canvases: self.still_canvases.clone(),
+                nodes_the_page_keeps_changing: self.changes_by_page.nodes_the_page_keeps_changing().clone(),
                 earlier,
             },
         ))
@@ -327,6 +333,18 @@ impl ContextScene {
         true
     }
 
+    /// Notes which of the transforms that the page keeps changing have come to rest by `now`. Answers whether some
+    /// have, so that a frame is to show what they hold as it is rastered at rest.
+    pub fn note_transforms_at_rest(&mut self, now: MonotonicTime) -> bool {
+        self.changes_by_page.note_transforms_at_rest(now)
+    }
+
+    /// How long after `now` the next transform that the page keeps changing comes to rest unless the page changes it
+    /// before, if there is one that is not at rest.
+    pub fn time_until_a_transform_is_at_rest(&self, now: MonotonicTime) -> Option<Duration> {
+        self.changes_by_page.time_until_a_transform_is_at_rest(now)
+    }
+
     pub(crate) fn reuse_layer_plan(&self, list: &Weak<DisplayList>, wanted: &WantedLayerPlan<'_>) -> Option<LayerPlan> {
         let held = self.layer_plan.as_ref()?;
         if Weak::ptr_eq(list, &held.display_list) {
@@ -334,7 +352,10 @@ impl ContextScene {
         }
 
         // A new list can contain exactly the same chunks. Give it its own stack identity even in that case.
-        let inputs = wanted.earlier.as_ref().map(|_| wanted.inputs())?;
+        if !Arc::ptr_eq(held.plan.inputs.tree(), &wanted.tree) {
+            return None;
+        }
+        let inputs = wanted.inputs();
         held.plan.inputs.plan_alike_as(&inputs).then(|| LayerPlan {
             inputs: Arc::new(inputs),
             stack: Arc::new((*held.plan.stack).clone()),

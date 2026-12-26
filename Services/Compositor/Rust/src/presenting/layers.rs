@@ -46,7 +46,8 @@ use libcompositing_rust::display_list::layers::{
     WindowServerCompositing, WindowServerPlacementsOfEffects, WindowServerPlacementsOfMedia,
 };
 use libcompositing_rust::display_list::placement::{
-    RasterSpaceGeometry, RasterSpaceGeometrySnapshot, RasterSpaces, WhatEverySpaceOfTreeShares, raster_scroll_offsets,
+    RasterSpace, RasterSpaceGeometry, RasterSpaceGeometrySnapshot, RasterSpaces, WhatEverySpaceOfTreeShares,
+    raster_scroll_offsets,
 };
 use libcompositing_rust::display_list::reach::Reach;
 use libcompositing_rust::display_list::replay::{
@@ -354,21 +355,24 @@ struct StackOfFrames {
 
 impl StackOfFrames {
     /// Keeps the geometries of the spaces of the stack the latest frame drew with where the spaces are at the same
-    /// anchors, as the geometry of a space does not depend on the viewport. Every layer starts with no tile keys.
+    /// anchors and rastered alike, as the geometry of a space does not depend on the viewport. Every layer starts with
+    /// no tile keys.
     fn new(
         layer_plan: Option<LayerPlan>,
         stack: Arc<LayerStack>,
         display_list: &Rc<DisplayList>,
         latest: Option<&StackOfFrames>,
     ) -> Self {
+        // A box that a script leaves where it is gets a raster at another scale under the same tree.
+        let what_geometry_depends_on = |space: &RasterSpace| (space.anchor, space.parent_index, space.anchor_kind);
         let geometry_by_space = match latest {
             Some(latest)
                 if latest
                     .stack
                     .spaces
                     .iter()
-                    .map(|space| space.anchor)
-                    .eq(stack.spaces.iter().map(|space| space.anchor)) =>
+                    .map(what_geometry_depends_on)
+                    .eq(stack.spaces.iter().map(what_geometry_depends_on)) =>
             {
                 latest.geometry_by_space.clone()
             }

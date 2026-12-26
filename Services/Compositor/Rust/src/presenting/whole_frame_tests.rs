@@ -42,12 +42,13 @@ use libcompositing_rust::visual_animation::{
 use libcompositing_rust::visual_context::scroll_state::NO_SCROLL_STATE_SLOT;
 use libcompositing_rust::visual_context::{
     BackdropFilterData, ClipData, ClipNodeData, CompositorScrollNodeRecord, CompositorScrollTable, EffectNode,
-    EffectNodeData, EffectsData, ScrollData, SpatialData, SpatialNode, StickyData, TransformData, TransformDataRole,
+    EffectNodeData, EffectsData, ScrollData, SpatialData, StickyData, TransformData, TransformDataRole,
     VisualContextTree,
 };
 use libgfx_rust::filter::Filter;
 use libgfx_rust::{
-    Color, CompositingAndBlendingOperator, CornerRadii, FloatPoint, FloatSize, IntRect, IntSize, translation_matrix,
+    Color, CompositingAndBlendingOperator, CornerRadii, FloatMatrix4x4, FloatPoint, FloatSize, IntRect, IntSize,
+    scale_matrix, translation_matrix,
 };
 use libipc_rust::cpp_connection::RawAttachment;
 use std::cell::RefCell;
@@ -229,11 +230,27 @@ impl PageBuilder {
 
     /// A box within `bounds` whose transform the page says will change.
     fn box_to_move(&mut self, parent: ContextRef, bounds: IntRect) -> ContextRef {
+        self.box_with_transform(parent, bounds, TransformDataRole::CssTransformThatWillChange)
+    }
+
+    /// A box within `bounds` with a transform that the page says nothing of.
+    fn box_to_move_without_a_word(&mut self, parent: ContextRef, bounds: IntRect) -> ContextRef {
+        self.box_with_transform(parent, bounds, TransformDataRole::CssTransform)
+    }
+
+    fn box_with_transform(&mut self, parent: ContextRef, bounds: IntRect, role: TransformDataRole) -> ContextRef {
+        let transform = SpatialData::Transform(TransformData {
+            matrix: FloatMatrix4x4::identity(),
+            origin: FloatPoint::default(),
+            sorting_context_root_index: None,
+            flattens_inherited_transform: false,
+            role,
+            synthetic_plane: false,
+            establishes_sorting_context: false,
+            bounds: bounds.to_float(),
+        });
         ContextRef {
-            spatial: self.tree.append_spatial(
-                transform_that_will_change(bounds, FloatPoint::default()),
-                parent.spatial,
-            ),
+            spatial: self.tree.append_spatial(transform, parent.spatial),
             ..parent
         }
     }
@@ -317,19 +334,6 @@ impl PageBuilder {
             document: self.document.spatial,
         }
     }
-}
-
-fn transform_that_will_change(bounds: IntRect, by: FloatPoint) -> SpatialData {
-    SpatialData::Transform(TransformData {
-        matrix: translation_matrix(by.x, by.y, 0.0),
-        origin: FloatPoint::default(),
-        sorting_context_root_index: None,
-        flattens_inherited_transform: false,
-        role: TransformDataRole::CssTransformThatWillChange,
-        synthetic_plane: false,
-        establishes_sorting_context: false,
-        bounds: bounds.to_float(),
-    })
 }
 
 fn group_of_opacity(opacity: f32) -> EffectNodeData {
@@ -505,14 +509,19 @@ impl PresentedPage {
         resolve_sticky_offsets(self.scene.current_visual_context_tree(), &mut self.scroll_state);
     }
 
-    fn move_box(&mut self, moved_box: ContextRef, bounds: IntRect, by: FloatPoint) {
+    fn transform_box(&mut self, moved_box: ContextRef, matrix: FloatMatrix4x4) {
         self.change_tree(|tree| {
-            let node = SpatialNode {
-                data: transform_that_will_change(bounds, by),
-                ..tree.spatial_nodes[moved_box.spatial.0 as usize].clone()
+            let mut node = tree.spatial_nodes[moved_box.spatial.0 as usize].clone();
+            let SpatialData::Transform(transform) = &mut node.data else {
+                unreachable!("the box has a transform")
             };
+            transform.matrix = matrix;
             assert!(tree.replace_spatial_node(moved_box.spatial, node));
         });
+    }
+
+    fn move_box(&mut self, moved_box: ContextRef, by: FloatPoint) {
+        self.transform_box(moved_box, translation_matrix(by.x, by.y, 0.0));
     }
 
     fn fade_group(&mut self, group: ContextRef, opacity: f32) {
@@ -545,6 +554,8 @@ impl PresentedPage {
     /// ready by the next refresh.
     fn present(&mut self) {
         self.now += FRAME_INTERVAL;
+        // As the timer of the context does that waits for them to come to rest.
+        self.scene.note_transforms_at_rest(self.now);
         self.scene.advance_visual_animations(self.now);
         let viewport_rect = IntRect::new(0, 0, self.viewport_size.width, self.viewport_size.height);
         loop {
@@ -614,10 +625,15 @@ impl PresentedPage {
         target
     }
 
-    fn assert_latest_frame_shows_page(&mut self, when: &str) {
+    /// The bounds of the pixels that the latest frame shows otherwise than the list replayed whole does.
+    fn difference_of_latest_frame_from_page(&mut self) -> IntRect {
         let latest_surface = self.latest_surface.clone().expect("a frame was presented");
         let expected = self.list_replayed_whole();
-        let differing = bounds_of_differing_pixels(pixels_of(&latest_surface), pixels_of(&expected));
+        bounds_of_differing_pixels(pixels_of(&latest_surface), pixels_of(&expected))
+    }
+
+    fn assert_latest_frame_shows_page(&mut self, when: &str) {
+        let differing = self.difference_of_latest_frame_from_page();
         assert!(
             differing.is_empty(),
             "the frame {when} differs from the page within {differing:?}"
@@ -929,7 +945,7 @@ fn panel_with_pills_moved_by_script(viewport_size: IntSize, step: i32) -> Scenar
                 x: 0.0,
                 y: (offset / 3) as f32,
             };
-            presented.move_box(panel, bounds, by);
+            presented.move_box(panel, by);
         }),
     }
 }
@@ -961,7 +977,7 @@ fn panel_with_pills_moved_in_page_at_rest(viewport_size: IntSize) -> Scenario {
         page: page.finish(),
         frame_count: 60,
         change_before_frame: Box::new(move |presented, frame| {
-            presented.move_box(panel, bounds, move_of_panel_in_page_at_rest(frame));
+            presented.move_box(panel, move_of_panel_in_page_at_rest(frame));
         }),
     }
 }
@@ -982,8 +998,122 @@ fn panel_with_pills_animated_in_page_at_rest(viewport_size: IntSize) -> Scenario
     Scenario {
         name: "panel with pills animated in a page at rest",
         page: page.finish(),
-        frame_count: 120,
+        frame_count: 70,
         change_before_frame: Box::new(|_, _| {}),
+    }
+}
+
+/// Stripes from the top to the bottom of a box.
+fn add_stripes(page: &mut PageBuilder, bounds: IntRect, first_part: i32, context: ContextRef) {
+    for part in 0..6 {
+        let stripe = IntRect::new(
+            bounds.x,
+            bounds.y + part * bounds.height / 6,
+            bounds.width - part * bounds.width / 12,
+            bounds.height / 8,
+        );
+        page.fill(stripe, color_of_part(first_part + part), context);
+    }
+}
+
+/// Two cards that a script moves against the scroll at each frame, as a parallax does, without the page saying that it
+/// will. One of them is in a box that stays where it is, though the page says that its transform will change.
+fn cards_moved_by_script_without_a_word(viewport_size: IntSize, step: i32) -> Scenario {
+    let mut page = PageBuilder::new(viewport_size, 3 * viewport_size.height);
+    let document = page.document;
+    let (width, height) = (viewport_size.width, viewport_size.height);
+    let bounds = IntRect::new(width / 10, height / 2, width / 3, height / 2);
+    let card = page.box_to_move_without_a_word(document, bounds);
+    add_stripes(&mut page, bounds, 5000, card);
+    let bounds_of_wrapper = IntRect::new(width / 2, height / 3, width / 2, height);
+    let wrapper = page.box_to_move(document, bounds_of_wrapper);
+    page.fill(bounds_of_wrapper, color_of_part(5100), wrapper);
+    let bounds_in_wrapper = IntRect::new(width / 2 + 20, height / 2, width / 3, height / 3);
+    let card_in_wrapper = page.box_to_move_without_a_word(wrapper, bounds_in_wrapper);
+    add_stripes(&mut page, bounds_in_wrapper, 5200, card_in_wrapper);
+    page.fill(
+        IntRect::new(width / 4, height * 3 / 4, width / 2, height / 10),
+        color_of_part(5300),
+        document,
+    );
+    Scenario {
+        name: "cards moved by script without a word",
+        page: page.finish(),
+        frame_count: 2 * 2 * height / step,
+        change_before_frame: Box::new(move |presented, frame| {
+            let offset = offset_down_and_up(frame, step, 2 * height);
+            presented.scroll_to(document.spatial, offset);
+            let by = |part: i32| FloatPoint {
+                x: 0.0,
+                y: (offset / part) as f32,
+            };
+            presented.move_box(card, by(3));
+            presented.move_box(card_in_wrapper, by(4));
+        }),
+    }
+}
+
+/// A list of cards, more than get layers, whose transforms the page all says will change, and the last of which a script
+/// moves at each frame.
+fn last_of_many_cards_moved_by_script(viewport_size: IntSize, step: i32) -> Scenario {
+    let mut page = PageBuilder::new(viewport_size, 2 * viewport_size.height);
+    let document = page.document;
+    let (width, height) = (viewport_size.width, viewport_size.height);
+    let cards: Vec<ContextRef> = (0..40)
+        .map(|index| {
+            let bounds = IntRect::new(
+                10 + index % 4 * width / 4,
+                10 + index / 4 * height / 6,
+                width / 5,
+                height / 7,
+            );
+            let card = page.box_to_move(document, bounds);
+            add_stripes(&mut page, bounds, 6000 + 10 * index, card);
+            card
+        })
+        .collect();
+    let last_card = cards[cards.len() - 1];
+    Scenario {
+        name: "last of many cards moved by script",
+        page: page.finish(),
+        frame_count: 2 * height / step,
+        change_before_frame: Box::new(move |presented, frame| {
+            let offset = offset_down_and_up(frame, step, height);
+            presented.scroll_to(document.spatial, offset);
+            let by = FloatPoint {
+                x: -(offset / 6) as f32,
+                y: -(offset / 3) as f32,
+            };
+            presented.move_box(last_card, by);
+        }),
+    }
+}
+
+/// A section that a script fades in, leaves as it is, and fades out as the page scrolls. The page says that it will, so
+/// that the section is a group at full opacity too.
+fn section_revealed_by_script(viewport_size: IntSize, step: i32) -> Scenario {
+    let mut page = PageBuilder::new(viewport_size, 3 * viewport_size.height);
+    let document = page.document;
+    let (width, height) = (viewport_size.width, viewport_size.height);
+    let section = page.group(document, 1.0);
+    add_stripes(
+        &mut page,
+        IntRect::new(0, height / 2, width, height * 3 / 2),
+        4500,
+        section,
+    );
+    Scenario {
+        name: "section revealed by script",
+        page: page.finish(),
+        frame_count: 2 * 2 * height / step,
+        change_before_frame: Box::new(move |presented, frame| {
+            let offset = offset_down_and_up(frame, step, 2 * height);
+            presented.scroll_to(document.spatial, offset);
+            presented.fade_group(
+                section,
+                (3.0 * offset as f32 / (2 * height) as f32 - 0.5).clamp(0.0, 1.0),
+            );
+        }),
     }
 }
 
@@ -1023,6 +1153,9 @@ fn scenarios(viewport_size: IntSize, step: i32) -> Vec<Scenario> {
         panel_with_pills_moved_in_page_at_rest(viewport_size),
         panel_with_pills_animated_in_page_at_rest(viewport_size),
         section_faded_by_script(viewport_size, step),
+        section_revealed_by_script(viewport_size, step),
+        cards_moved_by_script_without_a_word(viewport_size, step),
+        last_of_many_cards_moved_by_script(viewport_size, step),
     ]
 }
 
@@ -1088,6 +1221,89 @@ fn frames_with_a_panel_with_pills_animated_in_a_page_at_rest_show_their_list() {
 #[test]
 fn frames_with_a_section_faded_by_script_show_their_list() {
     assert_frames_show_page(section_faded_by_script(SMALL_VIEWPORT, 90));
+}
+
+#[test]
+fn frames_with_a_section_revealed_by_script_show_their_list() {
+    assert_frames_show_page(section_revealed_by_script(SMALL_VIEWPORT, 70));
+}
+
+#[test]
+fn frames_with_cards_moved_by_script_without_a_word_show_their_list() {
+    assert_frames_show_page(cards_moved_by_script_without_a_word(SMALL_VIEWPORT, 70));
+}
+
+#[test]
+fn frames_with_the_last_of_many_cards_moved_by_script_show_their_list() {
+    assert_frames_show_page(last_of_many_cards_moved_by_script(SMALL_VIEWPORT, 30));
+}
+
+// A card that a script scales and moves with the scroll and leaves between two pixels, at a scale that no raster of a
+// moving card has: once it is at rest, a frame shows it pixel for pixel as a raster of the page does, and so does every
+// frame that moves it on by whole pixels, from the same tiles.
+#[test]
+fn a_card_that_a_script_leaves_between_two_pixels_is_shown_as_its_list_has_it() {
+    let mut page = PageBuilder::new(SMALL_VIEWPORT, 1800);
+    let document = page.document;
+    let bounds = IntRect::new(20, 100, 180, 240);
+    let card = page.box_to_move_without_a_word(document, bounds);
+    add_stripes(&mut page, bounds, 7000, card);
+    let mut presented = PresentedPage::new(&page.finish(), LayersOverlay::Off);
+    let present_with_card_at = |presented: &mut PresentedPage, scroll_offset: i32, y: f32| -> RasterWork {
+        presented.scroll_to(document.spatial, scroll_offset);
+        let matrix = translation_matrix(5.3, y, 0.0).multiplied(scale_matrix(1.23, 1.23, 1.0));
+        presented.transform_box(card, matrix);
+        take_work();
+        presented.present();
+        take_work()
+    };
+    for step in 0..8 {
+        present_with_card_at(&mut presented, 10 * step, 3.7 * step as f32);
+    }
+    // On its way, the card is shown from a raster at another scale.
+    assert!(!presented.difference_of_latest_frame_from_page().is_empty());
+    for _ in 0..70 {
+        presented.present();
+    }
+    presented.assert_latest_frame_shows_page("with the card at rest");
+
+    for step in 1..8 {
+        let work = present_with_card_at(&mut presented, 70 + 10 * step, 3.7 * 7.0 + 5.0 * step as f32);
+        assert_eq!(work.pixels_filled, 0, "{step} steps later");
+        assert_ne!(work.pixels_drawn_from_surfaces, 0);
+        presented.assert_latest_frame_shows_page(&format!("{step} steps later"));
+    }
+}
+
+// A card that a script grows and shrinks by small steps, as pages do that zoom a picture in as it scrolls into view: its
+// pixels are drawn anew as the compositor notices that the script keeps changing it, and once it is at rest.
+#[test]
+fn a_card_that_a_script_grows_step_by_step_is_not_rastered_at_every_step() {
+    let mut page = PageBuilder::new(SMALL_VIEWPORT, 1800);
+    let document = page.document;
+    let bounds = IntRect::new(20, 30, 180, 240);
+    let card = page.box_to_move_without_a_word(document, bounds);
+    add_stripes(&mut page, bounds, 7000, card);
+    let mut presented = PresentedPage::new(&page.finish(), LayersOverlay::Off);
+    presented.present();
+    let mut steps_that_filled_pixels = Vec::new();
+    for step in 0..60 {
+        let scale = 1.0 + (step.min(60 - step) + 1) as f32 / 100.0;
+        presented.transform_box(card, scale_matrix(scale, scale, 1.0));
+        take_work();
+        presented.present();
+        if take_work().pixels_filled != 0 {
+            steps_that_filled_pixels.push(step);
+        }
+    }
+    assert_eq!(steps_that_filled_pixels, [0, 1]);
+
+    take_work();
+    for _ in 0..70 {
+        presented.present();
+    }
+    assert_ne!(take_work().pixels_filled, 0);
+    presented.assert_latest_frame_shows_page("with the card at rest");
 }
 
 fn measure(mut scenario: Scenario) -> String {

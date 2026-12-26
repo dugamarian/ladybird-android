@@ -1040,7 +1040,7 @@ mod tests {
         ScrollData, SpatialData, TransformData, TransformDataRole, VISUAL_VIEWPORT_NODE_INDEX, VisualContextTree,
         scroll_state::NO_SCROLL_STATE_SLOT,
     };
-    use libgfx_rust::FloatMatrix4x4;
+    use libgfx_rust::{FloatMatrix4x4, translation_matrix};
     use libipc_rust::cpp_connection::RawAttachment;
     use libipc_rust::wire::{Decoder, EndpointMessage, decode_message_header};
     use std::cell::RefCell;
@@ -1076,7 +1076,14 @@ mod tests {
         }
     }
 
-    unsafe extern "C" fn set_timer(_: *mut c_void, _: u64, _: i64) {}
+    unsafe extern "C" fn record_timer(host: *mut c_void, _: u64, delay_in_nanoseconds: i64) {
+        // SAFETY: The fixture retains the receiver until after its context and host are dropped.
+        let recorded = unsafe { &*host.cast::<RefCell<RecordedAsyncScrollUpdates>>() };
+        recorded
+            .borrow_mut()
+            .delays_of_timers
+            .push(Duration::from_nanoseconds(delay_in_nanoseconds));
+    }
     unsafe extern "C" fn cancel_timer(_: *mut c_void, _: u64) {}
     unsafe extern "C" fn destroy_timer(_: *mut c_void, _: u64) {}
     unsafe extern "C" fn shape_overlay_label(
@@ -1098,6 +1105,7 @@ mod tests {
         completed_operation_ids: Vec<AsyncScrollOperationID>,
         scroll_offsets: Vec<AsyncScrollOffset>,
         offsets_at_rendering_opportunities: Vec<Option<FloatPoint>>,
+        delays_of_timers: Vec<Duration>,
     }
 
     struct WheelTest {
@@ -1116,7 +1124,7 @@ mod tests {
                     post_message_to_web_content: record_completions,
                     post_message_to_render_clock_of_web_content: record_completions,
                     post_message_to_presentation: record_completions,
-                    set_timer,
+                    set_timer: record_timer,
                     cancel_timer,
                     destroy_timer,
                     shape_overlay_label,
@@ -1306,6 +1314,66 @@ mod tests {
             MonotonicTime::default(),
         ));
         assert_eq!(test.offset(), FloatPoint::default());
+    }
+
+    #[test]
+    fn a_timer_waits_for_the_boxes_that_a_page_keeps_moving_to_come_to_rest() {
+        let mut test = WheelTest::new(AsyncScrollNodeKind::Element);
+        let mut tree = test.context.scene.current_visual_context_tree().as_ref().clone();
+        let moved_by = |y: f32| {
+            SpatialData::Transform(TransformData {
+                matrix: translation_matrix(0.0, y, 0.0),
+                origin: FloatPoint::default(),
+                sorting_context_root_index: None,
+                flattens_inherited_transform: false,
+                role: TransformDataRole::CssTransform,
+                synthetic_plane: false,
+                establishes_sorting_context: false,
+                bounds: Default::default(),
+            })
+        };
+        let moved_box = tree.append_spatial(moved_by(0.0), test.node_index);
+        let at = |milliseconds: i64| MonotonicTime::default() + Duration::from_milliseconds(milliseconds);
+        let display_list = Rc::new(DisplayList::new(
+            DisplayListStorage::empty(),
+            2,
+            tree.structural_epoch,
+            None,
+            None,
+            Default::default(),
+        ));
+        test.context.scene.install(
+            display_list,
+            PreparedVisualContextTree::new(Arc::new(tree.clone())),
+            at(0),
+        );
+        let mut move_box = |test: &mut WheelTest, y: f32, now: MonotonicTime| {
+            let mut node = tree.spatial_nodes[moved_box.0 as usize].clone();
+            node.data = moved_by(y);
+            assert!(tree.replace_spatial_node(moved_box, node));
+            assert!(test.context.update_visual_context_tree(
+                PreparedVisualContextTree::new(Arc::new(tree.clone())),
+                scroll_state_with_offset(test.node_index, FloatPoint::default()),
+                keyboard_scroll_state_targeting_element(),
+                now,
+            ));
+        };
+        let take_delays = |test: &WheelTest| std::mem::take(&mut test.recorded_updates.borrow_mut().delays_of_timers);
+
+        move_box(&mut test, 1.0, at(10));
+        assert_eq!(take_delays(&test), []);
+        move_box(&mut test, 2.0, at(20));
+        assert_eq!(take_delays(&test), [Duration::from_milliseconds(500)]);
+        move_box(&mut test, 3.0, at(420));
+        assert_eq!(take_delays(&test), []);
+
+        assert!(!test.context.timer_fired(ContextTimer::TransformsComeToRest, at(520)));
+        assert_eq!(take_delays(&test), [Duration::from_milliseconds(400)]);
+        assert!(test.context.timer_fired(ContextTimer::TransformsComeToRest, at(920)));
+        assert_eq!(take_delays(&test), []);
+
+        move_box(&mut test, 4.0, at(5000));
+        assert_eq!(take_delays(&test), [Duration::from_milliseconds(500)]);
     }
 
     #[test]
