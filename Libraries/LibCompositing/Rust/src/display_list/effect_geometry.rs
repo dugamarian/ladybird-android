@@ -18,6 +18,7 @@ use crate::display_list::placement::{
 use crate::display_list::reach::Reach;
 use crate::display_list::window_server_placement::backdrop_holds_what_is_drawn_outside_every_layer;
 use crate::easing::Easing;
+use crate::fast_hash::FastMap;
 use crate::filter_bytes::filter_functions_graph;
 use crate::host::FfiVisualAnimationTargetKind;
 use crate::visual_animation::VisualAnimationValue;
@@ -458,74 +459,165 @@ pub struct EffectGeometry {
     pub input_count: u8,
 }
 
-pub fn compute_effect_geometry<'a>(
-    tree: &VisualContextTree,
-    command_runs: impl IntoIterator<Item = &'a DisplayListCommandRun>,
-    world: &WorldTransformsWorkedOutAsRead<'_>,
-    geometry: &mut Vec<EffectGeometry>,
-) {
-    geometry.clear();
-    geometry.resize(
-        tree.effect_nodes.len(),
-        EffectGeometry {
-            content: Extent::Nothing,
-            output: Extent::Nothing,
-            input_count: 0,
-        },
-    );
+/// The ink of all runs of a list that are directly inside one effect and drawn in one space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InkInEffect {
+    pub effect: EffectNodeIndex,
+    pub spatial: SpatialNodeIndex,
+    /// What the ink of the runs lies within, in the space.
+    pub ink: FloatRect,
+    /// The number of the runs, saturated at 255.
+    pub run_count: u8,
+}
 
-    let mut ink_of_consecutive_runs_in_one_effect_and_space: Option<(DisplayListCommandRun, FloatRect)> = None;
-    let add_ink_to_effect_content =
-        |geometry: &mut Vec<EffectGeometry>, run: &DisplayListCommandRun, ink: FloatRect| {
-            let node = &tree.effect_nodes[run.context.effect.0 as usize];
-            let ink_in_effect_space =
-                extent_mapped_between_spaces(Extent::Within(ink), world, run.context.spatial, node.spatial);
-            let content = &mut geometry[run.context.effect.0 as usize].content;
-            *content = content.united(ink_in_effect_space);
-        };
-    for run in command_runs {
+/// The ink of `runs` by the effect and the space it is drawn in, which are few where the runs are thousands, in the order
+/// of the indices of the effects.
+pub fn ink_in_effects_of<'a>(runs: impl IntoIterator<Item = &'a DisplayListCommandRun>) -> Vec<InkInEffect> {
+    let mut ink_in_effects: Vec<InkInEffect> = Vec::new();
+    let mut index_by_effect_and_space: FastMap<(EffectNodeIndex, SpatialNodeIndex), usize> = FastMap::default();
+    // Most runs are drawn where the one before them is.
+    let mut latest_index = None;
+    for run in runs {
         if run.ink_bounds.is_empty() || run.context.effect.is_none() {
             continue;
         }
-        let inputs = &mut geometry[run.context.effect.0 as usize].input_count;
-        *inputs = inputs.saturating_add(1);
+        let effect_and_space = (run.context.effect, run.context.spatial);
         let ink = run.ink_bounds.to_float();
-        match &mut ink_of_consecutive_runs_in_one_effect_and_space {
-            Some((first_run, united_ink))
-                if first_run.context.effect == run.context.effect
-                    && first_run.context.spatial == run.context.spatial =>
-            {
-                *united_ink = united_ink.united(ink);
-            }
-            _ => {
-                if let Some((first_run, united_ink)) =
-                    ink_of_consecutive_runs_in_one_effect_and_space.replace((*run, ink))
-                {
-                    add_ink_to_effect_content(geometry, &first_run, united_ink);
-                }
-            }
-        }
+        let index = latest_index
+            .filter(|&index: &usize| {
+                let latest = &ink_in_effects[index];
+                (latest.effect, latest.spatial) == effect_and_space
+            })
+            .unwrap_or_else(|| {
+                *index_by_effect_and_space.entry(effect_and_space).or_insert_with(|| {
+                    ink_in_effects.push(InkInEffect {
+                        effect: run.context.effect,
+                        spatial: run.context.spatial,
+                        ink,
+                        run_count: 0,
+                    });
+                    ink_in_effects.len() - 1
+                })
+            });
+        latest_index = Some(index);
+        let ink_in_effect = &mut ink_in_effects[index];
+        ink_in_effect.ink = ink_in_effect.ink.united(ink);
+        ink_in_effect.run_count = ink_in_effect.run_count.saturating_add(1);
     }
-    if let Some((first_run, united_ink)) = ink_of_consecutive_runs_in_one_effect_and_space {
-        add_ink_to_effect_content(geometry, &first_run, united_ink);
+    ink_in_effects.sort_unstable_by_key(|ink_in_effect| (ink_in_effect.effect, ink_in_effect.spatial));
+    ink_in_effects
+}
+
+/// The geometry of the effects of a tree around the ink of a list, where that of an effect, and of the effects inside it,
+/// is worked out as it is first read. A frame composites inside a few of the effects of a page, and a tile of it shows
+/// few of them.
+#[derive(Default)]
+pub struct EffectGeometryWorkedOutAsRead {
+    geometry_by_effect_index: Vec<Option<EffectGeometry>>,
+    /// Per effect, one of the effects directly inside it, and the next of those directly inside the same effect.
+    first_effect_inside: Vec<EffectNodeIndex>,
+    next_effect_beside: Vec<EffectNodeIndex>,
+    effects_to_work_out: Vec<EffectNodeIndex>,
+}
+
+impl EffectGeometryWorkedOutAsRead {
+    /// Forgets the geometry, for another tree, list or world to be read of.
+    pub fn clear(&mut self) {
+        self.geometry_by_effect_index.clear();
     }
 
-    let mut effects_parents_first = Vec::with_capacity(tree.effect_nodes.len());
-    tree.visit_effect_nodes_parents_first(|index| effects_parents_first.push(index));
-    for &index in effects_parents_first.iter().rev() {
-        let node = &tree.effect_nodes[index];
-        let output = effect_output_extent(node, geometry[index].content);
-        geometry[index].output = output;
-        if node.parent.is_none() {
-            continue;
+    /// The geometry of `effect`, with the same tree, ink and world as at every other call since the geometry was
+    /// cleared.
+    pub fn of(
+        &mut self,
+        effect: EffectNodeIndex,
+        tree: &VisualContextTree,
+        ink_in_effects: &[InkInEffect],
+        world: &WorldTransformsWorkedOutAsRead<'_>,
+    ) -> EffectGeometry {
+        if self.geometry_by_effect_index.is_empty() {
+            self.note_effects_inside_effects(tree);
         }
-        let parent_spatial = tree.effect_nodes[node.parent.0 as usize].spatial;
-        let output_in_parent_space = extent_mapped_between_spaces(output, world, node.spatial, parent_spatial);
-        let parent = &mut geometry[node.parent.0 as usize];
-        parent.content = parent.content.united(output_in_parent_space);
-        if output != Extent::Nothing {
-            parent.input_count = parent.input_count.saturating_add(1);
+        if let Some(geometry) = self.geometry_by_effect_index[effect.0 as usize] {
+            return geometry;
         }
+        self.effects_to_work_out.clear();
+        self.effects_to_work_out.push(effect);
+        let mut next_index = 0;
+        while let Some(&effect_around) = self.effects_to_work_out.get(next_index) {
+            next_index += 1;
+            let mut effect_inside = self.first_effect_inside[effect_around.0 as usize];
+            while !effect_inside.is_none() {
+                if self.geometry_by_effect_index[effect_inside.0 as usize].is_none() {
+                    self.effects_to_work_out.push(effect_inside);
+                }
+                effect_inside = self.next_effect_beside[effect_inside.0 as usize];
+            }
+        }
+        for index in (0..self.effects_to_work_out.len()).rev() {
+            self.work_out(self.effects_to_work_out[index], tree, ink_in_effects, world);
+        }
+        self.geometry_by_effect_index[effect.0 as usize].expect("the geometry of the effect has been worked out")
+    }
+
+    fn note_effects_inside_effects(&mut self, tree: &VisualContextTree) {
+        let effect_count = tree.effect_nodes.len();
+        self.geometry_by_effect_index.resize(effect_count, None);
+        for effects in [&mut self.first_effect_inside, &mut self.next_effect_beside] {
+            effects.clear();
+            effects.resize(effect_count, EffectNodeIndex::NONE);
+        }
+        for (index, node) in tree.effect_nodes.iter().enumerate() {
+            if node.data.is_live() && !node.parent.is_none() {
+                let effect = EffectNodeIndex(index as u32);
+                self.next_effect_beside[index] =
+                    std::mem::replace(&mut self.first_effect_inside[node.parent.0 as usize], effect);
+            }
+        }
+    }
+
+    // The geometry of the effects inside the effect has been worked out.
+    fn work_out(
+        &mut self,
+        effect: EffectNodeIndex,
+        tree: &VisualContextTree,
+        ink_in_effects: &[InkInEffect],
+        world: &WorldTransformsWorkedOutAsRead<'_>,
+    ) {
+        let node = &tree.effect_nodes[effect.0 as usize];
+        let mut content = Extent::Nothing;
+        let mut input_count = 0u8;
+        let first_ink = ink_in_effects.partition_point(|ink_in_effect| ink_in_effect.effect < effect);
+        for ink_in_effect in ink_in_effects[first_ink..]
+            .iter()
+            .take_while(|ink_in_effect| ink_in_effect.effect == effect)
+        {
+            let ink = Extent::Within(ink_in_effect.ink);
+            content = content.united(extent_mapped_between_spaces(
+                ink,
+                world,
+                ink_in_effect.spatial,
+                node.spatial,
+            ));
+            input_count = input_count.saturating_add(ink_in_effect.run_count);
+        }
+        let mut effect_inside = self.first_effect_inside[effect.0 as usize];
+        while !effect_inside.is_none() {
+            let output = self.geometry_by_effect_index[effect_inside.0 as usize]
+                .expect("the effects inside an effect are worked out before it")
+                .output;
+            if output != Extent::Nothing {
+                let spatial = tree.effect_nodes[effect_inside.0 as usize].spatial;
+                content = content.united(extent_mapped_between_spaces(output, world, spatial, node.spatial));
+                input_count = input_count.saturating_add(1);
+            }
+            effect_inside = self.next_effect_beside[effect_inside.0 as usize];
+        }
+        self.geometry_by_effect_index[effect.0 as usize] = Some(EffectGeometry {
+            content,
+            output: effect_output_extent(node, content),
+            input_count,
+        });
     }
 }
 
@@ -576,7 +668,6 @@ mod tests {
     }
 
     fn geometry_of(tree: &VisualContextTree, runs: &[DisplayListCommandRun]) -> Vec<EffectGeometry> {
-        let mut geometry = Vec::new();
         let world = WorldTransformsWorkedOutAsRead::new(
             tree,
             &[][..],
@@ -584,8 +675,22 @@ mod tests {
             None,
             Default::default(),
         );
-        compute_effect_geometry(tree, runs, &world, &mut geometry);
-        geometry
+        let ink_in_effects = ink_in_effects_of(runs);
+        let effects = (0..tree.effect_nodes.len() as u32).map(EffectNodeIndex);
+        let mut geometry = EffectGeometryWorkedOutAsRead::default();
+        let outer_first: Vec<EffectGeometry> = effects
+            .clone()
+            .map(|effect| geometry.of(effect, tree, &ink_in_effects, &world))
+            .collect();
+        // An effect has the same geometry whichever effects are asked for before it.
+        geometry.clear();
+        for effect in effects.rev() {
+            assert_eq!(
+                geometry.of(effect, tree, &ink_in_effects, &world),
+                outer_first[effect.0 as usize]
+            );
+        }
+        outer_first
     }
 
     fn within(x: f32, y: f32, width: f32, height: f32) -> Extent {
@@ -613,6 +718,47 @@ mod tests {
                 input_count: 2,
             }
         );
+    }
+
+    #[test]
+    fn runs_in_one_effect_and_space_count_together_wherever_they_are_in_the_list() {
+        let mut tree = VisualContextTree::create_identity();
+        let scaled = tree.append_spatial(
+            SpatialData::Transform(transform(scale_matrix(2.0, 2.0, 1.0))),
+            VISUAL_VIEWPORT_NODE_INDEX,
+        );
+        let [first, second] =
+            [(); 2].map(|()| effect(&mut tree, None, EffectNodeIndex::NONE, VISUAL_VIEWPORT_NODE_INDEX));
+        let rect_at = |x: i32| IntRect::new(x, 0, 10, 10);
+        let runs = [
+            run(VISUAL_VIEWPORT_NODE_INDEX, first, rect_at(0)),
+            run(VISUAL_VIEWPORT_NODE_INDEX, first, rect_at(20)),
+            run(scaled, first, rect_at(100)),
+            run(VISUAL_VIEWPORT_NODE_INDEX, second, rect_at(500)),
+            run(VISUAL_VIEWPORT_NODE_INDEX, EffectNodeIndex::NONE, rect_at(900)),
+            run(VISUAL_VIEWPORT_NODE_INDEX, second, IntRect::default()),
+            run(VISUAL_VIEWPORT_NODE_INDEX, first, rect_at(60)),
+        ];
+        let ink = |effect, spatial, x: f32, width: f32, run_count| InkInEffect {
+            effect,
+            spatial,
+            ink: FloatRect::new(x, 0.0, width, 10.0),
+            run_count,
+        };
+        assert_eq!(
+            ink_in_effects_of(&runs),
+            [
+                ink(first, VISUAL_VIEWPORT_NODE_INDEX, 0.0, 70.0, 3),
+                ink(first, scaled, 100.0, 10.0, 1),
+                ink(second, VISUAL_VIEWPORT_NODE_INDEX, 500.0, 10.0, 1),
+            ]
+        );
+        let geometry = geometry_of(&tree, &runs);
+        assert_eq!(geometry[first.0 as usize].content, within(0.0, 0.0, 220.0, 20.0));
+        assert_eq!(geometry[first.0 as usize].input_count, 4);
+        assert_eq!(geometry[second.0 as usize].content, within(500.0, 0.0, 10.0, 10.0));
+        let many_runs = vec![run(VISUAL_VIEWPORT_NODE_INDEX, first, rect_at(0)); 300];
+        assert_eq!(geometry_of(&tree, &many_runs)[first.0 as usize].input_count, 255);
     }
 
     #[test]

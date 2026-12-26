@@ -24,7 +24,7 @@ use crate::display_list::depth_sorted_plan::{
     DepthSortedReplayPlan, DepthSortedReplayStep, build_depth_sorted_replay_plan,
 };
 use crate::display_list::effect_geometry::{
-    EffectGeometry, Extent, compute_effect_geometry, filter_read_reach_in_device_pixels,
+    EffectGeometry, EffectGeometryWorkedOutAsRead, Extent, filter_read_reach_in_device_pixels,
     nearest_effects_at_or_above_where,
 };
 use crate::display_list::nested_records::{holds_nested_records, span_bytes};
@@ -2079,7 +2079,7 @@ struct ReplayScratchStorage {
     canvas_levels: Vec<CanvasLevel>,
     canvas_stack: Vec<CanvasStackEntry>,
     target_canvas_stack: Vec<CanvasStackEntry>,
-    effect_geometry_by_effect_index: Vec<EffectGeometry>,
+    effect_geometry: EffectGeometryWorkedOutAsRead,
 }
 
 thread_local! {
@@ -2094,7 +2094,7 @@ fn return_replay_scratch_storage(mut storage: ReplayScratchStorage) {
     storage.culling.clear();
     storage.canvas_stack.clear();
     storage.target_canvas_stack.clear();
-    storage.effect_geometry_by_effect_index.clear();
+    storage.effect_geometry.clear();
     WARM_REPLAY_SCRATCH_STORAGE.with(|slot| {
         let mut slot = slot.borrow_mut();
         let slot_has_larger_table = slot.as_ref().is_some_and(|cached| {
@@ -2141,7 +2141,7 @@ pub struct ReplaySelection<'a> {
 /// space. The depth sort is in raster space, before the translation to a particular tile.
 #[derive(Default)]
 pub struct GeometrySharedAmongReplays {
-    effect_geometry_by_effect_index: OnceCell<Vec<EffectGeometry>>,
+    effect_geometry: RefCell<EffectGeometryWorkedOutAsRead>,
     depth_sorted_plan: OnceCell<DepthSortedReplayPlan>,
 }
 
@@ -2165,8 +2165,7 @@ struct ReplayDriver<'a, Painter: ReplayPainter + ?Sized> {
     canvas_stack: Vec<CanvasStackEntry>,
     target_canvas_stack: Vec<CanvasStackEntry>,
     clip_and_effect_of_canvas_stack: Option<(ClipNodeIndex, EffectNodeIndex)>,
-    effect_geometry_by_effect_index: Vec<EffectGeometry>,
-    effect_geometry_is_computed: bool,
+    effect_geometry: EffectGeometryWorkedOutAsRead,
     effects_left_to_composite_around_composited_effect: Vec<bool>,
     clips_left_to_composite_around_composited_effect: Vec<bool>,
     content_reads_layer_by_effect_index: Option<Vec<bool>>,
@@ -2393,29 +2392,14 @@ impl<Painter: ReplayPainter + ?Sized> ReplayDriver<'_, Painter> {
     }
 
     fn effect_geometry(&mut self, effect: EffectNodeIndex) -> EffectGeometry {
+        let ink_in_effects = self.display_list.ink_in_effects();
         if let Some(shared) = self.selection.geometry_shared_among_replays {
-            let effect_geometry_by_effect_index = shared.effect_geometry_by_effect_index.get_or_init(|| {
-                let mut effect_geometry_by_effect_index = Vec::new();
-                compute_effect_geometry(
-                    self.tree,
-                    self.display_list.runs(),
-                    &self.world,
-                    &mut effect_geometry_by_effect_index,
-                );
-                effect_geometry_by_effect_index
-            });
-            return effect_geometry_by_effect_index[effect.0 as usize];
+            return shared
+                .effect_geometry
+                .borrow_mut()
+                .of(effect, self.tree, ink_in_effects, &self.world);
         }
-        if !self.effect_geometry_is_computed {
-            compute_effect_geometry(
-                self.tree,
-                self.display_list.runs(),
-                &self.world,
-                &mut self.effect_geometry_by_effect_index,
-            );
-            self.effect_geometry_is_computed = true;
-        }
-        self.effect_geometry_by_effect_index[effect.0 as usize]
+        self.effect_geometry.of(effect, self.tree, ink_in_effects, &self.world)
     }
 
     fn layer_content_bounds_in_effect_space(
@@ -3093,8 +3077,7 @@ impl<'a, Painter: ReplayPainter + ?Sized> ReplayDriver<'a, Painter> {
             canvas_stack: scratch.canvas_stack,
             target_canvas_stack: scratch.target_canvas_stack,
             clip_and_effect_of_canvas_stack: None,
-            effect_geometry_by_effect_index: scratch.effect_geometry_by_effect_index,
-            effect_geometry_is_computed: false,
+            effect_geometry: scratch.effect_geometry,
             effects_left_to_composite_around_composited_effect: effects_left_to_composite,
             clips_left_to_composite_around_composited_effect: clips_left_to_composite,
             content_reads_layer_by_effect_index: None,
@@ -3109,7 +3092,7 @@ impl<'a, Painter: ReplayPainter + ?Sized> ReplayDriver<'a, Painter> {
             canvas_levels: self.canvas.into_levels(),
             canvas_stack: self.canvas_stack,
             target_canvas_stack: self.target_canvas_stack,
-            effect_geometry_by_effect_index: self.effect_geometry_by_effect_index,
+            effect_geometry: self.effect_geometry,
         });
     }
 }

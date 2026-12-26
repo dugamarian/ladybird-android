@@ -13,6 +13,7 @@ use super::commands::{
     ContextRef, DeclareMaskContent, DisplayListCommandHeader, DisplayListCommandRun, DisplayListCommandType,
     EffectNodeIndex,
 };
+use super::effect_geometry::{InkInEffect, ink_in_effects_of};
 use super::ffi_bytes::FfiBytes;
 use super::nested_records::span_bytes;
 use super::placement::DepthSorting;
@@ -230,6 +231,7 @@ pub struct DisplayListStorage {
     // A transform animation can change which 3D contexts sort their planes by depth between samples.
     cached_depth_sorting: Mutex<Option<(u64, Arc<DepthSorting>)>>,
     summary: OnceLock<DisplayListSummary>,
+    ink_in_effects: OnceLock<Vec<InkInEffect>>,
     declaration_of_mask_content_by_mask_effect: OnceLock<HashMap<EffectNodeIndex, ListPosition>>,
 }
 
@@ -251,6 +253,7 @@ impl DisplayListStorage {
             tree_if_recorded_in_this_process,
             cached_depth_sorting: Mutex::new(None),
             summary: OnceLock::new(),
+            ink_in_effects: OnceLock::new(),
             declaration_of_mask_content_by_mask_effect: OnceLock::new(),
         })
     }
@@ -459,6 +462,12 @@ impl DisplayListStorage {
                 )
             }))
         })
+    }
+
+    /// The ink of the runs by the effect and the space it is drawn in. Every frame that composites inside an effect asks
+    /// for it, and it holds for as long as the list does.
+    pub(crate) fn ink_in_effects(&self) -> &[InkInEffect] {
+        self.ink_in_effects.get_or_init(|| ink_in_effects_of(self.runs()))
     }
 
     /// Where the list declares the content of the mask `mask_effect`, if it does. A mask composites the content of
