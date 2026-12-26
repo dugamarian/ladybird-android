@@ -2202,7 +2202,7 @@ mod tests {
     };
     use crate::display_list::tiles::{TILE_HEIGHT_IN_DEVICE_PIXELS, TILE_WIDTH_IN_DEVICE_PIXELS};
     use crate::visual_context::VisualContextTree;
-    use crate::visual_context::{EffectsData, SpatialData, TransformData};
+    use crate::visual_context::{EffectsData, NodesThePageKeepsChanging, SpatialData, TransformData};
     use libgfx_rust::{AffineTransform, CompositingAndBlendingOperator};
 
     const RED: Color = Color::from_rgb(255, 0, 0);
@@ -2276,6 +2276,7 @@ mod tests {
             viewport_rect: VIEWPORT,
             scrollers_in_use: &tree.compositor_scroll_table().scrollers_a_wheel_can_scroll(),
             still_canvases: &[],
+            nodes_the_page_keeps_changing: &Default::default(),
         })
         .stack
     }
@@ -2355,6 +2356,7 @@ mod tests {
                 viewport_rect: viewport,
                 scrollers_in_use: &[],
                 still_canvases: &[],
+                nodes_the_page_keeps_changing: &Default::default(),
             })
             .stack;
             assert_eq!(stack.layers().len(), 3);
@@ -2892,6 +2894,43 @@ mod tests {
             let fresh = key_layer_in_frames_in_turn(&[(&list, &halfway, &stack)], RasterSpaceIndex::VIEWPORT, layer);
             assert_eq!(turns[1].1, fresh[0].2);
         }
+    }
+
+    // A script fades a section in with each step of a scroll, up to full opacity, at which the section has no effect.
+    #[test]
+    fn a_group_the_page_keeps_fading_has_the_same_tiles_at_every_opacity() {
+        let (mut tree, root) = tree_with_root_isolation_effect(1.0);
+        let section = tree.append_effect_node_under(root, effects(1.0, CompositingAndBlendingOperator::Normal));
+        let list = ListOfOneChunk::default()
+            .with(fill(VIEWPORT, GREEN), root)
+            .with(fill(IntRect::new(100, 100, 200, 200), BLUE), section)
+            .storage();
+        let hashes_at = |opacity: f32| {
+            let mut tree = tree.clone();
+            let EffectNodeData::Effects(effects) = &mut tree.effect_nodes[section.effect.0 as usize].data else {
+                unreachable!("the section has effects")
+            };
+            effects.opacity = opacity;
+            let stack = plan_layer_stack(&LayerStackInputs {
+                list: &list,
+                tree: &tree,
+                scroll_offsets: &[],
+                viewport_rect: VIEWPORT,
+                scrollers_in_use: &[],
+                still_canvases: &[],
+                nodes_the_page_keeps_changing: &NodesThePageKeepsChanging {
+                    effects: vec![section.effect],
+                    ..NodesThePageKeepsChanging::default()
+                },
+            })
+            .stack;
+            assert!(stack.groups().any(|group| group.effect == section.effect));
+            tile_hashes_of_each_layer(&list, &tree, &stack, &[])
+        };
+        let at_full_opacity = hashes_at(1.0);
+        assert_eq!(at_full_opacity.len(), 2);
+        assert_eq!(hashes_at(0.5), at_full_opacity);
+        assert_eq!(hashes_at(0.001), at_full_opacity);
     }
 
     #[test]

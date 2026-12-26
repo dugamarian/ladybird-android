@@ -915,12 +915,19 @@ impl LayerStack {
         stack.raster_scale = self.raster_scale.saturating_mul(factor);
         for space in &mut stack.spaces {
             space.extent = scaled(space.extent);
-            if let RasterSpaceAnchorKind::AnimatedTransform { raster_scale }
-            | RasterSpaceAnchorKind::Plane {
-                raster: RasterOfPlane::InOwnCoordinates { raster_scale },
-            } = &mut space.anchor_kind
-            {
-                *raster_scale *= factor as f32;
+            match &mut space.anchor_kind {
+                RasterSpaceAnchorKind::AnimatedTransform {
+                    raster_scale,
+                    raster_translation,
+                } => {
+                    *raster_scale *= factor as f32;
+                    raster_translation.x *= factor as f32;
+                    raster_translation.y *= factor as f32;
+                }
+                RasterSpaceAnchorKind::Plane {
+                    raster: RasterOfPlane::InOwnCoordinates { raster_scale },
+                } => *raster_scale *= factor as f32,
+                _ => {}
             }
         }
         let scale_clips = |placement: &mut LayerPlacement| {
@@ -1063,16 +1070,29 @@ impl LayerStack {
             .iter()
             .zip(composite_offsets)
             .map(|(space, &composite_offset)| match space.anchor_kind {
-                RasterSpaceAnchorKind::AnimatedTransform { raster_scale } => {
+                RasterSpaceAnchorKind::AnimatedTransform {
+                    raster_scale,
+                    raster_translation,
+                } => {
                     let anchor_to_frame = draw_matrix_in_frame(space.anchor);
                     if !anchor_to_frame.is_2d_affine() {
                         return SpaceToFrame::Offset(composite_offset);
                     }
-                    let raster_to_anchor = 1.0 / raster_scale;
+                    let [a, b, c, d, e, f] = anchor_to_frame.extract_2d_affine().values;
+                    // Dividing by the scale has a frame at just that scale composite the raster pixel for pixel.
+                    let from_anchor_at_raster_scale = [
+                        a / raster_scale,
+                        b / raster_scale,
+                        c / raster_scale,
+                        d / raster_scale,
+                        e,
+                        f,
+                    ];
                     SpaceToFrame::Transform(
-                        anchor_to_frame
-                            .extract_2d_affine()
-                            .scaled(raster_to_anchor, raster_to_anchor),
+                        AffineTransform {
+                            values: from_anchor_at_raster_scale,
+                        }
+                        .translated(-raster_translation.x, -raster_translation.y),
                     )
                 }
                 RasterSpaceAnchorKind::Plane {

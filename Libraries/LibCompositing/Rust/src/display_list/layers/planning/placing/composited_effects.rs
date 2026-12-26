@@ -8,8 +8,53 @@
 
 use super::*;
 
-/// How many effects whose opacity or filter the compositor animates get layers of their own, first in paint order.
+/// How many effects whose opacity or filter the compositor animates or the page keeps changing get layers of their own,
+/// first in paint order, those the compositor animates before those the page changes.
 pub const MAXIMUM_ANIMATED_NODES_WITH_LAYERS: usize = 32;
+
+/// Per effect, whether its content can be composited as a group for the page keeping changing its opacity or filter, so
+/// that another value of it has that content composited otherwise rather than rastered again.
+///
+/// NB: An effect that leaves its content as it is has such a group too, as the page says that it will change it and may
+///     do so from the next frame on. A frame draws the content of the group straight, though, so nothing in it may read
+///     what is below it, which it would look for in the group alone.
+pub(super) fn effects_that_can_be_groups_for_the_page_changing_them(
+    tree: &VisualContextTree,
+    effect_facts: &[EffectFacts],
+    effects_the_page_keeps_changing: &[EffectNodeIndex],
+) -> Vec<bool> {
+    let mut can_be_group = vec![false; tree.effect_nodes.len()];
+    if effects_the_page_keeps_changing.is_empty() {
+        return can_be_group;
+    }
+    let mut holds_effect_that_reads_past_it = vec![false; tree.effect_nodes.len()];
+    for (index, node) in tree.effect_nodes.iter().enumerate() {
+        if !effect_reads_below_it(tree, EffectNodeIndex(index as u32)) {
+            continue;
+        }
+        for around in tree.effect_chain_from(node.parent) {
+            if tree.effect_pushes_layer_at_replay(around)
+                || std::mem::replace(&mut holds_effect_that_reads_past_it[around.0 as usize], true)
+            {
+                break;
+            }
+        }
+    }
+    for &effect in effects_the_page_keeps_changing {
+        let Some(can_be_group) = can_be_group.get_mut(effect.0 as usize) else {
+            continue;
+        };
+        *can_be_group = tree.is_effects_node(effect)
+            && Some(effect) != tree.root_isolation_effect
+            && !tree.effect_opacity_or_filter_is_animated(effect)
+            && !effect_reads_below_it(tree, effect)
+            && !holds_effect_that_reads_past_it[effect.0 as usize]
+            && effect_facts[effect.0 as usize]
+                .why_compositor_cannot_composite_it_or_effect_around
+                .is_none();
+    }
+    can_be_group
+}
 
 impl ListBeingPlaced<'_> {
     /// Per effect, whether the compositor composites it wherever it is placed, as it filters the page below it. The
@@ -26,12 +71,13 @@ impl ListBeingPlaced<'_> {
         frame_draws_filter
     }
 
-    pub(super) fn animated_effects_with_layers(
+    /// Per effect, why it gets layers of its own for the changes of its opacity or filter, if it does.
+    pub(super) fn why_effects_get_layers_for_changing(
         &self,
         scene: &Scene,
         without_layers: &mut Vec<(AnimatedNode, WhyAnimationHasNoLayer)>,
-    ) -> Vec<bool> {
-        let mut animated_effect = vec![false; self.tree.effect_nodes.len()];
+    ) -> Vec<Option<WhyEffectIsComposited>> {
+        let mut why_effect_gets_layers = vec![None; self.tree.effect_nodes.len()];
         let mut count = 0;
         for &effect in &self.effects_in_paint_order_with_outer_before_inner {
             if !self.tree.effect_opacity_or_filter_is_animated(effect)
@@ -45,11 +91,22 @@ impl ListBeingPlaced<'_> {
             }) {
                 without_layers.push((AnimatedNode::Effect(effect), why));
             } else {
-                animated_effect[effect.0 as usize] = true;
+                why_effect_gets_layers[effect.0 as usize] = Some(WhyEffectIsComposited::TheCompositorAnimatesIt);
                 count += 1;
             }
         }
-        animated_effect
+        for &effect in &self.effects_in_paint_order_with_outer_before_inner {
+            if count == MAXIMUM_ANIMATED_NODES_WITH_LAYERS {
+                break;
+            }
+            if self.effect_can_be_group_for_the_page_changing_it[effect.0 as usize]
+                && scene.has_scope_by_effect_index[effect.0 as usize]
+            {
+                why_effect_gets_layers[effect.0 as usize] = Some(WhyEffectIsComposited::ThePageKeepsChangingIt);
+                count += 1;
+            }
+        }
+        why_effect_gets_layers
     }
 
     // Tile selection needs the read region in the final raster coordinates, including for readers

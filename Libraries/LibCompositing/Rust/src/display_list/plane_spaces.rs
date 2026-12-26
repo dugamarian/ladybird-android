@@ -131,9 +131,9 @@ fn largest_magnification_over(matrix: &FloatMatrix4x4, rect: FloatRect) -> Optio
 /// The scale the content of `plane` is rastered at where it is rastered in the plane's own coordinates: as far as the
 /// tree magnifies the box of the plane in the viewport, rounded up to a step of a half octave unless it is just past
 /// one, so that the content stays about as sharp as a direct raster. A plane that was rastered at
-/// `earlier_raster_scale` keeps that scale while it is at least the step the plane needs and at most twice it, so that
-/// a plane that tilts back and forth is not rastered again for its scale. A plane partly behind the eye keeps its
-/// earlier scale, or is rastered at 1.
+/// `earlier_raster_scale` keeps that scale while it is at least what the plane needs and at most twice the step of it,
+/// so that a plane that tilts back and forth is not rastered again for its scale. A plane partly behind the eye keeps
+/// its earlier scale, or is rastered at 1.
 pub(crate) fn raster_scale_of_plane(
     tree: &VisualContextTree,
     plane: SpatialNodeIndex,
@@ -152,14 +152,13 @@ pub(crate) fn raster_scale_of_plane(
 
 /// The scale content magnified `magnification` times is rastered at in a space of its own: the magnification rounded up
 /// to a step of a half octave unless it is just past one, or `earlier_raster_scale`, the scale the content was rastered
-/// at, while that is at least the step and at most twice it.
+/// at, while the magnification is at most just past that and it is at most twice the step.
 pub(crate) fn raster_scale_in_steps(magnification: f32, earlier_raster_scale: Option<f32>) -> f32 {
-    let needed = scale_of_step(step_at_or_above(
-        magnification / MAGNIFICATION_A_STEP_TAKES_PAST_ITS_SCALE,
-    ));
+    let smallest_scale_taking_magnification = magnification / MAGNIFICATION_A_STEP_TAKES_PAST_ITS_SCALE;
+    let step = scale_of_step(step_at_or_above(smallest_scale_taking_magnification));
     match earlier_raster_scale {
-        Some(earlier) if needed <= earlier && earlier <= 2.0 * needed => earlier,
-        _ => needed,
+        Some(earlier) if smallest_scale_taking_magnification <= earlier && earlier <= 2.0 * step => earlier,
+        _ => step,
     }
 }
 

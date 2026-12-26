@@ -73,6 +73,7 @@ impl WantedLayerPlan<'_> {
             self.list.clone(),
             self.tree.clone(),
             self.scrollers_in_use.clone(),
+            Arc::default(),
             &self.scroll_offsets,
             self.viewport_rect,
         )

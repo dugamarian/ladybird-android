@@ -14,7 +14,7 @@ use crate::display_list::commands::{CanvasId, SpatialNodeIndex};
 use crate::display_list::placement::RasterSpace;
 use crate::display_list::storage::DisplayListStorage;
 use crate::visual_context::queries::NestingOfLiveEffects;
-use crate::visual_context::{EffectNodeData, VisualContextTree};
+use crate::visual_context::{EffectNodeData, NodesThePageKeepsChanging, VisualContextTree};
 use libgfx_rust::{FloatPoint, IntRect};
 use std::sync::Arc;
 
@@ -43,8 +43,8 @@ pub struct PlannedLayers {
     pub placement: ListPlacement,
 }
 
-/// What a plan of the layers of a list reads. WebContent publishes all of it but the scrollers in use and the still
-/// canvases, which only the compositor knows.
+/// What a plan of the layers of a list reads. WebContent publishes all of it but the scrollers in use, the still
+/// canvases and the nodes the page keeps changing, which only the compositor knows.
 pub struct LayerStackInputs<'a> {
     pub list: &'a DisplayListStorage,
     /// The tree as WebContent published it, without the samples of the compositor's animations, with its visual
@@ -62,6 +62,9 @@ pub struct LayerStackInputs<'a> {
     /// The canvases that get no layers of their own, as they have shown the same content for a while, in the order of
     /// their IDs.
     pub still_canvases: &'a [CanvasId],
+    /// The transforms and effects that the page keeps changing, whose content gets layers of its own, so that another
+    /// value of one has that content composited otherwise rather than rastered again.
+    pub nodes_the_page_keeps_changing: &'a NodesThePageKeepsChanging,
 }
 
 // An animation of the opacity or filter of the root isolation effect makes it more than a plain group at some sample.
@@ -165,7 +168,12 @@ fn scroll_offset_a_plan_reads(offset: FloatPoint, leaves_out: &[bool], node_inde
 /// sample of the compositor's animations and wherever the document and the scrollers in use are scrolled to. Where the
 /// window server can show the media of the stack is left to be worked out for each frame.
 pub fn plan_layer_stack(inputs: &LayerStackInputs<'_>) -> PlannedLayers {
-    let anchors_of_tree = RasterSpaceAnchorsOfTree::of(inputs.tree, inputs.scrollers_in_use.into(), None);
+    let anchors_of_tree = RasterSpaceAnchorsOfTree::of(
+        inputs.tree,
+        inputs.scrollers_in_use.into(),
+        inputs.nodes_the_page_keeps_changing,
+        None,
+    );
     let scroll_offsets_read =
         scroll_offsets_layer_plans_read(inputs.scroll_offsets, &anchors_of_tree.leaves_out_scroll_offset_of_node);
     plan_layer_stack_at_anchors(
@@ -200,8 +208,9 @@ fn plan_layer_stack_at_anchors(
 }
 
 /// What a plan of the layers of a list is made from: the list, the tree, the viewport rect, and of the scroll offsets,
-/// those the plan reads, all of which WebContent publishes, and the scrollers in use and the canvases of the list that
-/// are still, which the compositor tells. A plan made from inputs holds for others that plan alike.
+/// those the plan reads, all of which WebContent publishes, and the scrollers in use, the canvases of the list that are
+/// still and the nodes that the page keeps changing, which the compositor tells. A plan made from inputs holds for
+/// others that plan alike.
 pub struct InputsOfLayerPlan {
     list: Arc<DisplayListStorage>,
     tree: Arc<VisualContextTree>,
@@ -209,6 +218,7 @@ pub struct InputsOfLayerPlan {
     anchors_of_tree: Arc<RasterSpaceAnchorsOfTree>,
     scroll_offsets_plan_reads: Vec<FloatPoint>,
     still_canvases: Arc<[CanvasId]>,
+    nodes_the_page_keeps_changing: Arc<NodesThePageKeepsChanging>,
 }
 
 impl InputsOfLayerPlan {
@@ -220,28 +230,43 @@ impl InputsOfLayerPlan {
         scroll_offsets: &[FloatPoint],
         viewport_rect: IntRect,
     ) -> Self {
-        Self::new_after(None, list, tree, scrollers_in_use, scroll_offsets, viewport_rect)
+        Self::new_after(
+            None,
+            list,
+            tree,
+            scrollers_in_use,
+            Arc::default(),
+            scroll_offsets,
+            viewport_rect,
+        )
     }
 
-    /// As `new`, but where `earlier` inputs were made for the same tree with the same scrollers in use, what plans
-    /// work out of those alone comes from them, and otherwise the planes of 3D rendering contexts keep the scale they
-    /// were rastered at under `earlier` while it suits them.
+    /// As `new`, but with the nodes that the page keeps changing, and where `earlier` inputs were made for the same tree
+    /// with the same scrollers in use and the same nodes that the page keeps changing, what plans work out of those
+    /// alone comes from them, and otherwise the planes of 3D rendering contexts and the transforms that the page changes
+    /// keep the scale they were rastered at under `earlier` while it suits them.
     pub fn new_after(
         earlier: Option<&Self>,
         list: Arc<DisplayListStorage>,
         tree: Arc<VisualContextTree>,
         scrollers_in_use: Arc<[SpatialNodeIndex]>,
+        nodes_the_page_keeps_changing: Arc<NodesThePageKeepsChanging>,
         scroll_offsets: &[FloatPoint],
         viewport_rect: IntRect,
     ) -> Self {
         let tree = VisualContextTree::tree_of_layer_plans_for(&tree, earlier.map(|earlier| &earlier.tree));
         let anchors_of_tree = match earlier {
-            Some(earlier) if Arc::ptr_eq(&earlier.tree, &tree) && *earlier.scrollers_in_use() == scrollers_in_use => {
+            Some(earlier)
+                if Arc::ptr_eq(&earlier.tree, &tree)
+                    && *earlier.scrollers_in_use() == scrollers_in_use
+                    && earlier.nodes_the_page_keeps_changing == nodes_the_page_keeps_changing =>
+            {
                 earlier.anchors_of_tree.clone()
             }
             _ => Arc::new(RasterSpaceAnchorsOfTree::of(
                 &tree,
                 scrollers_in_use,
+                &nodes_the_page_keeps_changing,
                 earlier.map(|earlier| &*earlier.anchors_of_tree),
             )),
         };
@@ -255,6 +280,7 @@ impl InputsOfLayerPlan {
             viewport_rect,
             anchors_of_tree,
             still_canvases: Arc::default(),
+            nodes_the_page_keeps_changing,
         }
     }
 
@@ -273,6 +299,10 @@ impl InputsOfLayerPlan {
 
     pub fn scrollers_in_use(&self) -> &Arc<[SpatialNodeIndex]> {
         &self.anchors_of_tree.scrollers_in_use
+    }
+
+    pub fn nodes_the_page_keeps_changing(&self) -> &Arc<NodesThePageKeepsChanging> {
+        &self.nodes_the_page_keeps_changing
     }
 
     pub fn viewport_rect(&self) -> IntRect {
@@ -311,8 +341,8 @@ impl InputsOfLayerPlan {
     }
 
     /// Whether a plan made from these inputs is the plan of `other`: the lists hold the same chunks in the same order,
-    /// the trees have the same content, the viewport rects are the same, the plan reads the same scroll offsets, the
-    /// same scrollers are in use, and the same canvases are still.
+    /// the trees differ in nothing a plan reads, the viewport rects are the same, the plan reads the same scroll
+    /// offsets, the same scrollers are in use, the same canvases are still, and the page keeps changing the same nodes.
     pub fn plan_alike_as(&self, other: &Self) -> bool {
         // A list of scroll offsets leaves out the zero offsets of the nodes past its end.
         let offset_at =
@@ -323,13 +353,14 @@ impl InputsOfLayerPlan {
             .max(other.scroll_offsets_plan_reads.len());
         self.viewport_rect == other.viewport_rect
             && (Arc::ptr_eq(&self.still_canvases, &other.still_canvases) || self.still_canvases == other.still_canvases)
+            && self.nodes_the_page_keeps_changing == other.nodes_the_page_keeps_changing
             && self.scrollers_in_use() == other.scrollers_in_use()
             && (0..node_count).all(|node_index| {
                 offset_at(&self.scroll_offsets_plan_reads, node_index)
                     == offset_at(&other.scroll_offsets_plan_reads, node_index)
             })
             && (Arc::ptr_eq(&self.list, &other.list) || self.list.holds_same_chunks_in_same_order_as(&other.list))
-            && (Arc::ptr_eq(&self.tree, &other.tree) || self.tree.has_same_content_as(&other.tree))
+            && (Arc::ptr_eq(&self.tree, &other.tree) || self.tree.plans_layers_alike_as(&other.tree))
     }
 
     /// Plans the layers of the list under these inputs.
@@ -342,6 +373,7 @@ impl InputsOfLayerPlan {
                 viewport_rect: self.viewport_rect,
                 scrollers_in_use: self.scrollers_in_use(),
                 still_canvases: &self.still_canvases,
+                nodes_the_page_keeps_changing: &self.nodes_the_page_keeps_changing,
             },
             &self.anchors_of_tree,
         )

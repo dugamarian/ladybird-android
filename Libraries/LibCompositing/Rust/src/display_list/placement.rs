@@ -10,7 +10,8 @@
 //! because they hold whole group effects.
 
 use crate::display_list::animated_transform_spaces::{
-    MAXIMUM_ANIMATED_TRANSFORM_SPACE_COUNT, animated_transform_anchors, raster_scale_of, roots_of_transform_animations,
+    MAXIMUM_ANIMATED_TRANSFORM_SPACE_COUNT, RasterOfTransform, animated_transform_anchors, raster_scale_of,
+    roots_of_transform_animations,
 };
 use crate::display_list::commands::{
     ClipMode, ClipNodeIndex, ContextRef, DisplayListCommandRun, EffectNodeIndex, SpatialNodeIndex,
@@ -87,10 +88,11 @@ pub enum RasterSpaceAnchorKind {
     StickyBox {
         border_box_origin: FloatPoint,
     },
-    /// A spatial node whose transform the compositor animates, whose content is rastered in its own coordinates times
-    /// `raster_scale` and composited through the transform each frame.
+    /// A spatial node whose transform the compositor animates or the page changes, whose content is rastered in its own
+    /// coordinates times `raster_scale`, moved by `raster_translation`, and composited through the transform each frame.
     AnimatedTransform {
         raster_scale: f32,
+        raster_translation: FloatPoint,
     },
     /// A plane of a 3D rendering context that sorts its planes by depth: the node its content is drawn in, whose content
     /// is rastered as `raster` says and composited in the order the depth sort gives the planes of the context.
@@ -144,12 +146,20 @@ impl RasterSpace {
     /// content from.
     pub fn raster_root(&self) -> Option<RasterRoot> {
         match self.anchor_kind {
-            RasterSpaceAnchorKind::AnimatedTransform { raster_scale }
-            | RasterSpaceAnchorKind::Plane {
+            RasterSpaceAnchorKind::AnimatedTransform {
+                raster_scale,
+                raster_translation,
+            } => Some(RasterRoot {
+                anchor: self.anchor,
+                raster_scale,
+                raster_translation,
+            }),
+            RasterSpaceAnchorKind::Plane {
                 raster: RasterOfPlane::InOwnCoordinates { raster_scale },
             } => Some(RasterRoot {
                 anchor: self.anchor,
                 raster_scale,
+                raster_translation: FloatPoint::default(),
             }),
             _ => None,
         }
@@ -622,9 +632,13 @@ fn scrollers_that_can_have_spaces_with_depths(
 /// or stops being held moves its space rather than changing the spaces. Then the scrollers in use inside those sticky
 /// boxes, as a side bar that sticks and scrolls its own content is, up to as many as the scrollers before them leave.
 /// Each kind goes shallowest first and then in tree order up to as many as it may have. Last come the transforms the
-/// compositor animates that `animated_transform_anchors` gives, and the planes of 3D rendering contexts that
-/// `plane_anchors` gives.
-pub fn raster_space_anchors(tree: &VisualContextTree, scrollers_in_use: &[SpatialNodeIndex]) -> Vec<SpatialNodeIndex> {
+/// compositor animates or the page changes that `animated_transform_anchors` gives, and the planes of 3D rendering
+/// contexts that `plane_anchors` gives.
+pub fn raster_space_anchors(
+    tree: &VisualContextTree,
+    scrollers_in_use: &[SpatialNodeIndex],
+    transforms_the_page_keeps_changing: &[SpatialNodeIndex],
+) -> Vec<SpatialNodeIndex> {
     let spatial_nodes_that_move_on_their_own = &spatial_nodes_moved_without_being_scrolled(tree, &[]);
     let mut anchors = shallowest_first_up_to(
         scrollers_that_can_have_spaces_with_depths(tree, scrollers_in_use, spatial_nodes_that_move_on_their_own, &[]),
@@ -656,7 +670,7 @@ pub fn raster_space_anchors(tree: &VisualContextTree, scrollers_in_use: &[Spatia
         );
         anchors.extend(scrollers_inside_sticky_boxes);
     }
-    anchors.extend(animated_transform_anchors(tree));
+    anchors.extend(animated_transform_anchors(tree, transforms_the_page_keeps_changing));
     anchors.extend(plane_anchors(tree));
     debug_assert!(anchors.len() < MAXIMUM_RASTER_SPACE_COUNT);
     anchors
@@ -676,10 +690,12 @@ const SCROLLER_ANCHOR_IDENTITY_SEED: u64 = 0x7261_7374_6572_5f73;
 const ANIMATED_TRANSFORM_ANCHOR_IDENTITY_SEED: u64 = 0x616e_696d_6174_6564;
 
 // A node index names the node for as long as the tree keeps it, which outlives lists and animation samples.
-fn identity_of_transformed_anchor(seed: u64, anchor: SpatialNodeIndex, raster_scale: f32) -> u64 {
+fn identity_of_transformed_anchor(seed: u64, anchor: SpatialNodeIndex, raster: RasterOfTransform) -> u64 {
     let mut hasher = foldhash::fast::FixedState::with_seed(seed).build_hasher();
     hasher.write_u32(anchor.0);
-    hasher.write_u32(raster_scale.to_bits());
+    hasher.write_u32(raster.scale.to_bits());
+    hasher.write_u32(raster.translation.x.to_bits());
+    hasher.write_u32(raster.translation.y.to_bits());
     hasher.finish()
 }
 const PLANE_ANCHOR_IDENTITY_SEED: u64 = 0x706c_616e_655f_7370;
@@ -713,23 +729,23 @@ pub(crate) fn enclosing_int_rect_within_extent_limit(rect: FloatRect) -> IntRect
 }
 
 // The space anchored at `anchor` inside the space at `parent`, unless the anchor is a scroller the compositor does not
-// scroll. A plane is rastered as `raster_of_plane` says, and a transform that will change at
-// `raster_scale_of_transform_that_will_change` where that gives one.
+// scroll. A plane is rastered as `raster_of_plane` says, and a transform that only the page changes as
+// `raster_of_transform_the_page_changes` says.
 fn space_at_anchor(
     tree: &VisualContextTree,
     anchor: SpatialNodeIndex,
     parent: RasterSpaceIndex,
     raster_of_plane: Option<RasterOfPlane>,
-    raster_scale_of_transform_that_will_change: Option<f32>,
+    raster_of_transform_the_page_changes: Option<RasterOfTransform>,
 ) -> Option<RasterSpace> {
     if let Some(raster) = raster_of_plane {
-        let raster_scale_in_identity = match raster {
+        let raster_in_identity = RasterOfTransform::at_scale(match raster {
             RasterOfPlane::AsContentOfSpaceAround => 0.0,
             RasterOfPlane::InOwnCoordinates { raster_scale } => raster_scale,
-        };
+        });
         return Some(RasterSpace {
             anchor,
-            identity: identity_of_transformed_anchor(PLANE_ANCHOR_IDENTITY_SEED, anchor, raster_scale_in_identity),
+            identity: identity_of_transformed_anchor(PLANE_ANCHOR_IDENTITY_SEED, anchor, raster_in_identity),
             parent_index: parent,
             anchor_kind: RasterSpaceAnchorKind::Plane { raster },
             lowest_anchor_translation: FloatPoint::default(),
@@ -738,12 +754,16 @@ fn space_at_anchor(
         });
     }
     if let SpatialData::Transform(_) = &tree.spatial_nodes[anchor.0 as usize].data {
-        let raster_scale = raster_scale_of_transform_that_will_change.unwrap_or_else(|| raster_scale_of(tree, anchor));
+        let raster = raster_of_transform_the_page_changes
+            .unwrap_or_else(|| RasterOfTransform::at_scale(raster_scale_of(tree, anchor)));
         return Some(RasterSpace {
             anchor,
-            identity: identity_of_transformed_anchor(ANIMATED_TRANSFORM_ANCHOR_IDENTITY_SEED, anchor, raster_scale),
+            identity: identity_of_transformed_anchor(ANIMATED_TRANSFORM_ANCHOR_IDENTITY_SEED, anchor, raster),
             parent_index: parent,
-            anchor_kind: RasterSpaceAnchorKind::AnimatedTransform { raster_scale },
+            anchor_kind: RasterSpaceAnchorKind::AnimatedTransform {
+                raster_scale: raster.scale,
+                raster_translation: raster.translation,
+            },
             lowest_anchor_translation: FloatPoint::default(),
             highest_anchor_translation: FloatPoint::default(),
             extent: IntRect::default(),
@@ -805,14 +825,13 @@ pub struct RasterSpaces {
 
 impl RasterSpaces {
     /// The spaces at `anchors`, without what `of_spaces` works out of every node of the tree for them, where
-    /// `raster_of_plane` gives how each anchor that is a plane is rastered, and
-    /// `raster_scale_of_transform_that_will_change` the scale of each anchor whose transform the page says will change
-    /// that it gives one for.
+    /// `raster_of_plane` gives how each anchor that is a plane is rastered, and `raster_of_transform_the_page_changes`
+    /// how each anchor is whose transform only the page changes.
     pub fn spaces_at_anchors(
         tree: &VisualContextTree,
         anchors: &[SpatialNodeIndex],
         raster_of_plane: impl Fn(SpatialNodeIndex) -> Option<RasterOfPlane>,
-        raster_scale_of_transform_that_will_change: impl Fn(SpatialNodeIndex) -> Option<f32>,
+        raster_of_transform_the_page_changes: impl Fn(SpatialNodeIndex) -> Option<RasterOfTransform>,
         viewport_rect: IntRect,
     ) -> Vec<RasterSpace> {
         let mut spaces = vec![RasterSpace::of_viewport(viewport_rect)];
@@ -845,7 +864,7 @@ impl RasterSpaces {
                 anchor,
                 parent,
                 raster_of_plane(anchor),
-                raster_scale_of_transform_that_will_change(anchor),
+                raster_of_transform_the_page_changes(anchor),
             ) else {
                 continue;
             };

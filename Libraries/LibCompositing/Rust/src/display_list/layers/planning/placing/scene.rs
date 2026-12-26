@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! The effects of a list as scopes in paint order, each around what its effect applies to.
+//! The effects of a list as scopes in paint order, each around what its effect applies to: those that replay into a
+//! layer of their own, and those that the page keeps changing and that can be composited as groups.
 //! Children precede their parent in the arena, including for arbitrarily deep effect chains.
 //!
 //! WebContent paints what an effect that replays into a layer of its own applies to as one stretch of the list. A list
@@ -60,11 +61,7 @@ impl Scene {
         let mut first_run_of_what_enters_effect = vec![NOT_ENTERED; tree.effect_nodes.len()];
         let mut open: Vec<OpenScope> = Vec::new();
         let mut entering = Vec::new();
-        let layers = crate::display_list::effect_geometry::nearest_effects_at_or_above_where(tree, |effect, _| {
-            tree.effect_pushes_layer_at_replay(effect)
-        });
-        let nearest_layer =
-            |effect: EffectNodeIndex| layers.get(effect.0 as usize).copied().unwrap_or(EffectNodeIndex::NONE);
+        let nearest_layer = |effect: EffectNodeIndex| placing.nearest_scope_at_or_above(effect);
         let mut runs = list.runs().enumerate().peekable();
         while let Some((first, run)) = runs.next() {
             let context = run.context;

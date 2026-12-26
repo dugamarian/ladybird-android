@@ -90,7 +90,7 @@ struct ScenePlacement<'a, 'tree> {
     base: RasterSpaceIndex,
     result: PlacedScene,
     next_media: usize,
-    animated_effect: Vec<bool>,
+    why_effect_gets_layers_for_changing: Vec<Option<WhyEffectIsComposited>>,
     // Only animated anchors need reverse indices. A rejected anchor is drained once.
     runs_in_space: Vec<Vec<usize>>,
     items_in_space: Vec<Vec<usize>>,
@@ -220,7 +220,8 @@ impl ListBeingPlaced<'_> {
             placement.runs.push(self.place_run_at_or_above(i, run, space));
         }
         (placement.placed_media, placement.media_without_layers) = self.place_media(&placement.runs);
-        let animated_effect = self.animated_effects_with_layers(scene, &mut placement.animations_without_layers);
+        let why_effect_gets_layers_for_changing =
+            self.why_effects_get_layers_for_changing(scene, &mut placement.animations_without_layers);
         let mut state = ScenePlacement {
             placing: self,
             scene,
@@ -232,7 +233,7 @@ impl ListBeingPlaced<'_> {
             resolved: Vec::with_capacity(scene.items.len()),
             base: RasterSpaceIndex::VIEWPORT,
             next_media: 0,
-            animated_effect,
+            why_effect_gets_layers_for_changing,
             runs_in_space: runs_of_space,
             items_in_space: vec![Vec::new(); spaces.len()],
             result: PlacedScene {
@@ -353,16 +354,10 @@ impl ScenePlacement<'_, '_> {
                 return None;
             }
             effects_composited_around.clear();
-            let mut effect = p
-                .tree
-                .nearest_layer_at_or_above(run.context.effect)
-                .unwrap_or(EffectNodeIndex::NONE);
+            let mut effect = p.nearest_scope_at_or_above(run.context.effect);
             while effect != enclosing && !effect.is_none() {
                 let node = &p.tree.effect_nodes[effect.0 as usize];
-                let parent = p
-                    .tree
-                    .nearest_layer_at_or_above(node.parent)
-                    .unwrap_or(EffectNodeIndex::NONE);
+                let parent = p.nearest_scope_at_or_above(node.parent);
                 if p.depth_sorting.plane_of(node.spatial) == Some(plane) && effects_composited_around.is_empty() {
                     let reads_backdrop_past_what_it_draws = match &node.data {
                         EffectNodeData::Effects(effects) => effects.backdrop_filter.is_some(),
@@ -507,11 +502,7 @@ impl ScenePlacement<'_, '_> {
                             continue;
                         };
                         let parent = p.tree.effect_nodes[effect.0 as usize].parent;
-                        if p.tree
-                            .nearest_layer_at_or_above(parent)
-                            .unwrap_or(EffectNodeIndex::NONE)
-                            == *enclosing
-                        {
+                        if p.nearest_scope_at_or_above(parent) == *enclosing {
                             let (read, _) = p.backdrop_read_reach(i..i + 1, space, result.reach, reader);
                             result.read = result.read.united(read);
                             result.needs_backdrop_in_tiles = true;
@@ -579,10 +570,8 @@ impl ScenePlacement<'_, '_> {
                         Some(WhyEffectIsComposited::ItHoldsContentInAnotherSpace)
                     } else if !same_clips {
                         Some(WhyEffectIsComposited::ItsContentHasDifferentCompositeClips)
-                    } else if self.animated_effect[effect.0 as usize] {
-                        Some(WhyEffectIsComposited::TheCompositorAnimatesIt)
                     } else {
-                        why_child
+                        self.why_effect_gets_layers_for_changing[effect.0 as usize].or(why_child)
                     };
                 }
                 result.location = if all_in_own_space && same_clips {

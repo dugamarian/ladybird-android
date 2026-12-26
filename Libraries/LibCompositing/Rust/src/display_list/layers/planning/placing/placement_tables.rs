@@ -9,7 +9,7 @@
 
 use super::is_animated_space;
 use crate::display_list::animated_transform_spaces::{
-    anchors_space_of_transform_that_will_change, spatial_nodes_under_transform_animations,
+    anchors_space_of_transform_the_page_changes, spatial_nodes_under_transform_animations,
 };
 use crate::display_list::commands::{ClipMode, ClipNodeIndex, ContextRef, EffectNodeIndex, SpatialNodeIndex};
 use crate::display_list::effect_geometry::backdrop_filter_read_reach;
@@ -151,8 +151,7 @@ pub(super) struct PlacementTables {
     /// in, as it is under a node whose transform the compositor animates that anchors no space. Empty where the tree
     /// has no transform animations.
     spatial_node_moves_with_animation_samples: Vec<bool>,
-    /// Per space, whether the compositor animates the transform of its anchor, rather than only the page saying that it
-    /// will change.
+    /// Per space, whether the compositor animates the transform of its anchor, rather than only the page changing it.
     compositor_animates_anchor_of_space: Vec<bool>,
     nearest_backdrop_to_keep_uncut: Vec<EffectNodeIndex>,
     /// Per effect, whether the frame filters the page below it whatever layers the list gets, so that only the frame
@@ -177,7 +176,7 @@ impl PlacementTables {
         let compositor_animates_anchor_of_space = spaces
             .spaces()
             .iter()
-            .map(|space| is_animated_space(space) && !anchors_space_of_transform_that_will_change(tree, space.anchor))
+            .map(|space| is_animated_space(space) && !anchors_space_of_transform_the_page_changes(tree, space.anchor))
             .collect();
         let nearest_backdrop_to_keep_uncut =
             crate::display_list::effect_geometry::nearest_effects_at_or_above_where(tree, |effect, node| {

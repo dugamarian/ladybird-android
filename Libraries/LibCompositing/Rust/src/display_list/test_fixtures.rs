@@ -23,8 +23,9 @@ use crate::visual_animation::{
 };
 use crate::visual_context::scroll_state::NO_SCROLL_STATE_SLOT;
 use crate::visual_context::{
-    BackdropFilterData, CompositorScrollNodeRecord, CompositorScrollTable, EffectNodeData, EffectsData, ScrollData,
-    SpatialData, StickyData, TransformData, TransformDataRole, VisualContextTree,
+    BackdropFilterData, CompositorScrollNodeRecord, CompositorScrollTable, EffectNodeData, EffectsData,
+    NodesThePageKeepsChanging, ScrollData, SpatialData, StickyData, TransformData, TransformDataRole,
+    VisualContextTree,
 };
 use libgfx_rust::{
     Color, CompositingAndBlendingOperator, CornerRadii, FloatMatrix4x4, FloatPoint, FloatRect, FloatSize, IntRect,
@@ -315,6 +316,15 @@ impl ListOfOneChunk {
     }
 
     pub fn planned(&self, tree: &VisualContextTree, scroll_offsets: &[FloatPoint]) -> PlannedLayers {
+        self.planned_while_the_page_keeps_changing(&NodesThePageKeepsChanging::default(), tree, scroll_offsets)
+    }
+
+    pub fn planned_while_the_page_keeps_changing(
+        &self,
+        nodes_the_page_keeps_changing: &NodesThePageKeepsChanging,
+        tree: &VisualContextTree,
+        scroll_offsets: &[FloatPoint],
+    ) -> PlannedLayers {
         plan_layer_stack(&LayerStackInputs {
             list: &self.storage(),
             tree,
@@ -322,6 +332,7 @@ impl ListOfOneChunk {
             viewport_rect: VIEWPORT,
             scrollers_in_use: &tree.compositor_scroll_table().scrollers_a_wheel_can_scroll(),
             still_canvases: &[],
+            nodes_the_page_keeps_changing,
         })
     }
 

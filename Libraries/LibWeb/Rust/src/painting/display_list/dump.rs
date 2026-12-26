@@ -370,8 +370,8 @@ pub unsafe extern "C" fn painting_dump(
     let tree_of_layer_plans = crate::painting::visual_context::VisualContextTree::with_visual_viewport_at_identity(
         &published_visual_context_tree,
     );
-    // Only the compositor knows which scrollers are in use, so the plan here is made as if every scroller that a wheel
-    // can scroll were.
+    // Only the compositor knows which scrollers are in use and which nodes the page keeps changing, so the plan here is
+    // made as if every scroller that a wheel can scroll were in use and the page changed none.
     let planned_layers = plan_layer_stack(&LayerStackInputs {
         list: &display_list,
         tree: &tree_of_layer_plans,
@@ -381,6 +381,7 @@ pub unsafe extern "C" fn painting_dump(
             .compositor_scroll_table()
             .scrollers_a_wheel_can_scroll(),
         still_canvases: &[],
+        nodes_the_page_keeps_changing: &Default::default(),
     });
     let layer_records = LayerRecords::of(
         &display_list,

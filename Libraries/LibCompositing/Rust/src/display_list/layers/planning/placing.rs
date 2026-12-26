@@ -143,6 +143,9 @@ struct ListBeingPlaced<'a> {
     effect_facts: Vec<EffectFacts>,
     filter_inputs: Option<(Vec<EffectNodeIndex>, FiltersOfEffects)>,
     effects_in_paint_order_with_outer_before_inner: Vec<EffectNodeIndex>,
+    effect_can_be_group_for_the_page_changing_it: Vec<bool>,
+    /// Per effect, the nearest effect at or above it that the scene has a scope for where it holds runs.
+    nearest_scope_at_or_above_by_effect_index: Vec<EffectNodeIndex>,
     scrollbar_nodes_by_run: FastMap<usize, SpatialNodeIndex>,
     still_canvases: &'a [CanvasId],
     content_shows_nowhere_by_effect_index: Vec<bool>,
@@ -257,6 +260,17 @@ impl<'a> ListBeingPlaced<'a> {
                 let inside = FiltersOfEffects::of(tree, Some(&enclosing), true);
                 (enclosing, inside)
             });
+        let effect_can_be_group_for_the_page_changing_it =
+            composited_effects::effects_that_can_be_groups_for_the_page_changing_them(
+                tree,
+                &effect_facts,
+                &inputs.nodes_the_page_keeps_changing.effects,
+            );
+        let nearest_scope_at_or_above_by_effect_index =
+            crate::display_list::effect_geometry::nearest_effects_at_or_above_where(tree, |effect, _| {
+                tree.effect_pushes_layer_at_replay(effect)
+                    || effect_can_be_group_for_the_page_changing_it[effect.0 as usize]
+            });
         Self {
             tree,
             list,
@@ -270,6 +284,8 @@ impl<'a> ListBeingPlaced<'a> {
             effect_facts,
             filter_inputs,
             effects_in_paint_order_with_outer_before_inner,
+            effect_can_be_group_for_the_page_changing_it,
+            nearest_scope_at_or_above_by_effect_index,
             scrollbar_nodes_by_run: list
                 .summary()
                 .live_content_records
@@ -400,6 +416,13 @@ impl<'a> ListBeingPlaced<'a> {
         }
         self.tables
             .composite_clips_in(self.tree, self.geometries, context, space, filters_drawn_in_tiles)
+    }
+
+    fn nearest_scope_at_or_above(&self, effect: EffectNodeIndex) -> EffectNodeIndex {
+        self.nearest_scope_at_or_above_by_effect_index
+            .get(effect.0 as usize)
+            .copied()
+            .unwrap_or(EffectNodeIndex::NONE)
     }
 
     fn facts_of(&self, effect: EffectNodeIndex) -> &EffectFacts {

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+mod changes_by_page;
 pub mod ffi_types;
 pub mod queries;
 pub mod scroll_state;
@@ -26,6 +27,7 @@ use scroll_state::{NO_SCROLL_STATE_SLOT, ScrollStateSlot};
 pub use crate::display_list::commands::{
     ClipMode, ClipNodeIndex, ContextRef, EffectNodeIndex, SpatialNodeIndex, UniqueNodeId, VISUAL_VIEWPORT_NODE_INDEX,
 };
+pub use changes_by_page::{NodesThePageKeepsChanging, TransformsAndEffects};
 pub use queries::{ClipBehavior, should_cull_back_face};
 pub use scroll_table::{
     CompositorScrollNodeKind, CompositorScrollNodeRecord, CompositorScrollTable, CompositorSnapAreaRecord,
@@ -825,6 +827,13 @@ pub struct VisualContextTree {
     compositor_scroll_table: CompositorScrollTable,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WhatOfTreesIsCompared {
+    Everything,
+    EverythingBelowVisualViewport,
+    WhatPlansOfLayersRead,
+}
+
 // A tree is shared by the arena, recordings, display list storages and presentations; any thread may come to hold it.
 const _: () = {
     const fn assert_send_and_sync<T: Send + Sync>() {}
@@ -1033,16 +1042,23 @@ impl VisualContextTree {
     /// holds for the other. What only the main thread reads is left out: which slots are free, and the scroll state
     /// slots and the paintables of scroll nodes and sticky boxes, which a tree from another process does not carry.
     pub fn has_same_content_as(&self, other: &Self) -> bool {
-        self.has_same_content_but_maybe_the_visual_viewport_as(other, false)
+        self.compares_as(other, WhatOfTreesIsCompared::Everything)
     }
 
     /// Whether the tree is what `other` is in everything but which copy it is and where the visual viewport is, so that
-    /// a plan of layers made under one holds under the other.
+    /// a plan of layers made under one holds under the other, and so does what is worked out below the visual viewport.
     pub fn has_same_content_below_the_visual_viewport_as(&self, other: &Self) -> bool {
-        self.has_same_content_but_maybe_the_visual_viewport_as(other, true)
+        self.compares_as(other, WhatOfTreesIsCompared::EverythingBelowVisualViewport)
     }
 
-    fn has_same_content_but_maybe_the_visual_viewport_as(&self, other: &Self, ignores_visual_viewport: bool) -> bool {
+    /// Whether a plan of layers made under one of the trees holds under the other, as they differ in nothing a plan
+    /// reads: in where the visual viewport is, and in how far opacities let what is inside them show.
+    pub fn plans_layers_alike_as(&self, other: &Self) -> bool {
+        self.compares_as(other, WhatOfTreesIsCompared::WhatPlansOfLayersRead)
+    }
+
+    fn compares_as(&self, other: &Self, compared: WhatOfTreesIsCompared) -> bool {
+        let ignores_visual_viewport = compared != WhatOfTreesIsCompared::Everything;
         self.structural_epoch == other.structural_epoch
             && self.animation_samples_taken_from_copy == other.animation_samples_taken_from_copy
             && self.root_isolation_effect == other.root_isolation_effect
@@ -1058,7 +1074,22 @@ impl VisualContextTree {
                             || node.data.has_same_content_as(&other_node.data))
                 })
             && self.clip_nodes == other.clip_nodes
-            && self.effect_nodes == other.effect_nodes
+            && match compared {
+                WhatOfTreesIsCompared::WhatPlansOfLayersRead => {
+                    self.effect_nodes.len() == other.effect_nodes.len()
+                        && self
+                            .effect_nodes
+                            .iter()
+                            .zip(&other.effect_nodes)
+                            .all(|(node, other_node)| {
+                                node.parent == other_node.parent
+                                    && node.spatial == other_node.spatial
+                                    && node.output_clip == other_node.output_clip
+                                    && changes_by_page::effect_nodes_plan_layers_alike(&node.data, &other_node.data)
+                            })
+                }
+                _ => self.effect_nodes == other.effect_nodes,
+            }
             && self.sampled_background_color_by_effect_index == other.sampled_background_color_by_effect_index
             && self.visual_animations == other.visual_animations
             && self.compositor_scroll_table == other.compositor_scroll_table

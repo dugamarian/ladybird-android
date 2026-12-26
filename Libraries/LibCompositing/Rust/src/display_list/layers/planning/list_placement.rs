@@ -97,6 +97,7 @@ pub enum WhyEffectIsComposited {
     ItHoldsAnEffectTheCompositorComposites,
     ItHoldsMedia(LiveContent),
     TheCompositorAnimatesIt,
+    ThePageKeepsChangingIt,
     ItHoldsContentInAnotherSpace,
     ItsContentHasDifferentCompositeClips,
 }
@@ -116,6 +117,7 @@ impl std::fmt::Display for WhyEffectIsComposited {
                 return write!(formatter, "it holds a {} with a layer of its own", media_name(*content));
             }
             WhyEffectIsComposited::TheCompositorAnimatesIt => "the compositor animates it",
+            WhyEffectIsComposited::ThePageKeepsChangingIt => "the page keeps changing it",
             WhyEffectIsComposited::ItsContentHasDifferentCompositeClips => "its content has different composite clips",
             WhyEffectIsComposited::ItHoldsContentInAnotherSpace => "it holds content in another raster space",
         })

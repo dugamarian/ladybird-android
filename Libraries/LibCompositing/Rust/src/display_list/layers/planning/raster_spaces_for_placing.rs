@@ -10,7 +10,8 @@
 //! space.
 
 use crate::display_list::animated_transform_spaces::{
-    anchors_space_of_transform_that_will_change, raster_scale_of_transform_that_will_change,
+    RasterOfTransform, anchors_space_of_transform_the_page_changes, raster_of_transform_the_page_changes,
+    raster_shown_pixel_for_pixel,
 };
 use crate::display_list::commands::{EffectNodeIndex, SpatialNodeIndex, VISUAL_VIEWPORT_NODE_INDEX};
 use crate::display_list::effect_geometry::filter_may_spread_at_some_sample;
@@ -24,7 +25,9 @@ use crate::display_list::placement::{
 use crate::display_list::plane_spaces::{plane_is_shown_in_perspective, raster_scale_of_plane};
 use crate::display_list::reach::Reach;
 use crate::host::FfiVisualAnimationTargetKind;
-use crate::visual_context::{SpatialNodeTransforms, VisualContextTree, WorldTransformsWorkedOutAsRead};
+use crate::visual_context::{
+    NodesThePageKeepsChanging, SpatialNodeTransforms, VisualContextTree, WorldTransformsWorkedOutAsRead,
+};
 use libgfx_rust::{FloatPoint, FloatRect, IntRect};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -128,30 +131,46 @@ fn extent_of_space(
     enclosing_int_rect_within_extent_limit(extent)
 }
 
-/// What plans of layers work out of a tree and the scrollers in use on it alone, once for every plan under those: the
-/// anchors of the raster spaces the tree offers, how each that is a plane is rastered, and per spatial node, whether the
-/// node moves on its own relative to those spaces, and whether a plan leaves out the scroll offset of the node.
+/// What plans of layers work out of a tree, the scrollers in use on it and the nodes the page keeps changing of it alone,
+/// once for every plan under those: the anchors of the raster spaces the tree offers, how each that is a plane or a
+/// transform the page changes is rastered, and per spatial node, whether the node moves on its own relative to those
+/// spaces, and whether a plan leaves out the scroll offset of the node.
 #[derive(Debug)]
 pub(super) struct RasterSpaceAnchorsOfTree {
     pub(super) scrollers_in_use: Arc<[SpatialNodeIndex]>,
     pub(super) anchors: Vec<SpatialNodeIndex>,
     raster_by_plane: HashMap<u32, RasterOfPlane>,
-    raster_scale_by_transform_that_will_change: HashMap<u32, f32>,
+    raster_by_transform_the_page_changes: HashMap<u32, RasterOfTransform>,
     spatial_node_moves_on_its_own: Arc<[bool]>,
     pub(super) leaves_out_scroll_offset_of_node: Vec<bool>,
 }
 
 impl RasterSpaceAnchorsOfTree {
-    /// The anchors of `tree`, where a plane or a transform that will change that `earlier` anchors of a tree with the
+    /// The anchors of `tree`, where a plane or a transform the page changes that `earlier` anchors of a tree with the
     /// same nodes rastered at a scale keeps that scale while it suits it. A plane is rastered in its own coordinates
     /// where the tree shows it in perspective, where the plane around it is rastered so, and where the compositor
-    /// animates a plane; any other plane is rastered as content of the space around the planes.
+    /// animates a plane; any other plane is rastered as content of the space around the planes. A transform the page
+    /// kept changing that is at rest has its content rastered as a frame shows it pixel for pixel, or has no space
+    /// where no raster of its own does, so that what comes to rest is as sharp as if it had never moved.
     pub(super) fn of(
         tree: &VisualContextTree,
         scrollers_in_use: Arc<[SpatialNodeIndex]>,
+        nodes_the_page_keeps_changing: &NodesThePageKeepsChanging,
         earlier: Option<&RasterSpaceAnchorsOfTree>,
     ) -> Self {
-        let anchors = raster_space_anchors(tree, &scrollers_in_use);
+        let raster_of_transforms_at_rest: HashMap<u32, Option<RasterOfTransform>> = nodes_the_page_keeps_changing
+            .transforms_at_rest
+            .iter()
+            .filter(|node| tree.is_css_transform(**node))
+            .map(|&node| (node.0, raster_shown_pixel_for_pixel(tree, node)))
+            .collect();
+        let transforms_that_move_or_show_pixel_for_pixel: Vec<SpatialNodeIndex> = nodes_the_page_keeps_changing
+            .transforms
+            .iter()
+            .copied()
+            .filter(|node| !matches!(raster_of_transforms_at_rest.get(&node.0), Some(None)))
+            .collect();
+        let anchors = raster_space_anchors(tree, &scrollers_in_use, &transforms_that_move_or_show_pixel_for_pixel);
         // No other anchor is in a context that sorts its planes by depth.
         let roots_of_contexts_sorting_planes_by_depth = tree.roots_of_contexts_sorting_planes_by_depth();
         let compositor_animates_a_plane = tree.transform_animation_animates_plane_of_sorting_context();
@@ -184,29 +203,29 @@ impl RasterSpaceAnchorsOfTree {
             };
             raster_by_plane.insert(plane.0, raster);
         }
-        let raster_scale_by_transform_that_will_change = anchors
+        let raster_by_transform_the_page_changes = anchors
             .iter()
             .filter(|&&anchor| {
-                !raster_by_plane.contains_key(&anchor.0) && anchors_space_of_transform_that_will_change(tree, anchor)
+                !raster_by_plane.contains_key(&anchor.0) && anchors_space_of_transform_the_page_changes(tree, anchor)
             })
             .map(|&anchor| {
-                let earlier_raster_scale = earlier.and_then(|earlier| {
-                    earlier
-                        .raster_scale_by_transform_that_will_change
-                        .get(&anchor.0)
-                        .copied()
-                });
-                (
-                    anchor.0,
-                    raster_scale_of_transform_that_will_change(tree, anchor, earlier_raster_scale),
-                )
+                let raster = raster_of_transforms_at_rest
+                    .get(&anchor.0)
+                    .copied()
+                    .flatten()
+                    .unwrap_or_else(|| {
+                        let earlier_raster = earlier
+                            .and_then(|earlier| earlier.raster_by_transform_the_page_changes.get(&anchor.0).copied());
+                        raster_of_transform_the_page_changes(tree, anchor, earlier_raster)
+                    });
+                (anchor.0, raster)
             })
             .collect();
         let spatial_node_moves_on_its_own =
             spatial_nodes_that_move_on_their_own_relative_to_spaces_at(tree, &scrollers_in_use, &anchors);
         Self {
             raster_by_plane,
-            raster_scale_by_transform_that_will_change,
+            raster_by_transform_the_page_changes,
             leaves_out_scroll_offset_of_node: spatial_nodes_whose_scroll_offset_placement_leaves_out(
                 tree,
                 &scrollers_in_use,
@@ -246,7 +265,7 @@ impl RasterSpacesForPlacing {
                 |anchor| anchors_of_tree.raster_by_plane.get(&anchor.0).copied(),
                 |anchor| {
                     anchors_of_tree
-                        .raster_scale_by_transform_that_will_change
+                        .raster_by_transform_the_page_changes
                         .get(&anchor.0)
                         .copied()
                 },

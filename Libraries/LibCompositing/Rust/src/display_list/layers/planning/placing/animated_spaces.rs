@@ -49,12 +49,16 @@ impl ListBeingPlaced<'_> {
     }
 
     pub(super) fn sweep_animated_rect(&self, space: &RasterSpace, rect: IntRect) -> Option<IntRect> {
-        let RasterSpaceAnchorKind::AnimatedTransform { raster_scale } = space.anchor_kind else {
+        let RasterSpaceAnchorKind::AnimatedTransform {
+            raster_scale,
+            raster_translation,
+        } = space.anchor_kind
+        else {
             unreachable!("only animated spaces are swept through a transform");
         };
         let rect_in_anchor_space = FloatRect::new(
-            rect.x as f32 / raster_scale,
-            rect.y as f32 / raster_scale,
+            (rect.x as f32 - raster_translation.x) / raster_scale,
+            (rect.y as f32 - raster_translation.y) / raster_scale,
             rect.width as f32 / raster_scale,
             rect.height as f32 / raster_scale,
         );

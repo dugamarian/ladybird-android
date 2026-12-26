@@ -1,0 +1,293 @@
+/*
+ * Copyright (c) 2026-present, the Ladybird developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+//! What a page changes of a tree without changing which nodes the tree has: the values of single nodes, as a script
+//! does that moves boxes or fades them with each step of a scroll.
+
+use super::{EffectNodeData, EffectNodeIndex, EffectsData, SpatialData, SpatialNodeIndex, VisualContextTree};
+use crate::display_list::commands::VISUAL_VIEWPORT_NODE_INDEX;
+
+/// Nodes of CSS transforms and nodes of effects of a tree, each kind in the order of their indices.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TransformsAndEffects {
+    pub transforms: Vec<SpatialNodeIndex>,
+    pub effects: Vec<EffectNodeIndex>,
+}
+
+/// The nodes of a tree that the page keeps changing from one tree to the next, as the compositor that draws the trees
+/// notices, each kind in the order of their indices.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodesThePageKeepsChanging {
+    /// The nodes of CSS transforms.
+    pub transforms: Vec<SpatialNodeIndex>,
+    /// Those of `transforms` that the page has left alone for a while, as after a scroll.
+    pub transforms_at_rest: Vec<SpatialNodeIndex>,
+    /// The nodes of effects whose opacity or filter changes.
+    pub effects: Vec<EffectNodeIndex>,
+}
+
+impl VisualContextTree {
+    /// The nodes of CSS transforms that transform their content otherwise than in `earlier`, and the nodes of effects
+    /// whose opacity or filter is another there. `earlier` has the nodes this tree has.
+    pub fn transforms_and_effects_with_other_values_than(&self, earlier: &Self) -> TransformsAndEffects {
+        debug_assert_eq!(self.structural_epoch, earlier.structural_epoch);
+        let has_other_transform = |data: &SpatialData, earlier: &SpatialData| match (data, earlier) {
+            (SpatialData::Transform(transform), SpatialData::Transform(earlier)) => {
+                transform.matrix != earlier.matrix || transform.origin != earlier.origin
+            }
+            _ => false,
+        };
+        let has_other_opacity_or_filter = |data: &EffectNodeData, earlier: &EffectNodeData| match (data, earlier) {
+            (EffectNodeData::Effects(effects), EffectNodeData::Effects(earlier)) => {
+                effects.opacity != earlier.opacity || effects.filter != earlier.filter
+            }
+            _ => false,
+        };
+        TransformsAndEffects {
+            transforms: (0u32..)
+                .map(SpatialNodeIndex)
+                .zip(self.spatial_nodes.iter().zip(&earlier.spatial_nodes))
+                .filter(|(index, (node, earlier))| {
+                    self.is_css_transform(*index) && has_other_transform(&node.data, &earlier.data)
+                })
+                .map(|(index, _)| index)
+                .collect(),
+            effects: (0u32..)
+                .map(EffectNodeIndex)
+                .zip(self.effect_nodes.iter().zip(&earlier.effect_nodes))
+                .filter(|(_, (node, earlier))| has_other_opacity_or_filter(&node.data, &earlier.data))
+                .map(|(index, _)| index)
+                .collect(),
+        }
+    }
+
+    /// Whether the node is one of a CSS transform, which the zoom of the visual viewport is not.
+    pub fn is_css_transform(&self, node: SpatialNodeIndex) -> bool {
+        node != VISUAL_VIEWPORT_NODE_INDEX
+            && matches!(
+                self.spatial_nodes.get(node.0 as usize).map(|node| &node.data),
+                Some(SpatialData::Transform(transform)) if transform.role.is_css_transform()
+            )
+    }
+
+    /// Whether the node is one of effects that a page can change the opacity or the filter of.
+    pub fn is_effects_node(&self, node: EffectNodeIndex) -> bool {
+        matches!(
+            self.effect_nodes.get(node.0 as usize).map(|node| &node.data),
+            Some(EffectNodeData::Effects(_))
+        )
+    }
+
+    /// Whether `earlier`, a tree of another structure that this one came after, has the CSS transform that this tree has
+    /// at `node`, as far as the place of the transform tells.
+    pub fn has_transform_of_earlier_tree_at(&self, earlier: &Self, node: SpatialNodeIndex) -> bool {
+        self.is_css_transform(node)
+            && earlier.is_css_transform(node)
+            && self.spatial_nodes[node.0 as usize].parent == earlier.spatial_nodes[node.0 as usize].parent
+    }
+
+    /// Whether `earlier`, a tree of another structure that this one came after, has the effects that this tree has at
+    /// `node`, as far as the place of the effects tells.
+    pub fn has_effects_of_earlier_tree_at(&self, earlier: &Self, node: EffectNodeIndex) -> bool {
+        if !self.is_effects_node(node) || !earlier.is_effects_node(node) {
+            return false;
+        }
+        let (effects, earlier_effects) = (
+            &self.effect_nodes[node.0 as usize],
+            &earlier.effect_nodes[node.0 as usize],
+        );
+        (effects.parent, effects.spatial) == (earlier_effects.parent, earlier_effects.spatial)
+    }
+
+    /// Whether the node is one of effects that leave their content as it is, which a tree has where the page says that
+    /// they will change.
+    pub fn is_effects_node_without_effect(&self, node: EffectNodeIndex) -> bool {
+        matches!(
+            self.effect_nodes.get(node.0 as usize).map(|node| &node.data),
+            Some(EffectNodeData::Effects(effects)) if !effects.needs_layer()
+        )
+    }
+}
+
+/// Whether a plan of layers reads the same of both opacities: whether what is inside the effect shows, and whether the
+/// effect composites it as a group.
+fn opacities_plan_layers_alike(opacity: f32, other: f32) -> bool {
+    let is_between = |opacity: f32| opacity > 0.0 && opacity < 1.0;
+    opacity == other || (is_between(opacity) && is_between(other))
+}
+
+/// Whether plans of layers read the same of both nodes.
+pub(super) fn effect_nodes_plan_layers_alike(data: &EffectNodeData, other: &EffectNodeData) -> bool {
+    let (EffectNodeData::Effects(effects), EffectNodeData::Effects(other)) = (data, other) else {
+        return data == other;
+    };
+    let EffectsData {
+        opacity,
+        blend_mode,
+        filter,
+        backdrop_filter,
+        isolation,
+    } = effects;
+    opacities_plan_layers_alike(*opacity, other.opacity)
+        && *blend_mode == other.blend_mode
+        && *filter == other.filter
+        && *backdrop_filter == other.backdrop_filter
+        && *isolation == other.isolation
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::visual_context::test_nodes::{effects, scroll, transform};
+    use crate::visual_context::{ClipNodeIndex, TransformData};
+    use libgfx_rust::{FloatPoint, translation_matrix};
+
+    struct TreeWithBoxes {
+        tree: VisualContextTree,
+        scroller: SpatialNodeIndex,
+        boxes: [SpatialNodeIndex; 2],
+        groups: [EffectNodeIndex; 2],
+    }
+
+    fn tree_with_boxes() -> TreeWithBoxes {
+        let mut tree = VisualContextTree::create_identity();
+        let scroller = tree.append_spatial(scroll(), VISUAL_VIEWPORT_NODE_INDEX);
+        let boxes = [0.0, 100.0].map(|y| {
+            tree.append_spatial(
+                SpatialData::Transform(transform(translation_matrix(0.0, y, 0.0))),
+                scroller,
+            )
+        });
+        let groups = [1.0, 0.5]
+            .map(|opacity| tree.append_effect(effects(opacity), EffectNodeIndex::NONE, scroller, ClipNodeIndex::NONE));
+        TreeWithBoxes {
+            tree,
+            scroller,
+            boxes,
+            groups,
+        }
+    }
+
+    fn transform_of(tree: &mut VisualContextTree, node: SpatialNodeIndex) -> &mut TransformData {
+        let SpatialData::Transform(transform) = &mut tree.spatial_nodes[node.0 as usize].data else {
+            unreachable!("the node holds a transform")
+        };
+        transform
+    }
+
+    fn effects_of(tree: &mut VisualContextTree, node: EffectNodeIndex) -> &mut EffectsData {
+        let EffectNodeData::Effects(effects) = &mut tree.effect_nodes[node.0 as usize].data else {
+            unreachable!("the node holds effects")
+        };
+        effects
+    }
+
+    #[test]
+    fn the_transforms_and_effects_with_other_values_are_those_the_page_changed() {
+        let TreeWithBoxes {
+            tree: earlier,
+            boxes,
+            groups,
+            ..
+        } = tree_with_boxes();
+        let mut tree = earlier.clone();
+        assert_eq!(
+            tree.transforms_and_effects_with_other_values_than(&earlier),
+            TransformsAndEffects::default()
+        );
+        transform_of(&mut tree, boxes[1]).matrix = translation_matrix(0.0, 101.0, 0.0);
+        effects_of(&mut tree, groups[0]).opacity = 0.9;
+        assert_eq!(
+            tree.transforms_and_effects_with_other_values_than(&earlier),
+            TransformsAndEffects {
+                transforms: vec![boxes[1]],
+                effects: vec![groups[0]],
+            }
+        );
+        let before_origin_changed = tree.clone();
+        transform_of(&mut tree, boxes[0]).origin = FloatPoint { x: 5.0, y: 5.0 };
+        assert_eq!(
+            tree.transforms_and_effects_with_other_values_than(&before_origin_changed)
+                .transforms,
+            [boxes[0]]
+        );
+    }
+
+    #[test]
+    fn a_pinch_zoom_is_no_change_of_a_transform_of_the_page() {
+        let earlier = tree_with_boxes().tree;
+        let mut tree = earlier.clone();
+        transform_of(&mut tree, VISUAL_VIEWPORT_NODE_INDEX).matrix = libgfx_rust::scale_matrix(2.0, 2.0, 1.0);
+        assert_eq!(
+            tree.transforms_and_effects_with_other_values_than(&earlier),
+            TransformsAndEffects::default()
+        );
+        assert!(!tree.is_css_transform(VISUAL_VIEWPORT_NODE_INDEX));
+    }
+
+    #[test]
+    fn only_transforms_of_the_page_and_groups_of_effects_are_nodes_the_page_can_keep_changing() {
+        let TreeWithBoxes {
+            tree,
+            scroller,
+            boxes,
+            groups,
+        } = tree_with_boxes();
+        assert!(tree.is_css_transform(boxes[0]));
+        assert!(!tree.is_css_transform(scroller));
+        assert!(!tree.is_css_transform(SpatialNodeIndex(tree.spatial_nodes.len() as u32)));
+        assert!(tree.is_effects_node(groups[0]));
+        assert!(!tree.is_effects_node(EffectNodeIndex::NONE));
+        assert!(tree.is_effects_node_without_effect(groups[0]));
+        assert!(!tree.is_effects_node_without_effect(groups[1]));
+    }
+
+    #[test]
+    fn a_node_of_a_tree_of_another_structure_is_told_by_its_index_and_its_parent() {
+        let TreeWithBoxes {
+            tree: earlier,
+            scroller,
+            boxes,
+            groups,
+        } = tree_with_boxes();
+        let mut tree = earlier.clone();
+        let box_in_box = tree.append_spatial(
+            SpatialData::Transform(transform(translation_matrix(1.0, 0.0, 0.0))),
+            boxes[0],
+        );
+        let group_in_group = tree.append_effect(effects(0.5), groups[0], scroller, ClipNodeIndex::NONE);
+        tree.spatial_nodes[boxes[1].0 as usize].parent = boxes[0];
+        assert!(tree.has_transform_of_earlier_tree_at(&earlier, boxes[0]));
+        assert!(!tree.has_transform_of_earlier_tree_at(&earlier, boxes[1]));
+        assert!(!tree.has_transform_of_earlier_tree_at(&earlier, box_in_box));
+        assert!(!earlier.has_transform_of_earlier_tree_at(&tree, box_in_box));
+        assert!(tree.has_effects_of_earlier_tree_at(&earlier, groups[1]));
+        assert!(!tree.has_effects_of_earlier_tree_at(&earlier, group_in_group));
+    }
+
+    #[test]
+    fn plans_of_layers_read_only_whether_an_opacity_hides_or_groups_its_content() {
+        assert!(opacities_plan_layers_alike(0.25, 0.75));
+        assert!(opacities_plan_layers_alike(0.0, 0.0));
+        assert!(opacities_plan_layers_alike(1.0, 1.0));
+        assert!(!opacities_plan_layers_alike(0.0, 0.25));
+        assert!(!opacities_plan_layers_alike(0.75, 1.0));
+        assert!(!opacities_plan_layers_alike(0.0, 1.0));
+
+        let TreeWithBoxes {
+            tree, boxes, groups, ..
+        } = tree_with_boxes();
+        let mut faded = tree.clone();
+        effects_of(&mut faded, groups[1]).opacity = 0.25;
+        assert!(tree.plans_layers_alike_as(&faded));
+        let mut grouped = tree.clone();
+        effects_of(&mut grouped, groups[0]).opacity = 0.25;
+        assert!(!tree.plans_layers_alike_as(&grouped));
+        let mut moved = tree.clone();
+        transform_of(&mut moved, boxes[0]).matrix = translation_matrix(0.0, 1.0, 0.0);
+        assert!(!tree.plans_layers_alike_as(&moved));
+    }
+}

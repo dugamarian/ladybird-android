@@ -16,13 +16,24 @@ use libgfx_rust::{
 use std::cell::RefCell;
 use std::sync::Arc;
 
-/// A spatial node whose subtree a table maps into the node's own coordinates times `raster_scale`, under the root's
-/// parent matrix, rather than through the node's transform, which the compositor animates: the subtree lands alike in
-/// every sample of the animation.
+/// A spatial node whose subtree a table maps into the node's own coordinates times `raster_scale`, moved by
+/// `raster_translation`, under the root's parent matrix, rather than through the node's transform, which the compositor
+/// animates or the page keeps changing: the subtree lands alike whatever the transform is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RasterRoot {
     pub anchor: SpatialNodeIndex,
     pub raster_scale: f32,
+    pub raster_translation: FloatPoint,
+}
+
+impl RasterRoot {
+    fn matrix(&self) -> FloatMatrix4x4 {
+        let scale = scale_matrix(self.raster_scale, self.raster_scale, 1.0);
+        if self.raster_translation == FloatPoint::default() {
+            return scale;
+        }
+        translation_matrix(self.raster_translation.x, self.raster_translation.y, 0.0).multiplied(scale)
+    }
 }
 
 /// Homogeneous coordinates this close to the eye plane have no meaningful projection.
@@ -126,8 +137,7 @@ fn entry_of_spatial_node(
     let raster_root_here = raster_root.filter(|raster_root| raster_root.anchor == node);
     let local_outside_raster_root = raster_root_here.map(|_| local);
     if let Some(raster_root) = raster_root_here {
-        let scale = scale_matrix(raster_root.raster_scale, raster_root.raster_scale, 1.0);
-        local.matrix = scale;
+        local.matrix = raster_root.matrix();
         local.flattens_inherited_transform = false;
     }
     let keeps_content_on_whole_device_pixels =
@@ -713,8 +723,11 @@ mod tests {
         let raster = world_with_raster_root(Some(RasterRoot {
             anchor: flipped,
             raster_scale: 2.0,
+            raster_translation: FloatPoint { x: 0.25, y: 0.5 },
         }));
-        assert!(raster.draw_matrix(marker) == scale_matrix(2.0, 2.0, 1.0));
+        assert!(
+            raster.draw_matrix(marker) == translation_matrix(0.25, 0.5, 0.0).multiplied(scale_matrix(2.0, 2.0, 1.0))
+        );
         assert!(raster.is_backface_culled(marker));
     }
 }
