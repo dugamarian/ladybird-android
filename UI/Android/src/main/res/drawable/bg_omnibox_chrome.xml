@@ -1,4 +1,4 @@
-<!-- The address bar on the indigo toolbar: a pill of translucent white. -->
+<!-- The address field on the toolbar, and find in page's: a plain pill, a shade off the toolbar. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <solid android:color="@color/chrome_omnibox" />
     <corners android:radius="999dp" />

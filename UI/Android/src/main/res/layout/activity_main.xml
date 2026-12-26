@@ -146,15 +146,15 @@
                     android:id="@+id/close_button"
                     style="@style/ToolbarIconButton"
                     android:contentDescription="@string/close"
-                    android:src="@drawable/ic_close"
+                    android:src="@drawable/ic_bar_close"
                     android:visibility="gone" />
 
                 <LinearLayout
                     android:id="@+id/omnibox"
                     android:layout_width="0dp"
-                    android:layout_height="44dp"
+                    android:layout_height="40dp"
                     android:layout_marginStart="8dp"
-                    android:layout_marginEnd="2dp"
+                    android:layout_marginEnd="4dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_omnibox_chrome"
                     android:gravity="center_vertical"
@@ -162,14 +162,16 @@
 
                     <ImageButton
                         android:id="@+id/security_icon"
-                        android:layout_width="38dp"
-                        android:layout_height="38dp"
-                        android:layout_marginStart="5dp"
+                        android:layout_width="40dp"
+                        android:layout_height="40dp"
                         android:background="?attr/selectableItemBackgroundBorderless"
                         android:contentDescription="@string/page_info"
-                        android:padding="10dp"
+                        android:paddingStart="14dp"
+                        android:paddingTop="11dp"
+                        android:paddingEnd="8dp"
+                        android:paddingBottom="11dp"
                         android:scaleType="fitCenter"
-                        android:src="@drawable/ic_search" />
+                        android:src="@drawable/ic_bar_search" />
 
                     <EditText
                         android:id="@+id/url_field"
@@ -182,24 +184,24 @@
                         android:imeOptions="actionGo|flagNoExtractUi"
                         android:importantForAutofill="no"
                         android:inputType="textUri"
-                        android:paddingStart="2dp"
-                        android:paddingEnd="4dp"
+                        android:paddingStart="0dp"
+                        android:paddingEnd="12dp"
                         android:selectAllOnFocus="true"
                         android:singleLine="true"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_secondary"
-                        android:textSize="16sp" />
+                        android:textSize="15sp" />
 
                     <ImageButton
                         android:id="@+id/clear_button"
-                        android:layout_width="38dp"
-                        android:layout_height="38dp"
-                        android:layout_marginEnd="5dp"
+                        android:layout_width="40dp"
+                        android:layout_height="40dp"
+                        android:layout_marginEnd="2dp"
                         android:background="?attr/selectableItemBackgroundBorderless"
                         android:contentDescription="@string/clear"
                         android:padding="10dp"
                         android:scaleType="fitCenter"
-                        android:src="@drawable/ic_close"
+                        android:src="@drawable/ic_bar_close"
                         android:visibility="gone" />
                 </LinearLayout>
 
@@ -208,19 +210,19 @@
                     style="@style/ToolbarIconButton"
                     android:layout_width="44dp"
                     android:contentDescription="@string/new_tab"
-                    android:src="@drawable/ic_add" />
+                    android:src="@drawable/ic_bar_add" />
 
                 <FrameLayout
                     android:id="@+id/tab_switcher_button"
-                    android:layout_width="48dp"
+                    android:layout_width="44dp"
                     android:layout_height="48dp"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="@string/switch_tabs">
 
                     <TextView
                         android:id="@+id/tab_count"
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
                         android:layout_gravity="center"
                         android:background="@drawable/bg_tab_counter"
                         android:fontFamily="sans-serif-medium"
@@ -233,8 +235,9 @@
                 <ImageButton
                     android:id="@+id/menu_button"
                     style="@style/ToolbarIconButton"
+                    android:layout_width="44dp"
                     android:contentDescription="@string/more_options"
-                    android:src="@drawable/ic_more_vert" />
+                    android:src="@drawable/ic_bar_more" />
             </LinearLayout>
 
             <!-- Find in page replaces the toolbar while it is open. -->
@@ -251,9 +254,9 @@
                 <LinearLayout
                     android:id="@+id/find_box"
                     android:layout_width="0dp"
-                    android:layout_height="44dp"
+                    android:layout_height="40dp"
                     android:layout_weight="1"
-                    android:background="@drawable/bg_omnibox_focused"
+                    android:background="@drawable/bg_omnibox_chrome"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingStart="14dp"
@@ -264,7 +267,7 @@
                         android:layout_width="20dp"
                         android:layout_height="20dp"
                         android:importantForAccessibility="no"
-                        android:src="@drawable/ic_search" />
+                        android:src="@drawable/ic_bar_search" />
 
                     <EditText
                         android:id="@+id/find_field"
@@ -280,7 +283,7 @@
                         android:singleLine="true"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_secondary"
-                        android:textSize="16sp" />
+                        android:textSize="15sp" />
 
                     <TextView
                         android:id="@+id/find_count"
@@ -310,13 +313,14 @@
                     style="@style/ToolbarIconButton"
                     android:layout_width="44dp"
                     android:contentDescription="@string/clear"
-                    android:src="@drawable/ic_close" />
+                    android:src="@drawable/ic_bar_close" />
             </LinearLayout>
 
+            <!-- A hairline, which takes a shade of the toolbar's color. -->
             <View
                 android:id="@+id/toolbar_divider"
                 android:layout_width="match_parent"
-                android:layout_height="1dp"
+                android:layout_height="0.5dp"
                 android:layout_gravity="top"
                 android:background="@color/divider" />
 
@@ -331,6 +335,7 @@
                 app:indicatorColor="@color/accent"
                 app:trackColor="@android:color/transparent"
                 app:trackCornerRadius="0dp"
+                app:trackStopIndicatorSize="0dp"
                 app:trackThickness="2dp" />
         </FrameLayout>
     </FrameLayout>

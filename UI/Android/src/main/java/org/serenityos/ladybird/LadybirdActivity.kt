@@ -32,7 +32,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.net.Uri
@@ -1075,8 +1074,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     // --- Toolbar colors ---
 
     /**
-     * Colors the toolbar (and the navigation bar behind it) for the active tab: Ladybird's own colors, the page's
-     * <meta name="theme-color">, or the indigo of incognito.
+     * Colors the toolbar (and the navigation bar behind it) for the active tab: as plain as the page area, with the
+     * page's <meta name="theme-color">, or in the charcoal of incognito.
      */
     private fun applyChromeColors() {
         val tab = activeTab
@@ -1092,7 +1091,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val foreground: Int
         val textColor: Int
         val hintColor: Int
-        val omnibox: Drawable
+        val omniboxColor: Int
         val progressColor: Int
         val lightBars: Boolean
         when {
@@ -1101,7 +1100,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 foreground = getColor(R.color.incognito_text_secondary)
                 textColor = getColor(R.color.incognito_text)
                 hintColor = ColorUtils.setAlphaComponent(getColor(R.color.incognito_text_secondary), 0xB0)
-                omnibox = pill(getColor(R.color.incognito_omnibox), if (isEditingUrl || isFinding) getColor(R.color.brand_violet_100) else getColor(R.color.incognito_border), if (isEditingUrl || isFinding) 1.5f else 1f)
+                omniboxColor = getColor(R.color.incognito_omnibox)
                 progressColor = getColor(R.color.brand_violet_100)
                 lightBars = false
             }
@@ -1111,18 +1110,18 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 foreground = if (dark) Color.WHITE else 0xFF0A0A0A.toInt()
                 textColor = foreground
                 hintColor = ColorUtils.setAlphaComponent(foreground, 0xB0)
-                omnibox = pill(ColorUtils.blendARGB(themeColor, if (dark) Color.WHITE else Color.BLACK, if (dark) 0.16f else 0.07f), null, 0f)
+                omniboxColor = ColorUtils.blendARGB(themeColor, if (dark) Color.WHITE else Color.BLACK, if (dark) 0.14f else 0.06f)
                 progressColor = foreground
                 lightBars = !dark
             }
             else -> {
                 background = getColor(R.color.toolbar_bg)
                 foreground = getColor(R.color.chrome_fg)
-                textColor = getColor(R.color.chrome_fg)
+                textColor = getColor(R.color.text_primary)
                 hintColor = getColor(R.color.chrome_hint)
-                omnibox = getDrawable(if (isEditingUrl || isFinding) R.drawable.bg_omnibox_chrome_focused else R.drawable.bg_omnibox_chrome)!!
+                omniboxColor = getColor(R.color.chrome_omnibox)
                 progressColor = getColor(R.color.chrome_progress)
-                lightBars = false
+                lightBars = !isNight
             }
         }
 
@@ -1130,22 +1129,25 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val summaryCoversToolbar = summaryPanel != null && resources.configuration.screenWidthDp <= SummarySheet.MAX_WIDTH_DP
         binding.toolbarContainer.setBackgroundColor(background)
         binding.navigationBarBackground.setBackgroundColor(if (summaryCoversToolbar) getColor(R.color.menu_bg) else background)
-        // Every toolbar is colored now, so none needs a line between it and the page.
-        binding.toolbarDivider.isVisible = false
+        binding.toolbarDivider.setBackgroundColor(ColorUtils.setAlphaComponent(foreground, 0x24))
         // An installed site's bar (and a custom tab's) has its name or address, but nothing to type in.
-        binding.omnibox.background = if ((webApp != null || customTab != null) && !isFinding) null else omnibox
+        binding.omnibox.background = if ((webApp != null || customTab != null) && !isFinding) null else pill(omniboxColor)
         updateTaskDescription(webApp, background)
-        binding.findBox.background = omnibox.constantState?.newDrawable()?.mutate() ?: omnibox
+        binding.findBox.background = pill(omniboxColor)
         binding.urlField.setTextColor(textColor)
         binding.urlField.setHintTextColor(hintColor)
         binding.findField.setTextColor(textColor)
         binding.findField.setHintTextColor(hintColor)
         binding.findCount.setTextColor(hintColor)
         val tint = ColorStateList.valueOf(foreground)
-        for (icon in listOf(binding.closeButton, binding.newTabButton, binding.menuButton, binding.securityIcon, binding.clearButton, binding.findIcon, binding.findPrevious, binding.findNext, binding.findClose))
+        for (icon in listOf(binding.closeButton, binding.newTabButton, binding.menuButton, binding.findPrevious, binding.findNext, binding.findClose))
             icon.imageTintList = tint
+        // The icons in the address field stay behind the address.
+        val quietTint = ColorStateList.valueOf(hintColor)
+        for (icon in listOf(binding.securityIcon, binding.clearButton, binding.findIcon))
+            icon.imageTintList = quietTint
         binding.tabCount.setTextColor(foreground)
-        (binding.tabCount.background.mutate() as? GradientDrawable)?.setStroke(dpf(1.6f).toInt(), foreground)
+        (binding.tabCount.background.mutate() as? GradientDrawable)?.setStroke(dpf(1.5f).toInt(), foreground)
         binding.progress.setIndicatorColor(progressColor)
 
         // Incognito keyboards shouldn't learn what's typed into the address bar either.
@@ -1176,12 +1178,10 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         setTaskDescription(ActivityManager.TaskDescription(app.name, taskIcon?.second, color))
     }
 
-    private fun pill(fill: Int, stroke: Int?, strokeWidthDp: Float) = GradientDrawable().apply {
+    private fun pill(fill: Int) = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = dpf(999f)
         setColor(fill)
-        if (stroke != null)
-            setStroke(dpf(strokeWidthDp).toInt().coerceAtLeast(1), stroke)
     }
 
     // --- Omnibox ---
@@ -1211,6 +1211,12 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             }
         })
 
+        // The address is shortened to the room there is, which is only known now and after the buttons came or went.
+        urlField.addOnLayoutChangeListener { view, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (right - left != oldRight - oldLeft && !isEditingUrl)
+                view.post { updateToolbar() }
+        }
+
         // Listed up from the address bar at the bottom, the best suggestion nearest to it, and to the thumb.
         binding.suggestions.layoutManager = LinearLayoutManager(this, RecyclerView.VERTICAL, true)
         binding.suggestions.adapter = suggestionAdapter
@@ -1232,7 +1238,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             binding.urlField.setText(fullUrl)
             binding.urlField.selectAll()
             binding.clearButton.isVisible = fullUrl.isNotEmpty()
-            binding.securityIcon.setImageResource(R.drawable.ic_search)
+            binding.securityIcon.setImageResource(R.drawable.ic_bar_search)
             updateSuggestions("")
             showKeyboard(binding.urlField)
         } else {
@@ -2060,16 +2066,15 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 url == Tab.NEW_TAB_URL -> ""
                 tab.isReaderView -> displayUrl(tab.pageUrl)
                 webApp != null && webApp.isInScope(url) && WebApps.isSecure(url) -> webApp.name
-                customTab != null -> displayUrl(Regex("^https?://[^/?#]*", RegexOption.IGNORE_CASE).find(url)?.value ?: url)
                 else -> displayUrl(url)
             })
             binding.securityIcon.setImageResource(
                 when {
-                    url == Tab.NEW_TAB_URL -> if (tab.isIncognito) R.drawable.ic_incognito else R.drawable.ic_search
+                    url == Tab.NEW_TAB_URL -> if (tab.isIncognito) R.drawable.ic_incognito else R.drawable.ic_bar_search
                     tab.isReaderView -> R.drawable.ic_list
-                    tab.isErrorPage -> R.drawable.ic_info
-                    url.startsWith("https://") -> R.drawable.ic_lock
-                    else -> R.drawable.ic_info
+                    tab.isErrorPage -> R.drawable.ic_bar_info
+                    url.startsWith("https://") -> R.drawable.ic_bar_lock
+                    else -> R.drawable.ic_bar_info
                 }
             )
         }
@@ -2084,20 +2089,20 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     /**
-     * The address as the address bar shows it. The end of the host tells whose site it is, so a host that doesn't fit
-     * loses its start, and the user name that can come before the host, which can look like another site, is left out.
+     * The address as the address bar shows it while it isn't typed into: only the site of a page on the web, without the
+     * www. before it. The end of the host tells whose site it is, so a host that doesn't fit loses its start, and the user
+     * name that can come before the host, which can look like another site, is left out.
      */
     private fun displayUrl(url: String): CharSequence {
-        val match = Regex("^(https?://)([^/?#]*)(.*)$", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)).find(url)
-            ?: return url.removeSuffix("/")
-        val (scheme, authority, rest) = match.destructured
-        val host = authority.substringAfterLast('@')
+        val match = Regex("^(https?://)([^/?#]*)", RegexOption.IGNORE_CASE).find(url) ?: return url.removeSuffix("/")
+        val (scheme, authority) = match.destructured
+        val host = authority.substringAfterLast('@').removePrefix("www.")
         val isSecure = scheme.equals("https://", ignoreCase = true)
         val prefix = if (isSecure) "" else getString(R.string.not_secure) + "  "
         val field = binding.urlField
         val room = field.width - field.paddingStart - field.paddingEnd - field.paint.measureText(prefix)
         val shownHost = if (field.width > 0) TextUtils.ellipsize(host, field.paint, room, TextUtils.TruncateAt.START).toString() else host
-        val text = SpannableStringBuilder(prefix + (shownHost + rest).removeSuffix("/"))
+        val text = SpannableStringBuilder(prefix + shownHost)
         if (!isSecure)
             text.setSpan(ForegroundColorSpan(dangerColor), 0, prefix.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         return text
