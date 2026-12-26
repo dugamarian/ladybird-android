@@ -38,7 +38,7 @@ use crate::display_list::tiles::{CellRange, TILE_HEIGHT_IN_DEVICE_PIXELS};
 use crate::node_slot_id::NodeSlotId;
 use crate::visual_context::{
     CompositorScrollNodeRecord, CompositorScrollTable, EffectNodeData, EffectsData, SpatialData, SpatialNodeTransforms,
-    TransformData, WorldTransformsWorkedOutAsRead,
+    StickyData, TransformData, WorldTransformsWorkedOutAsRead,
 };
 use libgfx_rust::{AffineTransform, Color, CompositingAndBlendingOperator, FloatMatrix4x4, FloatRect};
 
@@ -2337,7 +2337,7 @@ fn a_hidden_sticky_menu_does_not_cover_the_page_above_the_viewport() {
 fn a_plan_holds_wherever_a_sticky_box_that_anchors_a_space_is_held() {
     let (mut tree, _, document) = tree_with_document_scroll();
     let sticky_data = box_sticking_to_top_of_document(document.spatial, 100.0, 50.0);
-    let (_, highest_offset) = sticky_data.offset_range_without_sticky_ancestors();
+    let highest_offset = sticky_data.offset_range(Default::default()).highest;
     let sticky_node = tree.append_spatial(SpatialData::Sticky(sticky_data), document.spatial);
     let sticky = ContextRef {
         spatial: sticky_node,
@@ -2377,6 +2377,236 @@ fn a_plan_holds_wherever_a_sticky_box_that_anchors_a_space_is_held() {
         InputsOfLayerPlan::new(storage.clone(), tree.clone(), Arc::default(), &offsets, VIEWPORT)
     };
     assert!(inputs_with_box_held_at(0.0).plan_alike_as(&inputs_with_box_held_at(800.0)));
+}
+
+// A box at `rect` of the document that sticks to the bottom of the viewport within `containing_block`, where the sticky
+// box at `containing_block_sticky` holds that.
+fn box_sticking_to_bottom_of_document(
+    document: SpatialNodeIndex,
+    rect: IntRect,
+    containing_block: IntRect,
+    containing_block_sticky: Option<SpatialNodeIndex>,
+) -> StickyData {
+    let mut sticky = box_sticking_to_top_of_document(document, rect.y as f32, rect.height as f32);
+    sticky.inset_top = None;
+    sticky.inset_bottom = Some(0.0);
+    sticky.containing_block_region = containing_block.to_float();
+    sticky.containing_block_sticky = containing_block_sticky;
+    sticky
+}
+
+// The offsets of the scroll nodes and the sticky boxes of `tree` with the document scrolled by each of some offsets from
+// its top to its end.
+fn offsets_through_document(tree: &VisualContextTree, document: ContextRef) -> impl Iterator<Item = Vec<FloatPoint>> {
+    (0..=2000).step_by(125).map(move |scrolled_by| {
+        let mut offsets = vec![FloatPoint::default(); tree.spatial_nodes.len()];
+        offsets[document.spatial.0 as usize].y = -scrolled_by as f32;
+        tree.resolve_sticky_offsets_in_place(&mut offsets);
+        offsets
+    })
+}
+
+fn space_anchored_at(stack: &LayerStack, anchor: SpatialNodeIndex) -> &RasterSpace {
+    stack
+        .spaces
+        .iter()
+        .find(|space| space.anchor == anchor)
+        .expect("the node anchors a space")
+}
+
+// A stage that sticks to the top of the viewport while its section passes, whose controls stick to the bottom of the
+// viewport while the stage comes in.
+#[test]
+fn a_sticky_box_in_a_sticky_box_moves_in_a_space_of_its_own() {
+    let section = IntRect::new(0, 700, 800, 1700);
+    let stage = IntRect::new(0, 700, 800, 600);
+    let controls = IntRect::new(0, 1240, 800, 60);
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let mut stage_data = box_sticking_to_top_of_document(document.spatial, stage.y as f32, stage.height as f32);
+    stage_data.containing_block_region = section.to_float();
+    let stuck_stage = ContextRef {
+        spatial: tree.append_spatial(SpatialData::Sticky(stage_data), document.spatial),
+        ..document
+    };
+    let controls_data =
+        box_sticking_to_bottom_of_document(document.spatial, controls, stage, Some(stuck_stage.spatial));
+    let stuck_controls = ContextRef {
+        spatial: tree.append_spatial(SpatialData::Sticky(controls_data), stuck_stage.spatial),
+        ..document
+    };
+    let list = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(stage, GREEN), stuck_stage)
+        .with(fill(controls, GREEN), stuck_controls)
+        .with(fill(IntRect::new(0, 2450, 800, 100), GREEN), document);
+
+    let stack = list.stack(&tree, &[]);
+    assert_eq!(
+        layer_kinds(&stack),
+        [
+            "base document",
+            "painted sticky@s2 in document",
+            "painted sticky@s3 in sticky@s2 in document"
+        ]
+    );
+    let space_of_stage = space_anchored_at(&stack, stuck_stage.spatial);
+    let space_of_controls = space_anchored_at(&stack, stuck_controls.spatial);
+    assert_eq!(
+        stack.spaces[space_of_controls.parent_index.0].anchor,
+        stuck_stage.spatial
+    );
+    let mut controls_move = false;
+    for offsets in offsets_through_document(&tree, document) {
+        assert_eq!(list.stack(&tree, &offsets), stack);
+        for space in [space_of_stage, space_of_controls] {
+            let y = offsets[space.anchor.0 as usize].y;
+            assert!((space.lowest_anchor_translation.y..=space.highest_anchor_translation.y).contains(&y));
+        }
+        controls_move |= offsets[stuck_controls.spatial.0 as usize].y != 0.0;
+    }
+    assert!(controls_move);
+}
+
+// A cell that sticks to the top of the viewport within its table, in a row that sticks to the bottom of the viewport
+// within the same table: where the row holds the cell up, the cell has farther to go down to the end of the table.
+#[test]
+fn a_sticky_box_goes_as_far_as_the_sticky_boxes_inside_its_containing_block_leave_it() {
+    let table = IntRect::new(0, 300, 800, 1500);
+    let row = IntRect::new(0, 1500, 800, 100);
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let row_data = box_sticking_to_bottom_of_document(document.spatial, row, table, None);
+    let stuck_row = tree.append_spatial(SpatialData::Sticky(row_data), document.spatial);
+    let mut cell_data = box_sticking_to_top_of_document(document.spatial, row.y as f32, row.height as f32);
+    cell_data.containing_block_region = table.to_float();
+    let range_without_row = cell_data.offset_range(Default::default());
+    let stuck_cell = ContextRef {
+        spatial: tree.append_spatial(SpatialData::Sticky(cell_data), stuck_row),
+        ..document
+    };
+    let list = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(row, GREEN), stuck_cell);
+
+    let stack = list.stack(&tree, &[]);
+    let space_of_row = space_anchored_at(&stack, stuck_row);
+    let space_of_cell = space_anchored_at(&stack, stuck_cell.spatial);
+    assert_eq!(space_of_row.lowest_anchor_translation.y, (table.y - row.y) as f32);
+    assert_eq!(
+        space_of_cell.highest_anchor_translation.y,
+        range_without_row.highest.y - space_of_row.lowest_anchor_translation.y
+    );
+    for offsets in offsets_through_document(&tree, document) {
+        assert_eq!(list.stack(&tree, &offsets), stack);
+        let y = offsets[stuck_cell.spatial.0 as usize].y;
+        assert!((0.0..=space_of_cell.highest_anchor_translation.y).contains(&y));
+    }
+}
+
+#[test]
+fn the_sticky_headings_of_a_scroller_in_a_sticky_box_move_in_spaces_of_their_own() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let mut records = tree.compositor_scroll_table().nodes.to_vec();
+    let side_bar = IntRect::new(0, 100, 200, 500);
+    let side_bar_data = box_sticking_to_top_of_document(document.spatial, side_bar.y as f32, side_bar.height as f32);
+    let stuck_side_bar = ContextRef {
+        spatial: tree.append_spatial(SpatialData::Sticky(side_bar_data), document.spatial),
+        ..document
+    };
+    let clipped_to_side_bar = clipped_context(&mut tree, stuck_side_bar, side_bar, Default::default());
+    let scroller = ContextRef {
+        spatial: scroll_node(&mut tree, stuck_side_bar.spatial),
+        ..clipped_to_side_bar
+    };
+    records.push(scroll_record(
+        scroller.spatial,
+        document.spatial,
+        side_bar,
+        900.0,
+        false,
+    ));
+    assert!(tree.set_compositor_scroll_table(CompositorScrollTable {
+        nodes: records.into(),
+        ..CompositorScrollTable::default()
+    }));
+    let mut heading_data = box_sticking_to_top_of_document(scroller.spatial, 100.0, 30.0);
+    heading_data.containing_block_sticky = Some(stuck_side_bar.spatial);
+    let stuck_heading = ContextRef {
+        spatial: tree.append_spatial(SpatialData::Sticky(heading_data), scroller.spatial),
+        ..scroller
+    };
+    let stack = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(IntRect::new(0, 100, 200, 1400), GREEN), scroller)
+        .with(fill(IntRect::new(0, 100, 200, 30), GREEN), stuck_heading)
+        .stack(&tree, &[]);
+    assert_eq!(
+        layer_kinds(&stack),
+        [
+            "base document",
+            "painted scroller@s3 in sticky@s2 in document",
+            "painted sticky@s4 in scroller@s3 in sticky@s2 in document"
+        ]
+    );
+}
+
+// Sticky boxes that stay where they are however the page is scrolled: one whose containing block leaves it no room, one
+// in a scroll container that has nothing to scroll, one in a fixed box, and one in a scroller that nobody scrolls. What
+// is painted in and over them shares the tiles of the page around them.
+#[test]
+fn sticky_boxes_that_scrolling_cannot_move_are_rastered_with_the_page_around_them() {
+    let scrollport = IntRect::new(100, 200, 300, 300);
+    let (tree, viewport, contexts) = tree_with_document_scroller(&[scrollport]);
+    let (document, scroller) = (contexts[0], contexts[1]);
+    let sticky = box_sticking_to_top_of_document(document.spatial, 250.0, 50.0);
+    let mut with_no_room = sticky;
+    with_no_room.containing_block_region = FloatRect::new(0.0, 250.0, 800.0, 50.0);
+    let mut in_container_with_nothing_to_scroll = sticky;
+    in_container_with_nothing_to_scroll.non_scrolling_scroll_container = NodeSlotId::new(77, 1);
+    let mut in_scroller = sticky;
+    in_scroller.scroller = scroller.spatial;
+    let stack_with = |data: StickyData, parent: ContextRef, scrollers_in_use: &[SpatialNodeIndex]| {
+        let mut tree = tree.clone();
+        let stuck = ContextRef {
+            spatial: tree.append_spatial(SpatialData::Sticky(data), parent.spatial),
+            ..parent
+        };
+        let list = ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), parent)
+            .with(fill(IntRect::new(100, 250, 200, 50), GREEN), stuck)
+            .with(fill(IntRect::new(0, 280, 800, 100), GREEN), parent);
+        plan_layer_stack(&LayerStackInputs {
+            list: &list.storage(),
+            tree: &tree,
+            scroll_offsets: &[],
+            viewport_rect: VIEWPORT,
+            scrollers_in_use,
+            still_canvases: &[],
+            nodes_the_page_keeps_changing: &Default::default(),
+        })
+        .stack
+    };
+    let some_sticky_box_has_space = |stack: &LayerStack| {
+        stack
+            .spaces
+            .iter()
+            .any(|space| matches!(space.anchor_kind, RasterSpaceAnchorKind::StickyBox { .. }))
+    };
+    for (data, parent) in [
+        (with_no_room, document),
+        (in_container_with_nothing_to_scroll, document),
+        (sticky, viewport),
+        (in_scroller, scroller),
+    ] {
+        let stack = stack_with(data, parent, &[]);
+        assert_eq!(layer_kinds(&stack).len(), 1);
+        assert!(!some_sticky_box_has_space(&stack));
+    }
+    assert!(some_sticky_box_has_space(&stack_with(sticky, document, &[])));
+    assert!(some_sticky_box_has_space(&stack_with(
+        in_scroller,
+        scroller,
+        &[scroller.spatial]
+    )));
 }
 
 fn scroller_with_record(

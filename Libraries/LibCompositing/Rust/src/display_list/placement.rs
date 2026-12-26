@@ -20,7 +20,7 @@ use crate::display_list::commands::{
 use crate::display_list::effect_geometry::{Extent, FiltersOfEffects, changed_extent_through_filters};
 use crate::display_list::plane_spaces::{MAXIMUM_PLANE_SPACE_COUNT, plane_anchors};
 use crate::display_list::reach::Reach;
-use crate::visual_context::queries::TreeCullingScratch;
+use crate::visual_context::queries::{StickyOffsetRange, TreeCullingScratch};
 use crate::visual_context::world_transforms::{
     bounds_of_projected_rect_if_corners_in_front_of_eye, translation_on_whole_device_pixels,
 };
@@ -391,18 +391,56 @@ impl<T: Copy> ValuesFoldedDownSpatialChains<T> {
     }
 }
 
+/// Whether scrolling the document or one of `scrollers_in_use` can change the offset of the sticky box at `node`. It
+/// stays where it is in a scrollport that does not move past it, as the one of a scroller that is not in use does not
+/// and, for a box inside a fixed one, that of the document, and where its containing block leaves it no room.
+fn scrolling_can_move_sticky_box(
+    tree: &VisualContextTree,
+    scrollers_in_use: &[SpatialNodeIndex],
+    node: SpatialNodeIndex,
+    sticky: &StickyData,
+) -> bool {
+    if !sticky.non_scrolling_scroll_container.is_invalid() || !sticky.has_inset() {
+        return false;
+    }
+    let mut some_box_around_is_sticky = false;
+    let mut some_box_inside_containing_block_is_sticky = false;
+    let mut is_inside_containing_block = true;
+    let mut ancestor = tree.spatial_nodes[node.0 as usize].parent;
+    while ancestor != sticky.scroller {
+        if ancestor == VISUAL_VIEWPORT_NODE_INDEX {
+            return some_box_around_is_sticky;
+        }
+        is_inside_containing_block &= sticky.containing_block_sticky != Some(ancestor);
+        let ancestor_node = &tree.spatial_nodes[ancestor.0 as usize];
+        if matches!(ancestor_node.data, SpatialData::Sticky(_)) {
+            some_box_around_is_sticky = true;
+            some_box_inside_containing_block_is_sticky |= is_inside_containing_block;
+        }
+        ancestor = ancestor_node.parent;
+    }
+    let scroller_is_scrolled =
+        records_of_scrollers_in_use(tree, scrollers_in_use).any(|record| record.scroll_node_index == sticky.scroller);
+    scroller_is_scrolled
+        && (some_box_inside_containing_block_is_sticky
+            || !sticky.offset_range(StickyOffsetRange::default()).only_holds_zero())
+}
+
 // The nodes that move what is under them other than as the compositor scrolls them, which no space at `anchors`
-// follows: sticky boxes, anchor scroll shifts and transforms the compositor animates.
+// follows: sticky boxes that scrolling can move, anchor scroll shifts and transforms the compositor animates.
 fn nodes_moving_what_is_under_them_without_scrolling_it(
     tree: &VisualContextTree,
+    scrollers_in_use: &[SpatialNodeIndex],
     anchors: &[SpatialNodeIndex],
 ) -> Vec<SpatialNodeIndex> {
     let is_anchor = |node: SpatialNodeIndex| anchors.contains(&node);
     let mut nodes: Vec<SpatialNodeIndex> = roots_of_transform_animations(tree, |node| !is_anchor(node)).collect();
     nodes.extend(tree.spatial_nodes.iter().enumerate().filter_map(|(index, node)| {
         let node_index = SpatialNodeIndex(index as u32);
-        let moves = match node.data {
-            SpatialData::Sticky(_) => !is_anchor(node_index),
+        let moves = match &node.data {
+            SpatialData::Sticky(sticky) => {
+                !is_anchor(node_index) && scrolling_can_move_sticky_box(tree, scrollers_in_use, node_index, sticky)
+            }
             SpatialData::AnchorScrollShift(_) => true,
             _ => false,
         };
@@ -411,21 +449,30 @@ fn nodes_moving_what_is_under_them_without_scrolling_it(
     nodes
 }
 
-// Per spatial node, whether it is under a sticky box, an anchor scroll shift or a transform the compositor animates
-// that is none of `anchors`.
-fn spatial_nodes_moved_without_being_scrolled(tree: &VisualContextTree, anchors: &[SpatialNodeIndex]) -> Vec<bool> {
-    tree.spatial_nodes_in_subtrees_of(&nodes_moving_what_is_under_them_without_scrolling_it(tree, anchors))
+// Per spatial node, whether it is under a sticky box that scrolling can move, an anchor scroll shift or a transform
+// the compositor animates that is none of `anchors`.
+fn spatial_nodes_moved_without_being_scrolled(
+    tree: &VisualContextTree,
+    scrollers_in_use: &[SpatialNodeIndex],
+    anchors: &[SpatialNodeIndex],
+) -> Vec<bool> {
+    tree.spatial_nodes_in_subtrees_of(&nodes_moving_what_is_under_them_without_scrolling_it(
+        tree,
+        scrollers_in_use,
+        anchors,
+    ))
 }
 
 /// Per spatial node, whether where it lands can change while the list and the tree's structure stay: it is under a
-/// sticky box, an anchor scroll shift, a transform the compositor animates or a scroller in use that is none of
-/// `anchors`.
+/// sticky box that scrolling can move, an anchor scroll shift, a transform the compositor animates or a scroller in use
+/// that is none of `anchors`.
 pub(crate) fn spatial_nodes_that_move_on_their_own_relative_to_spaces_at(
     tree: &VisualContextTree,
     scrollers_in_use: &[SpatialNodeIndex],
     anchors: &[SpatialNodeIndex],
 ) -> Vec<bool> {
-    let mut roots_of_subtrees_moving_on_their_own = nodes_moving_what_is_under_them_without_scrolling_it(tree, anchors);
+    let mut roots_of_subtrees_moving_on_their_own =
+        nodes_moving_what_is_under_them_without_scrolling_it(tree, scrollers_in_use, anchors);
     roots_of_subtrees_moving_on_their_own.extend(scrollers_in_use_without_own_space(tree, scrollers_in_use, anchors));
     tree.spatial_nodes_in_subtrees_of(&roots_of_subtrees_moving_on_their_own)
 }
@@ -542,17 +589,31 @@ fn spatial_nodes_moving_on_their_own_or_under_scrollers_without_space(
         .collect()
 }
 
-fn sticky_boxes_that_can_be_held_with_depths(
+// The sticky boxes without a space among `anchors` that scrolling can move, each with its depth, where they move with
+// one of `scrollers_with_spaces` and land on whole device pixels wherever that one and the spaces at `anchors` are.
+fn sticky_boxes_that_can_have_spaces_with_depths(
     tree: &VisualContextTree,
     scrollers_in_use: &[SpatialNodeIndex],
     spatial_nodes_that_move_on_their_own: &[bool],
     scrollers_with_spaces: &[SpatialNodeIndex],
+    anchors: &[SpatialNodeIndex],
 ) -> Vec<(usize, SpatialNodeIndex)> {
-    if !tree
+    let can_have_space = |node: SpatialNodeIndex, sticky: &StickyData| {
+        scrollers_with_spaces.contains(&sticky.scroller)
+            && !anchors.contains(&node)
+            && scrolling_can_move_sticky_box(tree, scrollers_in_use, node, sticky)
+    };
+    let sticky_boxes: Vec<(SpatialNodeIndex, &StickyData)> = tree
         .spatial_nodes
         .iter()
-        .any(|node| matches!(node.data, SpatialData::Sticky(_)))
-    {
+        .enumerate()
+        .filter_map(|(index, node)| match &node.data {
+            SpatialData::Sticky(sticky) => Some((SpatialNodeIndex(index as u32), sticky)),
+            _ => None,
+        })
+        .filter(|&(node, sticky)| can_have_space(node, sticky))
+        .collect();
+    if sticky_boxes.is_empty() {
         return Vec::new();
     }
     let spatial_node_moves_on_its_own = spatial_nodes_moving_on_their_own_or_under_scrollers_without_space(
@@ -570,27 +631,19 @@ fn sticky_boxes_that_can_be_held_with_depths(
             .position(|&scroller| scroller == node)
             .map_or(0, |position| 1u64 << position)
     };
-    tree.spatial_nodes
-        .iter()
-        .enumerate()
-        .filter_map(|(index, node)| {
-            let SpatialData::Sticky(sticky) = &node.data else {
-                return None;
-            };
-            let node_index = SpatialNodeIndex(index as u32);
-            if !sticky.non_scrolling_scroll_container.is_invalid() || !scrollers_with_spaces.contains(&sticky.scroller)
-            {
-                return None;
-            }
-            let depth = depths_below_viewport.depth_of(tree, node_index)?;
+    sticky_boxes
+        .into_iter()
+        .filter_map(|(node, sticky)| {
+            let depth = depths_below_viewport.depth_of(tree, node)?;
             let moves_with_its_scroller = scrollers_with_spaces_at_or_above
-                .value_of(tree, node.parent, 0, |node, scrollers_above| {
-                    scrollers_above | bit_of_scroller_with_space(node)
-                })
+                .value_of(
+                    tree,
+                    tree.spatial_nodes[node.0 as usize].parent,
+                    0,
+                    |node, scrollers_above| scrollers_above | bit_of_scroller_with_space(node),
+                )
                 .is_some_and(|scrollers| scrollers & bit_of_scroller_with_space(sticky.scroller) != 0);
-            let (lowest, highest) = sticky.offset_range_without_sticky_ancestors();
-            let can_be_held = lowest.x < 0.0 || lowest.y < 0.0 || highest.x > 0.0 || highest.y > 0.0;
-            (moves_with_its_scroller && can_be_held).then_some((depth, node_index))
+            moves_with_its_scroller.then_some((depth, node))
         })
         .collect()
 }
@@ -629,46 +682,48 @@ fn scrollers_that_can_have_spaces_with_depths(
 /// scroll range and whose content lands on whole device pixels of the viewport wherever they are scrolled to, since
 /// nothing between them and the viewport can be animated, or transforms but to translate by whole device pixels. Then
 /// the sticky boxes within those scrollers that can be held at a sticky edge, held or not, so that a box that starts
-/// or stops being held moves its space rather than changing the spaces. Then the scrollers in use inside those sticky
-/// boxes, as a side bar that sticks and scrolls its own content is, up to as many as the scrollers before them leave.
-/// Each kind goes shallowest first and then in tree order up to as many as it may have. Last come the transforms the
-/// compositor animates or the page changes that `animated_transform_anchors` gives, and the planes of 3D rendering
-/// contexts that `plane_anchors` gives.
+/// or stops being held moves its space rather than changing the spaces. Then, round by round, come the scrollers in use
+/// and the sticky boxes inside the sticky boxes of the round before, as a side bar that sticks and scrolls its own
+/// content holds, or a stage whose controls stick to the bottom of the viewport while it comes in. Each round goes
+/// shallowest first and then in tree order, up to as many of each kind as the rounds before it leave. Last come the
+/// transforms the compositor animates or the page changes that `animated_transform_anchors` gives, and the planes of 3D
+/// rendering contexts that `plane_anchors` gives.
 pub fn raster_space_anchors(
     tree: &VisualContextTree,
     scrollers_in_use: &[SpatialNodeIndex],
     transforms_the_page_keeps_changing: &[SpatialNodeIndex],
 ) -> Vec<SpatialNodeIndex> {
-    let spatial_nodes_that_move_on_their_own = &spatial_nodes_moved_without_being_scrolled(tree, &[]);
-    let mut anchors = shallowest_first_up_to(
-        scrollers_that_can_have_spaces_with_depths(tree, scrollers_in_use, spatial_nodes_that_move_on_their_own, &[]),
-        MAXIMUM_SCROLLER_SPACE_COUNT,
-    );
-    let scroller_count_outside_sticky_boxes = anchors.len();
-    let holdable_sticky_boxes = sticky_boxes_that_can_be_held_with_depths(
-        tree,
-        scrollers_in_use,
-        spatial_nodes_that_move_on_their_own,
-        &anchors,
-    );
-    anchors.extend(shallowest_first_up_to(
-        holdable_sticky_boxes,
-        MAXIMUM_STICKY_BOX_SPACE_COUNT,
-    ));
-    let some_sticky_box_has_space = anchors.len() > scroller_count_outside_sticky_boxes;
-    if some_sticky_box_has_space && scroller_count_outside_sticky_boxes < MAXIMUM_SCROLLER_SPACE_COUNT {
-        let spatial_nodes_moving_within_spaces_of_sticky_boxes =
-            spatial_nodes_moved_without_being_scrolled(tree, &anchors);
-        let scrollers_inside_sticky_boxes = shallowest_first_up_to(
+    let mut anchors: Vec<SpatialNodeIndex> = Vec::new();
+    let mut scrollers_with_spaces: Vec<SpatialNodeIndex> = Vec::new();
+    loop {
+        let spatial_nodes_that_move_on_their_own =
+            spatial_nodes_moved_without_being_scrolled(tree, scrollers_in_use, &anchors);
+        let sticky_box_count_before = anchors.len() - scrollers_with_spaces.len();
+        let scrollers = shallowest_first_up_to(
             scrollers_that_can_have_spaces_with_depths(
                 tree,
                 scrollers_in_use,
-                &spatial_nodes_moving_within_spaces_of_sticky_boxes,
+                &spatial_nodes_that_move_on_their_own,
                 &anchors,
             ),
-            MAXIMUM_SCROLLER_SPACE_COUNT - scroller_count_outside_sticky_boxes,
+            MAXIMUM_SCROLLER_SPACE_COUNT - scrollers_with_spaces.len(),
         );
-        anchors.extend(scrollers_inside_sticky_boxes);
+        anchors.extend(&scrollers);
+        scrollers_with_spaces.extend(scrollers);
+        let sticky_boxes = shallowest_first_up_to(
+            sticky_boxes_that_can_have_spaces_with_depths(
+                tree,
+                scrollers_in_use,
+                &spatial_nodes_that_move_on_their_own,
+                &scrollers_with_spaces,
+                &anchors,
+            ),
+            MAXIMUM_STICKY_BOX_SPACE_COUNT - sticky_box_count_before,
+        );
+        if sticky_boxes.is_empty() {
+            break;
+        }
+        anchors.extend(sticky_boxes);
     }
     anchors.extend(animated_transform_anchors(tree, transforms_the_page_keeps_changing));
     anchors.extend(plane_anchors(tree));
@@ -728,12 +783,41 @@ pub(crate) fn enclosing_int_rect_within_extent_limit(rect: FloatRect) -> IntRect
     enclosing_int_rect(rect.intersected(extent_limit_rect()))
 }
 
-// The space anchored at `anchor` inside the space at `parent`, unless the anchor is a scroller the compositor does not
-// scroll. A plane is rastered as `raster_of_plane` says, and a transform that only the page changes as
-// `raster_of_transform_the_page_changes` says.
+/// The range of the offsets of the sticky box at `node`, which is inside the sticky boxes that anchor spaces of
+/// `spaces_around`. Those that hold its containing block move it along with that, and those inside it do not.
+fn offset_range_of_sticky_box(
+    tree: &VisualContextTree,
+    node: SpatialNodeIndex,
+    sticky: &StickyData,
+    spaces_around: &[RasterSpace],
+) -> StickyOffsetRange {
+    let mut range_of_boxes_inside_containing_block = StickyOffsetRange::default();
+    let mut ancestor = tree.spatial_nodes[node.0 as usize].parent;
+    while ancestor != sticky.scroller
+        && ancestor != VISUAL_VIEWPORT_NODE_INDEX
+        && sticky.containing_block_sticky != Some(ancestor)
+    {
+        let ancestor_node = &tree.spatial_nodes[ancestor.0 as usize];
+        if matches!(ancestor_node.data, SpatialData::Sticky(_))
+            && let Some(space) = spaces_around.iter().find(|space| space.anchor == ancestor)
+        {
+            range_of_boxes_inside_containing_block = range_of_boxes_inside_containing_block.plus(StickyOffsetRange {
+                lowest: space.lowest_anchor_translation,
+                highest: space.highest_anchor_translation,
+            });
+        }
+        ancestor = ancestor_node.parent;
+    }
+    sticky.offset_range(range_of_boxes_inside_containing_block)
+}
+
+// The space anchored at `anchor` inside the last of `spaces_before` that is around it, which is at `parent`, unless the
+// anchor is a scroller the compositor does not scroll. A plane is rastered as `raster_of_plane` says, and a transform
+// that only the page changes as `raster_of_transform_the_page_changes` says.
 fn space_at_anchor(
     tree: &VisualContextTree,
     anchor: SpatialNodeIndex,
+    spaces_before: &[RasterSpace],
     parent: RasterSpaceIndex,
     raster_of_plane: Option<RasterOfPlane>,
     raster_of_transform_the_page_changes: Option<RasterOfTransform>,
@@ -770,7 +854,7 @@ fn space_at_anchor(
         });
     }
     if let SpatialData::Sticky(sticky) = &tree.spatial_nodes[anchor.0 as usize].data {
-        let (lowest_anchor_translation, highest_anchor_translation) = sticky.offset_range_without_sticky_ancestors();
+        let range = offset_range_of_sticky_box(tree, anchor, sticky, spaces_before);
         return Some(RasterSpace {
             anchor,
             identity: identity_of_sticky_box_anchor(sticky, anchor),
@@ -778,8 +862,8 @@ fn space_at_anchor(
             anchor_kind: RasterSpaceAnchorKind::StickyBox {
                 border_box_origin: sticky.border_box_origin,
             },
-            lowest_anchor_translation,
-            highest_anchor_translation,
+            lowest_anchor_translation: range.lowest,
+            highest_anchor_translation: range.highest,
             extent: IntRect::default(),
         });
     }
@@ -862,6 +946,7 @@ impl RasterSpaces {
             let Some(space) = space_at_anchor(
                 tree,
                 anchor,
+                &spaces,
                 parent,
                 raster_of_plane(anchor),
                 raster_of_transform_the_page_changes(anchor),

@@ -467,11 +467,46 @@ impl VisualContextTree {
     }
 }
 
+/// The lowest and the highest offset that resolving can give a sticky box, on each axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StickyOffsetRange {
+    pub lowest: FloatPoint,
+    pub highest: FloatPoint,
+}
+
+impl StickyOffsetRange {
+    pub fn only_holds_zero(&self) -> bool {
+        self.lowest == FloatPoint::default() && self.highest == FloatPoint::default()
+    }
+
+    /// The range of the sum of an offset within this range and one within `other`.
+    pub fn plus(&self, other: Self) -> Self {
+        Self {
+            lowest: FloatPoint {
+                x: self.lowest.x + other.lowest.x,
+                y: self.lowest.y + other.lowest.y,
+            },
+            highest: FloatPoint {
+                x: self.highest.x + other.highest.x,
+                y: self.highest.y + other.highest.y,
+            },
+        }
+    }
+}
+
 impl StickyData {
-    /// The lowest and the highest offset that resolving can give the box, on each axis, where no sticky box on its
-    /// spatial chain moves it within its scroller. An inset pushes the box from where it is laid out to as far as its
-    /// containing block lets it go, the way resolving does.
-    pub fn offset_range_without_sticky_ancestors(&self) -> (FloatPoint, FloatPoint) {
+    /// Whether the box sticks to an edge of its scrollport at all.
+    pub fn has_inset(&self) -> bool {
+        self.inset_top.is_some()
+            || self.inset_right.is_some()
+            || self.inset_bottom.is_some()
+            || self.inset_left.is_some()
+    }
+
+    /// The range of the offsets of the box, where the sticky boxes around it inside its containing block move it by an
+    /// offset within `range_of_boxes_inside_containing_block`. An inset pushes the box from where it is laid out to as
+    /// far as its containing block lets it go, the way resolving does.
+    pub fn offset_range(&self, range_of_boxes_inside_containing_block: StickyOffsetRange) -> StickyOffsetRange {
         let position_in_scroller = self.position_relative_to_scroller;
         let containing_block_region = self.containing_block_region;
         let min_offset_within_containing_block = containing_block_region.top_left();
@@ -479,21 +514,24 @@ impl StickyData {
             x: containing_block_region.right() - self.border_box_size.width,
             y: containing_block_region.bottom() - self.border_box_size.height,
         };
-        let mut lowest = FloatPoint::default();
-        let mut highest = FloatPoint::default();
+        let StickyOffsetRange {
+            lowest: lowest_move,
+            highest: highest_move,
+        } = range_of_boxes_inside_containing_block;
+        let mut range = StickyOffsetRange::default();
         if self.inset_top.is_some() {
-            highest.y = (max_offset_within_containing_block.y - position_in_scroller.y).max(0.0);
+            range.highest.y = (max_offset_within_containing_block.y - position_in_scroller.y - lowest_move.y).max(0.0);
         }
         if self.inset_left.is_some() {
-            highest.x = (max_offset_within_containing_block.x - position_in_scroller.x).max(0.0);
+            range.highest.x = (max_offset_within_containing_block.x - position_in_scroller.x - lowest_move.x).max(0.0);
         }
         if self.inset_bottom.is_some() {
-            lowest.y = (min_offset_within_containing_block.y - position_in_scroller.y).min(0.0);
+            range.lowest.y = (min_offset_within_containing_block.y - position_in_scroller.y - highest_move.y).min(0.0);
         }
         if self.inset_right.is_some() {
-            lowest.x = (min_offset_within_containing_block.x - position_in_scroller.x).min(0.0);
+            range.lowest.x = (min_offset_within_containing_block.x - position_in_scroller.x - highest_move.x).min(0.0);
         }
-        (lowest, highest)
+        range
     }
 }
 

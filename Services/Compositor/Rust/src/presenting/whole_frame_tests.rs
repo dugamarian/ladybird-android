@@ -203,7 +203,18 @@ impl PageBuilder {
         self.sticky(parent, sticky)
     }
 
-    fn sticky(&mut self, parent: ContextRef, sticky: StickyData) -> ContextRef {
+    /// Appends the sticky box, as the page describes one whose containing block is in the nearest sticky box around it.
+    fn sticky(&mut self, parent: ContextRef, mut sticky: StickyData) -> ContextRef {
+        let mut ancestor = parent.spatial;
+        while ancestor != self.document.spatial {
+            let node = &self.tree.spatial_nodes[ancestor.0 as usize];
+            if matches!(node.data, SpatialData::Sticky(_)) {
+                sticky.parent_sticky = Some(ancestor);
+                sticky.containing_block_sticky = Some(ancestor);
+                break;
+            }
+            ancestor = node.parent;
+        }
         ContextRef {
             spatial: self.tree.append_spatial(SpatialData::Sticky(sticky), parent.spatial),
             ..parent
@@ -768,6 +779,40 @@ fn controls_stuck_in_clipped_section(viewport_size: IntSize, step: i32) -> Scena
     }
 }
 
+/// A stage that sticks to the top of the viewport while a tall section passes, and in it a caption and the controls of a
+/// gallery that stick to the bottom of the viewport while the stage comes in and goes.
+fn controls_stuck_in_stuck_stage(viewport_size: IntSize, step: i32) -> Scenario {
+    let (width, height) = (viewport_size.width, viewport_size.height);
+    let mut page = PageBuilder::new(viewport_size, 5 * height);
+    let document = page.document;
+    let section = IntRect::new(0, height, width, 3 * height);
+    page.fill(section, Color::from_rgb(29, 29, 31), document);
+    let stage = IntRect::new(0, section.y, width, height);
+    let stuck_stage = page.stuck_to_top(document, stage, 0.0, section);
+    page.fill(stage, Color::from_rgb(40, 40, 60), stuck_stage);
+    for part in 0..stage.height / 60 {
+        let rect = IntRect::new(width / 4, stage.y + 20 + part * 60, width / 2, 30);
+        page.fill(rect, color_of_part(1400 + part), stuck_stage);
+    }
+    let caption = IntRect::new(width / 8, stage.y + stage.height / 2, width / 2, stage.height / 8);
+    let stuck_caption = page.stuck_to_bottom(stuck_stage, caption, 100.0, stage);
+    add_stripes(&mut page, caption, 1500, stuck_caption);
+    let controls = IntRect::new(0, stage.bottom() - 80, width, 80);
+    let stuck_controls = page.stuck_to_bottom(stuck_stage, controls, 0.0, stage);
+    for pill in 0..4 {
+        let rect = IntRect::new(20 + pill * (width / 4), controls.y + 20, width / 5, 40);
+        page.frosted_pill(stuck_controls, rect, 6.0);
+    }
+    Scenario {
+        name: "controls stuck in a stuck stage",
+        page: page.finish(),
+        frame_count: 2 * 4 * height / step,
+        change_before_frame: Box::new(move |presented, frame| {
+            presented.scroll_to(document.spatial, offset_down_and_up(frame, step, 4 * height));
+        }),
+    }
+}
+
 /// A section with rounded corners that clips a box stuck in it, which holds a scroller of frosted pills past the most
 /// scrollers that get raster spaces.
 fn pills_in_scroller_without_space(viewport_size: IntSize, step: i32) -> Scenario {
@@ -1145,6 +1190,7 @@ fn scenarios(viewport_size: IntSize, step: i32) -> Vec<Scenario> {
         page_nobody_touches(viewport_size),
         long_page(viewport_size, step),
         controls_stuck_in_clipped_section(viewport_size, step),
+        controls_stuck_in_stuck_stage(viewport_size, step),
         pills_in_scroller_without_space(viewport_size, step),
         gallery_of_cards_with_pills(viewport_size, step),
         frosted_bar(viewport_size, step, false),
@@ -1181,6 +1227,11 @@ fn frames_of_a_long_page_show_its_list() {
 #[test]
 fn frames_with_controls_stuck_in_a_clipped_section_show_their_list() {
     assert_frames_show_page(controls_stuck_in_clipped_section(SMALL_VIEWPORT, 110));
+}
+
+#[test]
+fn frames_with_controls_stuck_in_a_stuck_stage_show_their_list() {
+    assert_frames_show_page(controls_stuck_in_stuck_stage(SMALL_VIEWPORT, 70));
 }
 
 #[test]
@@ -1380,7 +1431,10 @@ fn measure_scrolling() {
         width: 1344,
         height: 2992,
     };
+    let wanted = std::env::var("SCENARIO").unwrap_or_default();
     for scenario in scenarios(viewport_size, 40) {
-        println!("{}", measure(scenario));
+        if scenario.name.contains(&wanted) {
+            println!("{}", measure(scenario));
+        }
     }
 }
