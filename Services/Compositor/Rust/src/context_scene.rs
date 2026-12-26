@@ -54,11 +54,14 @@ pub struct ContextScene {
     sampled_visual_context_tree: Option<Arc<VisualContextTree>>,
     samples_of_visual_animations: Option<SamplesOfVisualAnimations>,
     has_active_visual_animations: bool,
-    /// The published tree with its visual viewport at identity, which plans of layers are made under. It stays the
-    /// same copy while the trees WebContent publishes differ from it only in the visual viewport.
+    /// The published tree with its visual viewport at identity, which frames raster under. It stays the same copy while
+    /// the trees WebContent publishes differ from it only in the visual viewport.
+    raster_tree: Option<Arc<VisualContextTree>>,
+    /// The tree that plans of layers are made under: a raster tree, which stays the same copy while the raster trees
+    /// after it differ from it only in what no plan reads, as where a script fades a box, so that the plan holds.
     tree_of_layer_plans: Option<Arc<VisualContextTree>>,
-    /// The tree of layer plans with its visual viewport at a raster scale other than 1, by that scale and the number of
-    /// the copy of the tree of layer plans.
+    /// The raster tree with its visual viewport at a raster scale other than 1, by that scale and the number of the copy
+    /// of the raster tree.
     tree_at_raster_scale: Option<(i32, u64, Arc<VisualContextTree>)>,
     sampled_raster_tree: Option<SampledRasterTree>,
     /// The raster scale frames hold while the compositor zooms the page, or none at rest.
@@ -144,10 +147,10 @@ fn raster_scale_while_zooming_to(held: i32, zoom: f32) -> i32 {
     }
 }
 
-/// How a frame that places the layout viewport in its pixels through `viewport_to_frame` maps a raster of the tree of
-/// layer plans at `raster_scale` to its pixels through the visual viewport `transform`: none where it shows the raster
-/// as it is, a translation alone rounded to whole pixels, or a scale and a translation. A visual viewport that does more
-/// than scale and translate the page, which no page gets, is left out.
+/// How a frame that places the layout viewport in its pixels through `viewport_to_frame` maps a raster of the raster tree
+/// at `raster_scale` to its pixels through the visual viewport `transform`: none where it shows the raster as it is, a
+/// translation alone rounded to whole pixels, or a scale and a translation. A visual viewport that does more than scale
+/// and translate the page, which no page gets, is left out.
 fn raster_to_frame_through_visual_viewport(
     transform: &TransformWithOrigin,
     raster_scale: i32,
@@ -247,10 +250,15 @@ impl ContextScene {
             self.changes_by_page.tree_was_replaced(held, &tree.published, now);
         }
         self.invalidate_visual_context_tree_for_compositing();
-        self.tree_of_layer_plans = Some(VisualContextTree::tree_of_layer_plans_for(
-            &tree.for_layer_plans,
-            self.tree_of_layer_plans.as_ref(),
-        ));
+        let raster_tree = VisualContextTree::tree_of_layer_plans_for(&tree.for_layer_plans, self.raster_tree.as_ref());
+        if !self
+            .tree_of_layer_plans
+            .as_ref()
+            .is_some_and(|planned| Arc::ptr_eq(planned, &raster_tree) || planned.plans_layers_alike_as(&raster_tree))
+        {
+            self.tree_of_layer_plans = Some(raster_tree.clone());
+        }
+        self.raster_tree = Some(raster_tree);
         self.visual_context_tree = Some(tree.published);
     }
 
@@ -409,9 +417,9 @@ impl ContextScene {
         self.sampled_visual_context_tree.as_ref().unwrap()
     }
 
-    /// A frame rasters the tree of layer plans at a power of two of the layout viewport's device pixels, at least as
-    /// many as `viewport_to_frame` places each of them in the frame with, and maps the raster to its pixels through the
-    /// visual viewport and through `viewport_to_frame`.
+    /// A frame rasters the raster tree at a power of two of the layout viewport's device pixels, at least as many as
+    /// `viewport_to_frame` places each of them in the frame with, and maps the raster to its pixels through the visual
+    /// viewport and through `viewport_to_frame`.
     pub fn raster_of_frame(&mut self, viewport_to_frame: AffineTransform) -> RasterOfFrame {
         let scale_of_viewport_in_frame = viewport_to_frame.a().max(viewport_to_frame.d());
         let raster_scale = raster_scale_at_rest_for(scale_of_viewport_in_frame).max(self.raster_scale_of_frames());
@@ -454,27 +462,23 @@ impl ContextScene {
     }
 
     fn sampled_tree_at_raster_scale(&mut self, raster_scale: i32) -> Arc<VisualContextTree> {
-        let tree_of_layer_plans = self
-            .tree_of_layer_plans
+        let raster_tree = self
+            .raster_tree
             .clone()
             .expect("a frame draws a scene that holds a tree");
         let tree = if raster_scale == 1 {
             self.tree_at_raster_scale = None;
-            tree_of_layer_plans
+            raster_tree
         } else {
-            let copy_of_tree_of_layer_plans = tree_of_layer_plans.copy.number();
+            let copy_of_raster_tree = raster_tree.copy.number();
             match &self.tree_at_raster_scale {
-                Some((scale, copy, tree)) if *scale == raster_scale && *copy == copy_of_tree_of_layer_plans => {
-                    tree.clone()
-                }
+                Some((scale, copy, tree)) if *scale == raster_scale && *copy == copy_of_raster_tree => tree.clone(),
                 _ => {
-                    let tree = Arc::new(
-                        tree_of_layer_plans.with_visual_viewport_transform(&TransformWithOrigin {
-                            matrix: scale_matrix(raster_scale as f32, raster_scale as f32, 1.0),
-                            origin: FloatPoint::default(),
-                        }),
-                    );
-                    self.tree_at_raster_scale = Some((raster_scale, copy_of_tree_of_layer_plans, tree.clone()));
+                    let tree = Arc::new(raster_tree.with_visual_viewport_transform(&TransformWithOrigin {
+                        matrix: scale_matrix(raster_scale as f32, raster_scale as f32, 1.0),
+                        origin: FloatPoint::default(),
+                    }));
+                    self.tree_at_raster_scale = Some((raster_scale, copy_of_raster_tree, tree.clone()));
                     tree
                 }
             }

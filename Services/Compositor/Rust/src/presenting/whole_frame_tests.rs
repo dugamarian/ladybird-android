@@ -56,6 +56,7 @@ use std::ffi::c_void;
 use std::fmt::Write;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 const WHITE: Color = Color::from_rgb(255, 255, 255);
 const FRAME_INTERVAL: Duration = Duration::from_microseconds(8333);
@@ -427,6 +428,9 @@ struct PresentedPage {
     now: MonotonicTime,
     /// How often a frame had to wait until the layers of the next stack were planned or their tiles keyed.
     waits_for_next_stack: u64,
+    /// How long a worker planned layers and keyed tiles for the frames, and the event loop prepared them.
+    time_of_worker: std::time::Duration,
+    time_of_event_loop: std::time::Duration,
     frames: u64,
     latest_surface: Option<Rc<PaintingSurface>>,
 }
@@ -468,6 +472,8 @@ impl PresentedPage {
             viewport_size: page.viewport_size,
             now,
             waits_for_next_stack: 0,
+            time_of_worker: std::time::Duration::ZERO,
+            time_of_event_loop: std::time::Duration::ZERO,
             frames: 0,
             latest_surface: None,
         };
@@ -570,6 +576,7 @@ impl PresentedPage {
         self.scene.advance_visual_animations(self.now);
         let viewport_rect = IntRect::new(0, 0, self.viewport_size.width, self.viewport_size.height);
         loop {
+            let started_at = Instant::now();
             let tasks = RefCell::new(Vec::new());
             let submit = |task| tasks.borrow_mut().push(task);
             let layer_plan = self
@@ -593,9 +600,12 @@ impl PresentedPage {
                 &submit,
             );
             let waits = prepared.is_none() && self.presenting.is_waiting_for_stack_preparation();
+            self.time_of_event_loop += started_at.elapsed();
+            let started_at = Instant::now();
             for task in tasks.into_inner() {
                 task();
             }
+            self.time_of_worker += started_at.elapsed();
             self.presenting.queue_frame_for_ready_stack_preparation();
             self.presenting.take_pending_present_frame_if_unblocked();
             if waits {
@@ -690,6 +700,8 @@ impl PresentedPage {
         );
         self.present();
         self.waits_for_next_stack = 0;
+        self.time_of_worker = std::time::Duration::ZERO;
+        self.time_of_event_loop = std::time::Duration::ZERO;
         self.frames = 0;
         take_work();
     }
@@ -1185,6 +1197,61 @@ fn section_faded_by_script(viewport_size: IntSize, step: i32) -> Scenario {
     }
 }
 
+/// A page of many cards, each clipped to rounded corners, with a group and boxes of its own, and among them a section
+/// that a script fades and a card that it moves with the scroll.
+fn many_cards_around_section_faded_by_script(viewport_size: IntSize, step: i32) -> Scenario {
+    const CARD_COUNT: i32 = 400;
+    let (width, height) = (viewport_size.width, viewport_size.height);
+    let page_height = 10 * height;
+    let mut page = PageBuilder::new(viewport_size, page_height);
+    let document = page.document;
+    let height_of_card = page_height / (CARD_COUNT / 4);
+    let add_cards = |page: &mut PageBuilder, cards: std::ops::Range<i32>| {
+        for card in cards {
+            let bounds = IntRect::new(
+                card % 4 * width / 4 + 4,
+                card / 4 * height_of_card + 4,
+                width / 4 - 8,
+                height_of_card - 8,
+            );
+            let clipped = page.clipped(document, bounds, 8);
+            let boxed = page.box_with_transform(clipped, bounds, TransformDataRole::CssTransform);
+            page.fill(bounds, color_of_part(9000 + card), clipped);
+            for part in 0..8 {
+                let y = bounds.y + 8 + part * bounds.height / 9;
+                let context = if part % 2 == 0 { clipped } else { boxed };
+                let line = IntRect::new(bounds.x + 8, y, bounds.width - 16, bounds.height / 18);
+                page.fill(line, color_of_part(10_000 + part), context);
+            }
+        }
+    };
+    add_cards(&mut page, 0..CARD_COUNT / 2);
+    let section = page.group(document, 0.9);
+    let bounds = IntRect::new(width / 8, height / 2, width * 3 / 4, height);
+    add_stripes(&mut page, bounds, 9900, section);
+    let bounds_of_moved_card = IntRect::new(width / 8, 2 * height, width / 4, height / 4);
+    let moved_card = page.box_to_move(document, bounds_of_moved_card);
+    add_stripes(&mut page, bounds_of_moved_card, 9950, moved_card);
+    add_cards(&mut page, CARD_COUNT / 2..CARD_COUNT);
+    Scenario {
+        name: "many cards around a section faded by script",
+        page: page.finish(),
+        frame_count: 2 * 2 * height / step,
+        change_before_frame: Box::new(move |presented, frame| {
+            let offset = offset_down_and_up(frame, step, 2 * height);
+            presented.scroll_to(document.spatial, offset);
+            presented.fade_group(section, 0.2 + 0.7 * (frame % 90) as f32 / 90.0);
+            presented.move_box(
+                moved_card,
+                FloatPoint {
+                    x: 0.0,
+                    y: (offset / 3) as f32,
+                },
+            );
+        }),
+    }
+}
+
 fn scenarios(viewport_size: IntSize, step: i32) -> Vec<Scenario> {
     vec![
         page_nobody_touches(viewport_size),
@@ -1202,6 +1269,7 @@ fn scenarios(viewport_size: IntSize, step: i32) -> Vec<Scenario> {
         section_revealed_by_script(viewport_size, step),
         cards_moved_by_script_without_a_word(viewport_size, step),
         last_of_many_cards_moved_by_script(viewport_size, step),
+        many_cards_around_section_faded_by_script(viewport_size, step),
     ]
 }
 
@@ -1287,6 +1355,38 @@ fn frames_with_cards_moved_by_script_without_a_word_show_their_list() {
 #[test]
 fn frames_with_the_last_of_many_cards_moved_by_script_show_their_list() {
     assert_frames_show_page(last_of_many_cards_moved_by_script(SMALL_VIEWPORT, 30));
+}
+
+// No plan of layers reads how opaque a group is that is neither transparent nor opaque, so once a section that a script
+// fades with each step of a scroll has layers of its own, frames wait for no other plan.
+#[test]
+fn frames_with_a_section_faded_by_script_wait_for_no_plan() {
+    let mut page = PageBuilder::new(SMALL_VIEWPORT, 1800);
+    let document = page.document;
+    let section = page.group(document, 0.5);
+    add_stripes(&mut page, IntRect::new(0, 300, 300, 600), 7100, section);
+    let mut presented = PresentedPage::new(&page.finish(), LayersOverlay::Off);
+    let mut frames_that_waited = Vec::new();
+    for frame in 0..30 {
+        let waits = presented.waits_for_next_stack;
+        presented.scroll_to(document.spatial, 20 * frame);
+        presented.fade_group(section, 0.1 + 0.02 * frame as f32);
+        presented.present();
+        if presented.waits_for_next_stack != waits {
+            frames_that_waited.push(frame);
+        }
+    }
+    assert!(
+        frames_that_waited.iter().all(|&frame| frame < 4),
+        "frames waited: {frames_that_waited:?}"
+    );
+
+    // A transparent section has no layers, and an opaque one is no group.
+    for opacity in [1.0, 0.5, 0.0, 0.5] {
+        presented.fade_group(section, opacity);
+        presented.present();
+        presented.assert_latest_frame_shows_page(&format!("with the section at opacity {opacity}"));
+    }
 }
 
 // A card that a script scales and moves with the scroll and leaves between two pixels, at a scale that no raster of a
@@ -1406,10 +1506,11 @@ fn measure(mut scenario: Scenario) -> String {
     }
     let work: RasterWork = take_work();
     let per_frame = |pixels: u64| pixels as f64 / presented.frames as f64 / 1e6;
+    let milliseconds_per_frame = |time: std::time::Duration| time.as_secs_f64() * 1e3 / presented.frames as f64;
     let _ = writeln!(
         report,
         "    per frame: {:.2} Mpx filled, {:.2} Mpx cleared, {:.2} Mpx from tiles, {:.2} layers of {:.2} Mpx, \
-         {:.2} backdrops of {:.2} Mpx; {} surfaces of {:.0} Mpx made",
+         {:.2} backdrops of {:.2} Mpx; {} surfaces of {:.0} Mpx made; {:.2} ms on the event loop, {:.2} ms on workers",
         per_frame(work.pixels_filled),
         per_frame(work.pixels_cleared),
         per_frame(work.pixels_drawn_from_surfaces),
@@ -1419,6 +1520,8 @@ fn measure(mut scenario: Scenario) -> String {
         per_frame(work.pixels_of_filtered_backdrops),
         work.surfaces_made,
         work.pixels_of_surfaces_made as f64 / 1e6,
+        milliseconds_per_frame(presented.time_of_event_loop),
+        milliseconds_per_frame(presented.time_of_worker),
     );
     report
 }
