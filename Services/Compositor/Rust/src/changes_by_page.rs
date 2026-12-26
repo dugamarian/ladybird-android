@@ -48,11 +48,11 @@ impl<Index> Default for ChangedNodes<Index> {
 
 impl<Index: Copy + Ord> ChangedNodes<Index> {
     /// Takes in that the page changed `changed_nodes`, in the order of their indices, with a tree that came at `now`.
-    /// It keeps changing those that `page_says_it_will_change` holds for from their first change on.
+    /// It keeps changing those that `page_changes_it_again` holds for from their first change on.
     fn nodes_changed(
         &mut self,
         changed_nodes: &[Index],
-        page_says_it_will_change: impl Fn(Index) -> bool,
+        page_changes_it_again: impl Fn(Index) -> bool,
         now: MonotonicTime,
     ) {
         self.nodes.retain(|changed| {
@@ -82,7 +82,7 @@ impl<Index: Copy + Ord> ChangedNodes<Index> {
                     false
                 }
             };
-            if changes_again || page_says_it_will_change(node) {
+            if changes_again || page_changes_it_again(node) {
                 nodes_to_keep_changing.push(node);
             }
         }
@@ -145,10 +145,16 @@ impl ChangesByPage {
         if earlier.structural_epoch == tree.structural_epoch {
             let changed = tree.transforms_and_effects_with_other_values_than(earlier);
             self.transforms.nodes_changed(&changed.transforms, |_| false, now);
-            // The tree has a node without an effect only where the page says that one will come.
             self.effects.nodes_changed(
                 &changed.effects,
-                |effect| earlier.is_effects_node_without_effect(effect) || tree.is_effects_node_without_effect(effect),
+                |effect| {
+                    // The tree has a node without an effect only where the page says that one will come. Content that was
+                    // transparent has no tiles yet, and mostly fades in. With layers of its own from the first step on, it
+                    // is rastered once, and nothing around it is.
+                    earlier.is_effects_node_without_effect(effect)
+                        || tree.is_effects_node_without_effect(effect)
+                        || earlier.effects_opacity(effect) == Some(0.0)
+                },
                 now,
             );
         } else {
@@ -397,6 +403,20 @@ mod tests {
         page.fade(2, 1.0);
         assert_eq!(effects(&page), [page.groups[0], page.groups[2]]);
         page.fade(1, 0.7);
+        assert_eq!(effects(&page), page.groups);
+    }
+
+    #[test]
+    fn a_page_keeps_fading_a_group_that_was_transparent_from_its_first_step_on() {
+        let mut page = Page::with(0, &[0.0, 0.5]);
+        let effects = |page: &Page| page.changes.nodes_the_page_keeps_changing().effects.clone();
+        page.fade(0, 0.1);
+        assert_eq!(effects(&page), [page.groups[0]]);
+        // A group that turns transparent leaves its layers, whether or not it fades.
+        page.fade(1, 0.0);
+        assert_eq!(effects(&page), [page.groups[0]]);
+        page.milliseconds += 400;
+        page.fade(1, 0.5);
         assert_eq!(effects(&page), page.groups);
     }
 

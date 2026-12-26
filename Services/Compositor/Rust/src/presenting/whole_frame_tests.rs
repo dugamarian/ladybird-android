@@ -1231,6 +1231,103 @@ fn section_faded_by_script(viewport_size: IntSize, step: i32) -> Scenario {
     }
 }
 
+/// Sections down a page, each with a text that is transparent until a script fades it in as the section comes into view,
+/// without the page saying that it will. It stays a little transparent, as a page has no effect left at an opacity of 1.
+fn texts_revealed_by_script_without_a_word(viewport_size: IntSize, step: i32) -> Scenario {
+    const SECTION_COUNT: i32 = 5;
+    let (width, height) = (viewport_size.width, viewport_size.height);
+    let mut page = PageBuilder::new(viewport_size, SECTION_COUNT * height);
+    let document = page.document;
+    let mut texts = Vec::new();
+    for section in 0..SECTION_COUNT {
+        let top = section * height;
+        add_stripes(
+            &mut page,
+            IntRect::new(0, top, width, height),
+            6500 + 10 * section,
+            document,
+        );
+        let text = page.group(document, 0.0);
+        let bounds = IntRect::new(width / 8, top + height / 4, width * 3 / 4, height / 2);
+        add_stripes(&mut page, bounds, 6700 + 10 * section, text);
+        texts.push((bounds.y, text));
+        // What the page paints after the text and over it.
+        let badge = IntRect::new(width / 2, top + height / 3, width / 3, height / 8);
+        page.fill_rounded(badge, 8, color_of_part(6900 + section), document);
+    }
+    let largest_offset = (SECTION_COUNT - 1) * height;
+    Scenario {
+        name: "texts revealed by script without a word",
+        page: page.finish(),
+        frame_count: 2 * largest_offset / step,
+        change_before_frame: Box::new(move |presented, frame| {
+            let offset = offset_down_and_up(frame, step, largest_offset);
+            presented.scroll_to(document.spatial, offset);
+            presented.change_tree(|tree| {
+                for &(top, text) in &texts {
+                    let part_of_way_up = 2.0 * (offset + height - top) as f32 / height as f32 - 0.5;
+                    set_opacity(tree, text, part_of_way_up.clamp(0.0, 0.98));
+                }
+            });
+        }),
+    }
+}
+
+/// A stage that sticks while the page scrolls past it, whose slides lie on top of each other and fade into one another
+/// with the scroll, below a title and controls that stay.
+fn slides_cross_faded_in_stuck_stage(viewport_size: IntSize, step: i32) -> Scenario {
+    const SLIDE_COUNT: i32 = 5;
+    let (width, height) = (viewport_size.width, viewport_size.height);
+    let container = IntRect::new(0, height / 2, width, (SLIDE_COUNT + 1) * height);
+    let mut page = PageBuilder::new(viewport_size, container.bottom() + height);
+    let document = page.document;
+    add_stripes(&mut page, IntRect::new(0, 0, width, height / 2), 7500, document);
+    let bounds_of_stage = IntRect::new(0, container.y, width, height);
+    let stage = page.stuck_to_top(document, bounds_of_stage, 0.0, container);
+    page.fill(bounds_of_stage, Color::from_rgb(245, 245, 247), stage);
+    let slides: Vec<ContextRef> = (0..SLIDE_COUNT)
+        .map(|slide| {
+            let group = page.group(stage, if slide == 0 { 1.0 } else { 0.0 });
+            let bounds = IntRect::new(
+                width / 20,
+                bounds_of_stage.y + height / 8,
+                width * 9 / 10,
+                height * 3 / 4,
+            );
+            add_stripes(&mut page, bounds, 7600 + 10 * slide, group);
+            group
+        })
+        .collect();
+    let title = IntRect::new(width / 6, bounds_of_stage.y + height / 6, width / 2, height / 16);
+    page.fill(title, color_of_part(7700), stage);
+    let controls = IntRect::new(width / 4, bounds_of_stage.y + height * 3 / 4, width / 2, height / 20);
+    page.fill_rounded(controls, 8, color_of_part(7701), stage);
+    add_stripes(
+        &mut page,
+        IntRect::new(0, container.bottom(), width, height),
+        7800,
+        document,
+    );
+    let largest_offset = container.bottom();
+    Scenario {
+        name: "slides cross-faded in a stuck stage",
+        page: page.finish(),
+        frame_count: 2 * largest_offset / step,
+        change_before_frame: Box::new(move |presented, frame| {
+            let offset = offset_down_and_up(frame, step, largest_offset);
+            presented.scroll_to(document.spatial, offset);
+            let slide_at_offset = ((offset - container.y) as f32 / height as f32).clamp(0.0, (SLIDE_COUNT - 1) as f32);
+            presented.change_tree(|tree| {
+                for (slide, &group) in slides.iter().enumerate() {
+                    // Each slide shows alone for a while.
+                    let distance = (slide_at_offset - slide as f32).abs();
+                    set_opacity(tree, group, (1.5 - 2.0 * distance).clamp(0.0, 1.0));
+                }
+            });
+        }),
+    }
+}
+
 /// Sections down a page, each with frosted pills that a script fades in as the section comes into view.
 fn pills_faded_in_by_script(viewport_size: IntSize, step: i32) -> Scenario {
     const SECTION_COUNT: i32 = 4;
@@ -1336,6 +1433,8 @@ fn scenarios(viewport_size: IntSize, step: i32) -> Vec<Scenario> {
         section_faded_by_script(viewport_size, step),
         section_revealed_by_script(viewport_size, step),
         pills_faded_in_by_script(viewport_size, step),
+        texts_revealed_by_script_without_a_word(viewport_size, step),
+        slides_cross_faded_in_stuck_stage(viewport_size, step),
         cards_moved_by_script_without_a_word(viewport_size, step),
         last_of_many_cards_moved_by_script(viewport_size, step),
         many_cards_around_section_faded_by_script(viewport_size, step),
@@ -1419,6 +1518,16 @@ fn frames_with_a_section_revealed_by_script_show_their_list() {
 #[test]
 fn frames_with_pills_faded_in_by_script_show_their_list() {
     assert_frames_show_page(pills_faded_in_by_script(SMALL_VIEWPORT, 70));
+}
+
+#[test]
+fn frames_with_texts_revealed_by_script_without_a_word_show_their_list() {
+    assert_frames_show_page(texts_revealed_by_script_without_a_word(SMALL_VIEWPORT, 130));
+}
+
+#[test]
+fn frames_with_slides_cross_faded_in_a_stuck_stage_show_their_list() {
+    assert_frames_show_page(slides_cross_faded_in_stuck_stage(SMALL_VIEWPORT, 170));
 }
 
 #[test]
@@ -1715,6 +1824,34 @@ fn a_section_that_only_fades_is_composited_without_a_surface_of_its_own() {
     }
 }
 
+// A page fades in most of what it shows at an opacity of zero first. With layers of its own from the first step on, a
+// text is rastered once, and the tiles around it are not rastered at all.
+#[test]
+fn a_text_that_a_script_reveals_is_all_that_is_rastered_for_it() {
+    let mut page = PageBuilder::new(SMALL_VIEWPORT, 1200);
+    let document = page.document;
+    add_stripes(&mut page, IntRect::new(0, 0, 300, 1200), 7210, document);
+    let text = page.group(document, 0.0);
+    add_stripes(&mut page, IntRect::new(50, 60, 200, 100), 7220, text);
+    let mut presented = PresentedPage::new(&page.finish(), LayersOverlay::Off);
+    presented.present();
+    let mut surfaces_made_by_step = Vec::new();
+    let mut steps_that_filled_pixels = Vec::new();
+    for step in 0..6 {
+        presented.fade_group(text, 0.15 * (step + 1) as f32);
+        take_work();
+        presented.present();
+        let work = take_work();
+        surfaces_made_by_step.push(work.surfaces_made);
+        if work.pixels_filled != 0 {
+            steps_that_filled_pixels.push(step);
+        }
+        presented.assert_latest_frame_shows_page(&format!("{step} of the text"));
+    }
+    assert_eq!(surfaces_made_by_step, [1, 0, 0, 0, 0, 0]);
+    assert_eq!(steps_that_filled_pixels, [0]);
+}
+
 #[test]
 fn a_group_that_fades_layers_over_each_other_fades_them_as_one() {
     let mut page = PageBuilder::new(SMALL_VIEWPORT, 1200);
@@ -1844,6 +1981,32 @@ fn measure(mut scenario: Scenario) -> String {
     );
     for line in presented.lines_of_layers_rastered() {
         let _ = writeln!(report, "    {line}");
+    }
+
+    if std::env::var_os("SHOW_FRAMES_OF_MANY_TILES").is_some() {
+        let mut presented = PresentedPage::new(&scenario.page, LayersOverlay::On);
+        presented.present();
+        for frame in 0..scenario.frame_count {
+            presented.reset_counts();
+            let plans_taken = presented.plans_taken;
+            (scenario.change_before_frame)(&mut presented, frame);
+            presented.present();
+            if presented.raster_counts().total() > 6 {
+                let plan = if presented.plans_taken == plans_taken {
+                    "held"
+                } else {
+                    "new"
+                };
+                let _ = writeln!(
+                    report,
+                    "    frame {frame}, {plan} plan, {} tiles:",
+                    presented.raster_counts().total()
+                );
+                for line in presented.lines_of_layers_rastered() {
+                    let _ = writeln!(report, "        {line}");
+                }
+            }
+        }
     }
 
     // The overlay has every frame composited whole, so the work of compositing is measured without it.
