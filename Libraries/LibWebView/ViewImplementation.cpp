@@ -3468,16 +3468,20 @@ static u64 key_of_visual_context_node(Compositing::VisualContextNodeKind kind, u
     return (static_cast<u64>(kind) << 32) | index;
 }
 
-// The nodes that the layers are made for, and those that changed the keys of their tiles.
-static void for_each_visual_context_node_named_by(auto& layers, auto callback)
+// The nodes that the layers are made for, those that changed the keys of their tiles, and those that the notes are about.
+static void for_each_visual_context_node_named_by(auto& description, auto callback)
 {
-    for (auto& layer : layers) {
+    for (auto& layer : description.layers) {
         for (auto& node : layer.nodes)
             callback(node);
         for (auto& change : layer.key_changes_since_reset) {
             if (change.node.has_value())
                 callback(*change.node);
         }
+    }
+    for (auto& note : description.notes) {
+        if (note.node.has_value())
+            callback(*note.node);
     }
 }
 
@@ -3560,7 +3564,7 @@ void ViewImplementation::did_update_compositor_layers(Badge<WebContentPage>, Com
     }
     Vector<u32> spatial_node_indices;
     Vector<u32> effect_node_indices;
-    for_each_visual_context_node_named_by(layers.layers, [&](auto const& node) {
+    for_each_visual_context_node_named_by(layers, [&](auto const& node) {
         auto key = key_of_visual_context_node(node.kind, node.index);
         if (owners.owner_by_node.contains(key) || owners.nodes_asked.contains(key))
             return;
@@ -3603,7 +3607,7 @@ void ViewImplementation::tell_of_compositor_layers_with_owners_of_nodes()
     if (!on_compositor_layers_change || !m_latest_compositor_layers.has_value())
         return;
     auto layers = *m_latest_compositor_layers;
-    for_each_visual_context_node_named_by(layers.layers, [&](auto& node) {
+    for_each_visual_context_node_named_by(layers, [&](auto& node) {
         if (auto owner = m_owners_of_visual_context_nodes.owner_by_node.get(key_of_visual_context_node(node.kind, node.index)); owner.has_value())
             node.element = *owner;
     });

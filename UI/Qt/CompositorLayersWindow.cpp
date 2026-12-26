@@ -140,16 +140,19 @@ QString nodes_of_layer_with_elements(Compositing::CompositorLayerDescription con
     return lines.join('\n');
 }
 
+QString text_with_element(String const& text, Optional<Compositing::CompositorLayerNodeDescription> const& node)
+{
+    if (!node.has_value() || node->element.is_empty())
+        return qstring_from_ak_string(text);
+    return QString("%1 (%2)").arg(qstring_from_ak_string(text), qstring_from_ak_string(node->element));
+}
+
 // What changed the keys of the layer's tiles, so that they were rastered anew, and of how many.
 QStringList key_changes_of_layer(Compositing::CompositorLayerDescription const& layer)
 {
     QStringList lines;
-    for (auto const& change : layer.key_changes_since_reset) {
-        auto what = qstring_from_ak_string(change.what);
-        if (change.node.has_value() && !change.node->element.is_empty())
-            what += QString(" (%1)").arg(qstring_from_ak_string(change.node->element));
-        lines.append(QString("%1: %2").arg(what).arg(change.tile_count));
-    }
+    for (auto const& change : layer.key_changes_since_reset)
+        lines.append(QString("%1: %2").arg(text_with_element(change.what, change.node)).arg(change.tile_count));
     return lines;
 }
 
@@ -524,7 +527,7 @@ void CompositorLayersWindow::show_details_of_selected_layer()
     }
     QStringList notes;
     for (auto const& note : m_shown_description->notes)
-        notes.append(qstring_from_ak_string(note));
+        notes.append(text_with_element(note.text, note.node));
 
     // Of the selected layers, the details are of the one clicked last.
     QStringList lines;

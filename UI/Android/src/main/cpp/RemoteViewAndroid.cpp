@@ -1385,6 +1385,11 @@ void RemoteViewAndroid::did_change_compositor_layers(Compositing::CompositorLaye
             builder.append_code_point(code_point);
         }
     };
+    auto append_with_element = [](StringBuilder& line, String const& text, auto const& node) {
+        line.append(text);
+        if (node.has_value() && !node->element.is_empty())
+            line.appendff(" ({})", node->element);
+    };
     for (auto const& line : layers.frame_statistics)
         append_line(line.bytes_as_string_view());
     auto layer_count = ByteString::formatted("{} {}", layers.layers.size(), layers.layers.size() == 1 ? "layer"sv : "layers"sv);
@@ -1416,9 +1421,7 @@ void RemoteViewAndroid::did_change_compositor_layers(Compositing::CompositorLaye
             line.appendff(" ({})", layer.raster_causes_since_reset);
         for (auto const& change : layer.key_changes_since_reset) {
             line.append(&change == &layer.key_changes_since_reset.first() ? " · keys: "sv : ", "sv);
-            line.append(change.what);
-            if (change.node.has_value() && !change.node->element.is_empty())
-                line.appendff(" ({})", change.node->element);
+            append_with_element(line, change.what, change.node);
             line.appendff(" ×{}", change.tile_count);
         }
         append_line(line.string_view());
@@ -1427,8 +1430,11 @@ void RemoteViewAndroid::did_change_compositor_layers(Compositing::CompositorLaye
         auto more = ByteString::formatted("and {} more", layers_by_tiles_rastered.size() - maximum_layer_line_count);
         append_line(more);
     }
-    for (auto const& note : layers.notes)
-        append_line(note.bytes_as_string_view());
+    for (auto const& note : layers.notes) {
+        StringBuilder line;
+        append_with_element(line, note.text, note.node);
+        append_line(line.string_view());
+    }
     call_java_with_string(s_methods.on_compositor_layers_change, builder.string_view());
 }
 

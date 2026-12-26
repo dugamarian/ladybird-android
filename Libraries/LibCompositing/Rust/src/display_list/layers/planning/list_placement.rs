@@ -13,16 +13,16 @@ use crate::display_list::storage::{DisplayListStorage, ListChunk, ListSpan, RunI
 use crate::display_list::summary::LiveContent;
 use libgfx_rust::IntRect;
 
-/// A node whose values the compositor animates: a spatial node it transforms, or an effect node whose opacity or
-/// filter it changes.
+/// A node whose values the compositor animates, a spatial node it transforms or an effect node whose opacity or filter
+/// it changes, or an effect node whose opacity or filter the page keeps changing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnimatedNode {
     Transform(SpatialNodeIndex),
     Effect(EffectNodeIndex),
 }
 
-/// Why what the compositor animates stays in the tiles of the layers around it, which it keys anew as it changes,
-/// rather than getting layers of its own.
+/// Why what the compositor animates or the page keeps changing stays in the tiles of the layers around it, which are
+/// keyed anew as it changes, rather than getting layers of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WhyAnimationHasNoLayer {
     InsideAnEffectTheCompositorCannotComposite(WhyCompositorCannotCompositeEffect),

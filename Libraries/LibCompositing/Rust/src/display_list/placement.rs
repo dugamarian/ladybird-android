@@ -428,7 +428,7 @@ fn scrolling_can_move_sticky_box(
 
 // The nodes that move what is under them other than as the compositor scrolls them, which no space at `anchors`
 // follows: sticky boxes that scrolling can move, anchor scroll shifts and transforms the compositor animates.
-fn nodes_moving_what_is_under_them_without_scrolling_it(
+pub(super) fn nodes_moving_what_is_under_them_without_scrolling_it(
     tree: &VisualContextTree,
     scrollers_in_use: &[SpatialNodeIndex],
     anchors: &[SpatialNodeIndex],
@@ -514,7 +514,7 @@ fn records_of_scrollers_in_use<'a>(
         .filter(|record| record.is_viewport || scrollers_in_use.binary_search(&record.scroll_node_index).is_ok())
 }
 
-fn scrollers_in_use_without_own_space<'a>(
+pub(super) fn scrollers_in_use_without_own_space<'a>(
     tree: &'a VisualContextTree,
     scrollers_in_use: &'a [SpatialNodeIndex],
     scrollers_with_spaces: &'a [SpatialNodeIndex],

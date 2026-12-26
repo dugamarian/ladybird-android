@@ -16,7 +16,9 @@ use crate::overlays::{
     CompositorLayersOverlayState, OverlayLabel, OverlayLabelShaper, OverlayRecorder, OverlayRecords, font_family_name,
 };
 use ak::time::{Duration, MonotonicTime};
-use libcompositing_rust::display_list::layers::{LayerIdentity, LayerIndex, SpaceToFrame};
+use libcompositing_rust::display_list::layers::{
+    LayerIdentity, LayerIndex, NamedVisualContextNode, NoteOnStack, SpaceToFrame,
+};
 use libcompositing_rust::display_list::storage::DisplayListStorage;
 use libcompositing_rust::display_list::tile_keys::{ContentHash, PartsOfTileKey, TileKeyChange};
 use libcompositing_rust::display_list::tiles::TileCoord;
@@ -24,6 +26,7 @@ use libcompositing_rust::ipc_types::{
     Compositing_CompositorLayerDescription as CompositorLayerDescription,
     Compositing_CompositorLayerNodeDescription as CompositorLayerNodeDescription,
     Compositing_CompositorLayersDescription as CompositorLayersDescription,
+    Compositing_CompositorLayersNoteDescription as CompositorLayersNoteDescription,
     Compositing_CompositorTileHighlightDescription as CompositorTileHighlightDescription,
     Compositing_CompositorTileKeyChangeDescription as CompositorTileKeyChangeDescription,
     Compositing_VisualContextNodeKind as VisualContextNodeKind,
@@ -257,21 +260,14 @@ pub enum ModelLayerContent {
     },
 }
 
-/// A node of the visual context tree that the name of a layer mentions, by its index in the tree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NamedVisualContextNode {
-    Spatial(u32),
-    Effect(u32),
-}
-
-impl NamedVisualContextNode {
-    /// The node that changed keys, where it is of a kind that the page names the element of.
-    fn of_key_change(change: TileKeyChange) -> Option<Self> {
-        match change {
-            TileKeyChange::Moved(node) | TileKeyChange::CameInOrLeft(node) => node.map(|node| Self::Spatial(node.0)),
-            TileKeyChange::Effect(node) => node.map(|node| Self::Effect(node.0)),
-            _ => None,
+/// The node that changed keys, where it is of a kind that the page names the element of.
+fn node_of_key_change(change: TileKeyChange) -> Option<NamedVisualContextNode> {
+    match change {
+        TileKeyChange::Moved(node) | TileKeyChange::CameInOrLeft(node) => {
+            node.map(|node| NamedVisualContextNode::Spatial(node.0))
         }
+        TileKeyChange::Effect(node) => node.map(|node| NamedVisualContextNode::Effect(node.0)),
+        _ => None,
     }
 }
 
@@ -353,8 +349,8 @@ pub struct LayerOverlayModel {
     /// From the base layer up.
     pub layers: Vec<ModelLayer>,
     pub why_list_is_one_layer: Option<String>,
-    /// The layer stack's lines of composited effects, media without layers and effects reading only their own layer.
-    pub notes_of_layer_stack: Arc<[String]>,
+    /// What `PlannedLayers::notes_for_layers_overlay` tells of the stack.
+    pub notes_of_layer_stack: Arc<[NoteOnStack]>,
     pub work_counts_of_frame: FrameWorkCounts,
     /// The structural epoch of the visual context tree whose nodes the layers name.
     pub visual_context_tree_structural_epoch: u64,
@@ -567,14 +563,27 @@ impl LayerOverlayModel {
         })
     }
 
+    /// The notes on the stack, those on nodes that changed keys of tiles since the reset first.
+    fn notes_of_layer_stack_most_telling_first(&self) -> Vec<&NoteOnStack> {
+        let nodes_that_changed_keys: Vec<NamedVisualContextNode> = self
+            .layers
+            .iter()
+            .flat_map(|layer| &layer.key_changes_since_reset)
+            .filter_map(|&(change, _)| node_of_key_change(change))
+            .collect();
+        let mut notes: Vec<&NoteOnStack> = self.notes_of_layer_stack.iter().collect();
+        notes.sort_by_key(|note| !note.node.is_some_and(|node| nodes_that_changed_keys.contains(&node)));
+        notes
+    }
+
     pub fn description_for_layers_window(&self) -> CompositorLayersDescription {
         let rgb_of_color =
             |color: Color| u32::from(color.red()) << 16 | u32::from(color.green()) << 8 | u32::from(color.blue());
         let listed_name =
             |name: &str| -> Utf8String { name[..name.floor_char_boundary(MAXIMUM_LISTED_LAYER_NAME_LENGTH)].into() };
-        let mut notes: Vec<String> = Vec::new();
+        let mut notes_on_no_node: Vec<String> = Vec::new();
         if let Some(why) = &self.why_list_is_one_layer {
-            notes.push(format!("single layer: {why}"));
+            notes_on_no_node.push(format!("single layer: {why}"));
         }
         // The window forgets a hidden layer it is not told of, so hidden layers past those it lists are listed too.
         let listed_layers: Vec<&ModelLayer> = self
@@ -586,13 +595,12 @@ impl LayerOverlayModel {
             .collect();
         let unlisted_layer_count = self.layers.len() - listed_layers.len();
         if unlisted_layer_count != 0 {
-            notes.push(format!(
+            notes_on_no_node.push(format!(
                 "not listed: {} above these",
                 count_with_noun(unlisted_layer_count as u64, "layer", "layers")
             ));
         }
-        notes.extend(self.tiles_of_layers_that_left_the_stack());
-        notes.extend(self.notes_of_layer_stack.iter().cloned());
+        notes_on_no_node.extend(self.tiles_of_layers_that_left_the_stack());
         let description_of_node = |node: NamedVisualContextNode| {
             let (kind, index) = match node {
                 NamedVisualContextNode::Spatial(index) => (VisualContextNodeKind::Spatial, index),
@@ -625,13 +633,25 @@ impl LayerOverlayModel {
                         .iter()
                         .map(|&(change, tile_count)| CompositorTileKeyChangeDescription {
                             what: change.text().into(),
-                            node: NamedVisualContextNode::of_key_change(change).map(description_of_node),
+                            node: node_of_key_change(change).map(description_of_node),
                             tile_count,
                         })
                         .collect(),
                 })
                 .collect(),
-            notes: notes.into_iter().map(Into::into).collect(),
+            notes: notes_on_no_node
+                .into_iter()
+                .map(|text| (text, None))
+                .chain(
+                    self.notes_of_layer_stack_most_telling_first()
+                        .into_iter()
+                        .map(|note| (note.line.clone(), note.node)),
+                )
+                .map(|(text, node)| CompositorLayersNoteDescription {
+                    text: text.into(),
+                    node: node.map(description_of_node),
+                })
+                .collect(),
             summary_of_last_frame: self.summary_of_last_frame().into(),
             tile_highlights: RasterCause::ALL
                 .iter()
@@ -1570,6 +1590,55 @@ mod tests {
         }
     }
 
+    fn note_on(node: Option<NamedVisualContextNode>, line: &str) -> NoteOnStack {
+        NoteOnStack {
+            line: line.to_owned(),
+            node,
+        }
+    }
+
+    #[test]
+    fn the_notes_on_nodes_that_changed_keys_come_first() {
+        let spatial = |index: u32| Some(NamedVisualContextNode::Spatial(index));
+        let effect = |index: u32| Some(NamedVisualContextNode::Effect(index));
+        let changed_by = |change: TileKeyChange| ModelLayer {
+            key_changes_since_reset: vec![(change, 3)],
+            ..painted_layer_holding(painted_layer_identity(1), &[])
+        };
+        let model = LayerOverlayModel {
+            notes_of_layer_stack: Arc::from([
+                note_on(spatial(3), "s3 has moved nothing yet"),
+                note_on(spatial(4), "s4 moves"),
+                note_on(None, "on no node"),
+                note_on(effect(4), "e4 is another node than s4"),
+                note_on(effect(6), "e6 fades"),
+            ]),
+            ..model_of(vec![
+                changed_by(TileKeyChange::Effect(Some(EffectNodeIndex(6)))),
+                changed_by(TileKeyChange::Moved(Some(SpatialNodeIndex(4)))),
+                changed_by(TileKeyChange::Moved(None)),
+            ])
+        };
+        let notes = model.description_for_layers_window().notes;
+        let told: Vec<_> = notes
+            .iter()
+            .map(|note| {
+                let node = note.node.as_ref().map(|node| (node.kind, node.index));
+                (note.text.as_str().unwrap(), node)
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("s4 moves", Some((VisualContextNodeKind::Spatial, 4))),
+                ("e6 fades", Some((VisualContextNodeKind::Effect, 6))),
+                ("s3 has moved nothing yet", Some((VisualContextNodeKind::Spatial, 3))),
+                ("on no node", None),
+                ("e4 is another node than s4", Some((VisualContextNodeKind::Effect, 4))),
+            ]
+        );
+    }
+
     fn coords_with_raster_history(overlay: &LayerOverlay, identity: &LayerIdentity) -> Vec<TileCoord> {
         overlay
             .raster_history_of_tiles_by_layer
@@ -1781,7 +1850,10 @@ mod tests {
                         .collect()
                 })
                 .collect();
-            let notes = description.notes.iter().map(|note| note.as_str().unwrap().to_owned());
+            let notes = description
+                .notes
+                .iter()
+                .map(|note| note.text.as_str().unwrap().to_owned());
             (
                 changes_of_layers,
                 notes.collect::<Vec<_>>(),
@@ -1870,14 +1942,14 @@ mod tests {
                     ..painted_layer_holding(painted_layer_identity(index as u64), &[])
                 })
                 .collect(),
-            notes_of_layer_stack: Arc::from(["a note of the plan".to_owned()]),
+            notes_of_layer_stack: Arc::from([note_on(None, "a note of the plan")]),
             ..model_of(Vec::new())
         };
         let notes_of = |description: &CompositorLayersDescription| -> Vec<String> {
             description
                 .notes
                 .iter()
-                .map(|note| note.as_str().unwrap().to_owned())
+                .map(|note| note.text.as_str().unwrap().to_owned())
                 .collect()
         };
 

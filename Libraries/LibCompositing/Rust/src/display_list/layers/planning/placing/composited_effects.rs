@@ -96,17 +96,48 @@ impl ListBeingPlaced<'_> {
             }
         }
         for &effect in &self.effects_in_paint_order_with_outer_before_inner {
-            if count == MAXIMUM_ANIMATED_NODES_WITH_LAYERS {
-                break;
-            }
-            if self.effect_can_be_group_for_the_page_changing_it[effect.0 as usize]
-                && scene.has_scope_by_effect_index[effect.0 as usize]
+            if !self.effects_the_page_keeps_changing.contains(&effect)
+                || self.tree.effect_opacity_or_filter_is_animated(effect)
+                || Some(effect) == self.tree.root_isolation_effect
             {
+                continue;
+            }
+            if let Some(why) = self
+                .why_effect_the_page_changes_cannot_have_layer(effect, scene)
+                .or_else(|| {
+                    (count == MAXIMUM_ANIMATED_NODES_WITH_LAYERS)
+                        .then_some(WhyAnimationHasNoLayer::MoreAnimationsThanLayersFor)
+                })
+            {
+                without_layers.push((AnimatedNode::Effect(effect), why));
+            } else {
                 why_effect_gets_layers[effect.0 as usize] = Some(WhyEffectIsComposited::ThePageKeepsChangingIt);
                 count += 1;
             }
         }
         why_effect_gets_layers
+    }
+
+    fn why_effect_the_page_changes_cannot_have_layer(
+        &self,
+        effect: EffectNodeIndex,
+        scene: &Scene,
+    ) -> Option<WhyAnimationHasNoLayer> {
+        if self.effect_can_be_group_for_the_page_changing_it[effect.0 as usize] {
+            return (!scene.has_scope_by_effect_index[effect.0 as usize])
+                .then_some(WhyAnimationHasNoLayer::SortedByDepthInA3DSortingContext);
+        }
+        if let Some(why) = self
+            .facts_of(effect)
+            .why_compositor_cannot_composite_it_or_effect_around
+        {
+            return Some(WhyAnimationHasNoLayer::InsideAnEffectTheCompositorCannotComposite(why));
+        }
+        Some(if effect_reads_below_it(self.tree, effect) {
+            WhyAnimationHasNoLayer::ItReadsWhatIsBelowIt
+        } else {
+            WhyAnimationHasNoLayer::ItHoldsAnEffectThatReadsWhatIsBelowIt
+        })
     }
 
     // Tile selection needs the read region in the final raster coordinates, including for readers

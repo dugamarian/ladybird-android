@@ -166,6 +166,20 @@ impl VisualContextNodeNamer for NodeNamesFromIndices {
     }
 }
 
+/// A visual context node that a line describing a stack mentions, by its index in the tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamedVisualContextNode {
+    Spatial(u32),
+    Effect(u32),
+}
+
+/// A line on a stack past those of its layers, and the node it is about, if it is about one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteOnStack {
+    pub line: String,
+    pub node: Option<NamedVisualContextNode>,
+}
+
 /// Stable across lists with the same raster space, composite clips and enclosing effects.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CompositingIdentity(pub u64);

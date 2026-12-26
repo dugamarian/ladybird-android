@@ -17,6 +17,7 @@ pub mod effect_geometry;
 pub mod ffi_bytes;
 pub mod ids;
 pub mod layers;
+pub mod movers_without_spaces;
 pub mod nested_records;
 pub mod placement;
 pub mod plane_spaces;

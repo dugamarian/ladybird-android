@@ -11,6 +11,7 @@
 
 use super::{LayerStack, LayeredPlan, LayeringObstacles, WhyListIsOneLayer, rect_is_within_coordinate_limit};
 use crate::display_list::commands::{CanvasId, SpatialNodeIndex};
+use crate::display_list::movers_without_spaces::MoverWithoutSpace;
 use crate::display_list::placement::RasterSpace;
 use crate::display_list::storage::DisplayListStorage;
 use crate::visual_context::queries::NestingOfLiveEffects;
@@ -41,6 +42,7 @@ use raster_spaces_for_placing::{RasterSpaceAnchorsOfTree, spaces_with_geometries
 pub struct PlannedLayers {
     pub stack: LayerStack,
     pub placement: ListPlacement,
+    pub movers_without_spaces: Arc<[MoverWithoutSpace]>,
 }
 
 /// What a plan of the layers of a list reads. WebContent publishes all of it but the scrollers in use, the still
@@ -119,6 +121,7 @@ fn build_layer_stack(
         Ok(plan) => PlannedLayers {
             stack: LayerStack::of_layered_plan(plan, spaces, inputs.tree, layering_obstacles),
             placement,
+            movers_without_spaces: Arc::default(),
         },
         Err(why_list_is_one_layer) => one_layer(inputs, why_list_is_one_layer, layering_obstacles, placement),
     }
@@ -139,6 +142,7 @@ fn one_layer(
             layering_obstacles,
         ),
         placement,
+        movers_without_spaces: Arc::default(),
     }
 }
 
@@ -204,7 +208,10 @@ fn plan_layer_stack_at_anchors(
     );
     let spaces_of_stack = spaces.spaces().to_vec();
     let (placement, plan) = place_list(inputs, spaces, &geometries, &nesting_of_live_effects);
-    build_layer_stack(inputs, placement, plan, spaces_of_stack, layering_obstacles)
+    PlannedLayers {
+        movers_without_spaces: anchors_of_tree.movers_without_spaces.clone(),
+        ..build_layer_stack(inputs, placement, plan, spaces_of_stack, layering_obstacles)
+    }
 }
 
 /// What a plan of the layers of a list is made from: the list, the tree, the viewport rect, and of the scroll offsets,

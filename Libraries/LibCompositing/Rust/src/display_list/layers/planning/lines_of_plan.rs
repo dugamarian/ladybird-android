@@ -7,26 +7,28 @@
 //! The lines the dump and the overlay of layers tell of a plan, and the layers the dump names for each record.
 
 use super::{AnimatedNode, PlannedLayers, WhyEffectIsComposited};
+use crate::display_list::commands::EffectNodeIndex;
 use crate::display_list::layers::{
-    EffectGroup, LayerContent, LayerIndex, NodeNamesFromIndices, VisualContextNodeNamer,
-    WindowServerPresentationOfMedia, media_name,
+    EffectGroup, LayerContent, LayerIndex, NamedVisualContextNode, NodeNamesFromIndices, NoteOnStack,
+    VisualContextNodeNamer, WindowServerPresentationOfMedia, media_name,
 };
 use crate::display_list::reach::Reach;
 use libgfx_rust::{CornerRadii, IntRect};
 
-// The most note lines a plan holds, and the most bytes a line holds. A plan holds only the first lines, each cut to that
-// length, to bound the overlay description the compositor keeps.
-pub(super) const MAXIMUM_NOTE_LINE_COUNT_OF_PLAN: usize = 1 << 10;
+// The most notes a plan holds, and the most bytes the line of one holds. A plan holds only the first notes, each cut to
+// that length, to bound the overlay description the compositor keeps.
+pub(super) const MAXIMUM_NOTE_COUNT_OF_PLAN: usize = 1 << 10;
 pub(super) const MAXIMUM_NOTE_LINE_LENGTH_OF_PLAN: usize = 1 << 10;
 
-/// The note lines a plan holds of `lines`: as many of the first lines as a plan holds, each cut at a character boundary
-/// to the length a plan holds.
-pub(super) fn note_lines_a_plan_holds(lines: impl Iterator<Item = String>) -> Vec<String> {
-    lines
-        .take(MAXIMUM_NOTE_LINE_COUNT_OF_PLAN)
-        .map(|mut line| {
-            line.truncate(line.floor_char_boundary(MAXIMUM_NOTE_LINE_LENGTH_OF_PLAN));
-            line
+/// The notes a plan holds of `notes`: as many of the first as a plan holds, each cut at a character boundary to the
+/// length a plan holds.
+pub(super) fn notes_a_plan_holds(notes: impl Iterator<Item = NoteOnStack>) -> Vec<NoteOnStack> {
+    notes
+        .take(MAXIMUM_NOTE_COUNT_OF_PLAN)
+        .map(|mut note| {
+            note.line
+                .truncate(note.line.floor_char_boundary(MAXIMUM_NOTE_LINE_LENGTH_OF_PLAN));
+            note
         })
         .collect()
 }
@@ -90,17 +92,20 @@ impl PlannedLayers {
         &'a self,
         node_namer: &'a dyn VisualContextNodeNamer,
     ) -> impl Iterator<Item = String> + 'a {
-        let groups = &self.stack;
+        self.effects_reading_only_own_layer().map(|effect| {
+            format!(
+                "{} is not composited: it reads only its own layer",
+                node_namer.name_of_effect_node(effect)
+            )
+        })
+    }
+
+    fn effects_reading_only_own_layer(&self) -> impl Iterator<Item = EffectNodeIndex> + '_ {
         self.placement
             .backdrop_readers_in_paint_order
             .iter()
-            .filter(|reader| groups.groups().all(|composited| composited.effect != **reader))
-            .map(|effect| {
-                format!(
-                    "{} is not composited: it reads only its own layer",
-                    node_namer.name_of_effect_node(*effect)
-                )
-            })
+            .copied()
+            .filter(|reader| self.stack.groups().all(|composited| composited.effect != *reader))
     }
 
     /// What the dump says of each drawing of live content that was not given a layer, and why.
@@ -111,19 +116,49 @@ impl PlannedLayers {
             .map(|(content, why_no_layer)| format!("no layer for {}: {why_no_layer}", media_name(*content)))
     }
 
-    /// The lines the overlay of layers shows of the stack past its layers: those
-    /// of the effects the compositor composites, of the live content without layers, and of the effects that read only
-    /// their own layer, with nodes named by their indices, as many and as long as a plan holds.
-    /// A stack of one layer that replays the whole list has none.
-    pub fn note_lines_for_layers_overlay(&self) -> Vec<String> {
+    /// What the overlay of layers tells of the stack past its layers: first what moves or changes in the tiles of the
+    /// layers around it for want of a layer of its own, then the live content without layers, the effects the
+    /// compositor composites, and those that read only their own layer, with nodes named by their indices, as many and
+    /// as long as a plan holds. A stack of one layer that replays the whole list has none.
+    pub fn notes_for_layers_overlay(&self) -> Vec<NoteOnStack> {
         if self.stack.replays_whole_list() {
             return Vec::new();
         }
+        let namer = &NodeNamesFromIndices;
+        let on = |(node, line)| NoteOnStack { line, node: Some(node) };
+        let effect = |effect: EffectNodeIndex| NamedVisualContextNode::Effect(effect.0);
+        let movers = self
+            .movers_without_spaces
+            .iter()
+            .map(|mover| (NamedVisualContextNode::Spatial(mover.node.0), mover.line(namer)));
+        let animated_nodes = self
+            .placement
+            .animations_without_layers
+            .iter()
+            .map(|(node, _)| match node {
+                AnimatedNode::Transform(spatial) => NamedVisualContextNode::Spatial(spatial.0),
+                AnimatedNode::Effect(animated) => effect(*animated),
+            });
+        let media = self
+            .lines_of_media_without_layers()
+            .map(|line| NoteOnStack { line, node: None });
         let presentation_of_no_frame = WindowServerPresentationOfMedia::default();
-        note_lines_a_plan_holds(
-            self.lines_of_composited_effects(&NodeNamesFromIndices, &presentation_of_no_frame)
-                .chain(self.lines_of_media_without_layers())
-                .chain(self.lines_of_effects_reading_only_own_layer(&NodeNamesFromIndices)),
+        let composited_effects = self.stack.groups().map(|composited| effect(composited.effect));
+        notes_a_plan_holds(
+            movers
+                .chain(animated_nodes.zip(self.lines_of_animations_without_layers(namer)))
+                .map(on)
+                .chain(media)
+                .chain(
+                    composited_effects
+                        .zip(self.lines_of_composited_effects(namer, &presentation_of_no_frame))
+                        .chain(
+                            self.effects_reading_only_own_layer()
+                                .map(effect)
+                                .zip(self.lines_of_effects_reading_only_own_layer(namer)),
+                        )
+                        .map(on),
+                ),
         )
     }
 

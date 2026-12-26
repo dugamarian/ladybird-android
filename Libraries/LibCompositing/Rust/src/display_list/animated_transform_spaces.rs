@@ -413,6 +413,18 @@ fn transform_stays_in_plane(data: &SpatialData) -> bool {
     matches!(data, SpatialData::Transform(transform) if transform.matrix.is_2d_affine())
 }
 
+/// Whether the transform of `node` keeps what it transforms in the plane, at every sample where the compositor animates
+/// it.
+pub(super) fn transform_of_node_stays_in_plane(tree: &VisualContextTree, node: SpatialNodeIndex) -> bool {
+    let mut animations = transform_animations_of(tree)
+        .filter(|animation| animation.node_indices.contains(&node.0))
+        .peekable();
+    if animations.peek().is_none() {
+        return transform_stays_in_plane(&tree.spatial_nodes[node.0 as usize].data);
+    }
+    animations.all(transform_animation_stays_in_plane)
+}
+
 /// The spatial nodes whose transform the compositor animates or the page changes that get raster spaces of their own,
 /// as the tree and `transforms_the_page_keeps_changing` decide, in tree order up to as many as get one: first the
 /// outermost of the nodes the compositor animates whose animations stay in the plane, then the outermost of the nodes
@@ -546,13 +558,13 @@ pub fn animated_transform_anchors(
 // Per spatial node, whether its subtree holds part of a 3D sorting context, and whether it holds an effect that reads
 // the root group, which rasters of a space of its own would not hold. An effect that reads a group isolated inside the
 // subtree reads only what moves with it, and one that filters the page reads the frame rather than a raster.
-struct SubtreesThatKeepNodesFromAnchoringSpaces {
-    touch_sorting_context_by_spatial_index: Vec<bool>,
-    hold_effect_reading_root_group_by_spatial_index: Vec<bool>,
+pub(super) struct SubtreesThatKeepNodesFromAnchoringSpaces {
+    pub(super) touch_sorting_context_by_spatial_index: Vec<bool>,
+    pub(super) hold_effect_reading_root_group_by_spatial_index: Vec<bool>,
 }
 
 impl SubtreesThatKeepNodesFromAnchoringSpaces {
-    fn of(tree: &VisualContextTree) -> Self {
+    pub(super) fn of(tree: &VisualContextTree) -> Self {
         let mut touch_sorting_context_by_spatial_index: Vec<bool> = tree
             .roots_of_contexts_sorting_planes_by_depth()
             .iter()

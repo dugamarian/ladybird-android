@@ -1711,7 +1711,7 @@ fn measure(mut scenario: Scenario) -> String {
             let _ = writeln!(report, "        {}", layer.name);
         }
         for note in frame.model.notes_of_layer_stack.iter() {
-            let _ = writeln!(report, "        {note}");
+            let _ = writeln!(report, "        {}", note.line);
         }
     }
     presented.reset_counts();

@@ -289,11 +289,19 @@ struct Compositing::CompositorTileHighlightDescription {
     u32 rgb;
 }
 
+// Something to know of the stack of layers past the layers themselves, such as why content that moves got none.
+[Equatable, RustDerive=Eq]
+struct Compositing::CompositorLayersNoteDescription {
+    String text;
+    // The node of the visual context tree that the note is about, if it is about one.
+    Optional<Compositing::CompositorLayerNodeDescription> node;
+}
+
 [Equatable, RustDerive=Eq+Default]
 struct Compositing::CompositorLayersDescription {
     // From the base layer up.
     Vector<Compositing::CompositorLayerDescription> layers;
-    Vector<String> notes;
+    Vector<Compositing::CompositorLayersNoteDescription> notes;
     String summary_of_last_frame;
     Vector<Compositing::CompositorTileHighlightDescription> tile_highlights;
     String summary_since_reset;

@@ -10,7 +10,7 @@ use crate::core::messages::display_list_timing_enabled;
 use libcompositing_rust::display_list::animated_transform_spaces::LEEWAY_OF_BOXES_THE_PAGE_MOVES_IN_DEVICE_PIXELS;
 use libcompositing_rust::display_list::commands::{CanvasId, SpatialNodeIndex};
 use libcompositing_rust::display_list::layers::planning::InputsOfLayerPlan;
-use libcompositing_rust::display_list::layers::{ChangeWithinPlan, LayerStack};
+use libcompositing_rust::display_list::layers::{ChangeWithinPlan, LayerStack, NoteOnStack};
 use libcompositing_rust::display_list::storage::DisplayListStorage;
 use libcompositing_rust::scrolling::DisplayList;
 use libcompositing_rust::visual_context::{NodesThePageKeepsChanging, VisualContextTree};
@@ -27,7 +27,7 @@ pub(crate) struct LayerPlan {
     pub stack: Arc<LayerStack>,
     /// What geometry updates must watch. A stack that replays the whole list reads all its offsets during replay.
     pub nodes_whose_scroll_offset_plan_reads: Arc<[u32]>,
-    pub note_lines: Arc<[String]>,
+    pub notes: Arc<[NoteOnStack]>,
 }
 
 /// How far the page can move a box that it keeps moving from where a plan was made for it: the leeway plans give it but
@@ -165,7 +165,7 @@ impl PreparedLayerPlan {
         let started_at = Instant::now();
         let inputs = Arc::new(wanted.inputs_under(&wanted.tree));
         let planned = inputs.plan();
-        let note_lines = planned.note_lines_for_layers_overlay().into();
+        let notes = planned.notes_for_layers_overlay().into();
         let stack = Arc::new(planned.stack);
         let nodes_whose_scroll_offset_plan_reads = if stack.replays_whole_list() {
             Arc::default()
@@ -185,7 +185,7 @@ impl PreparedLayerPlan {
                 inputs,
                 stack,
                 nodes_whose_scroll_offset_plan_reads,
-                note_lines,
+                notes,
             },
             timing,
         }

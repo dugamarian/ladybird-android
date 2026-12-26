@@ -4,9 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-use super::lines_of_plan::{
-    MAXIMUM_NOTE_LINE_COUNT_OF_PLAN, MAXIMUM_NOTE_LINE_LENGTH_OF_PLAN, note_lines_a_plan_holds,
-};
+use super::lines_of_plan::{MAXIMUM_NOTE_COUNT_OF_PLAN, MAXIMUM_NOTE_LINE_LENGTH_OF_PLAN, notes_a_plan_holds};
 use super::placing::{MAXIMUM_ANIMATED_NODES_WITH_LAYERS, MAXIMUM_COMPOSITING_NODE_COUNT_OF_PLAN};
 use super::*;
 use crate::display_list::animated_transform_spaces::{
@@ -21,9 +19,9 @@ use crate::display_list::layers::{
     AnimatedContentReach, ChangeWithinPlan, LARGEST_SUMMED_READ_REACH_OF_COMPOSITED_FILTERS_IN_DEVICE_PIXELS,
     LayerContent, LayerIdentity, LayerIndex, LayerPresentation,
     MAXIMUM_LAYER_COUNT_OF_LIVE_CONTENT_DRAWN_BY_ITS_RECORD, MAXIMUM_NESTING_OF_COMPOSITED_EFFECTS,
-    MAXIMUM_REACH_OF_NESTED_CONTEXT_SHOWN_FROM_OWN_SURFACE_IN_VIEWPORTS, NodeNamesFromIndices, SpaceToFrame,
-    WhatWindowServerShowsOfFrame, WhyCompositorCannotCompositeEffect, WhyFrameHoldsLayer, WindowServerCompositing,
-    WindowServerPresentationOfMedia, media_name,
+    MAXIMUM_REACH_OF_NESTED_CONTEXT_SHOWN_FROM_OWN_SURFACE_IN_VIEWPORTS, NamedVisualContextNode, NodeNamesFromIndices,
+    NoteOnStack, SpaceToFrame, WhatWindowServerShowsOfFrame, WhyCompositorCannotCompositeEffect, WhyFrameHoldsLayer,
+    WindowServerCompositing, WindowServerPresentationOfMedia, media_name,
 };
 use crate::display_list::placement::{RasterSpaceAnchorKind, RasterSpaceIndex, RasterSpaces, raster_space_anchors};
 use crate::display_list::reach::Reach;
@@ -187,6 +185,14 @@ fn layer_lines_without_window_server(planned: &PlannedLayers) -> Vec<String> {
         )
         .into_iter()
         .map(|(_, line)| line)
+        .collect()
+}
+
+fn lines_of_notes(planned: &PlannedLayers) -> Vec<String> {
+    planned
+        .notes_for_layers_overlay()
+        .into_iter()
+        .map(|note| note.line)
         .collect()
 }
 
@@ -3612,7 +3618,7 @@ fn the_read_reaches_of_the_composited_filters_around_a_layer_add_up_to_at_most_t
 
 #[test]
 fn the_note_lines_of_a_plan_are_the_lines_the_overlay_of_layers_showed() {
-    let lines_of = |page: Page| page.planned().note_lines_for_layers_overlay();
+    let lines_of = |page: Page| lines_of_notes(&page.planned());
     assert_eq!(
         lines_of(page_with_nested_composited_effects()),
         [
@@ -3650,13 +3656,16 @@ fn the_note_lines_of_a_plan_are_the_lines_the_overlay_of_layers_showed() {
 #[test]
 fn note_lines_past_what_a_plan_holds_are_cut() {
     // The last character that fits is cut in two at the length a line holds, so the line ends before it.
-    let long_line = format!("a{}", "é".repeat(MAXIMUM_NOTE_LINE_LENGTH_OF_PLAN));
-    let lines = note_lines_a_plan_holds(std::iter::repeat_n(long_line, MAXIMUM_NOTE_LINE_COUNT_OF_PLAN + 1));
-    assert_eq!(lines.len(), MAXIMUM_NOTE_LINE_COUNT_OF_PLAN);
+    let long_note = NoteOnStack {
+        line: format!("a{}", "é".repeat(MAXIMUM_NOTE_LINE_LENGTH_OF_PLAN)),
+        node: None,
+    };
+    let notes = notes_a_plan_holds(std::iter::repeat_n(long_note, MAXIMUM_NOTE_COUNT_OF_PLAN + 1));
+    assert_eq!(notes.len(), MAXIMUM_NOTE_COUNT_OF_PLAN);
     assert!(
-        lines
+        notes
             .iter()
-            .all(|line| line.len() == MAXIMUM_NOTE_LINE_LENGTH_OF_PLAN - 1)
+            .all(|note| note.line.len() == MAXIMUM_NOTE_LINE_LENGTH_OF_PLAN - 1)
     );
 }
 
@@ -4267,6 +4276,11 @@ fn a_box_the_page_keeps_fading_is_no_group_at_full_opacity_where_what_is_in_it_r
         .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
         .with(fill(IntRect::new(100, 100, 200, 200), GREEN), section)
         .with(fill(IntRect::new(100, 100, 200, 200), GREEN), glass);
+    let without_layers = |tree: &VisualContextTree| {
+        list.planned_while_the_page_keeps_changing(&nodes, tree, &[])
+            .placement
+            .animations_without_layers
+    };
     let groups_the_page_keeps_changing = |tree: &VisualContextTree| -> Vec<EffectNodeIndex> {
         whys_of_composited_effects(&list.planned_while_the_page_keeps_changing(&nodes, tree, &[]))
             .into_iter()
@@ -4275,12 +4289,83 @@ fn a_box_the_page_keeps_fading_is_no_group_at_full_opacity_where_what_is_in_it_r
             .collect()
     };
     assert_eq!(groups_the_page_keeps_changing(&tree), []);
+    assert_eq!(
+        without_layers(&tree),
+        [section.effect, wrapper.effect].map(|effect| (
+            AnimatedNode::Effect(effect),
+            WhyAnimationHasNoLayer::ItHoldsAnEffectThatReadsWhatIsBelowIt
+        ))
+    );
     // Where the wrapper composites as a group, the filter reads nothing past it.
     let EffectNodeData::Effects(effects_of_wrapper) = &mut tree.effect_nodes[wrapper.effect.0 as usize].data else {
         unreachable!()
     };
     effects_of_wrapper.opacity = 0.5;
     assert_eq!(groups_the_page_keeps_changing(&tree), [section.effect, wrapper.effect]);
+    assert_eq!(without_layers(&tree), []);
+}
+
+#[test]
+fn an_effect_the_page_keeps_changing_tells_why_it_gets_no_layers() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let blended = tree.append_effect_node_under(document, effects(0.5, CompositingAndBlendingOperator::Multiply));
+    let far_shadow = libgfx_rust::filter::Filter::drop_shadow(50_000.0, 0.0, 0.0, GREEN, None).serialize();
+    let shadowed = element_with_filter(&mut tree, document, Some(Arc::new(far_shadow)));
+    let in_filter = tree.append_effect_node_under(shadowed, effects(0.5, CompositingAndBlendingOperator::Normal));
+    let list = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(IntRect::new(100, 100, 200, 200), GREEN), blended)
+        .with(fill(IntRect::new(100, 400, 200, 200), GREEN), in_filter);
+    let nodes = while_the_page_keeps_changing(&[], &[blended.effect, in_filter.effect]);
+    let planned = list.planned_while_the_page_keeps_changing(&nodes, &tree, &[]);
+    assert_eq!(
+        planned.placement.animations_without_layers,
+        [
+            (
+                AnimatedNode::Effect(blended.effect),
+                WhyAnimationHasNoLayer::ItReadsWhatIsBelowIt
+            ),
+            (
+                AnimatedNode::Effect(in_filter.effect),
+                WhyAnimationHasNoLayer::InsideAnEffectTheCompositorCannotComposite(
+                    WhyCompositorCannotCompositeEffect::FilterReadsFartherThanTilesAreFollowed
+                )
+            ),
+        ]
+    );
+}
+
+// A card that a script moves inside a panel that it moves too, over glass.
+#[test]
+fn the_notes_of_a_plan_start_with_what_moves_without_a_layer() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let glass = frosted_glass(&mut tree, document, IntRect::new(0, 0, 300, 100));
+    let panel = transformed_context(&mut tree, document, FloatRect::new(100.0, 100.0, 400.0, 400.0));
+    let card = transformed_context(&mut tree, panel, FloatRect::new(150.0, 150.0, 100.0, 100.0));
+    let nodes = while_the_page_keeps_changing(&[panel.spatial, card.spatial], &[]);
+    let notes = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(IntRect::new(0, 0, 300, 100), GREEN), glass)
+        .with(fill(IntRect::new(100, 100, 400, 400), GREEN), panel)
+        .with(fill(IntRect::new(150, 150, 100, 100), GREEN), card)
+        .planned_while_the_page_keeps_changing(&nodes, &tree, &[])
+        .notes_for_layers_overlay();
+    let nodes_of_notes: Vec<_> = notes.iter().map(|note| note.node).collect();
+    assert_eq!(
+        nodes_of_notes,
+        [
+            Some(NamedVisualContextNode::Spatial(card.spatial.0)),
+            Some(NamedVisualContextNode::Effect(glass.effect.0)),
+        ]
+    );
+    assert_eq!(
+        notes[0].line,
+        format!(
+            "no layer for s{}, which the page keeps moving: it moves within s{}, which moves too",
+            card.spatial.0, panel.spatial.0
+        )
+    );
+    assert!(notes[1].line.ends_with("it filters the page below it"));
 }
 
 #[test]
@@ -4302,6 +4387,18 @@ fn as_many_boxes_the_page_keeps_fading_are_groups_as_effects_get_layers_for_chan
         sections[..MAXIMUM_ANIMATED_NODES_WITH_LAYERS]
             .iter()
             .map(|&section| (section, WhyEffectIsComposited::ThePageKeepsChangingIt))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        planned.placement.animations_without_layers,
+        sections[MAXIMUM_ANIMATED_NODES_WITH_LAYERS..]
+            .iter()
+            .map(|&section| {
+                (
+                    AnimatedNode::Effect(section),
+                    WhyAnimationHasNoLayer::MoreAnimationsThanLayersFor,
+                )
+            })
             .collect::<Vec<_>>()
     );
 }

@@ -17,8 +17,8 @@ use tiles_ahead::{RASTERS_TILES_AHEAD_OF_SCROLL, TileAheadOfScroll};
 use super::damage::{FrameDamage, RasterInFrame};
 use super::frame_statistics::{EffectsComposited, FrameWorkCounts, TileTotals};
 use super::layer_overlay::{
-    LayerOverlayModel, MediaPresentation, ModelLayer, ModelLayerContent, NamedVisualContextNode, PageShownByFrame,
-    PaintedLayerPresentation, RasterCountsByCause, layers_whose_names_are_shown,
+    LayerOverlayModel, MediaPresentation, ModelLayer, ModelLayerContent, PageShownByFrame, PaintedLayerPresentation,
+    RasterCountsByCause, layers_whose_names_are_shown,
 };
 use super::tile_keying::{
     LayerTileKeyingInputs, LiveContentVersionsSnapshot, PendingTileKeying, TileKeyingAttempt, TileKeyingJob,
@@ -45,8 +45,8 @@ use libcompositing_rust::display_list::effect_geometry::{
 };
 use libcompositing_rust::display_list::layers::{
     CompositeChild, CompositeClipPath, CompositingIdentity, GroupIndex, Layer, LayerContent, LayerIdentity, LayerIndex,
-    LayerPresentation, LayerStack, LayeringObstacles, NodeNamesFromIndices, RasterSpaceIndex, SpaceToFrame,
-    VisualContextNodeNamer, WhatWindowServerShowsOfFrame, WhyFrameHoldsLayer, WhyListIsOneLayer,
+    LayerPresentation, LayerStack, LayeringObstacles, NamedVisualContextNode, NodeNamesFromIndices, RasterSpaceIndex,
+    SpaceToFrame, VisualContextNodeNamer, WhatWindowServerShowsOfFrame, WhyFrameHoldsLayer, WhyListIsOneLayer,
     WindowServerCompositing, WindowServerPlacementsOfEffects, WindowServerPlacementsOfMedia,
 };
 use libcompositing_rust::display_list::placement::{
@@ -2106,7 +2106,7 @@ impl ContextPresenting {
             notes_of_layer_stack: live_stack
                 .layer_plan
                 .as_ref()
-                .map_or_else(Arc::default, |layer_plan| layer_plan.note_lines.clone()),
+                .map_or_else(Arc::default, |layer_plan| layer_plan.notes.clone()),
             work_counts_of_frame: layer_update.work_counts,
             visual_context_tree_structural_epoch: frame.frame_inputs.visual_context_tree.structural_epoch,
             raster_counts_since_reset: RasterCountsByCause::default(),
@@ -2908,7 +2908,7 @@ mod tests {
             ),
             stack: Arc::new(one_layer_of(display_list, VIEWPORT)),
             nodes_whose_scroll_offset_plan_reads: Arc::default(),
-            note_lines: Arc::default(),
+            notes: Arc::default(),
         };
         let plan_copy = LayerPlan {
             stack: Arc::new((*plan.stack).clone()),

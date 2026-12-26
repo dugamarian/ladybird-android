@@ -15,6 +15,7 @@ use crate::display_list::animated_transform_spaces::{
 };
 use crate::display_list::commands::{EffectNodeIndex, SpatialNodeIndex, VISUAL_VIEWPORT_NODE_INDEX};
 use crate::display_list::effect_geometry::filter_may_spread_at_some_sample;
+use crate::display_list::movers_without_spaces::{MoverWithoutSpace, movers_without_spaces};
 use crate::display_list::placement::{
     ClipChainBounds, RasterOfPlane, RasterSpace, RasterSpaceAnchorKind, RasterSpaceGeometry, RasterSpaceIndex,
     RasterSpaces, WhatEverySpaceOfTreeShares, compositor_scroll_record_of, enclosing_int_rect_within_extent_limit,
@@ -143,6 +144,7 @@ pub(super) struct RasterSpaceAnchorsOfTree {
     raster_by_transform_the_page_changes: HashMap<u32, RasterOfTransform>,
     spatial_node_moves_on_its_own: Arc<[bool]>,
     pub(super) leaves_out_scroll_offset_of_node: Vec<bool>,
+    pub(super) movers_without_spaces: Arc<[MoverWithoutSpace]>,
 }
 
 impl RasterSpaceAnchorsOfTree {
@@ -232,6 +234,13 @@ impl RasterSpaceAnchorsOfTree {
                 &anchors,
                 spatial_node_moves_on_its_own.clone(),
             ),
+            movers_without_spaces: movers_without_spaces(
+                tree,
+                &scrollers_in_use,
+                &transforms_that_move_or_show_pixel_for_pixel,
+                &anchors,
+            )
+            .into(),
             scrollers_in_use,
             anchors,
             spatial_node_moves_on_its_own: spatial_node_moves_on_its_own.into(),
