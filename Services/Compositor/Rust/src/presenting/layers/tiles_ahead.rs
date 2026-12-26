@@ -240,7 +240,11 @@ impl ContextPresenting {
             },
             None::<fn(TileCoord, RasterCause, IntRect)>,
         );
-        rastered.tile_count > 0
+        if rastered.tile_count == 0 {
+            return false;
+        }
+        self.layers.tiles.did_raster_tile_ahead_of_scroll();
+        true
     }
 }
 

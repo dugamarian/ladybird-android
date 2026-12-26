@@ -828,12 +828,17 @@ impl ContextState {
         self.async_scroll_tree.document_id()
     }
     pub fn needs_animation_frames(&mut self, now: MonotonicTime) -> bool {
+        self.needs_animation_frames_besides_compositor_layers_overlay(now)
+            || self.overlays.compositor_layers_overlay_needs_frames()
+    }
+    /// Whether something that the user sees without the compositor layers overlay moves by itself.
+    pub fn needs_animation_frames_besides_compositor_layers_overlay(&mut self, now: MonotonicTime) -> bool {
         self.has_active_smooth_scroll_animations()
             || self.has_active_scroll_fling()
             || self.elastic_overscroll_controller.has_rebound()
             || self.visual_animations_need_frame(now)
             || self.scrollbar_controller.fades_need_frame(now)
-            || self.overlays.fades_or_compositor_layers_overlay_need_frame()
+            || self.overlays.fades_need_frame()
     }
     pub fn has_active_scroll_fling(&self) -> bool {
         self.scroll_fling_controller.is_active()

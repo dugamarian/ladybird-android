@@ -15,23 +15,27 @@ pub(super) use precomposited_effects::{PrecompositedEffect, SurfacesOfPrecomposi
 use tiles_ahead::{RASTERS_TILES_AHEAD_OF_SCROLL, TileAheadOfScroll};
 
 use super::damage::{FrameDamage, RasterInFrame};
+use super::frame_statistics::{EffectsComposited, FrameWorkCounts, TileTotals};
 use super::layer_overlay::{
-    FrameWorkCounts, LayerOverlayModel, MediaPresentation, ModelLayer, ModelLayerContent, NamedVisualContextNode,
+    LayerOverlayModel, MediaPresentation, ModelLayer, ModelLayerContent, NamedVisualContextNode,
     PaintedLayerPresentation, RasterCountsByCause, layers_whose_names_are_shown,
 };
 use super::tile_keying::{
     LayerTileKeyingInputs, LiveContentVersionsSnapshot, PendingTileKeying, TileKeyingAttempt, TileKeyingJob,
 };
-use super::tiles::{LayerTiles, LayerToRaster, TileDraw, TileShownInFrame, joined_rects_of_grid_given_row_by_row};
+use super::tiles::{
+    LayerTiles, LayerToRaster, TileDraw, TileShownInFrame, joined_rects_of_grid_given_row_by_row, pixel_count_of,
+};
 use super::window_server::{WhyMediaIsReplayed, WindowServerLayers};
 use super::{
     ContextPresenting, FrameToPaint, NestedContexts, PresentingEnvironment, composite_inside_effects_of_frame,
-    inflated, rect_of_size, replay_into, replay_with_scroll_offsets,
+    inflated, rect_of_size, replay_into, replay_with_scroll_offsets, size_of,
 };
 use crate::layer_plan::LayerPlan;
 use crate::raster_host::{LiveContent, SurfaceSampling};
 use crate::surfaces::painting_surface::{PaintingSurface, TargetState};
 use crate::window_server::PlannedSublayer;
+use ak::time::MonotonicTime;
 use libcompositing_rust::display_list::commands::{
     CanvasId, CompositorContextId, EffectNodeIndex, ImageFrameResourceId, SpatialNodeIndex, VideoSinkHandle,
 };
@@ -241,7 +245,7 @@ pub struct LayerUpdate {
     /// or that was no layer of it, which the window server shows only once the frame is presented.
     pub(super) media_shown_by_window_server_changed: bool,
     tile_ahead_of_scroll: Option<TileAheadOfScroll>,
-    work_counts: FrameWorkCounts,
+    pub(super) work_counts: FrameWorkCounts,
 }
 
 impl LayerUpdate {
@@ -541,6 +545,8 @@ pub struct ContextLayers {
     pending_stack: Option<StackOfFrames>,
     layering_obstacles_of_one_layer_frames: Option<LayeringObstaclesOfListAndTree>,
     pub(super) tiles: LayerTiles,
+    /// As of when the latest frame had rastered its tiles.
+    tile_totals_of_latest_frame: TileTotals,
     pub(super) surfaces_of_precomposited_effects: SurfacesOfPrecompositedEffects,
     pub(super) window_server: WindowServerLayers,
     /// The plan whose frames at a raster scale show more tiles than a frame may, which frames at that scale draw as one
@@ -1162,6 +1168,7 @@ struct CompositedEffectsOfFrame {
     /// composites, are in it and were in the frame before.
     stale_rect: IntRect,
     read_reaches_in_frame: Vec<IntRect>,
+    counts: EffectsComposited,
     composited_effect_by_node: HashMap<CompositingIdentity, CompositedEffectInFrame>,
 }
 
@@ -1179,6 +1186,7 @@ fn composited_effects_of_frame(
     let mut effects = CompositedEffectsOfFrame {
         stale_rect: IntRect::default(),
         read_reaches_in_frame: Vec::new(),
+        counts: EffectsComposited::default(),
         composited_effect_by_node: HashMap::new(),
     };
     for composited in stack.groups() {
@@ -1210,6 +1218,7 @@ fn composited_effects_of_frame(
                 .united(effect_in_painted_frame.map_or(IntRect::default(), |effect| effect.reach_in_frame));
         }
         effects.composited_effect_by_node.insert(node.identity, effect_in_frame);
+        effects.counts.count += u64::from(!node_reach_in_frame.is_empty());
         if composited.filter_spreads_what_it_composites {
             effects.read_reaches_in_frame.push(node_reach_in_frame);
         } else if composited.reads_what_is_composited_below_it {
@@ -1218,9 +1227,10 @@ fn composited_effects_of_frame(
                 &geometries[node.placement.raster_space_index.0],
                 composited.effect,
             );
-            effects
-                .read_reaches_in_frame
-                .push(rect_in_frame_of_reach(backdrop_read_reach, node_reach_in_frame));
+            let backdrop_in_frame = rect_in_frame_of_reach(backdrop_read_reach, node_reach_in_frame);
+            effects.counts.backdrop_count += u64::from(!backdrop_in_frame.is_empty());
+            effects.counts.pixels_of_backdrops += pixel_count_of(size_of(backdrop_in_frame.intersected(viewport_rect)));
+            effects.read_reaches_in_frame.push(backdrop_in_frame);
         }
     }
     for (identity, effect_in_painted_frame) in composited_effect_by_node_of_painted_frame.into_iter().flatten() {
@@ -1810,6 +1820,7 @@ impl ContextPresenting {
             rect_of_raster_shown,
             painted.map(|painted| &painted.composited_effect_by_node),
         );
+        work_counts.effects = composited_effects.counts;
         let mut stale_rect = composited_effects.stale_rect;
         work_counts.tiles_covered_by_opaque_tiles_above = hide_tiles_covered_by_opaque_tiles_above(
             stack,
@@ -1862,10 +1873,13 @@ impl ContextPresenting {
                 media_replayed_by_identity.insert(layer.identity, media_replayed);
                 continue;
             }
-            work_counts.shown_tiles_of_one_color += shown_tiles_by_layer[layer_index.0]
+            let shown_tile_count = shown_tiles_by_layer[layer_index.0].len() as u64;
+            let shown_tile_count_of_one_color = shown_tiles_by_layer[layer_index.0]
                 .iter()
                 .filter(|tile| matches!(tile.coverage, TileCoverage::OneColor(_)))
                 .count() as u64;
+            work_counts.shown_tiles_of_one_color += shown_tile_count_of_one_color;
+            work_counts.shown_tiles_holding_surfaces += shown_tile_count - shown_tile_count_of_one_color;
             // The window server shows the tiles of the layer as they are, or inside a precomposited effect, so the
             // frame holds nothing that goes stale with them.
             if !compositing.is_held_by_frame() {
@@ -1924,6 +1938,7 @@ impl ContextPresenting {
         if self.layer_overlay.overlay().is_none() {
             return;
         }
+        let started_at = MonotonicTime::now();
         let live_stack = self
             .layers
             .live_stack
@@ -2079,6 +2094,7 @@ impl ContextPresenting {
         if let Some(overlay) = self.layer_overlay.overlay_mut() {
             overlay.update_with_frame(model, painted_at, device_pixel_ratio, &shaper);
         }
+        self.layer_overlay.note_time_spent_since(started_at);
     }
 
     fn why_frame_holds_layer(
@@ -2237,7 +2253,7 @@ impl ContextPresenting {
         let surface_clear_color = frame.surface_clear_color();
         let painted_at = frame.frame_inputs.painted_at;
         let holder_count_by_content_hash = self.layers.tiles.holder_counts(&layer_update.shown_tiles_by_layer);
-        let tile_surfaces_made_before = self.layers.tiles.surfaces_made();
+        let totals_before = self.layers.tiles.totals();
         let live_stack = self
             .layers
             .live_stack
@@ -2354,8 +2370,12 @@ impl ContextPresenting {
                     .map(|rect_in_layer_space| compositing.rect_in_frame(rect_in_layer_space, rect_of_raster_shown)),
             );
             layer_update.work_counts.tiles_rastered += rastered.tile_count;
+            layer_update.work_counts.pixels_rastered += rastered.pixel_count;
         }
-        layer_update.work_counts.tile_surfaces_made += self.layers.tiles.surfaces_made() - tile_surfaces_made_before;
+        let totals = self.layers.tiles.totals();
+        layer_update.work_counts.tile_surfaces_made += totals.since(totals_before).surfaces_made;
+        layer_update.work_counts.since_frame_before =
+            totals.since(std::mem::replace(&mut self.layers.tile_totals_of_latest_frame, totals));
         crate::trace::counter(
             c"Compositor: tiles rastered",
             layer_update.work_counts.tiles_rastered as i64,

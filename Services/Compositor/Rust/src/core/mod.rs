@@ -28,6 +28,7 @@ use crate::host::{
 };
 use crate::overlays::UIOverlays;
 use crate::prepared_web_content::PreparedWebContentMessage;
+use crate::presenting::frame_statistics::FrameStatistics;
 use crate::presenting::pacing::ObservedRefreshes;
 use crate::presenting::{ContextPresenting, RasterCachesOfContexts};
 use crate::raster_host::{FfiDrawnResources, RasterHost};
@@ -716,6 +717,9 @@ impl CompositorCore {
             };
             // The frame joins whatever is queued, so a frame queued earlier cannot be presented after it.
             presenting.queue_present_frame(PendingFrame::within(viewport_rect));
+            if let Some(statistics) = presenting.frame_statistics() {
+                statistics.page_presents(now);
+            }
         }
         if !self.try_present_frame_during_resize(context_id, now) {
             self.schedule_pending_present_frame(context_id, now);
@@ -1068,6 +1072,7 @@ impl CompositorCore {
         // Give the main thread the same scroll position as the render clock, after this tick's fling and smooth
         // scroll steps. A page can request a rendering opportunity even when there is no frame to present yet.
         if let Some(interval) = inputs.rendering_opportunity_interval_in_milliseconds {
+            self.with_frame_statistics(context_id, |statistics| statistics.page_is_told_to_draw(now));
             context.borrow_mut().post_rendering_opportunity(
                 frame_time,
                 interval,
@@ -1078,6 +1083,7 @@ impl CompositorCore {
             self.publish_pending_async_scroll_updates(context);
         }
 
+        let mut compositor_layers_overlay_needs_frame = false;
         if presents_on_display {
             // The animations move with each frame that the tick has anyway. Until a frame that only they would need is due,
             // they ask for the next tick and show as they are.
@@ -1091,13 +1097,16 @@ impl CompositorCore {
             if context.borrow_mut().advance_overlay_fades(frame_time) {
                 present_with_this_tick(None);
             }
-            if context.borrow_mut().compositor_layers_overlay_needs_frame(frame_time) {
-                present_with_this_tick(None);
-            }
+            compositor_layers_overlay_needs_frame =
+                context.borrow_mut().compositor_layers_overlay_needs_frame(frame_time);
         }
+        let mut context = context.borrow_mut();
         DisplayTickResult {
             presents_on_display,
-            needs_animation_frames: context.borrow_mut().needs_animation_frames(now),
+            needs_animation_frames: context.needs_animation_frames(now),
+            needs_animation_frames_besides_compositor_layers_overlay: context
+                .needs_animation_frames_besides_compositor_layers_overlay(now),
+            compositor_layers_overlay_needs_frame,
         }
     }
 
@@ -1122,6 +1131,10 @@ impl CompositorCore {
         result: &ContextUpdateResult,
     ) -> bool {
         if let Some(frame) = result.frame_to_present {
+            self.with_frame_statistics(
+                self.root_context_id_of(context_id),
+                FrameStatistics::next_frame_shows_input,
+            );
             self.request_present(context_id, &frame);
             self.raster
                 .did_receive_input_that_next_frame_shows(self.display_of(context_id).0);

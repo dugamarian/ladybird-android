@@ -155,8 +155,12 @@ impl ContextOverlays {
         changed
     }
 
-    pub fn fades_or_compositor_layers_overlay_need_frame(&self) -> bool {
-        self.picture_in_picture_controls_fade.is_fading() || self.compositor_layers_overlay_needs_frames_until.is_some()
+    pub fn fades_need_frame(&self) -> bool {
+        self.picture_in_picture_controls_fade.is_fading()
+    }
+
+    pub fn compositor_layers_overlay_needs_frames(&self) -> bool {
+        self.compositor_layers_overlay_needs_frames_until.is_some()
     }
 
     /// Answers whether the compositor layers overlay needs a frame: until one is presented at the end of the time it

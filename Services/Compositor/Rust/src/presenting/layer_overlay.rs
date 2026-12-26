@@ -8,8 +8,10 @@
 //! rastered lately, highlighted by why they were and fading out. Each layer selected in the compositor layers window
 //! shows the tiles it holds and how often each was rastered, and the layer the pointer is over in the window is marked
 //! out. What it shows of a frame is worked out into a plain model first, which is both drawn and described to the
-//! compositor layers window.
+//! compositor layers window, with the statistics of the frames.
 
+use super::frame_statistics::{FrameStatistics, FrameWorkCounts};
+use super::tiles::MemoryOfTiles;
 use crate::overlays::{
     CompositorLayersOverlayState, OverlayLabel, OverlayLabelShaper, OverlayRecorder, OverlayRecords, font_family_name,
 };
@@ -25,6 +27,7 @@ use libcompositing_rust::ipc_types::{
 };
 use libgfx_rust::{Color, FloatPoint, IntPoint, IntRect, IntSize};
 use libipc_rust::wire::Utf8String;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet, btree_map};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -151,19 +154,6 @@ pub enum PaintedLayerPresentation {
     ShownByWindowServer,
     InPrecompositedEffect,
     HeldByFrame { why: String },
-}
-
-/// What a frame did to bring the tiles of its layers up to date.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct FrameWorkCounts {
-    pub tiles_rastered: u64,
-    pub tile_surfaces_made: u64,
-    pub shown_tiles_of_one_color: u64,
-    pub tiles_covered_by_opaque_tiles_above: u64,
-    pub cells_binned: u64,
-    pub chunks_placed: u64,
-    /// Whether the frame took a plan of layers into use that the frame before was not drawn with.
-    pub took_plan_into_use: bool,
 }
 
 /// The last time a tile was rastered, as the overlay shows it.
@@ -545,6 +535,7 @@ impl LayerOverlayModel {
                 })
                 .collect(),
             summary_since_reset: self.summary_since_reset().into(),
+            frame_statistics: Vec::new(),
             visual_context_tree_structural_epoch: self.visual_context_tree_structural_epoch,
         }
     }
@@ -674,6 +665,9 @@ pub struct LayerOverlay {
     raster_counts_since_reset: RasterCountsByCause,
     frames_rastering_since_reset: u64,
     painted_at_of_latest_frame_counted: Option<MonotonicTime>,
+    frame_statistics: FrameStatistics,
+    /// What the overlay itself took of the compositor's thread for the frame under way.
+    time_spent: Cell<Duration>,
     shaped_labels: ShapedLabelCache,
     latest_frame: Option<LayerOverlayFrame>,
     publish_time_and_description_published_last: Option<(MonotonicTime, CompositorLayersDescription)>,
@@ -729,6 +723,7 @@ impl LayerOverlay {
         self.raster_counts_since_reset_by_layer.clear();
         self.raster_counts_since_reset = RasterCountsByCause::default();
         self.frames_rastering_since_reset = 0;
+        self.frame_statistics.reset();
         for history in self
             .raster_history_of_tiles_by_layer
             .values_mut()
@@ -766,19 +761,36 @@ impl LayerOverlay {
     }
 
     /// What the compositor layers window is to show of the frame painted last, unless it shows that already or was
-    /// told what changed too short a time ago, when a later frame tells it.
-    pub fn take_description_to_publish(&mut self, now: MonotonicTime) -> Option<CompositorLayersDescription> {
-        let description = self.latest_frame.as_ref()?.model.description_for_layers_window();
-        self.unpublished_description_waits_until = None;
-        if let Some((published_at, published)) = &self.publish_time_and_description_published_last {
-            if *published == description {
-                return None;
-            }
+    /// told of a frame too short a time ago, when a later frame tells it.
+    pub fn take_description_to_publish(
+        &mut self,
+        now: MonotonicTime,
+        display_refresh_rate: f64,
+        memory_of_tiles: impl FnOnce() -> MemoryOfTiles,
+    ) -> Option<CompositorLayersDescription> {
+        let latest_frame = self.latest_frame.as_ref()?;
+        // NB: The description is worked out only once it can be told, as it takes long next to what a frame has left.
+        if let Some((published_at, _)) = &self.publish_time_and_description_published_last {
             let earliest_next_publish_time = *published_at + SHORTEST_TIME_BETWEEN_PUBLISHED_DESCRIPTIONS;
             if now < earliest_next_publish_time {
                 self.unpublished_description_waits_until = Some(earliest_next_publish_time);
                 return None;
             }
+        }
+        self.unpublished_description_waits_until = None;
+        let mut description = latest_frame.model.description_for_layers_window();
+        let mut frame_statistics = self.frame_statistics.lines(display_refresh_rate);
+        let memory = memory_of_tiles();
+        frame_statistics.push(format!(
+            "tiles hold {}, {} more is kept for later",
+            memory_size_text(memory.held_by_layers),
+            memory_size_text(memory.kept_for_later)
+        ));
+        description.frame_statistics = frame_statistics.into_iter().map(Into::into).collect();
+        if let Some((_, published)) = &self.publish_time_and_description_published_last
+            && *published == description
+        {
+            return None;
         }
         self.publish_time_and_description_published_last = Some((now, description.clone()));
         Some(description)
@@ -1256,10 +1268,37 @@ impl LayerOverlaySwitch {
             .as_ref()
             .is_some_and(|overlay| overlay.hides_layer(identity))
     }
+
+    /// The statistics of the frames, which are kept only while the overlay is on.
+    pub fn frame_statistics(&mut self) -> Option<&mut FrameStatistics> {
+        Some(&mut self.overlay.as_mut()?.frame_statistics)
+    }
+
+    pub fn note_time_spent_since(&self, started_at: MonotonicTime) {
+        if let Some(overlay) = &self.overlay {
+            overlay
+                .time_spent
+                .set(overlay.time_spent.get() + (MonotonicTime::now() - started_at));
+        }
+    }
+
+    /// What the overlay has taken of the compositor's thread for the frame under way so far.
+    pub fn time_spent(&self) -> Duration {
+        self.overlay
+            .as_ref()
+            .map_or(Duration::zero(), |overlay| overlay.time_spent.get())
+    }
+
+    pub fn take_time_spent(&mut self) -> Duration {
+        self.overlay
+            .as_ref()
+            .map_or(Duration::zero(), |overlay| overlay.time_spent.replace(Duration::zero()))
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::frame_statistics::CostOfFrame;
     use super::*;
     use libcompositing_rust::display_list::layers::CompositingIdentity;
 
@@ -1411,6 +1450,57 @@ mod tests {
             self.0.borrow_mut().push(text.to_owned());
             None
         }
+    }
+
+    #[test]
+    fn the_layers_window_is_told_how_the_frames_came_ten_times_a_second_and_nothing_twice() {
+        let at = |milliseconds: i64| MonotonicTime::from_nanoseconds((1000 + milliseconds) * 1_000_000);
+        let memory_of_tiles = || MemoryOfTiles {
+            held_by_layers: 3 * 1024 * 1024,
+            kept_for_later: 512 * 1024,
+        };
+        let line_of_memory = "tiles hold 3.0 MiB, 512 KiB more is kept for later";
+        let take_statistics_to_publish = |overlay: &mut LayerOverlay, milliseconds: i64| {
+            let description = overlay.take_description_to_publish(at(milliseconds), 90.0, memory_of_tiles)?;
+            let lines = description.frame_statistics.into_iter();
+            Some(lines.map(|line| line.into_string().unwrap()).collect::<Vec<_>>())
+        };
+        let shaper = LabelShaperCountingTexts(std::cell::RefCell::new(Vec::new()));
+        let mut overlay = LayerOverlay::default();
+        assert_eq!(take_statistics_to_publish(&mut overlay, 0), None);
+
+        overlay.update_with_frame(model_of(Vec::new()), at(0), 1.0, &shaper);
+        assert_eq!(
+            take_statistics_to_publish(&mut overlay, 0),
+            Some(vec![line_of_memory.to_owned()])
+        );
+        assert_eq!(overlay.needs_frames_until(), None);
+
+        // What a frame changes soon after that waits, without being worked out.
+        overlay
+            .frame_statistics
+            .frame_is_presented(at(8), at(10), 1, CostOfFrame::default());
+        assert!(
+            overlay
+                .take_description_to_publish(at(10), 90.0, || unreachable!("nothing can be told yet"))
+                .is_none()
+        );
+        assert_eq!(overlay.needs_frames_until(), Some(at(100)));
+        let lines = take_statistics_to_publish(&mut overlay, 100).unwrap();
+        assert!(lines[0].starts_with("90 Hz"), "{lines:?}");
+        assert_eq!(lines.last().map(String::as_str), Some(line_of_memory));
+        assert_eq!(overlay.needs_frames_until(), None);
+
+        assert_eq!(take_statistics_to_publish(&mut overlay, 300), None);
+        assert_eq!(overlay.needs_frames_until(), None);
+        overlay.take_state_from_ui(&CompositorLayersOverlayState {
+            raster_count_reset_generation: 1,
+            ..CompositorLayersOverlayState::default()
+        });
+        assert_eq!(
+            take_statistics_to_publish(&mut overlay, 400),
+            Some(vec![line_of_memory.to_owned()])
+        );
     }
 
     // A stack of many layers that each hold a tile the frame shows.

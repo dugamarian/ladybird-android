@@ -9,6 +9,7 @@
 //! host.
 
 mod damage;
+pub mod frame_statistics;
 mod layer_overlay;
 mod layers;
 pub mod pacing;
@@ -31,6 +32,7 @@ use crate::surfaces::presentable_surface::PresentableSurface;
 use crate::window_server::{FrameSublayer, PlannedSublayer, WindowServer, sublayers_for_frame};
 use ak::time::{Duration, MonotonicTime};
 use damage::{FrameDamage, PaintedFrame, StoreDamage};
+use frame_statistics::{FrameStatistics, FrameWorkCounts};
 use layer_overlay::LayerOverlaySwitch;
 use layers::ContextLayers;
 use libcompositing_rust::display_list::commands::{CanvasId, CompositorContextId, VideoSinkHandle};
@@ -176,6 +178,30 @@ pub struct PreparedFrame {
     pub sublayers: Vec<FrameSublayer>,
     /// Whether the sublayers are all of the frame, so that the window server shows no store below them.
     pub window_server_shows_every_layer: bool,
+    /// Without what the compositor layers overlay took.
+    pub raster_time: Duration,
+    pub composite_time: Duration,
+    pub work_counts: FrameWorkCounts,
+}
+
+/// What can keep the pending frame of a context from being presented.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentBlocker {
+    StoreIsRenderedInto,
+    FrameWithoutStoreIsInFlight,
+    NoStoreIsFree,
+    StackIsBeingPrepared,
+}
+
+impl PresentBlocker {
+    pub fn name(self) -> &'static str {
+        match self {
+            PresentBlocker::StoreIsRenderedInto => "a store is being rendered into",
+            PresentBlocker::FrameWithoutStoreIsInFlight => "a frame without a store is in flight",
+            PresentBlocker::NoStoreIsFree => "no store is free",
+            PresentBlocker::StackIsBeingPrepared => "the stack of layers is being prepared",
+        }
+    }
 }
 
 pub(crate) struct FrameToPaint<'a> {
@@ -1316,19 +1342,65 @@ impl ContextPresenting {
         self.why_present_is_blocked().is_some()
     }
 
-    /// What keeps the pending frame from being presented now, if anything does, as a system trace names it.
-    pub fn why_present_is_blocked(&self) -> Option<&'static str> {
+    /// What keeps the pending frame from being presented now, if anything does.
+    pub fn why_present_is_blocked(&self) -> Option<PresentBlocker> {
         if self.backing_stores.is_rendering() {
-            Some("a store is being rendered into")
+            Some(PresentBlocker::StoreIsRenderedInto)
         } else if self.frame_without_store_in_flight {
-            Some("a frame without a store is in flight")
+            Some(PresentBlocker::FrameWithoutStoreIsInFlight)
         } else if !self.backing_stores.has_available_store() {
-            Some("no store is free")
+            Some(PresentBlocker::NoStoreIsFree)
         } else if self.is_waiting_for_stack_preparation() {
-            Some("the stack of layers is being prepared")
+            Some(PresentBlocker::StackIsBeingPrepared)
         } else {
             None
         }
+    }
+
+    /// The statistics of the frames of a context presented to the client, which are kept only while its compositor
+    /// layers overlay is on.
+    pub fn frame_statistics(&mut self) -> Option<&mut FrameStatistics> {
+        self.layer_overlay.frame_statistics()
+    }
+
+    /// Queues a frame that shows only what changed of the compositor layers overlay, unless a frame is pending, which
+    /// shows that as well.
+    pub fn queue_frame_for_layer_overlay(&mut self, now: MonotonicTime) {
+        if self.has_pending_present_frame() {
+            return;
+        }
+        let Some(viewport_rect) = self.viewport_rect_of_current_frame() else {
+            return;
+        };
+        self.queue_present_frame(PendingFrame::within(viewport_rect));
+        if let Some(statistics) = self.frame_statistics() {
+            statistics.only_overlay_needs_frame(now);
+        }
+    }
+
+    /// Takes in that the latest display tick went without a frame.
+    pub fn note_tick_without_frame(&mut self, now: MonotonicTime) {
+        let has_pending_present_frame = self.has_pending_present_frame();
+        let blocker = self.why_present_is_blocked();
+        let Some(statistics) = self.frame_statistics() else {
+            return;
+        };
+        match blocker {
+            Some(blocker) if has_pending_present_frame => statistics.frame_waits(blocker),
+            _ if has_pending_present_frame => {}
+            _ => statistics.tick_needs_no_frame(now),
+        }
+    }
+
+    // What began at `started_at`, when the compositor layers overlay had spent `overlay_time_before` on the frame, took
+    // so long without the overlay.
+    fn time_without_layer_overlay_since(&self, started_at: MonotonicTime, overlay_time_before: Duration) -> Duration {
+        MonotonicTime::now() - started_at - (self.layer_overlay.time_spent() - overlay_time_before)
+    }
+
+    /// What the compositor layers overlay took of the compositor's thread since this was last asked.
+    pub fn take_time_spent_on_layer_overlay(&mut self) -> Duration {
+        self.layer_overlay.take_time_spent()
     }
 
     fn can_render_frame(&self, display_list: Option<&Rc<DisplayList>>) -> bool {
@@ -1511,6 +1583,8 @@ impl ContextPresenting {
         let frame_changes_nothing_it_holds_if_window_server_is_given_its_layers =
             frame_changes_nothing_it_holds(&frame_damage);
         let raster_trace = crate::trace::section(c"Compositor: raster layers");
+        let raster_started_at = MonotonicTime::now();
+        let overlay_time_before_raster = self.layer_overlay.time_spent();
         let (sublayers, rects_painted_straight) = self.raster_and_present_layers(
             env,
             &surface_tiles_are_made_like,
@@ -1520,9 +1594,12 @@ impl ContextPresenting {
             frame_changes_nothing_it_holds_if_window_server_is_given_its_layers,
             overlays_draw_same_as_in_latest_frame,
         );
+        let raster_time = self.time_without_layer_overlay_since(raster_started_at, overlay_time_before_raster);
         drop(raster_trace);
+        let work_counts = frame_damage.layers.work_counts;
         let window_server_shows_every_layer = frame_damage.layers.window_server_shows_every_layer();
         let presents_frame_in_full = std::mem::take(&mut self.presents_next_frame_in_full);
+        let mut composite_time = Duration::zero();
         let painted_store = if frame_changes_nothing_it_holds(&frame_damage) {
             None
         } else {
@@ -1535,6 +1612,8 @@ impl ContextPresenting {
                 .store_damage
                 .take(bitmap_id, damage_rect, rect_of_size(store.size()));
             let composite_trace = crate::trace::section(c"Compositor: composite frame");
+            let composite_started_at = MonotonicTime::now();
+            let overlay_time_before_composite = self.layer_overlay.time_spent();
             let painted_rect = self.composite_frame_from_layers(
                 env,
                 &store,
@@ -1544,6 +1623,7 @@ impl ContextPresenting {
                 &rects_painted_straight,
                 true,
             );
+            composite_time = self.time_without_layer_overlay_since(composite_started_at, overlay_time_before_composite);
             drop(composite_trace);
             #[cfg(ladybird_android_frame_tracing)]
             if self.presents_to_client && !painted_rect.is_empty() {
@@ -1618,6 +1698,9 @@ impl ContextPresenting {
             device_pixel_ratio: self.device_pixel_ratio,
             sublayers: sublayers_for_frame,
             window_server_shows_every_layer,
+            raster_time,
+            composite_time,
+            work_counts,
         })
     }
 
@@ -1908,9 +1991,11 @@ impl ContextPresenting {
         let Some(layer_overlay_frame) = self.layer_overlay.latest_frame() else {
             return;
         };
+        let started_at = MonotonicTime::now();
         env.paint(target, PaintingResources::Overlays, false, None, |mut canvas| {
             layer_overlay_frame.records.paint(&mut canvas);
         });
+        self.layer_overlay.note_time_spent_since(started_at);
     }
 
     /// Until when the compositor layers overlay needs frames without anything else changing.
@@ -1920,7 +2005,13 @@ impl ContextPresenting {
 
     /// What the compositor layers window is to be told of the frame painted last, if anything.
     pub fn take_description_of_layers_to_publish(&mut self, now: MonotonicTime) -> Option<CompositorLayersDescription> {
-        self.layer_overlay.overlay_mut()?.take_description_to_publish(now)
+        let started_at = MonotonicTime::now();
+        let description =
+            self.layer_overlay
+                .overlay_mut()?
+                .take_description_to_publish(now, self.display_refresh_rate, || self.layers.tiles.memory());
+        self.layer_overlay.note_time_spent_since(started_at);
+        description
     }
 }
 

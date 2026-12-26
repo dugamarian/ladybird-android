@@ -10,11 +10,12 @@ use super::CompositorCore;
 use crate::backing_stores::{StorePublication, StoreResizeOutcome};
 use crate::host::{PendingFrame, PresentScheduling, WebContentClientId};
 use crate::layer_plan::StackPreparationTask;
+use crate::presenting::frame_statistics::{CostOfFrame, FrameStatistics};
 use crate::presenting::pacing::{
     ObservedRefreshes, PacedTickRequest, ambient_frame_is_due, ambient_maximum_frames_per_second,
     frame_between_ticks_waits_for_next_tick,
 };
-use crate::presenting::{ContextPresenting, LayerPlanRequest, NestedContexts, PresentingEnvironment};
+use crate::presenting::{ContextPresenting, LayerPlanRequest, NestedContexts, PresentBlocker, PresentingEnvironment};
 use crate::raster_host::{FrameHandOff, RasterHost};
 use crate::remote_layers::{RemoteLayer, ResizeNotice};
 use crate::surfaces::painting_surface::PaintingSurface;
@@ -37,6 +38,7 @@ use std::rc::Rc;
 /// server waits for it.
 pub(crate) struct PendingAsyncPresent {
     token: u64,
+    submitted_at: MonotonicTime,
     was_cancelled: bool,
     was_delivered: bool,
     delivery: Delivery,
@@ -164,7 +166,21 @@ impl CompositorCore {
         context_ids
     }
 
-    fn root_context_id_of(&self, context_id: CompositorContextId) -> CompositorContextId {
+    /// Tells something to the statistics of the frames of a context, which are kept while its compositor layers overlay
+    /// is on, and only of a context presented to the client.
+    pub(super) fn with_frame_statistics(
+        &self,
+        context_id: CompositorContextId,
+        tell: impl FnOnce(&mut FrameStatistics),
+    ) {
+        if let Some(presenting) = self.presenting_of(context_id)
+            && let Some(statistics) = presenting.borrow_mut().frame_statistics()
+        {
+            tell(statistics);
+        }
+    }
+
+    pub(super) fn root_context_id_of(&self, context_id: CompositorContextId) -> CompositorContextId {
         let mut current = context_id;
         for _ in 0..=self.contexts.len() {
             let Some(parent) = self
@@ -294,6 +310,16 @@ impl CompositorCore {
             for context_id in display_tick_requests {
                 if self.presenting_of(context_id).is_some() && self.context_is_effectively_visible_inner(context_id) {
                     self.request_vsync_for(context_id);
+                    self.with_frame_statistics(self.root_context_id_of(context_id), |statistics| {
+                        // What animates by itself is due a frame with the next refresh, unlike what the overlay asks for.
+                        if let Some(context) = self.context_if_present(context_id)
+                            && context
+                                .borrow_mut()
+                                .needs_animation_frames_besides_compositor_layers_overlay(now)
+                        {
+                            statistics.frame_is_wanted(now);
+                        }
+                    });
                 }
             }
             for request in requests {
@@ -325,6 +351,7 @@ impl CompositorCore {
             return;
         };
         presenting.borrow_mut().queue_present_frame(frame);
+        self.with_frame_statistics(context_id, |statistics| statistics.frame_is_wanted(now));
         self.schedule_pending_present_frame(context_id, now);
     }
 
@@ -670,6 +697,7 @@ impl CompositorCore {
                 compositor_presentation_client::messages::DidUpdateCompositorLayers { context_id, layers },
             );
         }
+        let overlay_time = presenting.take_time_spent_on_layer_overlay();
         // If the frame was not painted, as while the stores are not valid, the overlay is still that of an earlier
         // frame, which can need frames until a time that is past.
         let layer_overlay_needs_frames_until = presenting
@@ -686,6 +714,7 @@ impl CompositorCore {
                 .as_ref()
                 .is_some_and(|list| presenting.previous_display_list(list).is_none());
         let Some(prepared_frame) = prepared_frame else {
+            presenting.note_tick_without_frame(now);
             drop(presenting);
             if switched_lists {
                 self.keep_only_drawn_resources_inner(context_id, true);
@@ -696,13 +725,24 @@ impl CompositorCore {
         // A frame without a store still waits for what was drawn into the surfaces that the window server shows above
         // the store, such as a canvas that presented.
         let submit_trace = crate::trace::section(c"Compositor: submit frame");
+        let submission_started_at = MonotonicTime::now();
         let token = self
             .raster
             .submit_frame(context_id, prepared_frame.rendered_surface.as_ref());
+        let submitted_at = MonotonicTime::now();
         drop(submit_trace);
+        let cost = CostOfFrame {
+            compositor_time: submitted_at - now - overlay_time,
+            raster_time: prepared_frame.raster_time,
+            composite_time: prepared_frame.composite_time,
+            submit_time: submitted_at - submission_started_at,
+            overlay_time,
+            work_counts: prepared_frame.work_counts,
+        };
         let shows_in_remote_layer = presenting.store_publication() == StorePublication::ShownInRemoteLayer;
         self.async_presents.borrow_mut().push(PendingAsyncPresent {
             token,
+            submitted_at,
             was_cancelled: false,
             was_delivered: false,
             delivery: Delivery {
@@ -737,6 +777,9 @@ impl CompositorCore {
             let _trace = crate::trace::section(c"Compositor: hand off submitted frame");
             self.hand_off_frame(token, now);
         }
+        self.with_frame_statistics(context_id, |statistics| {
+            statistics.frame_is_presented(now, MonotonicTime::now(), token, cost);
+        });
     }
 
     fn take_delivery(&self, present: &mut PendingAsyncPresent) -> Option<Delivery> {
@@ -764,10 +807,13 @@ impl CompositorCore {
             let index = presents.iter().position(|present| present.token == token);
             index.map(|index| presents.remove(index))
         };
-        if let Some(mut present) = present
-            && let Some(delivery) = self.take_delivery(&mut present)
-        {
-            self.deliver_rendered_frame(delivery, token, now);
+        if let Some(mut present) = present {
+            self.with_frame_statistics(present.delivery.context_id, |statistics| {
+                statistics.gpu_is_done_with_frame(token, now - present.submitted_at);
+            });
+            if let Some(delivery) = self.take_delivery(&mut present) {
+                self.deliver_rendered_frame(delivery, token, now);
+            }
         }
         self.finish_entry(now);
     }
@@ -1483,6 +1529,7 @@ impl CompositorCore {
                 .rendering_opportunity_request
                 .deliver_if_due(frame_time, display_refresh_rate);
             if let Some(frame_interval) = delivery {
+                self.with_frame_statistics(context_id, |statistics| statistics.page_is_told_to_draw(now));
                 context.borrow_mut().post_rendering_opportunity(
                     frame_time,
                     frame_interval,
@@ -1549,6 +1596,7 @@ impl CompositorCore {
             presenting.rendering_opportunity_request.did_deliver(now);
             frame_interval
         };
+        self.with_frame_statistics(context_id, |statistics| statistics.page_is_told_to_draw(now));
         context.borrow_mut().post_rendering_opportunity(
             now,
             frame_interval,
@@ -1569,6 +1617,14 @@ impl CompositorCore {
             .entry(display_id)
             .or_default()
             .note_tick(frame_time);
+        for presenting in self.presenting.values() {
+            let mut presenting = presenting.borrow_mut();
+            if presenting.display_id == display_id
+                && let Some(statistics) = presenting.frame_statistics()
+            {
+                statistics.note_tick(frame_time);
+            }
+        }
         {
             let _trace = crate::trace::section(c"Compositor: update video sinks");
             self.update_video_sinks(now);
@@ -1594,6 +1650,7 @@ impl CompositorCore {
             };
             if !self.context_is_effectively_visible_inner(context_id) {
                 presenting.borrow_mut().unschedule_pending_present_frame();
+                self.with_frame_statistics(context_id, FrameStatistics::frame_is_no_longer_wanted);
                 continue;
             }
             let (context_display_id, display_refresh_rate) = self.display_of(context_id);
@@ -1641,6 +1698,9 @@ impl CompositorCore {
             self.finish_entry(now);
             drop(display_tick_trace);
             if !tick.presents_on_display {
+                if context_is_on_tick_display {
+                    presenting.borrow_mut().note_tick_without_frame(now);
+                }
                 continue;
             }
             // What the tick advanced asked for a frame with it. An animation that showed nothing new at this tick, as
@@ -1655,18 +1715,30 @@ impl CompositorCore {
                 continue;
             }
 
+            let note_next_refresh_is_due_frame = || {
+                if tick.needs_animation_frames_besides_compositor_layers_overlay {
+                    self.with_frame_statistics(context_id, FrameStatistics::frame_is_wanted_after_tick);
+                }
+            };
+            if tick.compositor_layers_overlay_needs_frame {
+                presenting.borrow_mut().queue_frame_for_layer_overlay(now);
+            }
             self.add_backing_store_for_pending_frame_if_needed(context_id);
             let pending_frame = presenting.borrow_mut().take_pending_present_frame_if_unblocked();
             let Some(pending_frame) = pending_frame else {
                 let _trace = crate::trace::section_named(|| {
                     let presenting = presenting.borrow();
                     let reason = if presenting.has_pending_present_frame() {
-                        presenting.why_present_is_blocked().unwrap_or("unknown")
+                        presenting
+                            .why_present_is_blocked()
+                            .map_or("unknown", PresentBlocker::name)
                     } else {
                         "nothing changed"
                     };
                     format!("Compositor: no frame at this tick, as {reason}")
                 });
+                presenting.borrow_mut().note_tick_without_frame(now);
+                note_next_refresh_is_due_frame();
                 let present_is_scheduled = {
                     let presenting = presenting.borrow();
                     presenting.pending_present_frame_scheduled() && presenting.display_id == display_id
@@ -1681,6 +1753,7 @@ impl CompositorCore {
             }
             presenting.borrow_mut().latest_frame_tick_time = Some(frame_time);
             self.present_frame(context_id, pending_frame, now);
+            note_next_refresh_is_due_frame();
         }
         self.finish_entry(now);
     }

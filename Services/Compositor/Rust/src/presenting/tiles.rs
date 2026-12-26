@@ -10,6 +10,7 @@
 //! nested context from a surface of its own, painted anew each time what it draws changes, as a caret blinks, a thumb
 //! moves or the nested context presents a frame.
 
+use super::frame_statistics::TileTotals;
 use super::layer_overlay::{ModelTile, RasterCause};
 use super::layers::LayerCompositingInFrame;
 use super::{PresentingEnvironment, inflated, size_of};
@@ -132,7 +133,7 @@ struct SpareSurfaces {
     pixel_budget: u64,
 }
 
-fn pixel_count_of(size: IntSize) -> u64 {
+pub(super) fn pixel_count_of(size: IntSize) -> u64 {
     size.width.max(0) as u64 * size.height.max(0) as u64
 }
 
@@ -327,6 +328,25 @@ pub(super) struct RasteredLayer {
     /// In the layer's space, where tiles are painted straight from the list into the frame instead.
     pub(super) rects_painted_straight: Vec<IntRect>,
     pub(super) tile_count: u64,
+    /// Of the parts of their cells that the tiles rastered hold.
+    pub(super) pixel_count: u64,
+}
+
+/// What the surfaces of the tiles of a context take of the memory, in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct MemoryOfTiles {
+    pub(super) held_by_layers: u64,
+    /// Of the tiles that no layer holds any longer, which content can come back to, and of the surfaces kept for the
+    /// tiles to come.
+    pub(super) kept_for_later: u64,
+}
+
+fn memory_of_surface(surface: &PaintingSurface) -> u64 {
+    let bytes_per_pixel = match surface.pixel_range() {
+        PixelRange::Standard => 4,
+        PixelRange::Extended => 8,
+    };
+    pixel_count_of(surface.size()) * bytes_per_pixel
 }
 
 struct HeldOwnSurface {
@@ -346,7 +366,7 @@ pub(super) struct LayerTiles {
     changed_since_eviction: bool,
     raster_scratch_surfaces: [Option<Rc<PaintingSurface>>; 2],
     spare_surfaces: SpareSurfaces,
-    surfaces_made: u64,
+    totals: TileTotals,
 }
 
 impl LayerTiles {
@@ -378,8 +398,45 @@ impl LayerTiles {
         every_tile_holds_its_pixels
     }
 
-    pub(super) fn surfaces_made(&self) -> u64 {
-        self.surfaces_made
+    pub(super) fn totals(&self) -> TileTotals {
+        self.totals
+    }
+
+    pub(super) fn did_raster_tile_ahead_of_scroll(&mut self) {
+        self.totals.tiles_rastered_ahead += 1;
+    }
+
+    pub(super) fn memory(&self) -> MemoryOfTiles {
+        let held_content_hashes = self.held_content_hashes();
+        let mut memory = MemoryOfTiles::default();
+        for (content_hash, tile) in &self.pool {
+            let Some(surface) = tile.surface() else {
+                continue;
+            };
+            if held_content_hashes.contains(content_hash) {
+                memory.held_by_layers += memory_of_surface(surface.painting_surface());
+            } else {
+                memory.kept_for_later += memory_of_surface(surface.painting_surface());
+            }
+        }
+        let spare_surfaces = self.spare_surfaces.least_recently_spared_first.iter();
+        memory.kept_for_later += spare_surfaces
+            .map(|(surface, _)| memory_of_surface(surface.painting_surface()))
+            .chain(
+                self.raster_scratch_surfaces
+                    .iter()
+                    .flatten()
+                    .map(|surface| memory_of_surface(surface)),
+            )
+            .sum::<u64>();
+        memory
+    }
+
+    fn held_content_hashes(&self) -> HashSet<ContentHash> {
+        self.held_by_layer
+            .values()
+            .flat_map(|held| held.by_cell.values().copied())
+            .collect()
     }
 
     /// The coverage of the pooled tile of the content hash, where it holds current pixels over the part of its cell.
@@ -624,10 +681,10 @@ impl LayerTiles {
         } else {
             size_of_own_surface_holding(drawn.rect)
         };
-        let surfaces_made = &mut self.surfaces_made;
+        let totals = &mut self.totals;
         let Some(surface) = self.spare_surfaces.take(size, usable).or_else(|| {
             let surface = create_tile_surface_on_backend_of(env.raster, size, like, true, PixelRange::Standard);
-            *surfaces_made += u64::from(surface.is_some());
+            totals.surfaces_made += u64::from(surface.is_some());
             surface.filter(usable)
         }) else {
             return false;
@@ -707,11 +764,7 @@ impl LayerTiles {
     /// long the least recently held spare tile left stays pooled, or the least recently spared surface left is kept,
     /// whichever is shorter.
     fn evict_spare_tiles_at(&mut self, now: MonotonicTime) -> Option<Duration> {
-        let held_content_hashes: HashSet<ContentHash> = self
-            .held_by_layer
-            .values()
-            .flat_map(|held| held.by_cell.values().copied())
-            .collect();
+        let held_content_hashes = self.held_content_hashes();
         let surface_pixel_count_of = |tile: &PooledTile| match tile.pixels {
             TilePixels::Surface { .. } => pixel_count_of(SIZE_OF_TILE_SURFACE),
             TilePixels::OneColor(_) => 0,
@@ -761,6 +814,8 @@ impl LayerTiles {
             .set_pixel_budget(pixel_count_of_surfaces_of_held_tiles);
         for content_hash in content_hashes_of_tiles_to_evict {
             if let Some(evicted_tile) = self.pool.remove(&content_hash) {
+                self.totals.tiles_evicted +=
+                    u64::from(evicted_tile.holds_current_pixels && evicted_tile.surface().is_some());
                 self.spare_surfaces.keep_surface_of(evicted_tile, now);
             }
         }
@@ -817,7 +872,7 @@ impl LayerTiles {
         let held = self.held_by_layer.entry(identity).or_default();
         let tile_pool = &mut self.pool;
         let spare_surfaces = &mut self.spare_surfaces;
-        let surfaces_made = &mut self.surfaces_made;
+        let totals = &mut self.totals;
         let mut spare_tiles_to_take_surfaces_of: Option<Vec<ContentHash>> = None;
 
         let held_tile_count_before = held.by_cell.len();
@@ -932,7 +987,10 @@ impl LayerTiles {
                                     holder_count_by_content_hash,
                                 )
                             });
-                            take_surface_of_spare_tile(tile_pool, spare_tiles, surface_can_be_drawn_and_shown)
+                            let surface =
+                                take_surface_of_spare_tile(tile_pool, spare_tiles, surface_can_be_drawn_and_shown);
+                            totals.tiles_evicted += u64::from(surface.is_some());
+                            surface
                         })
                         .or_else(|| {
                             let surface = create_tile_surface_on_backend_of(
@@ -942,7 +1000,7 @@ impl LayerTiles {
                                 window_server_shows_tiles,
                                 pixel_range,
                             );
-                            *surfaces_made += u64::from(surface.is_some());
+                            totals.surfaces_made += u64::from(surface.is_some());
                             surface.filter(surface_can_be_drawn_and_shown)
                         });
                     let Some(surface) = surface else {
@@ -987,6 +1045,7 @@ impl LayerTiles {
             return RasteredLayer {
                 rects_painted_straight,
                 tile_count: 0,
+                pixel_count: 0,
             };
         }
 
@@ -1050,6 +1109,7 @@ impl LayerTiles {
                     scratch_rect_in_space = scratch_rect_in_space.united(bounds_held_by(&self.pool, &batch_tiles));
                     let scratch = raster_scratch_surface_of_size(
                         &mut self.raster_scratch_surfaces[pixel_range as usize],
+                        &mut self.totals,
                         env,
                         size_of(scratch_rect_in_space),
                         like,
@@ -1075,12 +1135,14 @@ impl LayerTiles {
             }
         }
 
+        let mut pixel_count = 0;
         for tile_to_raster in &tiles_to_raster {
             let tile = &shown[tile_to_raster.shown_tile_index];
             let Some(pooled) = self.pool.get_mut(&tile.content_hash) else {
                 continue;
             };
             pooled.holds_current_pixels = tile_to_raster.was_rastered;
+            pixel_count += pixel_count_of(size_of(pooled.held_part_of_cell));
             if !tile_to_raster.was_rastered {
                 rects_painted_straight.push(pooled.held_part_of_cell);
                 record(
@@ -1102,12 +1164,14 @@ impl LayerTiles {
         RasteredLayer {
             rects_painted_straight,
             tile_count: tiles_to_raster.len() as u64,
+            pixel_count,
         }
     }
 }
 
 fn raster_scratch_surface_of_size(
     raster_scratch_surface: &mut Option<Rc<PaintingSurface>>,
+    totals: &mut TileTotals,
     env: &PresentingEnvironment<'_>,
     size: IntSize,
     like: &Rc<PaintingSurface>,
@@ -1119,6 +1183,7 @@ fn raster_scratch_surface_of_size(
     if !cached_surface_fits {
         *raster_scratch_surface = None;
         *raster_scratch_surface = Some(create_surface_on_backend_of(env.raster, size, like, pixel_range)?);
+        totals.surfaces_made += 1;
     }
     env.host.set_timer(
         env.context_id,

@@ -182,6 +182,10 @@ impl CompositorCore {
                 context.borrow_mut().request_display_ticks_if_needed(now);
                 // No step of the finger follows its lift, so a frame that waits for one starts without waiting longer.
                 if cfg!(target_os = "android") && event.scroll_flick.is_some() {
+                    self.with_frame_statistics(
+                        self.root_context_id_of(context_id),
+                        FrameStatistics::next_frame_shows_input,
+                    );
                     self.raster
                         .did_receive_input_that_next_frame_shows(self.display_of(context_id).0);
                 }

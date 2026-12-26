@@ -165,6 +165,9 @@ pub struct DisplayTickResult {
     pub presents_on_display: bool,
     /// As of the end of the tick.
     pub needs_animation_frames: bool,
+    /// The same, whatever the compositor layers overlay needs.
+    pub needs_animation_frames_besides_compositor_layers_overlay: bool,
+    pub compositor_layers_overlay_needs_frame: bool,
 }
 
 /// A label of an overlay as the host shaped it, lent for the call it is handed to.

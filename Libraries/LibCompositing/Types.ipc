@@ -286,6 +286,8 @@ struct Compositing::CompositorLayersDescription {
     String summary_of_last_frame;
     Vector<Compositing::CompositorTileHighlightDescription> tile_highlights;
     String summary_since_reset;
+    // How the frames came and what they cost, as the lines of a table for a font whose characters are all as wide.
+    Vector<String> frame_statistics;
     // The tree whose nodes the layers name, which the page names the elements of only while it holds the same tree.
     u64 visual_context_tree_structural_epoch;
 }
