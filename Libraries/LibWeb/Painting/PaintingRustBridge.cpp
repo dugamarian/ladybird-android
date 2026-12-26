@@ -189,6 +189,12 @@ void register_geometry_host(Layout::NodeArena& arena)
             //     scroll back. But a later layout can widen the range again before any frame has this one's in it, and
             //     the compositor then never clamps the box, so it reports where it keeps the box instead.
             (void)set_scroll_offset(*layout_node, offset, CompositorScrollRequest::OffsetReport); },
+        .did_anchor_viewport = [](void* context, CSSPixelPoint offset) {
+            auto* document = static_cast<Layout::NodeArena*>(context)->document();
+            if (!document)
+                return;
+            if (auto navigable = document->navigable())
+                navigable->did_anchor_viewport(*document, offset); },
     };
     Layout::RustFFI::document_host_set_geometry_host(arena.host(), callbacks);
 }

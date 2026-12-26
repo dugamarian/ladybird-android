@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<style>
+    body {
+        margin: 0;
+    }
+
+    .page {
+        position: relative;
+    }
+
+    .page div {
+        height: 100px;
+    }
+
+    .page > .rest {
+        height: 3000px;
+    }
+
+    section {
+        position: static;
+        border-top: 0 solid;
+    }
+</style>
+<script src="../include.js"></script>
+<div id="stage"></div>
+<script>
+    // Each case scrolls the page by 150 pixels, to a box in a section, and makes the box above the section 100 pixels
+    // taller. The page scrolls along unless another style changes too that places the section, or takes a box out of the
+    // flow or puts it back there: the page is likely to make up for its changes itself then.
+    const cases = {
+        "nothing else": () => {},
+        "color of the section": page => (page.section.style.color = "green"),
+        "border of the section": page => (page.section.style.borderTopWidth = "10px"),
+        "margin of the section": page => (page.section.style.marginTop = "10px"),
+        "padding of the section": page => (page.section.style.paddingTop = "10px"),
+        "width of the section": page => (page.section.style.width = "300px"),
+        "height of the section": page => (page.section.style.height = "300px"),
+        "least height of the section": page => (page.section.style.minHeight = "300px"),
+        "greatest height of the section": page => (page.section.style.maxHeight = "150px"),
+        "transform of the section": page => (page.section.style.transform = "translateX(10px)"),
+        "translation of the section": page => (page.section.style.translate = "10px"),
+        "inset of the section, which has no use for it": page => (page.section.style.top = "10px"),
+        "position of the section, to relative": page => (page.section.style.position = "relative"),
+        "margin of the box that shows": page => (page.shown.style.marginBottom = "10px"),
+        "margin of a box below": page => (page.below.style.marginTop = "10px"),
+        "margin of the box above": page => (page.above.style.marginBottom = "10px"),
+        "position of the box above, to relative": page => (page.above.style.position = "relative"),
+        "position of a box below, to absolute": page => (page.below.style.position = "absolute"),
+        "position of a box below, to fixed": page => (page.below.style.position = "fixed"),
+        "position of a box below, from absolute": {
+            before: page => (page.below.style.position = "absolute"),
+            change: page => (page.below.style.position = ""),
+        },
+        "a box below that is no longer displayed": page => (page.below.style.display = "none"),
+        "margin of the section, in the layout before": page => {
+            page.section.style.marginTop = "10px";
+            document.body.offsetHeight;
+        },
+    };
+
+    test(() => {
+        for (const [name, steps] of Object.entries(cases)) {
+            const { before = () => {}, change = steps } = steps;
+            stage.innerHTML = `<div class="page"><div class="above"></div><section><div class="shown"></div><div></div></section><div class="below"></div><div class="rest"></div></div>`;
+            const page = Object.fromEntries(
+                ["above", "shown", "below"].map(name => [name, stage.querySelector(`.${name}`)])
+            );
+            page.section = stage.querySelector("section");
+            before(page);
+            document.scrollingElement.scrollTop = 150;
+            change(page);
+            page.above.style.height = "200px";
+            println(`${name}: scrolls by ${document.scrollingElement.scrollTop - 150}`);
+            stage.innerHTML = "";
+            window.scrollTo(0, 0);
+        }
+    });
+</script>

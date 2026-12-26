@@ -222,6 +222,10 @@ impl LayoutNodeArena {
     /// scroll offset to the range that the scrollable overflow of the viewport gives it, and script can see that. So a
     /// read that runs no layout needs proof that the offset stays. The proof is a box that reaches the block end of
     /// the scrolled viewport and keeps its place and its sizes.
+    ///
+    /// Scroll anchoring moves the viewport as far as the layout moves the box the viewport was anchored to. That is the
+    /// first box in tree order that shows in the viewport, which is the box of the proof, a box inside it or a box
+    /// before it. So it keeps its place too.
     fn viewport_scroll_offset_holds(
         &self,
         node: NodeSlotId,

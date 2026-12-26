@@ -220,6 +220,23 @@ impl ScrollSnapController {
         }
     }
 
+    // The content of the scroller moved down by the distance, and the scroller moved along to keep showing it. So, what the
+    // gesture asked for and the snap position it goes to moved as well.
+    pub fn did_move_content_and_scroller(&mut self, stable_node_id: AsyncScrollNodeStableID, distance: CssPixels) {
+        let Some(state) = self.nodes.get_mut(&stable_node_id) else {
+            return;
+        };
+        if let Some(unsnapped_scroll_destination) = &mut state.unsnapped_scroll_destination {
+            unsnapped_scroll_destination.y += distance;
+        }
+        if let Some(snap_scroll) = &mut state.snap_scroll {
+            snap_scroll.destination.y += distance;
+        }
+        if let Some(gesture_start) = &mut state.gesture_start {
+            gesture_start.offset.y += distance;
+        }
+    }
+
     pub fn did_retarget_scroll(
         &mut self,
         stable_node_id: AsyncScrollNodeStableID,

@@ -1,0 +1,10 @@
+the header folds up
+    in several frames: true
+    the page moves on the screen by a pixel at most: true
+    and in the end by: 0
+    the page is scrolled by: -40
+the header unfolds
+    in several frames: true
+    the page moves on the screen by a pixel at most: true
+    and in the end by: 0
+    the page is scrolled by: 40

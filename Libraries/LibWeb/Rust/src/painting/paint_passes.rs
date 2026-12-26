@@ -25,7 +25,8 @@ use crate::painting::visual_context::incremental::{
 use crate::painting::visual_context::{VisualContextState, VisualContextTree};
 use crate::render_state::{BegunRead, DocumentHost};
 use crate::stage::MainThread;
-use libgfx_rust::{FloatPoint, IntSize};
+use libcompositing_rust::scrolling::ScrollStateSnapshot;
+use libgfx_rust::IntSize;
 use std::cell::Cell;
 use std::sync::Arc;
 
@@ -81,10 +82,10 @@ pub(crate) struct RenderingPreparation {
 pub(crate) struct VisualContextsNeedHost(pub(crate) &'static str);
 
 /// The visual context tree a clock tick's frame takes to the compositor, and the scroll offsets of its nodes where the
-/// tick updated it, which the frame was recorded with.
+/// tick updated it or its round moved the viewport by scroll anchoring, which the frame was recorded with.
 pub(crate) struct ClockTickVisualContexts {
     pub(crate) tree: Arc<VisualContextTree>,
-    pub(crate) scroll_offsets: Option<Vec<FloatPoint>>,
+    pub(crate) scroll_state: Option<ScrollStateSnapshot>,
     /// Whether the tree's structure is not the one the compositor has.
     pub(crate) restructured: bool,
 }
@@ -129,19 +130,29 @@ pub(crate) fn prepare_for_clock_tick(
         if state.dirty_boxes.scope.rebuilds_every_box() {
             return Err(VisualContextsNeedHost("every box rebuilds its visual contexts"));
         }
-        if state.dirty_boxes.boxes.is_empty() && state.dirty_boxes.removed.is_empty() {
+        let has_dirty_boxes = !state.dirty_boxes.boxes.is_empty() || !state.dirty_boxes.removed.is_empty();
+        (inputs, has_dirty_boxes.then(|| tree.shared_visual_animations()))
+    };
+    let Some(compositor_animations) = compositor_animations else {
+        return Ok(arena.with_visual_context_state_lent(|arena, state| {
+            let scroll_state = state
+                .needs_to_refresh_scroll_state
+                .then(|| scroll_state_snapshot(arena, state, inputs.device_pixels_per_css_pixel));
+            let tree = state.tree.clone().expect("the tree is there");
             // A tick that stopped compositor animations of the host's takes the tree without them to the compositor.
-            if !scroll_table_changed && tree.visual_animations() == state.published_compositor_animations.as_slice() {
-                return Ok(None);
+            if !scroll_table_changed
+                && scroll_state.is_none()
+                && tree.visual_animations() == state.published_compositor_animations.as_slice()
+            {
+                return None;
             }
             state.published_compositor_animations = tree.visual_animations().to_vec();
-            return Ok(Some(ClockTickVisualContexts {
-                tree: state.tree.clone().expect("the tree is there"),
-                scroll_offsets: None,
+            Some(ClockTickVisualContexts {
+                tree,
+                scroll_state,
                 restructured: false,
-            }));
-        }
-        (inputs, tree.shared_visual_animations())
+            })
+        }));
     };
     // The boxes the compositor animations drive nodes of, as the tree before the update holds them, which a tree of a
     // new structure gives other nodes.
@@ -164,12 +175,12 @@ pub(crate) fn prepare_for_clock_tick(
         // NB: The update rebuilds the scroll state with every offset at zero, whether or not it changed the tree's
         //     structure, and the frame places its window around the viewport by those offsets: They're refreshed from
         //     layout here, so a pane scrolled down keeps what it shows in the window. The host takes the same offsets.
-        let scroll_offsets = scroll_state_snapshot(&arena.paintable_rows(), state, inputs.device_pixels_per_css_pixel);
+        let scroll_state = scroll_state_snapshot(arena, state, inputs.device_pixels_per_css_pixel);
         let tree = state.tree.as_mut().expect("an incremental update keeps the tree");
         if !outcome.structural_epoch_changed {
             return Ok(Some(ClockTickVisualContexts {
                 tree: tree.clone(),
-                scroll_offsets: Some(scroll_offsets),
+                scroll_state: Some(scroll_state),
                 restructured: false,
             }));
         }
@@ -188,7 +199,7 @@ pub(crate) fn prepare_for_clock_tick(
         }
         Ok(Some(ClockTickVisualContexts {
             tree: tree.clone(),
-            scroll_offsets: Some(scroll_offsets),
+            scroll_state: Some(scroll_state),
             restructured: true,
         }))
     })
@@ -407,11 +418,11 @@ pub(crate) fn prepare_paint_properties(main_thread: &mut MainThread, host: &Docu
             viewport.device_viewport_size,
         ))
     });
-    let Some((device_offsets, outcome)) = refreshed else {
+    let Some((scroll_state, outcome)) = refreshed else {
         return;
     };
-    if let Some(device_offsets) = device_offsets {
-        host.refresh_scroll_state(device_offsets);
+    if let Some(scroll_state) = scroll_state {
+        host.refresh_scroll_state(scroll_state);
     }
     if outcome.table_changed {
         notes.visual_context_tree_needs_compositor_update.set(true);
@@ -648,7 +659,7 @@ pub(crate) fn refresh_scroll_state(
     arena: &mut LayoutNodeArena,
     device_pixels_per_css_pixel: f64,
     device_viewport_size: IntSize,
-) -> (Option<Vec<FloatPoint>>, CompositorScrollRefreshOutcome) {
+) -> (Option<ScrollStateSnapshot>, CompositorScrollRefreshOutcome) {
     arena.settle_scrollable_overflow();
     arena.with_visual_context_state_lent(|arena, state| {
         let outcome = refresh_compositor_scroll_table(
@@ -659,11 +670,9 @@ pub(crate) fn refresh_scroll_state(
                 device_viewport_size,
             },
         );
-        let snapshot = state.needs_to_refresh_scroll_state.then(|| {
-            let snapshot = scroll_state_snapshot(&arena.paintable_rows(), state, device_pixels_per_css_pixel);
-            state.needs_to_refresh_scroll_state = false;
-            snapshot
-        });
+        let snapshot = state
+            .needs_to_refresh_scroll_state
+            .then(|| scroll_state_snapshot(arena, state, device_pixels_per_css_pixel));
         // The published recording holds a window of the document, which no longer covers what the viewport shows with
         // the scrollers and the transforms where they are now: the next recording places it again.
         let window_no_longer_covers = arena
@@ -689,21 +698,26 @@ pub(crate) fn refresh_scroll_state(
     })
 }
 
-/// The device scroll offsets of the nodes of `state`'s tree, refreshed from the rows where they may have moved.
+/// The device scroll offsets of the nodes of `state`'s tree, refreshed from the rows of `arena` where they may have
+/// moved.
 fn scroll_state_snapshot(
-    paintable_rows: &impl crate::painting::paintable_rows::PaintableRowsRead,
+    arena: &LayoutNodeArena,
     state: &mut VisualContextState,
     device_pixels_per_css_pixel: f64,
-) -> Vec<FloatPoint> {
-    if state.needs_to_refresh_scroll_state {
-        crate::painting::visual_context::refresh::refresh_scroll_state(paintable_rows, &mut state.scroll_state);
+) -> ScrollStateSnapshot {
+    if std::mem::replace(&mut state.needs_to_refresh_scroll_state, false) {
+        crate::painting::visual_context::refresh::refresh_scroll_state(
+            &arena.paintable_rows(),
+            &mut state.scroll_state,
+        );
     }
-    let mut snapshot = state.scroll_state.snapshot(device_pixels_per_css_pixel);
+    let mut device_offsets = state.scroll_state.snapshot(device_pixels_per_css_pixel);
     // https://drafts.csswg.org/css-position/#sticky-pos
     if let Some(tree) = state.tree.as_deref() {
-        tree.resolve_sticky_offsets_in_place(&mut snapshot);
+        tree.resolve_sticky_offsets_in_place(&mut device_offsets);
     }
-    snapshot
+    ScrollStateSnapshot::from_device_offsets(device_offsets)
+        .with_viewport_anchoring_total(arena.scroll_anchoring.viewport().anchoring_total())
 }
 
 pub(crate) fn update_visual_viewport_transform(arena: &mut LayoutNodeArena, inputs: &FfiVisualContextTreeInputs) {

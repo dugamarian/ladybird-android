@@ -1,0 +1,13 @@
+a box above grows: scrolls by 100, moves by 0 on the screen
+a box above shrinks: scrolls by -60, moves by 0 on the screen
+a box above goes away: scrolls by -100, moves by 0 on the screen
+a box is added above: scrolls by 100, moves by 0 on the screen
+a box is added above, and again: scrolls by 200, moves by 0 on the screen
+a box is added above and goes away again: scrolls by 0, moves by 0 on the screen
+the box that shows grows: scrolls by 0, moves by 0 on the screen
+a box below grows: scrolls by 0, moves by 0 on the screen
+a box is added below: scrolls by 0, moves by 0 on the screen
+a box above grows by a part of a pixel, four times: scrolls by 1, moves by 0 on the screen
+a box above grows, with the page at its very top: scrolls by 0, moves by 100 on the screen
+a box above grows, with the page scrolled to its end: scrolls by 100, moves by 0 on the screen
+a box above goes away, with the page scrolled to its end: scrolls by -100, moves by 0 on the screen

@@ -9,6 +9,7 @@
 use super::*;
 use crate::layer_plan::LayerPlanForFrame;
 use std::fmt::Write;
+use std::rc::Rc;
 
 struct JsonWriter(String);
 
@@ -364,9 +365,10 @@ impl ContextState {
             layer_plan,
             raster_scale: raster.raster_scale,
             presented_scroll_state_snapshot,
+            device_pixels_per_css_pixel: self.async_scroll_tree.device_pixels_per_css_pixel(),
             scrollbars,
             painted_at: now,
-            overlays,
+            overlays: Rc::new(overlays),
         }
     }
 
@@ -535,38 +537,45 @@ impl ContextState {
             .unwrap_or_default()
     }
 
-    pub(super) fn scroll_offsets_by_stable_id(&self) -> HashMap<AsyncScrollNodeStableID, FloatPoint> {
-        let mut scroll_offsets = HashMap::new();
+    pub(super) fn known_scroll_offsets(&self) -> KnownScrollOffsets {
+        let mut known = KnownScrollOffsets {
+            by_stable_id: HashMap::new(),
+            viewport_anchoring_total: self.scroll_state_snapshot.viewport_anchoring_total(),
+        };
         if !self.has_async_scrolling_state {
-            return scroll_offsets;
+            return known;
         }
         for node in self.async_scroll_tree.scroll_nodes() {
-            scroll_offsets.insert(
+            known.by_stable_id.insert(
                 node.stable_node_id,
                 AsyncScrollTree::scroll_offset_for_scroll_node(node, &self.scroll_state_snapshot),
             );
         }
-        scroll_offsets
+        known
     }
 
     /// The main thread asks for every scroll of its own, so the offsets a snapshot of its scroll state has for the
     /// boxes this context already scrolls are what it last heard of them. Only a box new to this context takes its
-    /// offset from the snapshot.
-    pub(super) fn keep_scroll_offsets_of_known_nodes(
-        &mut self,
-        scroll_offsets_of_known_nodes: &HashMap<AsyncScrollNodeStableID, FloatPoint>,
-    ) -> Option<FloatPoint> {
+    /// offset from the snapshot. The viewport moves on by the scroll anchoring adjustments made since its offset was
+    /// known, which keeps what it shows in place in the layout the snapshot came with.
+    pub(super) fn keep_known_scroll_offsets(&mut self, known: &KnownScrollOffsets) -> Option<FloatPoint> {
+        let anchoring_adjustment = self.anchoring_adjustment_since(known.viewport_anchoring_total);
+        let mut anchored_viewport = None;
         let mut viewport_scroll_offset = None;
         let mut clamped_scroll_offsets = Vec::new();
         let mut kept_any_scroll_offset = false;
         self.scroll_offsets_differ_from_last_frame = false;
         self.scroll_nodes_seeded_by_last_frame.clear();
         for node in self.async_scroll_tree.scroll_nodes() {
-            let known_scroll_offset = scroll_offsets_of_known_nodes.get(&node.stable_node_id);
-            let Some(&known_scroll_offset) = known_scroll_offset else {
+            let known_scroll_offset = known.by_stable_id.get(&node.stable_node_id);
+            let Some(&(mut known_scroll_offset)) = known_scroll_offset else {
                 self.scroll_nodes_seeded_by_last_frame.insert(node.stable_node_id);
                 continue;
             };
+            if node.is_viewport && anchoring_adjustment != 0.0 {
+                known_scroll_offset.y += anchoring_adjustment;
+                anchored_viewport = Some((node.stable_node_id, node.scroll_node_index));
+            }
             if AsyncScrollTree::scroll_offset_for_scroll_node(node, &self.scroll_state_snapshot) != known_scroll_offset
             {
                 self.scroll_offsets_differ_from_last_frame = true;
@@ -590,11 +599,72 @@ impl ContextState {
             self.sticky_offsets_are_stale = true;
             self.resolve_stale_sticky_offsets();
         }
+        if let Some((stable_node_id, scroll_node_index)) = anchored_viewport {
+            self.take_scrolls_of_viewport_along(stable_node_id, scroll_node_index, anchoring_adjustment);
+        }
         for (stable_node_id, scroll_offset) in clamped_scroll_offsets {
             self.scroll_snap_controller.did_move_scroller(stable_node_id);
             self.record_scroll_offset_report(stable_node_id, scroll_offset);
         }
         viewport_scroll_offset
+    }
+
+    /// See ScrollStateSnapshot::viewport_anchoring_total().
+    pub fn viewport_anchoring_total(&self) -> f64 {
+        self.scroll_state_snapshot.viewport_anchoring_total()
+    }
+
+    /// How far the scroll anchoring of the document moved the viewport down its page since the total of its adjustments
+    /// was `total`, in device pixels.
+    ///
+    /// NB: Every adjustment is a whole number of device pixels, so rounding only undoes what taking it to CSS pixels and
+    ///     back did to it.
+    pub(super) fn anchoring_adjustment_since(&self, total: f64) -> f32 {
+        let adjustment = self.scroll_state_snapshot.viewport_anchoring_total() - total;
+        (adjustment * self.async_scroll_tree.device_pixels_per_css_pixel()).round() as f32
+    }
+
+    /// What the user's scrolls of the viewport head for moves with the content that scroll anchoring keeps in view. A
+    /// scroll to an offset that a script asked for still ends there.
+    fn take_scrolls_of_viewport_along(
+        &mut self,
+        stable_node_id: AsyncScrollNodeStableID,
+        scroll_node_index: SpatialNodeIndex,
+        anchoring_adjustment: f32,
+    ) {
+        let delta = FloatPoint {
+            x: 0.0,
+            y: anchoring_adjustment,
+        };
+        let start_of_scroll_range = self.async_scroll_tree.clamped_scroll_offset_for_node(
+            scroll_node_index,
+            FloatPoint {
+                x: f32::NEG_INFINITY,
+                y: f32::NEG_INFINITY,
+            },
+        );
+        let device_pixels_per_css_pixel = self.async_scroll_tree.device_pixels_per_css_pixel();
+        self.scroll_snap_controller.did_move_content_and_scroller(
+            stable_node_id,
+            CssPixels::nearest_value_for(anchoring_adjustment as f64 / device_pixels_per_css_pixel),
+        );
+        for running in &mut self.smooth_scroll_animations {
+            if running.stable_node_id != stable_node_id {
+                continue;
+            }
+            let destination_before = running.animation.destination_offset();
+            // A step to the start of the page still goes there, while the end of the page moved with the content.
+            let heads_to_start =
+                running.heads_to_end_of_scroll_range && destination_before.y == start_of_scroll_range.y;
+            running.animation.shift_by(delta);
+            let destination = if running.is_user_scroll && !heads_to_start {
+                self.async_scroll_tree
+                    .clamped_scroll_offset_for_node(scroll_node_index, running.animation.destination_offset())
+            } else {
+                destination_before
+            };
+            running.retarget_from_last_sample(destination);
+        }
     }
 
     pub(super) fn resolve_stale_sticky_offsets(&mut self) {
@@ -663,6 +733,7 @@ impl ContextState {
                     .copied()
                     .unwrap_or(0),
                 user_input_scroll_count: self.user_input_scroll_counts.get(&stable_node_id).copied().unwrap_or(0),
+                viewport_anchoring_total: self.scroll_state_snapshot.viewport_anchoring_total(),
             });
         self.scroll_offsets_differ_from_last_frame = true;
     }

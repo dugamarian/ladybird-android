@@ -676,6 +676,13 @@ pub(crate) fn set_scroll_position(
     // 8. If the element is the root element invoke scroll() on window with scrollX on window as first argument and y
     //    as second argument, and terminate these steps.
     if is_root {
+        // NB: Scroll anchoring moves a viewport that is not at its top along with the layout, so scrollY is read after
+        //     layout then.
+        let facts = if is_top || facts.viewport_y == 0 {
+            facts
+        } else {
+            hooks::prepare_geometry_read(main_thread, element, GeometryRead::ElementSetScrollLeft)
+        };
         scroll_window_to(main_thread, &facts);
         return;
     }
@@ -1877,6 +1884,13 @@ pub(crate) fn document_and_host(main_thread: &MainThread<'_>, document: NodeRef)
     let host = host_of(main_thread, document).filter(|host| host.host_tables().has_layout_arena())?;
     // SAFETY: The host lives as long as the document, which the caller holds for the call.
     Some(unsafe { &*core::ptr::from_ref(host) })
+}
+
+/// All that scroll anchoring moved the viewport of `document` by, in CSS pixels, in the layout that the scroll offset its
+/// navigable has for it is as of.
+pub fn viewport_anchoring_total(cx: impl OnMainThread, document: &NodeCell) -> f64 {
+    let (main_thread, document) = crate::dom::bindings::main_thread_and_node(cx, document);
+    document_and_host(&main_thread, document).map_or(0.0, |host| host.host_tables().viewport_anchoring_total())
 }
 
 /// The element a scroll node of `document` stands for, or generates its pseudo-element, if it is in the document.

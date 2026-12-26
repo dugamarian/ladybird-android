@@ -69,6 +69,7 @@ pub struct ScrollStateSnapshot {
     device_offsets: Vec<FloatPoint>,
     staged_offsets: Vec<StagedOffset>,
     node_count: usize,
+    viewport_anchoring_total: f64,
     world_transforms_cache: WorldTransformsCache,
 }
 
@@ -78,6 +79,7 @@ impl Default for ScrollStateSnapshot {
             device_offsets: Vec::new(),
             staged_offsets: Vec::new(),
             node_count: usize::MAX,
+            viewport_anchoring_total: 0.0,
             world_transforms_cache: WorldTransformsCache::default(),
         }
     }
@@ -91,13 +93,31 @@ impl ScrollStateSnapshot {
         }
     }
 
+    pub fn with_viewport_anchoring_total(mut self, viewport_anchoring_total: f64) -> Self {
+        self.viewport_anchoring_total = viewport_anchoring_total;
+        self
+    }
+
     pub fn device_offsets(&self) -> &[FloatPoint] {
         &self.device_offsets
     }
 
+    /// How far down its page scroll anchoring has moved the viewport to keep what it shows in place where layouts moved
+    /// it, in CSS pixels: the sum of every adjustment so far, whatever else scrolled the viewport in between.
+    ///
+    /// The document makes the adjustments as it lays out, while the compositor may have scrolled the viewport on from the
+    /// offset the document knows. So the document never tells the compositor where an adjustment took the viewport. It
+    /// sends the total along with each layout it presents, and whoever holds a viewport offset as of another total moves
+    /// it by the difference. That takes the layout and the adjustment made for it into the same frame, and gives the
+    /// right offset in whatever order the frames of the document and the scrolls of the compositor meet.
+    pub fn viewport_anchoring_total(&self) -> f64 {
+        self.viewport_anchoring_total
+    }
+
     /// Whether this holds the offsets `other` holds, as the compositor receives them, which holds no zero offset.
     pub fn holds_the_offsets_of(&self, other: &Self) -> bool {
-        offsets_match(&self.device_offsets, &other.device_offsets, |a, b| a == b)
+        self.viewport_anchoring_total == other.viewport_anchoring_total
+            && offsets_match(&self.device_offsets, &other.device_offsets, |a, b| a == b)
     }
 
     // The world transforms of the tree under these offsets, in the layout viewport's space, kept until either changes.
@@ -124,7 +144,9 @@ impl ScrollStateSnapshot {
 
     pub fn has_only_finite_offsets(&self) -> bool {
         let is_finite = |offset: &FloatPoint| offset.x.is_finite() && offset.y.is_finite();
-        self.device_offsets.iter().all(is_finite) && self.staged_offsets.iter().all(|staged| is_finite(&staged.offset))
+        self.viewport_anchoring_total.is_finite()
+            && self.device_offsets.iter().all(is_finite)
+            && self.staged_offsets.iter().all(|staged| is_finite(&staged.offset))
     }
 
     pub fn device_offset_for_index(&self, index: SpatialNodeIndex) -> FloatPoint {
@@ -177,6 +199,7 @@ struct StagedOffset {
 // pairs; holes decode back to zero offsets.
 impl Encode for ScrollStateSnapshot {
     fn encode(&self, encoder: &mut Encoder) -> Result<(), EncodeError> {
+        encoder.encode(&self.viewport_anchoring_total)?;
         let device_offsets = self.device_offsets();
         let non_zero_offset_count = device_offsets.iter().filter(|offset| !offset.is_zero()).count() as u64;
         encoder.encode(&non_zero_offset_count)?;
@@ -192,14 +215,15 @@ impl Encode for ScrollStateSnapshot {
 }
 
 impl Decode for ScrollStateSnapshot {
-    const MIN_ENCODED_SIZE: usize = size_of::<u64>();
+    const MIN_ENCODED_SIZE: usize = size_of::<f64>() + size_of::<u64>();
 
     fn decode(decoder: &mut Decoder<'_>) -> Result<Self, DecodeError> {
+        let viewport_anchoring_total = decoder.decode::<f64>()?;
         let pair_count = decoder.decode::<u64>()?;
         if pair_count > (decoder.remaining_bytes() / (size_of::<u64>() + FloatPoint::MIN_ENCODED_SIZE)) as u64 {
             return Err(DecodeError::UnexpectedEnd);
         }
-        let mut snapshot = Self::default();
+        let mut snapshot = Self::default().with_viewport_anchoring_total(viewport_anchoring_total);
         for _ in 0..pair_count {
             let index = decoder.decode::<u64>()?;
             let offset = decoder.decode::<FloatPoint>()?;
@@ -245,6 +269,7 @@ mod tests {
 
     fn decode_snapshot(pairs: &[(u64, FloatPoint)]) -> ScrollStateSnapshot {
         let mut encoder = Encoder::new();
+        encoder.encode(&0f64).unwrap();
         encoder.encode(&(pairs.len() as u64)).unwrap();
         for (index, offset) in pairs {
             encoder.encode(index).unwrap();
@@ -303,12 +328,37 @@ mod tests {
     }
 
     #[test]
-    fn wire_round_trip_preserves_scroll_offsets() {
+    fn a_snapshot_after_a_scroll_anchoring_adjustment_holds_other_offsets() {
         let mut snapshot = ScrollStateSnapshot::default();
+        snapshot.set_device_offset_for_index(SpatialNodeIndex(1), point(0.0, -20.0));
+        let adjusted = snapshot.clone().with_viewport_anchoring_total(-36.0);
+        assert!(!snapshot.holds_the_offsets_of(&adjusted));
+        assert!(adjusted.holds_the_offsets_of(&adjusted.clone()));
+    }
+
+    #[test]
+    fn a_scroll_anchoring_total_that_is_no_number_is_not_finite() {
+        assert!(
+            ScrollStateSnapshot::default()
+                .with_viewport_anchoring_total(12.5)
+                .has_only_finite_offsets()
+        );
+        assert!(
+            !ScrollStateSnapshot::default()
+                .with_viewport_anchoring_total(f64::NAN)
+                .has_only_finite_offsets()
+        );
+    }
+
+    #[test]
+    fn wire_round_trip_preserves_scroll_offsets() {
+        let mut snapshot = ScrollStateSnapshot::default().with_viewport_anchoring_total(-35.75);
         snapshot.set_device_offset_for_index(SpatialNodeIndex(3), point(10.0, 20.0));
 
         let mut decoded = decoded(&encoded(&snapshot));
         decoded.set_node_count(8);
+
+        assert_eq!(decoded.viewport_anchoring_total(), -35.75);
 
         assert_eq!(decoded.device_offset_for_index(SpatialNodeIndex(3)), point(10.0, 20.0));
         // Indices that were never set are holes that decode back to zero offsets.

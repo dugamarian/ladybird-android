@@ -279,6 +279,8 @@ public:
     void clamp_viewport_scroll_offset();
     // The viewport's part of storing a scroll offset of it, which answers whether the offset moved the viewport.
     bool store_viewport_scroll_offset(DOM::Document&, CSSPixelPoint);
+    // Stores where scroll anchoring moved the viewport to as the active document was laid out.
+    void did_anchor_viewport(DOM::Document&, CSSPixelPoint);
     void decode_images_of_shown_documents_at_sizes_drawn();
     bool store_scroll_offset(Web::AsyncScrollNodeStableID, CSSPixelPoint, Painting::CompositorScrollRequest);
     // The scrolls of the boxes of this navigable, a cell of Bindings/Rust/src/html/navigable_scrolling.
@@ -613,6 +615,7 @@ GC::ForeignCell* web_navigable_scrolling_create(LocalNavigable&, DOM::Document* 
 void web_navigable_scrolling_set_active_document(GC::ForeignCell&, DOM::Document*, GC::ForeignCell* visual_viewport);
 bool web_navigable_scrolling_store_scroll_offset(GC::ForeignCell&, Web::AsyncScrollNodeStableID, CSSPixelPoint, Painting::CompositorScrollRequest);
 void web_navigable_scrolling_did_store_viewport_scroll_offset(GC::ForeignCell&, Web::AsyncScrollNodeStableID, Painting::CompositorScrollRequest, bool moved);
+void web_navigable_scrolling_did_anchor_viewport(GC::ForeignCell&, CSSPixelPoint distance);
 bool web_navigable_scrolling_re_snap(GC::ForeignCell&, DOM::Document&, u32 slot, DOM::Node const* focused_node, DOM::Element const* targeted_element);
 void web_navigable_scrolling_extend_user_scroll_gesture_of(GC::ForeignCell&, Web::AsyncScrollNodeStableID);
 void web_navigable_scrolling_note_user_scroll_gesture_phase(GC::ForeignCell&, Web::ScrollGesturePhase);

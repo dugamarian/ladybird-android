@@ -29,6 +29,7 @@ pub(crate) struct LayerPlan {
     pub note_lines: Arc<[String]>,
 }
 
+#[derive(Clone)]
 pub(crate) enum LayerPlanForFrame {
     Held(LayerPlan),
     Pending,

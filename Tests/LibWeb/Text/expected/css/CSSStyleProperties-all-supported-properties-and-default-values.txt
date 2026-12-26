@@ -926,6 +926,8 @@ All supported properties and their default values exposed from CSSStylePropertie
 'outlineWidth': '3px'
 'outline-width': '3px'
 'overflow': 'visible'
+'overflowAnchor': 'auto'
+'overflow-anchor': 'auto'
 'overflowBlock': 'visible'
 'overflow-block': 'visible'
 'overflowClipMargin': '0px'

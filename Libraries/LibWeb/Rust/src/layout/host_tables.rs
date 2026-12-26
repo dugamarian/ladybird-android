@@ -17,8 +17,10 @@ use super::node_data::{NodeKind, NodeSlotId};
 use super::style_images::StyleImages;
 use super::trace::DescribeNode;
 use super::update_layout::FfiLayoutUpdateHostCallbacks;
+use crate::css::css_pixels::CssPixelPoint;
 use crate::css::style::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 use crate::painting::host::{FfiGeometryHostCallbacks, FfiPaintPreparationHostCallbacks};
+use crate::painting::scroll_anchoring::ViewportScrollPosition;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -82,6 +84,9 @@ pub(crate) struct HostTables {
     pub(crate) stopped_noting_text_rows_for_first_paint: Cell<bool>,
     /// The resize the resizer of a box captured the pointer for.
     pub(crate) resize_action: RefCell<Option<crate::dom::cssom_view::ResizeAction>>,
+    /// Where the host has scrolled the viewport to, in the layout it was paid for last. The arena, which scroll
+    /// anchoring moves the viewport of, holds the one the layout it is at goes with.
+    viewport_scroll_position: Cell<ViewportScrollPosition>,
 }
 
 impl HostTables {
@@ -91,6 +96,30 @@ impl HostTables {
         if !scroll_snap_containers.contains(&slot) {
             scroll_snap_containers.push(slot);
         }
+    }
+
+    /// Notes that the host scrolled the viewport to `offset`, and answers the anchoring total of the layout it did so in,
+    /// for the arena to scroll its viewport by.
+    pub(crate) fn scroll_viewport_to(&self, offset: CssPixelPoint) -> f64 {
+        let mut position = self.viewport_scroll_position.get();
+        let anchoring_total = position.anchoring_total();
+        position.scroll_to(offset, anchoring_total);
+        self.viewport_scroll_position.set(position);
+        anchoring_total
+    }
+
+    /// Moves the viewport along with scroll anchoring, which moved it by `anchoring_total` in all in the layout the host
+    /// is being paid for. Answers where that takes it, if anywhere.
+    pub(crate) fn anchor_viewport(&self, anchoring_total: f64) -> Option<CssPixelPoint> {
+        let mut position = self.viewport_scroll_position.get();
+        let moved = position.take_anchoring_total(anchoring_total);
+        self.viewport_scroll_position.set(position);
+        moved.then(|| position.offset())
+    }
+
+    /// All that scroll anchoring moved the viewport by until the layout the host was paid for last, in CSS pixels.
+    pub(crate) fn viewport_anchoring_total(&self) -> f64 {
+        self.viewport_scroll_position.get().anchoring_total()
     }
 
     /// Whether the document made its layout arena, which registers the layout update host.

@@ -307,7 +307,9 @@ pub(super) enum TileDraw<'a> {
 
 /// What rastering the tiles a layer shows needs to know of the layer besides its tiles.
 pub(super) struct LayerToRaster<'a> {
-    pub(super) identity: LayerIdentity,
+    /// The layer that holds the tiles from now on, or none for tiles rastered ahead of the frame that first shows them,
+    /// next to those that the layer holds at the same cells.
+    pub(super) held_by: Option<LayerIdentity>,
     pub(super) shown: &'a [TileShownInFrame],
     pub(super) rect_shown_in_layer_space: IntRect,
     pub(super) kept_tile_rect: IntRect,
@@ -339,6 +341,8 @@ struct HeldOwnSurface {
 pub(super) struct LayerTiles {
     held_by_layer: HashMap<LayerIdentity, HeldTiles>,
     pool: TilePool,
+    /// The tiles that the next stack shows, which stay pooled although no layer holds them yet.
+    shown_by_next_stack: HashSet<ContentHash>,
     /// The surfaces a window server that shows tiles shows each caret, scroll bar and nested context from.
     own_surface_by_layer_and_scrollbar_part: HashMap<(LayerIdentity, Option<ScrollbarPart>), HeldOwnSurface>,
     /// Whether a layer took or let go of tiles, or the pixels of pooled tiles changed, since spare tiles were last
@@ -380,6 +384,12 @@ impl LayerTiles {
 
     pub(super) fn surfaces_made(&self) -> u64 {
         self.surfaces_made
+    }
+
+    /// Keeps the pooled tiles of `content_hashes` as if a layer held them, and no longer those of an earlier call.
+    pub(super) fn keep_tiles_shown_by_next_stack(&mut self, content_hashes: HashSet<ContentHash>) {
+        self.changed_since_eviction |= self.shown_by_next_stack != content_hashes;
+        self.shown_by_next_stack = content_hashes;
     }
 
     /// The coverage of the pooled tile of the content hash, where it holds current pixels over the part of its cell.
@@ -473,10 +483,13 @@ impl LayerTiles {
         stale_rect
     }
 
-    /// Per content hash, how many layers hold or show a tile of it in the frame.
+    /// Per content hash, how many layers hold or show a tile of it in the frame, or show one in the next stack.
     pub(super) fn holder_counts(&self, shown_tiles_by_layer: &[Vec<TileShownInFrame>]) -> HashMap<ContentHash, usize> {
         let mut holder_count_by_content_hash: HashMap<ContentHash, usize> = HashMap::new();
         for content_hash in self.held_by_layer.values().flat_map(|held| held.by_cell.values()) {
+            *holder_count_by_content_hash.entry(*content_hash).or_default() += 1;
+        }
+        for content_hash in &self.shown_by_next_stack {
             *holder_count_by_content_hash.entry(*content_hash).or_default() += 1;
         }
         for tile in shown_tiles_by_layer.iter().flatten() {
@@ -725,6 +738,10 @@ impl LayerTiles {
                 pixel_count_of_surfaces_of_held_tiles += surface_pixel_count_of(tile);
                 continue;
             }
+            if self.shown_by_next_stack.contains(content_hash) {
+                tile.held_at_latest_eviction = true;
+                continue;
+            }
             // A frame that lets go of tiles evicts spare tiles as it is committed, so a tile let go since the latest
             // eviction was held until now.
             if std::mem::take(&mut tile.held_at_latest_eviction) {
@@ -796,7 +813,7 @@ impl LayerTiles {
         mut record_raster: Option<impl FnMut(TileCoord, RasterCause, IntRect)>,
     ) -> RasteredLayer {
         let LayerToRaster {
-            identity,
+            held_by,
             shown,
             rect_shown_in_layer_space,
             kept_tile_rect,
@@ -814,7 +831,11 @@ impl LayerTiles {
             }
         };
         let mut rects_painted_straight = Vec::new();
-        let held = self.held_by_layer.entry(identity).or_default();
+        let mut held_by_no_layer = HeldTiles::default();
+        let held = match held_by {
+            Some(identity) => self.held_by_layer.entry(identity).or_default(),
+            None => &mut held_by_no_layer,
+        };
         let tile_pool = &mut self.pool;
         let spare_surfaces = &mut self.spare_surfaces;
         let surfaces_made = &mut self.surfaces_made;
@@ -1427,6 +1448,31 @@ mod tests {
             Some(TIME_SPARE_TILE_STAYS_POOLED_FOR_CONTENT_THAT_COMES_BACK)
         );
         assert_eq!(tiles.pool.len(), 1);
+    }
+
+    // No layer holds the tiles of a stack that was put off, some of which are rastered ahead of the frame that shows it.
+    #[test]
+    fn the_tiles_that_the_next_stack_shows_stay_pooled_while_no_layer_holds_them() {
+        let mut tiles = one_color_tiles_at(&[TileCoord::new(0, 0), TileCoord::new(0, 1)]);
+        let at_start = MonotonicTime::from_nanoseconds(1_000_000_000);
+        let long_after = |spells: i64| at_start + Duration::from_milliseconds(spells * 10_000);
+        tiles.evict_spare_tiles_at(at_start);
+        tiles.keep_only_layers(&HashSet::new());
+        tiles.keep_tiles_shown_by_next_stack(HashSet::from([2]));
+        assert_eq!(tiles.holder_counts(&[]), HashMap::from([(2, 1)]));
+
+        tiles.evict_spare_tiles_at(long_after(1));
+        tiles.evict_spare_tiles_at(long_after(2));
+        assert_eq!(tiles.pool.keys().copied().collect::<Vec<_>>(), [2]);
+
+        // Once no stack waits for them, they are spare tiles like any other.
+        tiles.keep_tiles_shown_by_next_stack(HashSet::new());
+        assert!(tiles.changed_since_eviction);
+        assert!(tiles.holder_counts(&[]).is_empty());
+        tiles.evict_spare_tiles_at(long_after(3));
+        assert_eq!(tiles.pool.len(), 1);
+        tiles.evict_spare_tiles_at(long_after(4));
+        assert!(tiles.pool.is_empty());
     }
 
     fn surface_of_size(size: IntSize) -> Rc<PresentableSurface> {

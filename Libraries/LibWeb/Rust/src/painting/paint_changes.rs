@@ -41,8 +41,11 @@ use std::sync::Arc;
 
 /// One write of the host to a document's paint state.
 pub(crate) enum PaintChange {
-    /// What the navigable has scrolled the viewport to.
-    SetViewportScrollOffset(CssPixelPoint),
+    /// What the navigable has scrolled the viewport to, in the layout as of `anchoring_total`.
+    SetViewportScrollOffset {
+        offset: CssPixelPoint,
+        anchoring_total: f64,
+    },
     /// The selection covers `entries`, between the offsets in its start and end text.
     ApplySelection {
         viewport: NodeSlotId,
@@ -150,7 +153,10 @@ impl PaintChange {
     /// Applies the change to `arena`, the arena of the document it was queued for.
     pub(crate) fn apply(self, arena: &mut LayoutNodeArena) {
         match self {
-            Self::SetViewportScrollOffset(offset) => arena.set_viewport_scroll_offset(offset),
+            Self::SetViewportScrollOffset {
+                offset,
+                anchoring_total,
+            } => arena.set_viewport_scroll_offset(offset, anchoring_total),
             Self::ApplySelection {
                 viewport,
                 entries,
@@ -273,8 +279,16 @@ pub(crate) fn queue(host: &DocumentHost, change: PaintChange) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn render_state_set_viewport_scroll_offset(host: &DocumentHost, offset: FfiCssPixelPoint) {
+    let offset = offset.into();
+    let anchoring_total = host.host_tables().scroll_viewport_to(offset);
     host.note_scrolled_since_layout_update();
-    queue(host, PaintChange::SetViewportScrollOffset(offset.into()));
+    queue(
+        host,
+        PaintChange::SetViewportScrollOffset {
+            offset,
+            anchoring_total,
+        },
+    );
 }
 
 /// Hands the render state the boxes the selection highlights, ending in a range from `start_offset` to `end_offset`.

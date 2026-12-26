@@ -34,6 +34,7 @@ use crate::layout::node_facts::ReplacedContentFacts;
 use crate::layout::tree_mutation::HostCalls;
 use crate::painting::paint_read::{GeometryRead, PaintRead, PaintRow};
 use crate::painting::record::change_ticks::RowPaintChange;
+use crate::painting::scroll_anchoring::ScrollAnchoring;
 use crate::render_state::DocumentHost;
 use crate::stage::MainThread;
 use std::ffi::c_void;
@@ -1409,8 +1410,8 @@ pub(crate) struct LayoutNodeArena {
     /// identity and its kind; the generated content inside the box carries the same pair but is
     /// never bound. The document, which has no identity of its own, is bound to the viewport row.
     bound_rows: BoundRows,
-    /// What the navigable has scrolled the viewport to, which the viewport's row holds.
-    viewport_scroll_offset: CssPixelPoint,
+    /// What the viewport is scrolled to, which the viewport's row holds, and what anchors it there.
+    pub(crate) scroll_anchoring: ScrollAnchoring,
     /// The style node of the document the last layout tree build was for. The style mirror names
     /// the document element as its first DOM child.
     document_style_node: Option<StyleNodeID>,
@@ -1669,7 +1670,7 @@ impl LayoutNodeArena {
             next_rows_with_same_style_node: ForkVec::default(),
             first_rows_by_style_node: RowsByStyleNode::default(),
             bound_rows: Default::default(),
-            viewport_scroll_offset: CssPixelPoint::default(),
+            scroll_anchoring: ScrollAnchoring::default(),
             document_style_node: (None),
             style_engine: ArenaStyleEngine(crate::css::style::StyleEngineHandle::null()),
             box_presence_host: None,
@@ -2787,7 +2788,7 @@ impl LayoutNodeArena {
         let slot = self.scroll_owner(slot);
         let data = self.data(slot);
         if data.kind.get() == NodeKind::Viewport {
-            return self.viewport_scroll_offset;
+            return self.scroll_anchoring.viewport().offset();
         }
         let Some(style_node) = self.node_style_node(slot) else {
             return CssPixelPoint::default();
@@ -2894,9 +2895,10 @@ impl LayoutNodeArena {
         }
     }
 
-    /// Records what the navigable has scrolled the viewport to.
-    pub(crate) fn set_viewport_scroll_offset(&mut self, offset: CssPixelPoint) {
-        if std::mem::replace(&mut self.viewport_scroll_offset, offset) != offset {
+    /// Records what the navigable has scrolled the viewport to, in the layout as of `anchoring_total` (see
+    /// [`ViewportScrollPosition`](crate::painting::scroll_anchoring::ViewportScrollPosition)).
+    pub(crate) fn set_viewport_scroll_offset(&mut self, offset: CssPixelPoint, anchoring_total: f64) {
+        if self.scroll_anchoring.scroll_viewport_to(offset, anchoring_total) {
             self.note_scroll_offsets_moved();
         }
     }
@@ -2928,7 +2930,7 @@ impl LayoutNodeArena {
 
     /// The scroll state reads the offsets the rows hold, so it is read again before it is published next whenever one
     /// of them moves.
-    fn note_scroll_offsets_moved(&mut self) {
+    pub(crate) fn note_scroll_offsets_moved(&mut self) {
         self.paint_state_mut().visual_context.needs_to_refresh_scroll_state = true;
     }
 
@@ -2970,6 +2972,7 @@ impl LayoutNodeArena {
     /// Clears a retired identity from every row still carrying it, and from every table keyed by
     /// it, including rows of a removed subtree that outlive the element's disconnection.
     pub(crate) fn forget_style_node(&mut self, style_node: StyleNodeID) {
+        self.scroll_anchoring.forget_style_node(style_node);
         let StyleNodeTables {
             counters_sets,
             generated_content,

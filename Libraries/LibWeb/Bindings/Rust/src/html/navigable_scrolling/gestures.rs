@@ -15,7 +15,7 @@ use super::perform::ScrollOfScrollingBox;
 use super::{
     Deadline, Document, NavigableScrolling, ScrollBehavior, ScrollBoxLookup, ScrollSequence, ScrollTrigger,
     SnapPositionSelection, SnapSelectionStrategy, SnapSelectionStrategyType, StableId, UserScrollGesture,
-    UserScrollGestureHold, UserScrollInput, subtract,
+    UserScrollGestureHold, UserScrollInput, add, subtract,
 };
 
 /// Laid out as Web::ScrollGesturePhase.
@@ -141,6 +141,32 @@ impl NavigableScrolling {
             unsafe { hold.as_ref() }.hold(id);
         }
         self.schedule_end_of_user_scroll_gesture_input();
+    }
+
+    /// Notes that scroll anchoring moved the viewport by `distance` to go on showing what it showed. That is a scroll of
+    /// its own, which is over at once unless another one goes on. No script and no user asked for it, and the compositor
+    /// makes it by itself with the frame of the layout that called for it.
+    pub(super) fn did_anchor_viewport(&self, distance: CssPixelPoint) {
+        let Some(id) = self.active_document().map(|document| document.viewport_id()) else {
+            return;
+        };
+        if self.begin_scroll_sequence(id) {
+            self.note_scroll_sequence_moved(id);
+            self.note_scroll_sequences_may_have_completed();
+        }
+
+        // What the user's scrolls started from and head for moves along with the viewport. A script's scroll goes on to
+        // the offset it was asked to go to.
+        let moved_along = |offset: Option<CssPixelPoint>| offset.map(|offset| add(offset, distance));
+        self.update_user_scroll_gesture(id, |gesture| {
+            gesture.scroll_offset_at_gesture_start = moved_along(gesture.scroll_offset_at_gesture_start);
+            gesture.unsnapped_scroll_destination = moved_along(gesture.unsnapped_scroll_destination);
+        });
+        for pending in self.pending_async_scroll_operations.borrow_mut(self.vm()).iter_mut() {
+            if pending.stable_node_id == Some(id) && pending.trigger != ScrollTrigger::Programmatic {
+                pending.destination_scroll_offset = moved_along(pending.destination_scroll_offset);
+            }
+        }
     }
 
     pub(super) fn note_user_scroll_input_intent(&self, intent: SnapSelectionStrategyType) {

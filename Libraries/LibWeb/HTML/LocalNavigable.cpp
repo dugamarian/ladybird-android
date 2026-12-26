@@ -3206,6 +3206,18 @@ bool LocalNavigable::store_viewport_scroll_offset(DOM::Document& document, CSSPi
     return true;
 }
 
+// NB: To the page this is a scroll of the viewport like any other. But neither the user nor a script asked for it, and
+//     the compositor scrolls the viewport by as much on its own once it shows that layout.
+void LocalNavigable::did_anchor_viewport(DOM::Document& document, CSSPixelPoint scroll_offset)
+{
+    auto distance = scroll_offset - m_viewport_scroll_offset;
+    if (!store_viewport_scroll_offset(document, scroll_offset))
+        return;
+    document.did_anchor_viewport({}, distance);
+    if (m_scrolling)
+        web_navigable_scrolling_did_anchor_viewport(*m_scrolling, distance);
+}
+
 static Layout::Node* layout_node_for_async_scroll_node(Layout::BegunRead const& read, DOM::Document& document, Web::AsyncScrollNodeStableID stable_node_id)
 {
     if (stable_node_id.kind == Web::AsyncScrollNodeKind::Viewport) {
@@ -3305,7 +3317,7 @@ struct FfiAsyncScrollUpdates {
     ReadonlyBytes encoded_started_user_scrolls;
 };
 
-static_assert(sizeof(Compositing::AsyncScrollOffset) == 64 && offsetof(Compositing::AsyncScrollOffset, visual_viewport_scale) == 40 && offsetof(Compositing::AsyncScrollOffset, user_input_scroll_count) == 56);
+static_assert(sizeof(Compositing::AsyncScrollOffset) == 72 && offsetof(Compositing::AsyncScrollOffset, visual_viewport_scale) == 40 && offsetof(Compositing::AsyncScrollOffset, viewport_anchoring_total) == 64);
 static_assert(sizeof(Compositing::AppliedScrollRequest) == 32 && offsetof(Compositing::AppliedScrollRequest, moved_the_box) == 24);
 static_assert(sizeof(Compositing::SnapAreaIdentity) == 16);
 

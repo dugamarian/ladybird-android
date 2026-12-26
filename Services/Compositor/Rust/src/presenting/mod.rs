@@ -21,7 +21,7 @@ use crate::context_scene::ContextScene;
 use crate::core::messages::display_list_timing_enabled;
 use crate::frame_inputs::FrameInputs;
 use crate::host::{ContextTimer, Host, PendingFrame, WebContentClientId};
-use crate::layer_plan::{LayerPlan, LayerPlanForFrame, PendingLayerPlan, StackPreparationTask};
+use crate::layer_plan::{LayerPlanForFrame, PendingLayerPlan, StackPreparationTask};
 use crate::raster_host::{LiveContent, PaintingResources, RasterHost, SurfaceBlend, SurfaceSampling};
 use crate::remote_layers::LayerOfContext;
 use crate::surfaces::painting_surface::{PaintingSurface, PixelRange};
@@ -348,6 +348,9 @@ struct PendingStackPreparation {
     keys: Option<PendingTileKeying>,
     live_frame_wait: Option<&'static str>,
     frames_meanwhile: u64,
+    /// Since when frames draw with the live stack in place of the next one, which can still lack tiles once both kinds of
+    /// work are done.
+    put_off_since: Option<MonotonicTime>,
 }
 
 impl PendingStackPreparation {
@@ -1165,11 +1168,13 @@ impl ContextPresenting {
         true
     }
 
+    /// The list painted last, and what a frame draws it with in place of the list of the scene, whose frame has `inputs`.
     fn live_frame_for(
         &self,
+        now: MonotonicTime,
         pending_frame: PendingFrame,
         inputs: &FrameInputs,
-    ) -> Result<(Rc<DisplayList>, Option<LayerPlan>), &'static str> {
+    ) -> Result<(Rc<DisplayList>, FrameInputs), &'static str> {
         let painted = self.painted_frame.as_ref().ok_or("no-painted-frame")?;
         // The content rect's origin can move while scrolling without changing the stack's viewport.
         if painted.viewport_size != size_of(pending_frame.viewport_rect) {
@@ -1177,6 +1182,12 @@ impl ContextPresenting {
         }
         if painted.raster_size != self.raster_size() {
             return Err("raster");
+        }
+        // Scroll anchoring moved the viewport along with the content of the next list, while the content of the list painted
+        // last is still where it was.
+        if painted.is_of_layout_before_anchoring_to(inputs.presented_scroll_state_snapshot.viewport_anchoring_total()) {
+            let inputs_before_anchoring = self.inputs_of_live_frame_before_anchoring(now, painted, inputs)?;
+            return Ok((painted.display_list.clone(), inputs_before_anchoring));
         }
         if painted
             .frame_inputs
@@ -1194,7 +1205,33 @@ impl ContextPresenting {
         {
             return Err("plan-scroll-offsets");
         }
-        Ok((painted.display_list.clone(), plan))
+        let mut live_inputs = inputs.clone();
+        if let Some(plan) = plan {
+            live_inputs.layer_plan = LayerPlanForFrame::Held(plan);
+        }
+        Ok((painted.display_list.clone(), live_inputs))
+    }
+
+    /// A frame that draws the list painted last in place of the list of the scene, whose frame has `inputs`: the list,
+    /// what the frame draws it with, and what the frame repaints.
+    #[allow(clippy::type_complexity)]
+    fn live_frame_with_damage(
+        &mut self,
+        env: &PresentingEnvironment<'_>,
+        pending_frame: PendingFrame,
+        inputs: &FrameInputs,
+    ) -> Result<(Rc<DisplayList>, FrameInputs, (FrameDamage, LiveContent)), &'static str> {
+        let (painted_list, live_inputs) = self.live_frame_for(env.now, pending_frame, inputs)?;
+        let damage = self
+            .damage_for_present_frame(
+                env,
+                &pending_frame,
+                &painted_list,
+                &live_inputs,
+                &mut TileKeyingAttempt::LiveStack,
+            )
+            .ok_or("tile-budget")?;
+        Ok((painted_list, live_inputs, damage))
     }
 
     fn log_stack_preparation_wait(reason: &str, stage: &str) {
@@ -1378,8 +1415,9 @@ impl ContextPresenting {
             self.presented_frame = Some(pending_frame.viewport_rect);
             return None;
         }
-        let scene_list = display_list.expect("a frame that can render has a display list");
-        let mut display_list = scene_list.clone();
+        let mut display_list = display_list
+            .expect("a frame that can render has a display list")
+            .clone();
         let mut frame_inputs = frame_inputs.expect("a context with a display list has frame inputs");
         let plan_is_pending = matches!(frame_inputs.layer_plan, LayerPlanForFrame::Pending);
         let keys_are_pending = self.pending_stack.keys.as_ref().is_some_and(|keys| !keys.is_ready());
@@ -1407,29 +1445,25 @@ impl ContextPresenting {
             if !self.pending_stack.is_pending() {
                 self.pending_stack.finish();
             }
-            damage
+            self.put_off_next_stack_while_it_lacks_tiles(
+                env,
+                pending_frame,
+                &mut display_list,
+                &mut frame_inputs,
+                damage,
+            )
         } else {
-            let live_damage = match self.pending_stack.live_frame_wait {
+            let live_frame = match self.pending_stack.live_frame_wait {
                 Some(reason) => Err(reason),
-                None => self
-                    .live_frame_for(pending_frame, &frame_inputs)
-                    .and_then(|(list, plan)| {
-                        display_list = list;
-                        if let Some(plan) = plan {
-                            frame_inputs.layer_plan = LayerPlanForFrame::Held(plan);
-                        }
-                        self.damage_for_present_frame(
-                            env,
-                            &pending_frame,
-                            &display_list,
-                            &frame_inputs,
-                            &mut TileKeyingAttempt::LiveStack,
-                        )
-                        .ok_or("tile-budget")
-                    }),
+                None => self.live_frame_with_damage(env, pending_frame, &frame_inputs),
             };
-            match live_damage {
-                Ok(damage) => damage,
+            match live_frame {
+                Ok((painted_list, live_inputs, damage)) => {
+                    display_list = painted_list;
+                    frame_inputs = live_inputs;
+                    self.pending_stack.put_off_since.get_or_insert(env.now);
+                    damage
+                }
                 Err(reason) => {
                     let stage = if plan_is_pending { "plan" } else { "keys" };
                     let _trace = crate::trace::section_named(|| {

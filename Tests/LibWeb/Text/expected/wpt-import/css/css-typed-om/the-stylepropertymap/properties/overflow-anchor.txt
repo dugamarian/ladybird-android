@@ -2,15 +2,14 @@ Harness status: OK
 
 Found 33 tests
 
-26 Pass
-7 Fail
-Fail	Can set 'overflow-anchor' to CSS-wide keywords: initial
-Fail	Can set 'overflow-anchor' to CSS-wide keywords: inherit
-Fail	Can set 'overflow-anchor' to CSS-wide keywords: unset
-Fail	Can set 'overflow-anchor' to CSS-wide keywords: revert
-Fail	Can set 'overflow-anchor' to var() references:  var(--A)
-Fail	Can set 'overflow-anchor' to the 'auto' keyword: auto
-Fail	Can set 'overflow-anchor' to the 'none' keyword: none
+33 Pass
+Pass	Can set 'overflow-anchor' to CSS-wide keywords: initial
+Pass	Can set 'overflow-anchor' to CSS-wide keywords: inherit
+Pass	Can set 'overflow-anchor' to CSS-wide keywords: unset
+Pass	Can set 'overflow-anchor' to CSS-wide keywords: revert
+Pass	Can set 'overflow-anchor' to var() references:  var(--A)
+Pass	Can set 'overflow-anchor' to the 'auto' keyword: auto
+Pass	Can set 'overflow-anchor' to the 'none' keyword: none
 Pass	Setting 'overflow-anchor' to a length: 0px throws TypeError
 Pass	Setting 'overflow-anchor' to a length: -3.14em throws TypeError
 Pass	Setting 'overflow-anchor' to a length: 3.14cm throws TypeError
