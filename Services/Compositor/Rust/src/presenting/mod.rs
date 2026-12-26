@@ -14,6 +14,8 @@ mod layers;
 pub mod pacing;
 mod tile_keying;
 mod tiles;
+#[cfg(test)]
+mod whole_frame_tests;
 mod window_server;
 
 use crate::backing_stores::{AllocationOutcome, BackingStores, Publication, StorePublication, StoreResizeOutcome};

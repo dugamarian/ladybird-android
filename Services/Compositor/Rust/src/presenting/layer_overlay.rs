@@ -114,7 +114,7 @@ impl RasterCountsByCause {
     }
 
     /// The causes counted, the most counted first, as "12 key changed, 3 newly shown".
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         let mut counted_causes: Vec<(u64, RasterCause)> = RasterCause::ALL
             .iter()
             .map(|&cause| (self.0[cause as usize], cause))
