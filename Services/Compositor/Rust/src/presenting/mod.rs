@@ -23,7 +23,7 @@ use crate::context_scene::ContextScene;
 use crate::core::messages::display_list_timing_enabled;
 use crate::frame_inputs::FrameInputs;
 use crate::host::{ContextTimer, Host, PendingFrame, WebContentClientId};
-use crate::layer_plan::{LayerPlan, LayerPlanForFrame, PendingLayerPlan, StackPreparationTask};
+use crate::layer_plan::{LayerPlan, LayerPlanForFrame, PendingLayerPlan, StackPreparationTask, WantedLayerPlan};
 use crate::raster_host::{LiveContent, PaintingResources, RasterHost, SurfaceBlend, SurfaceSampling};
 use crate::remote_layers::LayerOfContext;
 use crate::surfaces::painting_surface::{PaintingSurface, PixelRange};
@@ -53,6 +53,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write;
 use std::rc::Rc;
+use std::sync::Arc;
 use tile_keying::{PendingTileKeying, TileKeyingAttempt};
 
 const BACKING_STORE_SHRINK_DELAY: Duration = Duration::from_milliseconds(3000);
@@ -1089,9 +1090,28 @@ impl ContextPresenting {
         submit: &dyn Fn(StackPreparationTask),
     ) {
         // A presented frame consumes a ready result with its current inputs and handles stale work.
-        if !self.presents_to_client || self.pending_stack.plan.is_none() {
-            self.layer_plan_for_frame(scene, viewport, offsets, LayerPlanRequest::Early(submit));
+        if self.presents_to_client && self.pending_stack.plan.is_some() {
+            return;
         }
+        self.layer_plan_for_frame(scene, viewport, offsets, LayerPlanRequest::Early(submit));
+        if self.presents_to_client
+            && self.pending_stack.plan.is_none()
+            && scene.next_layer_plan_is_due()
+            && let Some((list, wanted)) = scene.wanted_layer_plan(viewport, offsets)
+        {
+            self.make_layer_plan_on_worker(list, wanted, submit);
+        }
+    }
+
+    fn make_layer_plan_on_worker(
+        &mut self,
+        list: std::rc::Weak<DisplayList>,
+        wanted: WantedLayerPlan<'_>,
+        submit: &dyn Fn(StackPreparationTask),
+    ) {
+        let (pending, task) = PendingLayerPlan::new(list, wanted);
+        self.pending_stack.plan = Some(pending);
+        submit(task);
     }
 
     /// The plan of layers frames draw within `viewport`, or none while the scene has no list.
@@ -1119,7 +1139,7 @@ impl ContextPresenting {
         let reuse = || scene.reuse_layer_plan(&list, &wanted);
         let adopt = || {
             let (planned_for, prepared) = completed?.take();
-            (std::rc::Weak::ptr_eq(&list, &planned_for) && wanted.matches(&prepared.plan.inputs))
+            (std::rc::Weak::ptr_eq(&list, &planned_for) && wanted.is_served_by(&prepared.plan))
                 .then(|| prepared.into_plan("taken"))
         };
         let prefer_held = matches!(request, LayerPlanRequest::PaintByParent)
@@ -1134,9 +1154,7 @@ impl ContextPresenting {
             (None, LayerPlanRequest::Present(_)) if had_result => ContextScene::make_layer_plan(wanted),
             (None, LayerPlanRequest::PaintByParent) => ContextScene::make_layer_plan(wanted),
             (None, LayerPlanRequest::Early(submit) | LayerPlanRequest::Present(submit)) => {
-                let (pending, task) = PendingLayerPlan::new(list, wanted);
-                self.pending_stack.plan = Some(pending);
-                submit(task);
+                self.make_layer_plan_on_worker(list, wanted, submit);
                 return Some(LayerPlanForFrame::Pending);
             }
         };
@@ -1189,6 +1207,23 @@ impl ContextPresenting {
             return Err("tree");
         }
         let plan = self.layers.live_layer_plan(painted, inputs.raster_scale)?;
+        let painted_tree = &painted.frame_inputs.tree_as_layers_are_planned;
+        let tree = &inputs.tree_as_layers_are_planned;
+        if let Some(plan) = &plan
+            && !Arc::ptr_eq(painted_tree, tree)
+        {
+            // The scene tells which trees frames show with the same tiles by its own plan, which can be a later one.
+            let live_stack_shows_both_with_same_tiles = plan
+                .stack
+                .change_within_plan(painted_tree, tree)
+                .is_some_and(|change| change.keeps_tiles);
+            if !live_stack_shows_both_with_same_tiles {
+                return Err("tree");
+            }
+            if !LayerPlan::holds_after(plan.change_since_made(tree)) {
+                return Err("tree-of-plan");
+            }
+        }
         let scroll_offsets = inputs.presented_scroll_state_snapshot.device_offsets();
         if plan
             .as_ref()

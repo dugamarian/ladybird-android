@@ -26,6 +26,12 @@ pub(crate) const SMALLEST_RASTER_SCALE: f32 = 1.0 / 64.0;
 const RASTER_SCALE_STEPS_PER_UNIT: f32 = 64.0;
 const LARGEST_RASTER_SCALE_SHOWN_PIXEL_FOR_PIXEL: f32 = 4.0;
 
+/// How far the page can move a box that it keeps moving from where a plan of layers was made for it while the plan still
+/// holds, in device pixels along either axis. A plan takes such a box to show anywhere within as far, so that a page
+/// that moves one with each step of a scroll needs a plan only every so many of them. The farther it is, the more of
+/// what is painted after the box is rastered apart from what is painted before it.
+pub const LEEWAY_OF_BOXES_THE_PAGE_MOVES_IN_DEVICE_PIXELS: i32 = 256;
+
 /// How content under a transform is rastered in a space of its own: in the coordinates of the node of the transform
 /// times `scale`, moved by `translation`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -305,6 +311,73 @@ pub(crate) fn raster_shown_pixel_for_pixel(
             y: past_whole_pixel(matrix.f()),
         },
     })
+}
+
+/// How far the page moves what the raster of a space at `anchor` holds within `rect_in_raster` from where `earlier`
+/// shows it to where `tree` does, in device pixels along either axis, where the trees differ above the space in the
+/// transform of `anchor` alone. None where `tree` has the content rastered otherwise than as `raster` says, or takes it
+/// out of the plane.
+pub(crate) fn distance_page_moves_content(
+    earlier: &VisualContextTree,
+    tree: &VisualContextTree,
+    anchor: SpatialNodeIndex,
+    raster: RasterOfTransform,
+    rect_in_raster: FloatRect,
+) -> Option<f32> {
+    if !transform_stays_in_plane(&tree.spatial_nodes[anchor.0 as usize].data)
+        || raster_of_transform_the_page_changes(tree, anchor, Some(raster)) != raster
+    {
+        return None;
+    }
+    let (matrix_before, matrix) = (
+        matrix_from_root_to_node_space(earlier, anchor),
+        matrix_from_root_to_node_space(tree, anchor),
+    );
+    if !matrix_before.is_2d_affine() || !matrix.is_2d_affine() {
+        return None;
+    }
+    let (before, now) = (matrix_before.extract_2d_affine(), matrix.extract_2d_affine());
+    let only_translates = [
+        (before.a(), now.a()),
+        (before.b(), now.b()),
+        (before.c(), now.c()),
+        (before.d(), now.d()),
+    ]
+    .iter()
+    .all(|(before, now)| before == now);
+    // How far a filter that an animation gives an effect reads is worked out for the scale that the plan was made at.
+    if !only_translates && tree.has_visual_animations() {
+        return None;
+    }
+    let raster_to_anchor = |x: f32, y: f32| FloatPoint {
+        x: (x - raster.translation.x) / raster.scale,
+        y: (y - raster.translation.y) / raster.scale,
+    };
+    // Both transforms are affine, so what lies between the corners moves no farther than one of them does.
+    let distance = [
+        (rect_in_raster.x, rect_in_raster.y),
+        (rect_in_raster.right(), rect_in_raster.y),
+        (rect_in_raster.x, rect_in_raster.bottom()),
+        (rect_in_raster.right(), rect_in_raster.bottom()),
+    ]
+    .iter()
+    .map(|&(x, y)| {
+        let corner = if only_translates {
+            FloatPoint::default()
+        } else {
+            raster_to_anchor(x, y)
+        };
+        let (before, now) = (before.map_point(corner), now.map_point(corner));
+        (now.x - before.x).abs().max((now.y - before.y).abs())
+    })
+    .fold(0.0f32, |farthest, distance| {
+        if farthest.is_nan() || distance.is_nan() {
+            f32::NAN
+        } else {
+            farthest.max(distance)
+        }
+    });
+    distance.is_finite().then_some(distance)
 }
 
 fn effect_reads_what_is_below_it(data: &EffectNodeData) -> bool {

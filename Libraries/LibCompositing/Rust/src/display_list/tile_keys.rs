@@ -427,7 +427,7 @@ fn frame_state_hash_of(
         write_live_content_shown_by_frame(&mut hasher, frame_state, draw.content, header.command_type, payload);
         // The transform chain can change whether an embedded frame snaps to device pixels. Include that
         // dependency here so only tiles reading live content have to account for it during an animation.
-        if matches!(draw.content, LiveContent::CompositedContext(_)) && tree.has_visual_animations() {
+        if matches!(draw.content, LiveContent::CompositedContext(_)) && tree.has_values_only_compositing_reads() {
             hasher.write_u64(tree.copy.number());
         }
     }

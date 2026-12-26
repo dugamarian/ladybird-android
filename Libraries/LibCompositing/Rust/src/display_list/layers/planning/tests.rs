@@ -10,7 +10,7 @@ use super::lines_of_plan::{
 use super::placing::{MAXIMUM_ANIMATED_NODES_WITH_LAYERS, MAXIMUM_COMPOSITING_NODE_COUNT_OF_PLAN};
 use super::*;
 use crate::display_list::animated_transform_spaces::{
-    MAXIMUM_ANIMATED_TRANSFORM_SPACE_COUNT, animated_transform_anchors,
+    LEEWAY_OF_BOXES_THE_PAGE_MOVES_IN_DEVICE_PIXELS, MAXIMUM_ANIMATED_TRANSFORM_SPACE_COUNT, animated_transform_anchors,
 };
 use crate::display_list::builder::DisplayListBuilder;
 use crate::display_list::commands::{
@@ -18,11 +18,12 @@ use crate::display_list::commands::{
     VISUAL_VIEWPORT_NODE_INDEX,
 };
 use crate::display_list::layers::{
-    AnimatedContentReach, LARGEST_SUMMED_READ_REACH_OF_COMPOSITED_FILTERS_IN_DEVICE_PIXELS, LayerContent,
-    LayerIdentity, LayerIndex, LayerPresentation, MAXIMUM_LAYER_COUNT_OF_LIVE_CONTENT_DRAWN_BY_ITS_RECORD,
-    MAXIMUM_NESTING_OF_COMPOSITED_EFFECTS, MAXIMUM_REACH_OF_NESTED_CONTEXT_SHOWN_FROM_OWN_SURFACE_IN_VIEWPORTS,
-    NodeNamesFromIndices, SpaceToFrame, WhatWindowServerShowsOfFrame, WhyCompositorCannotCompositeEffect,
-    WhyFrameHoldsLayer, WindowServerCompositing, WindowServerPresentationOfMedia, media_name,
+    AnimatedContentReach, ChangeWithinPlan, LARGEST_SUMMED_READ_REACH_OF_COMPOSITED_FILTERS_IN_DEVICE_PIXELS,
+    LayerContent, LayerIdentity, LayerIndex, LayerPresentation,
+    MAXIMUM_LAYER_COUNT_OF_LIVE_CONTENT_DRAWN_BY_ITS_RECORD, MAXIMUM_NESTING_OF_COMPOSITED_EFFECTS,
+    MAXIMUM_REACH_OF_NESTED_CONTEXT_SHOWN_FROM_OWN_SURFACE_IN_VIEWPORTS, NodeNamesFromIndices, SpaceToFrame,
+    WhatWindowServerShowsOfFrame, WhyCompositorCannotCompositeEffect, WhyFrameHoldsLayer, WindowServerCompositing,
+    WindowServerPresentationOfMedia, media_name,
 };
 use crate::display_list::placement::{RasterSpaceAnchorKind, RasterSpaceIndex, RasterSpaces, raster_space_anchors};
 use crate::display_list::reach::Reach;
@@ -4330,6 +4331,209 @@ fn animated_space_to_frame(planned: &PlannedLayers, tree: &VisualContextTree, sc
         panic!("one space is composited through a transform: {animated:?}");
     };
     transform
+}
+
+// The tree with the transform of `node` replaced.
+fn with_matrix(tree: &VisualContextTree, node: SpatialNodeIndex, matrix: FloatMatrix4x4) -> VisualContextTree {
+    let mut tree = tree.clone();
+    set_matrix(&mut tree, node, matrix);
+    tree
+}
+
+fn with_opacity(tree: &VisualContextTree, node: EffectNodeIndex, opacity: f32) -> VisualContextTree {
+    let mut tree = tree.clone();
+    let EffectNodeData::Effects(effects) = &mut tree.effect_nodes[node.0 as usize].data else {
+        unreachable!("the node holds effects")
+    };
+    effects.opacity = opacity;
+    tree
+}
+
+fn change_that_moves_boxes_by(farthest_move_in_device_pixels: f32) -> ChangeWithinPlan {
+    ChangeWithinPlan {
+        farthest_move_in_device_pixels,
+        keeps_tiles: true,
+    }
+}
+
+// What a page paints after a card that a script moves is above the card where the script can take the card before the
+// next plan, and below it with the page where it cannot.
+#[test]
+fn a_box_the_page_keeps_moving_takes_room_to_move_from_what_is_painted_after_it() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let card = transformed_context(&mut tree, document, FloatRect::new(100.0, 100.0, 200.0, 200.0));
+    let layers_with_box_painted_after_at = |y: i32, nodes: &NodesThePageKeepsChanging| {
+        let list = ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+            .with(fill(IntRect::new(100, 100, 200, 200), GREEN), card)
+            .with(fill(IntRect::new(100, y, 200, 50), GREEN), document);
+        layer_kinds(&list.planned_while_the_page_keeps_changing(nodes, &tree, &[]).stack)
+    };
+    let moves = while_the_page_keeps_changing(&[card.spatial], &[]);
+    let animated = format!("painted animated@s{} in document", card.spatial.0);
+    let page_and_card = ["base document".to_string(), animated.clone()];
+    let page_card_and_box = ["base document".to_string(), animated, "painted document".to_string()];
+    let end_of_leeway = 300 + LEEWAY_OF_BOXES_THE_PAGE_MOVES_IN_DEVICE_PIXELS;
+    for nodes in [&moves, &at_rest(&[card.spatial])] {
+        assert_eq!(
+            layers_with_box_painted_after_at(end_of_leeway - 1, nodes),
+            page_card_and_box
+        );
+        assert_eq!(
+            layers_with_box_painted_after_at(end_of_leeway + 10, nodes),
+            page_and_card
+        );
+    }
+}
+
+#[test]
+fn a_plan_holds_for_other_places_and_sizes_of_a_box_the_page_keeps_moving_as_long_as_its_raster_suits_them() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let card = transformed_context(&mut tree, document, FloatRect::new(100.0, 100.0, 200.0, 200.0));
+    let box_at_rest = transformed_context(&mut tree, document, FloatRect::new(500.0, 100.0, 200.0, 200.0));
+    let list = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(IntRect::new(100, 100, 200, 200), GREEN), card)
+        .with(fill(IntRect::new(500, 100, 200, 200), GREEN), box_at_rest);
+    let nodes = while_the_page_keeps_changing(&[card.spatial], &[]);
+    let stack = list.planned_while_the_page_keeps_changing(&nodes, &tree, &[]).stack;
+    let change_to = |matrix: FloatMatrix4x4| stack.change_within_plan(&tree, &with_matrix(&tree, card.spatial, matrix));
+    let moved_by = |x: f32, y: f32| libgfx_rust::translation_matrix(x, y, 0.0);
+    let scaled_by = |scale: f32| libgfx_rust::scale_matrix(scale, scale, 1.0);
+
+    assert_eq!(
+        stack.change_within_plan(&tree, &tree.clone()),
+        Some(change_that_moves_boxes_by(0.0))
+    );
+    assert_eq!(change_to(moved_by(30.0, -40.5)), Some(change_that_moves_boxes_by(40.5)));
+    assert_eq!(
+        change_to(moved_by(-900.0, 0.0)),
+        Some(change_that_moves_boxes_by(900.0))
+    );
+    let moved = with_matrix(&tree, card.spatial, moved_by(0.0, 100.0));
+    let moved_on = with_matrix(&tree, card.spatial, moved_by(0.0, 130.0));
+    assert_eq!(
+        stack.change_within_plan(&moved, &moved_on),
+        Some(change_that_moves_boxes_by(30.0))
+    );
+
+    // A box that grows by a little is shown from the same raster, and its corners, 100 pixels from its center along
+    // either axis, move farthest.
+    let grown = change_to(scaled_by(1.01)).expect("the raster suits the scale");
+    assert!((1.0..1.1).contains(&grown.farthest_move_in_device_pixels), "{grown:?}");
+    assert_eq!(change_to(scaled_by(2.0)), None);
+    assert_eq!(change_to(libgfx_rust::perspective_matrix(500.0)), None);
+    assert_eq!(change_to(moved_by(f32::NAN, 0.0)), None);
+
+    // The plan has no space for the other box, which the page did not move before.
+    let other_box_moved = with_matrix(&tree, box_at_rest.spatial, moved_by(0.0, 1.0));
+    assert_eq!(stack.change_within_plan(&tree, &other_box_moved), None);
+}
+
+// As a box grows, what the filters in it read of the page grows with it, farther from the center of the box than what is
+// in it.
+#[test]
+fn a_box_the_page_keeps_growing_moves_what_its_filters_read_farther_than_its_content() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let bounds = IntRect::new(100, 100, 200, 200);
+    let card = transformed_context(&mut tree, document, bounds.to_float());
+    let glass = frosted_glass(&mut tree, card, IntRect::new(260, 260, 100, 100));
+    let blur = libgfx_rust::filter::Filter::blur(10.0, 10.0, None).serialize();
+    let blurred = element_with_filter(&mut tree, card, Some(Arc::new(blur)));
+    let nodes = while_the_page_keeps_changing(&[card.spatial], &[]);
+    let farthest_move_as_box_grows_around = |content: ContextRef| {
+        let list = ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+            .with(fill(bounds, GREEN), card)
+            .with(fill(bounds, GREEN), content);
+        let stack = list.planned_while_the_page_keeps_changing(&nodes, &tree, &[]).stack;
+        let grown = with_matrix(&tree, card.spatial, libgfx_rust::scale_matrix(1.01, 1.01, 1.0));
+        let change = stack.change_within_plan(&tree, &grown);
+        change
+            .expect("the raster suits the scale")
+            .farthest_move_in_device_pixels
+    };
+    let of_content = farthest_move_as_box_grows_around(card);
+    // The glass reaches 160 pixels from the center of the box, and the blur spreads its content by some 30 pixels.
+    assert!((1.6..2.5).contains(&farthest_move_as_box_grows_around(glass)));
+    assert!((of_content + 0.2..of_content + 1.0).contains(&farthest_move_as_box_grows_around(blurred)));
+}
+
+// The space of the scroller is around where its box is now, not inside the space of the box.
+#[test]
+fn a_plan_holds_for_no_other_place_of_a_box_the_page_keeps_moving_around_a_scroller() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let mut records = tree.compositor_scroll_table().nodes.to_vec();
+    let bounds = FloatRect::new(100.0, 100.0, 300.0, 300.0);
+    let panel = transformed_context(&mut tree, document, bounds);
+    let scrollport = IntRect::new(100, 200, 300, 200);
+    let clipped = clipped_context(&mut tree, panel, scrollport, Default::default());
+    let scroller = ContextRef {
+        spatial: scroll_node(&mut tree, panel.spatial),
+        ..clipped
+    };
+    records.push(scroll_record(
+        scroller.spatial,
+        document.spatial,
+        scrollport,
+        400.0,
+        false,
+    ));
+    assert!(tree.set_compositor_scroll_table(CompositorScrollTable {
+        nodes: records.into(),
+        ..CompositorScrollTable::default()
+    }));
+    let list = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(IntRect::new(100, 100, 300, 300), GREEN), panel)
+        .with(fill(IntRect::new(100, 200, 300, 600), GREEN), scroller);
+    let nodes = while_the_page_keeps_changing(&[panel.spatial], &[]);
+    let moved = with_matrix(&tree, panel.spatial, libgfx_rust::translation_matrix(0.0, 10.0, 0.0));
+    let change_with_scrollers_in_use = |scrollers_in_use: &[SpatialNodeIndex]| {
+        let inputs = InputsOfLayerPlan::new_after(
+            None,
+            list.storage(),
+            Arc::new(tree.clone()),
+            scrollers_in_use.into(),
+            Arc::new(nodes.clone()),
+            &[],
+            VIEWPORT,
+        );
+        inputs.plan().stack.change_within_plan(&tree, &moved)
+    };
+    assert_eq!(change_with_scrollers_in_use(&[scroller.spatial]), None);
+    // Content of a scroller without a space is in the tiles of the box.
+    assert_eq!(
+        change_with_scrollers_in_use(&[]),
+        Some(change_that_moves_boxes_by(10.0))
+    );
+}
+
+// Of the groups that a page fades, a frame reads the opacity of one that it composites only then, and that of one drawn
+// in the tiles of the layers around it is in those tiles.
+#[test]
+fn a_plan_tells_whether_frames_show_another_opacity_with_the_same_tiles() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let half_transparent = || effects(0.5, CompositingAndBlendingOperator::Normal);
+    let faded = tree.append_effect_node_under(document, half_transparent());
+    let faded_once = tree.append_effect_node_under(document, half_transparent());
+    let list = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(IntRect::new(100, 100, 200, 200), GREEN), faded)
+        .with(fill(IntRect::new(100, 500, 200, 200), GREEN), faded_once);
+    let nodes = while_the_page_keeps_changing(&[], &[faded.effect]);
+    let stack = list.planned_while_the_page_keeps_changing(&nodes, &tree, &[]).stack;
+    let change_to = |effect: EffectNodeIndex, opacity: f32| {
+        stack
+            .change_within_plan(&tree, &with_opacity(&tree, effect, opacity))
+            .map(|change| change.keeps_tiles)
+    };
+    assert_eq!(change_to(faded.effect, 0.75), Some(true));
+    assert_eq!(change_to(faded_once.effect, 0.75), Some(false));
+    // Content that is transparent is in no layer, and an effect that is opaque needs no group.
+    for opacity in [0.0, 1.0] {
+        assert_eq!(change_to(faded.effect, opacity), None);
+    }
 }
 
 fn at_rest(transforms: &[SpatialNodeIndex]) -> NodesThePageKeepsChanging {

@@ -269,6 +269,7 @@ impl ScenePlacement<'_, '_> {
         boundary: EffectNodeIndex,
     ) -> IntRect {
         let reach = self.rasterize(runs.clone(), location);
+        self.note_effects_drawn_in_tiles(runs.clone(), boundary);
         if !boundary.is_none() {
             for i in runs {
                 let run = &mut self.result.placement.runs[i];
@@ -283,5 +284,34 @@ impl ScenePlacement<'_, '_> {
             }
         }
         reach
+    }
+
+    // Of the effects that the page keeps changing, those between the runs and `boundary`, the innermost effect that the
+    // frame composites around them, are drawn with the runs.
+    fn note_effects_drawn_in_tiles(&mut self, runs: Range<usize>, boundary: EffectNodeIndex) {
+        let effects_the_page_keeps_changing = self.placing.effects_the_page_keeps_changing;
+        let effects_drawn_in_tiles = &mut self.result.effects_drawn_in_tiles;
+        if effects_drawn_in_tiles.len() == effects_the_page_keeps_changing.len() {
+            return;
+        }
+        let mut latest_innermost_effect = None;
+        for run_index in runs {
+            let innermost_effect = self.placing.list.run(run_index).context.effect;
+            if latest_innermost_effect.replace(innermost_effect) == Some(innermost_effect) {
+                continue;
+            }
+            for effect in self
+                .placing
+                .tree
+                .effect_chain_from(innermost_effect)
+                .take_while(|&effect| effect != boundary)
+            {
+                if effects_the_page_keeps_changing.binary_search(&effect).is_ok()
+                    && !effects_drawn_in_tiles.contains(&effect)
+                {
+                    effects_drawn_in_tiles.push(effect);
+                }
+            }
+        }
     }
 }

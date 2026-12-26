@@ -5,6 +5,7 @@
  */
 
 use super::super::packing::{SiblingBounds, SpaceGraph, merge_target};
+use super::animated_spaces::AnimatedSpaces;
 use super::*;
 use crate::display_list::layers::GroupChildren;
 use std::collections::HashSet;
@@ -26,6 +27,9 @@ pub(super) struct PlacedScene {
     pub placement: ListPlacement,
     pub moving_tiles: Vec<bool>,
     pub swept: Vec<Option<IntRect>>,
+    pub rects_the_page_moves: Vec<Option<IntRect>>,
+    /// Of the effects that the page keeps changing, those that something is drawn in below the group it is in.
+    pub effects_drawn_in_tiles: Vec<EffectNodeIndex>,
     pub reads: Vec<BackdropRead>,
     pub reads_by_effect: Vec<Vec<usize>>,
 }
@@ -211,7 +215,11 @@ impl ListBeingPlaced<'_> {
             runs: Vec::with_capacity(self.list.run_count()),
             ..Default::default()
         };
-        let (swept, runs_of_space) = self.animated_spaces(&mut placement.animations_without_layers);
+        let AnimatedSpaces {
+            swept,
+            runs: runs_of_space,
+            rects_the_page_moves,
+        } = self.animated_spaces(&mut placement.animations_without_layers);
         for (i, run) in self.list.runs().enumerate() {
             let mut space = self.tables.deepest_space_of(run.context.spatial);
             if is_animated_space(&spaces[space.0]) && swept[space.0].is_none() {
@@ -239,6 +247,8 @@ impl ListBeingPlaced<'_> {
             result: PlacedScene {
                 placement,
                 swept,
+                rects_the_page_moves,
+                effects_drawn_in_tiles: Vec::new(),
                 moving_tiles: vec![false; spaces.len()],
                 reads: Vec::new(),
                 reads_by_effect: Vec::new(),

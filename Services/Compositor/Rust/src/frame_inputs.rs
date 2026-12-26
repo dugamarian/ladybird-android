@@ -19,6 +19,9 @@ pub struct FrameInputs {
     /// The tree the frame rasters the page with. Its visual viewport transform can differ from the one the frame shows,
     /// which `raster_to_frame` then maps to.
     pub visual_context_tree: Arc<VisualContextTree>,
+    /// `visual_context_tree` as plans of layers are made for it, at a raster scale of 1 and without the samples of the
+    /// visual animations.
+    pub tree_as_layers_are_planned: Arc<VisualContextTree>,
     /// How the frame maps the raster of the page to its own pixels, where it shows the page through a visual viewport
     /// transform other than that of `visual_context_tree`: a scale and a translation. None where it shows the page as
     /// the tree places it.

@@ -6,6 +6,7 @@
 
 //! A display list packed into painted and foreign layers, nested inside composited effect groups.
 
+use crate::display_list::animated_transform_spaces::{RasterOfTransform, distance_page_moves_content};
 use crate::display_list::commands::{EffectNodeIndex, SpatialNodeIndex};
 use crate::display_list::effect_geometry::{
     LARGEST_FILTER_READ_REACH_IN_DEVICE_PIXELS, filter_may_spread_at_some_sample,
@@ -405,6 +406,28 @@ pub struct AnimatedContentReach {
     pub reach: IntRect,
 }
 
+/// What changes from one tree to another where one plan of layers can be for both.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChangeWithinPlan {
+    /// How far the page moves a box at most, in device pixels along either axis.
+    pub farthest_move_in_device_pixels: f32,
+    /// Whether frames show both trees with the same tiles, as they read all that changes only where they composite the
+    /// layers.
+    pub keeps_tiles: bool,
+}
+
+/// Of the nodes that the page keeps changing, those that a plan holds for other values of.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct WhatThePageChangesOfPlan {
+    /// Per raster space whose anchor the page keeps moving, the rect of the space's raster coordinates that all that
+    /// moves with the anchor shows within, whichever spaces raster it, with what the filters among it read. None for
+    /// the other spaces, and for one where the plan holds for no other transform of the anchor.
+    pub rect_moved_with_anchor_by_space_index: Vec<Option<IntRect>>,
+    /// The effects whose opacity frames read only where they composite the group of the effect, as no tile holds what
+    /// is inside one with the effect applied, in the order of their indices.
+    pub effects_no_tile_draws: Vec<EffectNodeIndex>,
+}
+
 /// The packed compositing tree with paint-order leaf indices for raster, damage and presentation. The first
 /// leaf holds the surface clear color. Every other leaf is composited over what has already been drawn.
 #[derive(Clone, Debug, PartialEq)]
@@ -429,6 +452,8 @@ pub struct LayerStack {
     /// Per animation of the tree and raster space, where content whose pixels the animation changes can show, sorted by
     /// animation and space, or none where the plan cannot tell.
     pub reach_of_animated_content: Option<Vec<AnimatedContentReach>>,
+    /// What the page can go on changing while the plan holds.
+    pub(super) what_the_page_changes: WhatThePageChangesOfPlan,
     /// How many raster pixels each device pixel of the plan is: 1 for a stack as planned, and the power of two a stack
     /// from `at_raster_scale` is at.
     pub raster_scale: i32,
@@ -685,6 +710,7 @@ pub struct LayeredPlan {
     tiles_hold_content_moving_within_space_by_space_index: Vec<bool>,
     swept_reach_in_parent_space_by_space_index: Vec<Option<IntRect>>,
     reach_of_animated_content: Option<Vec<AnimatedContentReach>>,
+    what_the_page_changes: WhatThePageChangesOfPlan,
 }
 
 impl LayerStack {
@@ -728,6 +754,7 @@ impl LayerStack {
                 Some(WhyListIsOneLayer::EmptyViewport | WhyListIsOneLayer::EmptyDisplayList)
             )
             .then(Vec::new),
+            what_the_page_changes: WhatThePageChangesOfPlan::default(),
             raster_scale: 1,
         }
     }
@@ -750,6 +777,7 @@ impl LayerStack {
                 .tiles_hold_content_moving_within_space_by_space_index,
             swept_reach_in_parent_space_by_space_index: plan.swept_reach_in_parent_space_by_space_index,
             reach_of_animated_content: plan.reach_of_animated_content,
+            what_the_page_changes: plan.what_the_page_changes,
             raster_scale: 1,
         };
         let readers = (stack.tree.len() > 1).then(|| backdrop_reader_by_reading_effect_index(tree));
@@ -963,7 +991,56 @@ impl LayerStack {
         for animated_content in stack.reach_of_animated_content.iter_mut().flatten() {
             animated_content.reach = scaled(animated_content.reach);
         }
+        for rect in stack
+            .what_the_page_changes
+            .rect_moved_with_anchor_by_space_index
+            .iter_mut()
+            .flatten()
+        {
+            *rect = scaled(*rect);
+        }
         stack
+    }
+
+    /// What changes from `earlier` to `tree`, where a plan made under one of them, whose stack this is as planned, holds
+    /// under the other as long as the page moves no box farther than the leeway that plans give those it keeps moving:
+    /// the transforms of such boxes, and opacities between which a plan makes no difference. None where more changes.
+    pub fn change_within_plan(
+        &self,
+        earlier: &VisualContextTree,
+        tree: &VisualContextTree,
+    ) -> Option<ChangeWithinPlan> {
+        debug_assert_eq!(self.raster_scale, 1);
+        let differing = tree.transforms_and_opacities_that_alone_differ_from(earlier)?;
+        let what_the_page_changes = &self.what_the_page_changes;
+        let farthest_move = differing.transforms.iter().try_fold(0.0f32, |farthest, &anchor| {
+            let space_index = self.spaces.iter().position(|space| space.anchor == anchor)?;
+            let rect = (*what_the_page_changes
+                .rect_moved_with_anchor_by_space_index
+                .get(space_index)?)?;
+            let RasterSpaceAnchorKind::AnimatedTransform {
+                raster_scale,
+                raster_translation,
+            } = self.spaces[space_index].anchor_kind
+            else {
+                return None;
+            };
+            let raster = RasterOfTransform {
+                scale: raster_scale,
+                translation: raster_translation,
+            };
+            let distance = distance_page_moves_content(earlier, tree, anchor, raster, rect.to_float())?;
+            Some(farthest.max(distance))
+        })?;
+        Some(ChangeWithinPlan {
+            farthest_move_in_device_pixels: farthest_move,
+            keeps_tiles: differing.effects.iter().all(|effect| {
+                what_the_page_changes
+                    .effects_no_tile_draws
+                    .binary_search(effect)
+                    .is_ok()
+            }),
+        })
     }
 
     pub fn replays_whole_list(&self) -> bool {

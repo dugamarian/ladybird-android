@@ -8,32 +8,137 @@
 
 use super::*;
 use crate::display_list::animated_transform_spaces::roots_of_transform_animations;
+use crate::display_list::effect_geometry::spreading_filter_of;
 use crate::display_list::placement::{RasterOfPlane, enclosing_int_rect_within_extent_limit, is_finite_rect};
 use crate::visual_context::world_transforms::bounds_of_projected_rect_if_corners_in_front_of_eye;
+
+/// What there is to know of the spaces whose anchors the compositor animates or the page changes before anything is
+/// placed in them, by the index of the space.
+pub(super) struct AnimatedSpaces {
+    /// Where the content of each space can show in the space it is in, or none for a space that gets no content.
+    pub swept: Vec<Option<IntRect>>,
+    pub runs: Vec<Vec<usize>>,
+    /// As `WhatThePageChangesOfPlan::rect_moved_with_anchor_by_space_index` has them.
+    pub rects_the_page_moves: Vec<Option<IntRect>>,
+}
 
 impl ListBeingPlaced<'_> {
     pub(super) fn animated_spaces(
         &self,
         without_layers: &mut Vec<(AnimatedNode, WhyAnimationHasNoLayer)>,
-    ) -> (Vec<Option<IntRect>>, Vec<Vec<usize>>) {
+    ) -> AnimatedSpaces {
         let spaces = self.tables.spaces();
-        let mut swept = vec![None; spaces.len()];
-        let mut runs_of_space = vec![Vec::new(); spaces.len()];
-        if self.some_space_is_animated {
-            for (index, run) in self.list.runs().enumerate() {
-                let space = self.tables.deepest_space_of(run.context.spatial);
-                if is_animated_space(&spaces[space.0]) {
-                    runs_of_space[space.0].push(index);
-                }
+        let mut animated_spaces = AnimatedSpaces {
+            swept: vec![None; spaces.len()],
+            runs: vec![Vec::new(); spaces.len()],
+            rects_the_page_moves: vec![None; spaces.len()],
+        };
+        if !self.some_space_is_animated {
+            return animated_spaces;
+        }
+        for (index, run) in self.list.runs().enumerate() {
+            let space = self.tables.deepest_space_of(run.context.spatial);
+            if is_animated_space(&spaces[space.0]) {
+                animated_spaces.runs[space.0].push(index);
             }
-            for (index, runs) in runs_of_space.iter().enumerate().filter(|(_, runs)| !runs.is_empty()) {
-                match self.swept_reach_of_animated_space_in_parent_space(RasterSpaceIndex(index), runs) {
-                    Ok(reach) => swept[index] = Some(reach),
-                    Err(why) => without_layers.push((AnimatedNode::Transform(spaces[index].anchor), why)),
+        }
+        for (index, runs) in animated_spaces.runs.iter().enumerate() {
+            let space = RasterSpaceIndex(index);
+            let content_reach = self.reach_of_runs_in_animated_space(space, runs);
+            if self.page_moves_anchor_of_space[index] && !self.some_space_moves_past_its_anchor(space) {
+                animated_spaces.rects_the_page_moves[index] = match content_reach {
+                    Reach::Nothing => Some(IntRect::default()),
+                    Reach::Within(rect) => Some(self.rect_with_what_is_read_in_animated_space(space, runs, rect)),
+                    Reach::Anywhere => None,
+                };
+            }
+            if runs.is_empty() {
+                continue;
+            }
+            match self.swept_reach_of_animated_space_in_parent_space(space, runs, content_reach) {
+                Ok(reach) => animated_spaces.swept[index] = Some(reach),
+                Err(why) => without_layers.push((AnimatedNode::Transform(spaces[index].anchor), why)),
+            }
+        }
+        animated_spaces
+    }
+
+    // Whether another space is anchored under the anchor of `space` without being inside the space, as one of a
+    // scroller or a sticky box is, which is made for where the anchor is now.
+    fn some_space_moves_past_its_anchor(&self, space: RasterSpaceIndex) -> bool {
+        let spaces = self.tables.spaces();
+        let anchor = spaces[space.0].anchor;
+        let is_under_anchor = |mut node: SpatialNodeIndex| {
+            while node != VISUAL_VIEWPORT_NODE_INDEX && node != anchor {
+                node = self.tree.spatial_nodes[node.0 as usize].parent;
+            }
+            node == anchor
+        };
+        spaces.iter().enumerate().skip(1).any(|(index, other)| {
+            !space_is_ancestor_or_self(spaces, space, RasterSpaceIndex(index)) && is_under_anchor(other.anchor)
+        })
+    }
+
+    // Where the runs, whose deepest space is `space`, show in the raster coordinates of the space.
+    fn reach_of_runs_in_animated_space(&self, space: RasterSpaceIndex, run_indices: &[usize]) -> Reach<IntRect> {
+        run_indices.iter().fold(Reach::Nothing, |reach, &run_index| {
+            let run = self.list.run(run_index);
+            if run.ink_bounds.is_empty() || self.run_is_transparent(run) {
+                return reach;
+            }
+            reach.united(self.reach_of_content_in_space(
+                space,
+                run.ink_bounds.to_float(),
+                run.context,
+                self.context_moves_within_space(run.context, space),
+            ))
+        })
+    }
+
+    // `content_rect` of the raster coordinates of `space`, which the runs whose deepest space it is show within, with
+    // what the filters that move with the space read around them.
+    fn rect_with_what_is_read_in_animated_space(
+        &self,
+        space: RasterSpaceIndex,
+        run_indices: &[usize],
+        content_rect: IntRect,
+    ) -> IntRect {
+        const LARGEST_READ_REACH: i32 = LARGEST_SUMMED_READ_REACH_OF_COMPOSITED_FILTERS_IN_DEVICE_PIXELS;
+        let inflated = |rect: IntRect, by: i32| rect.inflated_edges(by, by, by, by);
+        let (tree, spaces, geometry) = (self.tree, self.tables.spaces(), &self.geometries[space.0].raster);
+        let moves_with_space = |other: RasterSpaceIndex| space_is_ancestor_or_self(spaces, space, other);
+        let holds_other_spaces =
+            (0..spaces.len()).any(|index| index != space.0 && moves_with_space(RasterSpaceIndex(index)));
+        if holds_other_spaces {
+            return inflated(content_rect, LARGEST_READ_REACH);
+        }
+        let mut rect = content_rect;
+        let mut read_reach_of_filters = 0;
+        let mut effect_is_visited = vec![false; tree.effect_nodes.len()];
+        for &run_index in run_indices {
+            for effect in tree.effect_chain_from(self.list.run(run_index).context.effect) {
+                if std::mem::replace(&mut effect_is_visited[effect.0 as usize], true) {
+                    break;
+                }
+                let node = &tree.effect_nodes[effect.0 as usize];
+                if !moves_with_space(self.tables.deepest_space_of(node.spatial)) {
+                    continue;
+                }
+                if matches!(&node.data, EffectNodeData::Effects(effects) if effects.backdrop_filter.is_some()) {
+                    rect = match backdrop_filter_read_reach(tree, geometry, effect) {
+                        Reach::Within(read_rect) => rect.united(read_rect),
+                        Reach::Nothing => rect,
+                        Reach::Anywhere => return inflated(content_rect, LARGEST_READ_REACH),
+                    };
+                }
+                if let Some(filter) = spreading_filter_of(node) {
+                    let effect_to_raster = geometry.world.draw_matrix(node.spatial);
+                    read_reach_of_filters +=
+                        filter_read_reach_in_device_pixels(filter, &effect_to_raster).unwrap_or(LARGEST_READ_REACH);
                 }
             }
         }
-        (swept, runs_of_space)
+        inflated(rect, read_reach_of_filters.min(LARGEST_READ_REACH))
     }
 
     // Where the runs can show in the raster coordinates of `space` wherever anything moves them within it: within the
@@ -112,25 +217,14 @@ impl ListBeingPlaced<'_> {
     /// Where content of `space`, whose anchor the compositor animates, can show in the raster coordinates of the space
     /// it is in wherever the animation takes it, or why the space holds none of it: content that a frame cannot
     /// composite through the anchor's transform, or whose reach nothing bounds, which would cut every tile around it.
-    pub(super) fn swept_reach_of_animated_space_in_parent_space(
+    /// `content_reach_in_space` is where the content shows in the space.
+    fn swept_reach_of_animated_space_in_parent_space(
         &self,
         space: RasterSpaceIndex,
         run_indices_of_space: &[usize],
+        content_reach_in_space: Reach<IntRect>,
     ) -> Result<IntRect, WhyAnimationHasNoLayer> {
-        let (list, tables) = (self.list, &self.tables);
-        let raster_space = tables.spaces()[space.0];
-        let content_reach_in_space = run_indices_of_space.iter().fold(Reach::Nothing, |reach, &run_index| {
-            let run = list.run(run_index);
-            if run.ink_bounds.is_empty() || self.run_is_transparent(run) {
-                return reach;
-            }
-            reach.united(self.reach_of_content_in_space(
-                space,
-                run.ink_bounds.to_float(),
-                run.context,
-                self.context_moves_within_space(run.context, space),
-            ))
-        });
+        let raster_space = self.tables.spaces()[space.0];
         let content_rect = match content_reach_in_space {
             Reach::Nothing => return Ok(IntRect::default()),
             Reach::Anywhere => return Err(WhyAnimationHasNoLayer::NothingBoundsWhereItMoves),

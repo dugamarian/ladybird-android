@@ -7,9 +7,10 @@
 //! The inputs of a scene's plan and the work of planning its layers.
 
 use crate::core::messages::display_list_timing_enabled;
+use libcompositing_rust::display_list::animated_transform_spaces::LEEWAY_OF_BOXES_THE_PAGE_MOVES_IN_DEVICE_PIXELS;
 use libcompositing_rust::display_list::commands::{CanvasId, SpatialNodeIndex};
-use libcompositing_rust::display_list::layers::LayerStack;
 use libcompositing_rust::display_list::layers::planning::InputsOfLayerPlan;
+use libcompositing_rust::display_list::layers::{ChangeWithinPlan, LayerStack};
 use libcompositing_rust::display_list::storage::DisplayListStorage;
 use libcompositing_rust::scrolling::DisplayList;
 use libcompositing_rust::visual_context::{NodesThePageKeepsChanging, VisualContextTree};
@@ -27,6 +28,32 @@ pub(crate) struct LayerPlan {
     /// What geometry updates must watch. A stack that replays the whole list reads all its offsets during replay.
     pub nodes_whose_scroll_offset_plan_reads: Arc<[u32]>,
     pub note_lines: Arc<[String]>,
+}
+
+/// How far the page can move a box that it keeps moving from where a plan was made for it: the leeway plans give it but
+/// for a pixel, which the rounding of where frames draw it takes.
+pub(crate) const FARTHEST_THE_PAGE_MOVES_A_BOX_WHILE_A_PLAN_HOLDS: f32 =
+    (LEEWAY_OF_BOXES_THE_PAGE_MOVES_IN_DEVICE_PIXELS - 1) as f32;
+
+impl LayerPlan {
+    /// What `tree` differs in from the tree that the plan was made under, or none where the plan is not one for `tree`
+    /// however little the page moves its boxes.
+    pub fn change_since_made(&self, tree: &Arc<VisualContextTree>) -> Option<ChangeWithinPlan> {
+        if Arc::ptr_eq(self.inputs.tree(), tree) {
+            return Some(ChangeWithinPlan {
+                farthest_move_in_device_pixels: 0.0,
+                keeps_tiles: true,
+            });
+        }
+        self.stack.change_within_plan(self.inputs.tree(), tree)
+    }
+
+    /// Whether a plan is still one for a tree that `change` made of the tree it was made under.
+    pub fn holds_after(change: Option<ChangeWithinPlan>) -> bool {
+        change.is_some_and(|change| {
+            change.farthest_move_in_device_pixels <= FARTHEST_THE_PAGE_MOVES_A_BOX_WHILE_A_PLAN_HOLDS
+        })
+    }
 }
 
 pub(crate) enum LayerPlanForFrame {
@@ -70,11 +97,12 @@ impl WantedLayerPlan<'_> {
         }
     }
 
-    pub fn inputs(&self) -> InputsOfLayerPlan {
+    /// The inputs of a plan made under `tree`.
+    pub fn inputs_under(&self, tree: &Arc<VisualContextTree>) -> InputsOfLayerPlan {
         InputsOfLayerPlan::new_after(
             self.earlier.as_deref(),
             self.list.clone(),
-            self.tree.clone(),
+            tree.clone(),
             self.scrollers_in_use.clone(),
             self.nodes_the_page_keeps_changing.clone(),
             &self.scroll_offsets,
@@ -83,11 +111,15 @@ impl WantedLayerPlan<'_> {
         .with_still_canvases(self.still_canvases.clone())
     }
 
-    pub fn matches(&self, inputs: &InputsOfLayerPlan) -> bool {
-        // With identical list and tree objects only the viewport, the scrollers in use, the still canvases, the nodes the
+    /// Whether `plan` is one for all that is wanted.
+    pub fn is_served_by(&self, plan: &LayerPlan) -> bool {
+        self.matches_but_for_tree(&plan.inputs) && LayerPlan::holds_after(plan.change_since_made(&self.tree))
+    }
+
+    pub fn matches_but_for_tree(&self, inputs: &InputsOfLayerPlan) -> bool {
+        // With the same list object only the tree, the viewport, the scrollers in use, the still canvases, the nodes the
         // page keeps changing and the offsets the plan reads can differ.
         Arc::ptr_eq(&self.list, inputs.list())
-            && Arc::ptr_eq(&self.tree, inputs.tree())
             && self.viewport_rect == inputs.viewport_rect()
             && (Arc::ptr_eq(&self.scrollers_in_use, inputs.scrollers_in_use())
                 || self.scrollers_in_use == *inputs.scrollers_in_use())
@@ -131,7 +163,7 @@ impl Drop for LayerPlanTiming {
 impl PreparedLayerPlan {
     pub fn new(wanted: WantedLayerPlan<'_>, asked_at: Instant) -> Self {
         let started_at = Instant::now();
-        let inputs = Arc::new(wanted.inputs());
+        let inputs = Arc::new(wanted.inputs_under(&wanted.tree));
         let planned = inputs.plan();
         let note_lines = planned.note_lines_for_layers_overlay().into();
         let stack = Arc::new(planned.stack);

@@ -808,10 +808,23 @@ impl Clone for AnimationSamplesTakenFromCopy {
     }
 }
 
+/// For a tree that frames show with the tiles they showed the tree before it with, the number of that copy, which it is
+/// given before the first frame shows it. A copy of it takes no number, as anything written to the copy makes it a tree
+/// of its own.
+#[derive(Debug, Default)]
+pub struct CopyShownWithSameTiles(std::sync::OnceLock<u64>);
+
+impl Clone for CopyShownWithSameTiles {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
 #[derive(Clone)]
 pub struct VisualContextTree {
     pub copy: VisualContextTreeCopy,
     pub animation_samples_taken_from_copy: AnimationSamplesTakenFromCopy,
+    copy_shown_with_same_tiles: CopyShownWithSameTiles,
     pub spatial_nodes: Vec<SpatialNode>,
     pub clip_nodes: Vec<ClipNode>,
     pub effect_nodes: Vec<EffectNode>,
@@ -979,6 +992,7 @@ impl VisualContextTree {
             root_isolation_effect: None,
             copy: VisualContextTreeCopy::new(),
             animation_samples_taken_from_copy: AnimationSamplesTakenFromCopy::default(),
+            copy_shown_with_same_tiles: CopyShownWithSameTiles::default(),
             structural_epoch: allocate_structural_epoch(),
             spatial_slots: SlotAccounting {
                 live_count: 1,
@@ -1030,6 +1044,7 @@ impl VisualContextTree {
             root_isolation_effect,
             copy: VisualContextTreeCopy::new(),
             animation_samples_taken_from_copy: AnimationSamplesTakenFromCopy::default(),
+            copy_shown_with_same_tiles: CopyShownWithSameTiles::default(),
             structural_epoch,
             sampled_background_color_by_effect_index: HashMap::new(),
             visual_animations: std::sync::Arc::from(Vec::new()),
@@ -1057,12 +1072,23 @@ impl VisualContextTree {
         self.compares_as(other, WhatOfTreesIsCompared::WhatPlansOfLayersRead)
     }
 
-    fn compares_as(&self, other: &Self, compared: WhatOfTreesIsCompared) -> bool {
-        let ignores_visual_viewport = compared != WhatOfTreesIsCompared::Everything;
+    // Whether the trees have the same nodes and differ in nothing but the values of spatial and effect nodes, which are
+    // left to compare.
+    fn differs_only_in_values_of_nodes_from(&self, other: &Self) -> bool {
         self.structural_epoch == other.structural_epoch
-            && self.animation_samples_taken_from_copy == other.animation_samples_taken_from_copy
             && self.root_isolation_effect == other.root_isolation_effect
             && self.spatial_nodes.len() == other.spatial_nodes.len()
+            && self.effect_nodes.len() == other.effect_nodes.len()
+            && self.clip_nodes == other.clip_nodes
+            && self.sampled_background_color_by_effect_index == other.sampled_background_color_by_effect_index
+            && self.visual_animations == other.visual_animations
+            && self.compositor_scroll_table == other.compositor_scroll_table
+    }
+
+    fn compares_as(&self, other: &Self, compared: WhatOfTreesIsCompared) -> bool {
+        let ignores_visual_viewport = compared != WhatOfTreesIsCompared::Everything;
+        self.animation_samples_taken_from_copy == other.animation_samples_taken_from_copy
+            && self.differs_only_in_values_of_nodes_from(other)
             && self
                 .spatial_nodes
                 .iter()
@@ -1073,32 +1099,41 @@ impl VisualContextTree {
                         && ((ignores_visual_viewport && index == VISUAL_VIEWPORT_NODE_INDEX.0 as usize)
                             || node.data.has_same_content_as(&other_node.data))
                 })
-            && self.clip_nodes == other.clip_nodes
             && match compared {
-                WhatOfTreesIsCompared::WhatPlansOfLayersRead => {
-                    self.effect_nodes.len() == other.effect_nodes.len()
-                        && self
-                            .effect_nodes
-                            .iter()
-                            .zip(&other.effect_nodes)
-                            .all(|(node, other_node)| {
-                                node.parent == other_node.parent
-                                    && node.spatial == other_node.spatial
-                                    && node.output_clip == other_node.output_clip
-                                    && changes_by_page::effect_nodes_plan_layers_alike(&node.data, &other_node.data)
-                            })
-                }
+                WhatOfTreesIsCompared::WhatPlansOfLayersRead => self
+                    .effect_nodes
+                    .iter()
+                    .zip(&other.effect_nodes)
+                    .all(|(node, other_node)| changes_by_page::effects_plan_layers_alike(node, other_node)),
                 _ => self.effect_nodes == other.effect_nodes,
             }
-            && self.sampled_background_color_by_effect_index == other.sampled_background_color_by_effect_index
-            && self.visual_animations == other.visual_animations
-            && self.compositor_scroll_table == other.compositor_scroll_table
     }
 
     /// The number of the copy of the tree without the samples of the compositor's animations, which changes only as the
-    /// main thread publishes a tree or the compositor writes to the tree other than by sampling its animations.
+    /// main thread publishes a tree or the compositor writes to the tree other than by sampling its animations. Trees
+    /// that frames show with the same tiles have the number of the first of them.
     pub fn copy_without_animation_samples(&self) -> u64 {
-        self.animation_samples_taken_from_copy.0.unwrap_or(self.copy.number())
+        self.animation_samples_taken_from_copy
+            .0
+            .or_else(|| self.copy_shown_with_same_tiles.0.get().copied())
+            .unwrap_or(self.copy.number())
+    }
+
+    /// Has frames show the tree with the tiles they show `earlier` with, as they read all that differs between the
+    /// trees only where they composite the layers, just as they read the samples of the compositor's animations.
+    /// Whatever they worked out of `earlier` without reading those values holds for this tree. This is to be told
+    /// before the first frame shows the tree, and keeps to what it was told first.
+    pub fn show_with_the_tiles_of(&self, earlier: &Self) {
+        let _ = self
+            .copy_shown_with_same_tiles
+            .0
+            .set(earlier.copy_without_animation_samples());
+    }
+
+    /// Whether other copies of the tree hold other samples of the compositor's animations, or other values that frames
+    /// read only where they composite the layers.
+    pub fn has_values_only_compositing_reads(&self) -> bool {
+        self.has_visual_animations() || self.copy_shown_with_same_tiles.0.get().is_some()
     }
 
     pub fn compositor_scroll_table(&self) -> &CompositorScrollTable {
@@ -1811,6 +1846,32 @@ mod tests {
 
     fn unit_clip() -> ClipNodeData {
         clip(FloatRect::new(0.0, 0.0, 1.0, 1.0), ClipMode::Intersect)
+    }
+
+    #[test]
+    fn trees_shown_with_the_same_tiles_have_the_number_of_the_first_of_them() {
+        let first = tree();
+        let number = first.copy.number();
+        assert_eq!(first.copy_without_animation_samples(), number);
+        assert!(!first.has_values_only_compositing_reads());
+
+        let second = tree();
+        second.show_with_the_tiles_of(&first);
+        assert_eq!(second.copy_without_animation_samples(), number);
+        assert!(second.has_values_only_compositing_reads());
+        let third = tree();
+        third.show_with_the_tiles_of(&second);
+        assert_eq!(third.copy_without_animation_samples(), number);
+
+        // Frames can have worked something out of the tree under the number it has.
+        third.show_with_the_tiles_of(&tree());
+        assert_eq!(third.copy_without_animation_samples(), number);
+
+        // What is written to a copy can be in its tiles.
+        let copy = third.clone();
+        assert_eq!(copy.copy_without_animation_samples(), copy.copy.number());
+        assert_ne!(copy.copy.number(), number);
+        assert!(copy.has_same_content_as(&third));
     }
 
     fn append_viewport_effect(tree: &mut VisualContextTree, parent: EffectNodeIndex) -> EffectNodeIndex {

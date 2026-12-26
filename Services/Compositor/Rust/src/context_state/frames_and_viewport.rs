@@ -360,6 +360,7 @@ impl ContextState {
         let raster = self.scene.raster_of_frame(viewport_to_frame);
         FrameInputs {
             visual_context_tree: raster.visual_context_tree,
+            tree_as_layers_are_planned: raster.tree_as_layers_are_planned,
             raster_to_frame: raster.raster_to_frame,
             layer_plan,
             raster_scale: raster.raster_scale,

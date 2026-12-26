@@ -15,7 +15,8 @@ use super::list_placement::{
 };
 use super::raster_spaces_for_placing::{RasterSpaceGeometryForPlacing, RasterSpacesForPlacing};
 use crate::display_list::animated_transform_spaces::{
-    SweepsOfTransformAnimations, effect_reads_below_it, spatial_nodes_under_transform_animations,
+    LEEWAY_OF_BOXES_THE_PAGE_MOVES_IN_DEVICE_PIXELS, SweepsOfTransformAnimations,
+    anchors_space_of_transform_the_page_changes, effect_reads_below_it, spatial_nodes_under_transform_animations,
 };
 use crate::display_list::commands::{
     CanvasId, ClipNodeIndex, ContextRef, DisplayListCommandRun, EffectNodeIndex, SpatialNodeIndex,
@@ -28,13 +29,13 @@ use crate::display_list::effect_geometry::{
 };
 use crate::display_list::layers::{
     AnimatedContentReach, CompositingNode, LARGEST_SUMMED_READ_REACH_OF_COMPOSITED_FILTERS_IN_DEVICE_PIXELS,
-    LayeredPlan, MAXIMUM_LAYER_COUNT_OF_LIVE_CONTENT_DRAWN_BY_ITS_RECORD, WhyCompositorCannotCompositeEffect,
-    WhyListIsOneLayer, rect_at_raster_scale,
+    LayeredPlan, MAXIMUM_LAYER_COUNT_OF_LIVE_CONTENT_DRAWN_BY_ITS_RECORD, WhatThePageChangesOfPlan,
+    WhyCompositorCannotCompositeEffect, WhyListIsOneLayer, rect_at_raster_scale,
 };
 use crate::display_list::placement::{
     ANTIALIASING_MARGIN_IN_DEVICE_PIXELS, CompositeClip, DepthSorting, FiltersAndClipsOfList, RasterSpace,
     RasterSpaceAnchorKind, RasterSpaceIndex, ValuesFoldedDownSpatialChains, antialiased_reach_in_device_pixels,
-    compositor_scroll_record_of,
+    compositor_scroll_record_of, space_and_ancestors_below_viewport, space_is_ancestor_or_self,
 };
 use crate::display_list::reach::Reach;
 use crate::display_list::storage::{DisplayListStorage, RunIndexInList};
@@ -109,6 +110,10 @@ pub(super) fn place_list(
         reach_of_animated_content: placing.reach_of_animated_content(&placed),
         swept_reach_in_parent_space_by_space_index: placed.swept,
         tiles_hold_content_moving_within_space_by_space_index: placed.moving_tiles,
+        what_the_page_changes: WhatThePageChangesOfPlan {
+            rect_moved_with_anchor_by_space_index: placed.rects_the_page_moves,
+            effects_no_tile_draws: placing.effects_the_page_keeps_changing_but(&placed.effects_drawn_in_tiles),
+        },
     };
     if plan_holds_too_many_nodes_or_spans(&plan) {
         return (placed.placement, Err(WhyListIsOneLayer::PlanHoldsTooManyNodesOrSpans));
@@ -140,10 +145,13 @@ struct ListBeingPlaced<'a> {
     filters_and_clips: FiltersAndClipsOfList<'a>,
     sweeps_of_transform_animations: SweepsOfTransformAnimations,
     some_space_is_animated: bool,
+    /// Per raster space, whether the page keeps moving the box at its anchor, for the plan to hold as it goes on.
+    page_moves_anchor_of_space: Vec<bool>,
     effect_facts: Vec<EffectFacts>,
     filter_inputs: Option<(Vec<EffectNodeIndex>, FiltersOfEffects)>,
     effects_in_paint_order_with_outer_before_inner: Vec<EffectNodeIndex>,
     effect_can_be_group_for_the_page_changing_it: Vec<bool>,
+    effects_the_page_keeps_changing: &'a [EffectNodeIndex],
     /// Per effect, the nearest effect at or above it that the scene has a scope for where it holds runs.
     nearest_scope_at_or_above_by_effect_index: Vec<EffectNodeIndex>,
     scrollbar_nodes_by_run: FastMap<usize, SpatialNodeIndex>,
@@ -239,6 +247,19 @@ impl<'a> ListBeingPlaced<'a> {
         let (tree, list) = (inputs.tree, inputs.list);
         let tables = PlacementTables::new(tree, spaces, geometries);
         let some_space_is_animated = tables.spaces().iter().any(is_animated_space);
+        let page_moves_anchor_of_space = tables
+            .spaces()
+            .iter()
+            .map(|space| {
+                is_animated_space(space)
+                    && inputs
+                        .nodes_the_page_keeps_changing
+                        .transforms
+                        .binary_search(&space.anchor)
+                        .is_ok()
+                    && anchors_space_of_transform_the_page_changes(tree, space.anchor)
+            })
+            .collect();
         let depth_sorting = list.depth_sorting(tree);
         let (effect_facts, effects_in_paint_order_with_outer_before_inner) =
             effect_facts_and_effects_in_paint_order(tree, list, &tables, geometries);
@@ -281,10 +302,12 @@ impl<'a> ListBeingPlaced<'a> {
             filters_and_clips,
             sweeps_of_transform_animations: SweepsOfTransformAnimations::of(tree),
             some_space_is_animated,
+            page_moves_anchor_of_space,
             effect_facts,
             filter_inputs,
             effects_in_paint_order_with_outer_before_inner,
             effect_can_be_group_for_the_page_changing_it,
+            effects_the_page_keeps_changing: &inputs.nodes_the_page_keeps_changing.effects,
             nearest_scope_at_or_above_by_effect_index,
             scrollbar_nodes_by_run: list
                 .summary()
@@ -374,8 +397,9 @@ impl<'a> ListBeingPlaced<'a> {
     }
 
     /// Where content within `content_rect` of `node` can show in the raster coordinates of `space` wherever the
-    /// transform animations that move it within the space take it, with what antialiasing draws around it. None
-    /// where something other than transform animations moves it within the space, or they take it without bound.
+    /// transform animations that move it within the space take it, and as far as the page can move it from where it is
+    /// before it needs another plan, with what antialiasing draws around it. None where something else moves it within
+    /// the space, or the animations take it without bound.
     fn swept_reach_in_space(
         &self,
         space: RasterSpaceIndex,
@@ -389,13 +413,33 @@ impl<'a> ListBeingPlaced<'a> {
             |node| !self.tables.spatial_moves_within_space(node, space),
         )?;
         let draw_matrix = self.geometries[space.0].raster.world.draw_matrix(node_fixed_in_space);
-        let margin = ANTIALIASING_MARGIN_IN_DEVICE_PIXELS;
+        let mut margin = ANTIALIASING_MARGIN_IN_DEVICE_PIXELS;
+        if self.page_moves_node_within_space(node, space) {
+            margin += LEEWAY_OF_BOXES_THE_PAGE_MOVES_IN_DEVICE_PIXELS;
+        }
         Some(
             swept_bounds
                 .mapped_through(draw_matrix)?
                 .enclosing_int_rect_within_extent_limit()
                 .inflated_edges(margin, margin, margin, margin),
         )
+    }
+
+    // Whether the page keeps moving a box between `space` and `node`, which moves with the space.
+    fn page_moves_node_within_space(&self, node: SpatialNodeIndex, space: RasterSpaceIndex) -> bool {
+        space_and_ancestors_below_viewport(self.tables.spaces(), self.tables.deepest_space_of(node))
+            .take_while(|&space_of_node| space_of_node != space)
+            .any(|space_of_node| self.page_moves_anchor_of_space[space_of_node.0])
+    }
+
+    /// The effects that the page keeps changing without those of `effects_drawn_in_tiles`, in the order of their
+    /// indices.
+    fn effects_the_page_keeps_changing_but(&self, effects_drawn_in_tiles: &[EffectNodeIndex]) -> Vec<EffectNodeIndex> {
+        self.effects_the_page_keeps_changing
+            .iter()
+            .copied()
+            .filter(|effect| !effects_drawn_in_tiles.contains(effect))
+            .collect()
     }
 
     // The composite clips left when rastering the run in `space`, or `None` if `space` cannot raster the run

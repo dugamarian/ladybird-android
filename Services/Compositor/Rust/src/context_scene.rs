@@ -7,9 +7,12 @@
 //! What WebContent last sent a context to draw, and the visual context tree it is drawn with: the one WebContent sent, with the visual viewport this context has pinch-zoomed or panned since, and with its visual animations sampled.
 
 use crate::changes_by_page::ChangesByPage;
-use crate::layer_plan::{LayerPlan, PreparedLayerPlan, WantedLayerPlan};
+use crate::layer_plan::{
+    FARTHEST_THE_PAGE_MOVES_A_BOX_WHILE_A_PLAN_HOLDS, LayerPlan, PreparedLayerPlan, WantedLayerPlan,
+};
 use ak::time::{Duration, MonotonicTime};
 use libcompositing_rust::display_list::commands::{CanvasId, SpatialNodeIndex};
+use libcompositing_rust::display_list::layers::ChangeWithinPlan;
 use libcompositing_rust::scrolling::{DisplayList, ScrollStateSnapshot, TransformWithOrigin};
 use libcompositing_rust::visual_animation::VisualAnimationSample;
 use libcompositing_rust::visual_context::VisualContextTree;
@@ -38,10 +41,65 @@ impl PreparedVisualContextTree {
     }
 }
 
+/// How many more steps as far as the latest one of the page a plan is to hold for when the next one is asked for, which
+/// is made and has the tiles of its stack keyed meanwhile.
+const STEPS_OF_THE_PAGE_WHILE_THE_NEXT_PLAN_IS_MADE: f32 = 3.0;
+
 /// The scene's plan and the identity of the list it was made for.
 struct HeldLayerPlan {
     plan: LayerPlan,
     display_list: Weak<DisplayList>,
+    /// What the raster tree differs in from the tree the plan was made under, or none where the plan is not one for it.
+    change_since_made: Option<ChangeWithinPlan>,
+    /// How much farther the latest raster tree has the page's boxes from where the plan was made for them than the one
+    /// before it had them, in device pixels.
+    latest_step: f32,
+}
+
+impl HeldLayerPlan {
+    fn is_of(&self, display_list: &Rc<DisplayList>) -> bool {
+        std::ptr::eq(self.display_list.as_ptr(), Rc::as_ptr(display_list))
+    }
+
+    fn distance_page_moved_boxes(change: Option<ChangeWithinPlan>) -> f32 {
+        change.map_or(0.0, |change| change.farthest_move_in_device_pixels)
+    }
+
+    fn holds_under_raster_tree(&self) -> bool {
+        LayerPlan::holds_after(self.change_since_made)
+    }
+
+    fn serves(&self, wanted: &WantedLayerPlan<'_>) -> bool {
+        wanted.matches_but_for_tree(&self.plan.inputs) && self.holds_under_raster_tree()
+    }
+
+    fn raster_tree_was_replaced(&mut self, raster_tree: &Arc<VisualContextTree>) {
+        let change = self.plan.change_since_made(raster_tree);
+        self.latest_step =
+            Self::distance_page_moved_boxes(change) - Self::distance_page_moved_boxes(self.change_since_made);
+        self.change_since_made = change;
+    }
+
+    /// Has frames show the raster tree with the tiles they show an earlier tree with where the plan lets them.
+    fn keep_tiles_of_earlier_tree(&self, earlier: &VisualContextTree, raster_tree: &VisualContextTree) {
+        let Some(change_since_made) = self.change_since_made else {
+            return;
+        };
+        if change_since_made.keeps_tiles {
+            raster_tree.show_with_the_tiles_of(self.plan.inputs.tree());
+        } else if (self.plan.stack.change_within_plan(earlier, raster_tree)).is_some_and(|change| change.keeps_tiles) {
+            raster_tree.show_with_the_tiles_of(earlier);
+        }
+    }
+
+    /// Whether to have the next plan made though this one holds, as it soon will not where the page goes on to move its
+    /// boxes as it did with its latest step.
+    fn next_is_due(&self) -> bool {
+        let farthest = FARTHEST_THE_PAGE_MOVES_A_BOX_WHILE_A_PLAN_HOLDS
+            - STEPS_OF_THE_PAGE_WHILE_THE_NEXT_PLAN_IS_MADE * self.latest_step;
+        let farthest = farthest.clamp(0.0, FARTHEST_THE_PAGE_MOVES_A_BOX_WHILE_A_PLAN_HOLDS / 2.0);
+        Self::distance_page_moved_boxes(self.change_since_made) > farthest
+    }
 }
 
 #[derive(Default)]
@@ -54,15 +112,10 @@ pub struct ContextScene {
     sampled_visual_context_tree: Option<Arc<VisualContextTree>>,
     samples_of_visual_animations: Option<SamplesOfVisualAnimations>,
     has_active_visual_animations: bool,
-    /// The published tree with its visual viewport at identity, which frames raster under. It stays the same copy while
-    /// the trees WebContent publishes differ from it only in the visual viewport.
+    /// The published tree with its visual viewport at identity, which plans of layers are made under and frames raster
+    /// under. It stays the same copy while the trees WebContent publishes differ from it only in the visual viewport.
     raster_tree: Option<Arc<VisualContextTree>>,
-    /// The tree that plans of layers are made under: a raster tree, which stays the same copy while the raster trees
-    /// after it differ from it only in what no plan reads, as where a script fades a box, so that the plan holds.
-    tree_of_layer_plans: Option<Arc<VisualContextTree>>,
-    /// The raster tree with its visual viewport at a raster scale other than 1, by that scale and the number of the copy
-    /// of the raster tree.
-    tree_at_raster_scale: Option<(i32, u64, Arc<VisualContextTree>)>,
+    tree_at_raster_scale: Option<TreeAtRasterScale>,
     sampled_raster_tree: Option<SampledRasterTree>,
     /// The raster scale frames hold while the compositor zooms the page, or none at rest.
     raster_scale_while_zooming: Option<i32>,
@@ -79,6 +132,13 @@ pub struct ContextScene {
 struct SamplesOfVisualAnimations {
     time_ns: i64,
     values: Rc<[Option<VisualAnimationSample>]>,
+}
+
+/// The raster tree with its visual viewport at a raster scale other than 1.
+struct TreeAtRasterScale {
+    raster_scale: i32,
+    raster_tree: Arc<VisualContextTree>,
+    tree: Arc<VisualContextTree>,
 }
 
 /// The tree frames raster with, holding the samples of the visual animations, with the number of the copy the samples
@@ -100,6 +160,8 @@ pub struct AdvanceOfVisualAnimations {
 /// What a frame rasters the page with and how it shows that raster.
 pub struct RasterOfFrame {
     pub visual_context_tree: Arc<VisualContextTree>,
+    /// `visual_context_tree` at a raster scale of 1, without the samples of the visual animations.
+    pub tree_as_layers_are_planned: Arc<VisualContextTree>,
     pub raster_to_frame: Option<AffineTransform>,
     /// How many raster pixels the frame rasters each device pixel of the layout viewport at: a power of two, at which
     /// the rects of a plan stay on whole pixels.
@@ -251,15 +313,23 @@ impl ContextScene {
         }
         self.invalidate_visual_context_tree_for_compositing();
         let raster_tree = VisualContextTree::tree_of_layer_plans_for(&tree.for_layer_plans, self.raster_tree.as_ref());
-        if !self
-            .tree_of_layer_plans
-            .as_ref()
-            .is_some_and(|planned| Arc::ptr_eq(planned, &raster_tree) || planned.plans_layers_alike_as(&raster_tree))
+        if let Some(earlier) = &self.raster_tree
+            && !Arc::ptr_eq(earlier, &raster_tree)
+            && let Some(held) = &mut self.layer_plan
         {
-            self.tree_of_layer_plans = Some(raster_tree.clone());
+            held.raster_tree_was_replaced(&raster_tree);
+            // Frames go on showing the list before a new one only under the tree that they show it with.
+            if self.display_list.as_ref().is_some_and(|list| held.is_of(list)) {
+                held.keep_tiles_of_earlier_tree(earlier, &raster_tree);
+            }
         }
         self.raster_tree = Some(raster_tree);
         self.visual_context_tree = Some(tree.published);
+    }
+
+    /// Whether the plan after the one that the scene holds is to be made ahead of when frames need it.
+    pub(crate) fn next_layer_plan_is_due(&self) -> bool {
+        self.layer_plan.as_ref().is_some_and(HeldLayerPlan::next_is_due)
     }
 
     /// Returns false, leaving everything as it was, for a tree that does not fit the installed display list.
@@ -302,7 +372,7 @@ impl ContextScene {
         scroll_offsets: &'a [FloatPoint],
     ) -> Option<(Weak<DisplayList>, WantedLayerPlan<'a>)> {
         let list = self.display_list.as_ref()?;
-        let tree = self.tree_of_layer_plans.as_ref()?;
+        let tree = self.raster_tree.as_ref()?;
         let earlier = self
             .layer_plan
             .as_ref()
@@ -356,14 +426,14 @@ impl ContextScene {
     pub(crate) fn reuse_layer_plan(&self, list: &Weak<DisplayList>, wanted: &WantedLayerPlan<'_>) -> Option<LayerPlan> {
         let held = self.layer_plan.as_ref()?;
         if Weak::ptr_eq(list, &held.display_list) {
-            return wanted.matches(&held.plan.inputs).then(|| held.plan.clone());
+            return held.serves(wanted).then(|| held.plan.clone());
         }
 
         // A new list can contain exactly the same chunks. Give it its own stack identity even in that case.
-        if !Arc::ptr_eq(held.plan.inputs.tree(), &wanted.tree) {
+        if !held.holds_under_raster_tree() {
             return None;
         }
-        let inputs = wanted.inputs();
+        let inputs = wanted.inputs_under(held.plan.inputs.tree());
         held.plan.inputs.plan_alike_as(&inputs).then(|| LayerPlan {
             inputs: Arc::new(inputs),
             stack: Arc::new((*held.plan.stack).clone()),
@@ -371,8 +441,22 @@ impl ContextScene {
         })
     }
 
+    /// Holds a plan for the frames of the scene as it is.
     pub(crate) fn hold_layer_plan(&mut self, display_list: Weak<DisplayList>, plan: LayerPlan) {
-        self.layer_plan = Some(HeldLayerPlan { plan, display_list });
+        if let Some(held) = &self.layer_plan
+            && Arc::ptr_eq(&held.plan.stack, &plan.stack)
+        {
+            return;
+        }
+        self.layer_plan = Some(HeldLayerPlan {
+            change_since_made: self
+                .raster_tree
+                .as_ref()
+                .and_then(|raster_tree| plan.change_since_made(raster_tree)),
+            latest_step: self.layer_plan.as_ref().map_or(0.0, |held| held.latest_step),
+            plan,
+            display_list,
+        });
     }
 
     pub(crate) fn make_layer_plan(wanted: WantedLayerPlan<'_>) -> LayerPlan {
@@ -425,6 +509,10 @@ impl ContextScene {
         let raster_scale = raster_scale_at_rest_for(scale_of_viewport_in_frame).max(self.raster_scale_of_frames());
         RasterOfFrame {
             visual_context_tree: self.sampled_tree_at_raster_scale(raster_scale),
+            tree_as_layers_are_planned: self
+                .raster_tree
+                .clone()
+                .expect("a frame draws a scene that holds a tree"),
             raster_to_frame: raster_to_frame_through_visual_viewport(
                 &self.visual_viewport_transform(),
                 raster_scale,
@@ -470,15 +558,29 @@ impl ContextScene {
             self.tree_at_raster_scale = None;
             raster_tree
         } else {
-            let copy_of_raster_tree = raster_tree.copy.number();
             match &self.tree_at_raster_scale {
-                Some((scale, copy, tree)) if *scale == raster_scale && *copy == copy_of_raster_tree => tree.clone(),
-                _ => {
+                Some(at_scale)
+                    if at_scale.raster_scale == raster_scale && Arc::ptr_eq(&at_scale.raster_tree, &raster_tree) =>
+                {
+                    at_scale.tree.clone()
+                }
+                earlier => {
                     let tree = Arc::new(raster_tree.with_visual_viewport_transform(&TransformWithOrigin {
                         matrix: scale_matrix(raster_scale as f32, raster_scale as f32, 1.0),
                         origin: FloatPoint::default(),
                     }));
-                    self.tree_at_raster_scale = Some((raster_scale, copy_of_raster_tree, tree.clone()));
+                    if let Some(earlier) = earlier
+                        && earlier.raster_scale == raster_scale
+                        && earlier.raster_tree.copy_without_animation_samples()
+                            == raster_tree.copy_without_animation_samples()
+                    {
+                        tree.show_with_the_tiles_of(&earlier.tree);
+                    }
+                    self.tree_at_raster_scale = Some(TreeAtRasterScale {
+                        raster_scale,
+                        raster_tree,
+                        tree: tree.clone(),
+                    });
                     tree
                 }
             }
@@ -578,7 +680,7 @@ impl ContextScene {
         let Some((list, wanted)) = self.wanted_layer_plan(viewport_rect, scroll_state_snapshot.device_offsets()) else {
             return true;
         };
-        if !Weak::ptr_eq(&held.display_list, &list) || !wanted.matches(&held.plan.inputs) {
+        if !Weak::ptr_eq(&held.display_list, &list) || !held.serves(&wanted) {
             return true;
         }
         let Some(part_of_viewport_frames_show) = self.part_of_layout_viewport_frames_show(viewport_rect) else {
@@ -638,7 +740,7 @@ impl ContextScene {
 mod tests {
     use super::*;
     use libcompositing_rust::animation_timing::{AnimationEffectTiming, TimeValue};
-    use libcompositing_rust::display_list::builder::DisplayListBuilder;
+    use libcompositing_rust::display_list::builder::{DisplayListBuilder, RecordedDisplayList};
     use libcompositing_rust::display_list::commands::{ContextRef, EffectNodeIndex, FillRect, SpatialNodeIndex};
     use libcompositing_rust::display_list::storage::DisplayListStorage;
     use libcompositing_rust::easing::{Easing, STEP_POSITION_JUMP_START};
@@ -648,9 +750,9 @@ mod tests {
     use libcompositing_rust::visual_context::scroll_state::NO_SCROLL_STATE_SLOT;
     use libcompositing_rust::visual_context::{
         ClipNodeIndex, CompositorScrollNodeRecord, CompositorScrollTable, EffectNodeData, EffectsData, ScrollData,
-        SpatialData, VISUAL_VIEWPORT_NODE_INDEX, VisualContextTree,
+        SpatialData, TransformData, TransformDataRole, VISUAL_VIEWPORT_NODE_INDEX, VisualContextTree,
     };
-    use libgfx_rust::{Color, CompositingAndBlendingOperator};
+    use libgfx_rust::{Color, CompositingAndBlendingOperator, FloatRect, translation_matrix};
     use std::sync::Arc;
 
     const VIEWPORT: IntRect = IntRect::new(0, 0, 800, 600);
@@ -884,6 +986,171 @@ mod tests {
         assert!(advance_to(&mut scene, past_end_ns).some_animation_is_active);
         // The animation below the viewport runs on, and needs no frame.
         assert!(!needs_frame(&scene, 0.0, VIEWPORT_SIZE, past_end_ns));
+    }
+
+    // The scene of a page with a box that a script moves down with a new tree every 10 ms, from where the page kept
+    // moving it when the plan of the scene was made.
+    struct SceneWithMovingBox {
+        scene: ContextScene,
+        tree: VisualContextTree,
+        moving_box: SpatialNodeIndex,
+        records: RecordedDisplayList,
+        milliseconds: i64,
+    }
+
+    impl SceneWithMovingBox {
+        fn new() -> Self {
+            let mut tree = VisualContextTree::create_identity();
+            let transform = TransformData {
+                matrix: translation_matrix(0.0, 0.0, 0.0),
+                origin: FloatPoint::default(),
+                sorting_context_root_index: None,
+                flattens_inherited_transform: false,
+                role: TransformDataRole::CssTransform,
+                synthetic_plane: false,
+                establishes_sorting_context: false,
+                bounds: FloatRect::default(),
+            };
+            let moving_box = tree.append_spatial(SpatialData::Transform(transform), VISUAL_VIEWPORT_NODE_INDEX);
+            let mut builder = DisplayListBuilder::new();
+            builder.append(&fill_of(VIEWPORT), &[], ContextRef::default());
+            let context_of_box = ContextRef {
+                spatial: moving_box,
+                ..ContextRef::default()
+            };
+            builder.append(&fill_of(BOX_ON_SCREEN), &[], context_of_box);
+            let records = builder.finish();
+            let published = Arc::new(tree.clone());
+            let mut scene = Self {
+                scene: scene_installing(DisplayListStorage::recorded(&records, published.clone()), published),
+                tree,
+                moving_box,
+                records,
+                milliseconds: 0,
+            };
+            scene.move_box_to(1.0);
+            scene.move_box_to(2.0);
+            let nodes = scene.scene.changes_by_page.nodes_the_page_keeps_changing();
+            assert_eq!(nodes.transforms, [moving_box]);
+            scene.take_new_plan();
+            scene
+        }
+
+        fn take_new_plan(&mut self) {
+            let (list, wanted) = self.scene.wanted_layer_plan(VIEWPORT, &[]).unwrap();
+            let plan = ContextScene::make_layer_plan(wanted);
+            assert_eq!(plan.stack.why_list_is_one_layer, None);
+            self.scene.hold_layer_plan(list, plan);
+        }
+
+        fn next_tree_with_box_at(&mut self, y: f32) -> (PreparedVisualContextTree, MonotonicTime) {
+            self.milliseconds += 10;
+            let SpatialData::Transform(transform) = &mut self.tree.spatial_nodes[self.moving_box.0 as usize].data
+            else {
+                unreachable!("the box has a transform")
+            };
+            transform.matrix = translation_matrix(0.0, y, 0.0);
+            (
+                PreparedVisualContextTree::new(Arc::new(self.tree.clone())),
+                MonotonicTime::from_nanoseconds(self.milliseconds * 1_000_000),
+            )
+        }
+
+        fn move_box_to(&mut self, y: f32) {
+            let (tree, now) = self.next_tree_with_box_at(y);
+            assert!(self.scene.replace_visual_context_tree(tree, now));
+        }
+
+        // As a page does that records its boxes again and finds them as they were.
+        fn move_box_with_new_list_to(&mut self, y: f32) {
+            let (tree, now) = self.next_tree_with_box_at(y);
+            let list = DisplayListStorage::recorded(&self.records, tree.published.clone());
+            let epoch = tree.published.structural_epoch;
+            let list = DisplayList::new(list, DISPLAY_LIST_ID, epoch, None, None, Default::default());
+            self.scene.install(Rc::new(list), tree, now);
+        }
+
+        fn plan_that_serves(&self) -> Option<LayerPlan> {
+            let (list, wanted) = self.scene.wanted_layer_plan(VIEWPORT, &[]).unwrap();
+            self.scene.reuse_layer_plan(&list, &wanted)
+        }
+
+        // Whether a frame takes `plan` from a worker that made it for the scene as it was.
+        fn takes(&self, plan: &LayerPlan) -> bool {
+            let (_, wanted) = self.scene.wanted_layer_plan(VIEWPORT, &[]).unwrap();
+            wanted.is_served_by(plan)
+        }
+
+        // The number under which frames find what they worked out of the tree they raster the page with.
+        fn number_of_tree_of_frames(&self) -> u64 {
+            let raster_tree = self.scene.raster_tree.as_ref().unwrap();
+            raster_tree.copy_without_animation_samples()
+        }
+    }
+
+    #[test]
+    fn a_plan_serves_a_scene_while_a_script_moves_a_box_within_the_leeway_of_the_plan() {
+        let mut scene = SceneWithMovingBox::new();
+        let plan = scene.plan_that_serves().unwrap();
+        let number_of_tree = scene.number_of_tree_of_frames();
+        for y in [3.0, 100.0, 257.0, -253.0, 2.0] {
+            scene.move_box_to(y);
+            assert!(Arc::ptr_eq(&scene.plan_that_serves().unwrap().stack, &plan.stack));
+            assert!(scene.takes(&plan));
+            assert_eq!(scene.number_of_tree_of_frames(), number_of_tree);
+        }
+        for y in [258.0, -254.0] {
+            scene.move_box_to(y);
+            assert!(scene.plan_that_serves().is_none());
+            assert!(!scene.takes(&plan));
+        }
+        // The plan is one for where the script takes the box back to.
+        scene.move_box_to(20.0);
+        assert!(scene.plan_that_serves().is_some());
+    }
+
+    #[test]
+    fn the_next_plan_is_due_a_few_steps_of_the_script_before_the_scene_needs_it() {
+        let mut scene = SceneWithMovingBox::new();
+        assert!(!scene.scene.next_layer_plan_is_due());
+        // Slow steps leave time to make a plan from half of the leeway on.
+        for (y, is_due) in [
+            (120.0, true),
+            (125.0, false),
+            (129.0, false),
+            (130.0, true),
+            (2.0, false),
+        ] {
+            scene.move_box_to(y);
+            assert_eq!(scene.scene.next_layer_plan_is_due(), is_due, "box moved to {y}");
+        }
+        // With steps of 60 pixels the fourth of them is the last that the plan holds for.
+        for (y, is_due) in [(62.0, false), (122.0, true)] {
+            scene.move_box_to(y);
+            assert_eq!(scene.scene.next_layer_plan_is_due(), is_due, "box moved to {y}");
+        }
+        scene.take_new_plan();
+        assert!(!scene.scene.next_layer_plan_is_due());
+    }
+
+    #[test]
+    fn a_new_list_that_records_the_same_takes_the_plan_with_a_box_moved_since_it_was_made() {
+        let mut scene = SceneWithMovingBox::new();
+        let plan = scene.plan_that_serves().unwrap();
+        scene.move_box_to(30.0);
+        scene.move_box_with_new_list_to(40.0);
+        let plan_of_new_list = scene.plan_that_serves().unwrap();
+        assert!(!Arc::ptr_eq(&plan_of_new_list.stack, &plan.stack));
+        assert_eq!(plan_of_new_list.stack, plan.stack);
+        assert!(!Arc::ptr_eq(plan_of_new_list.inputs.list(), plan.inputs.list()));
+        // How far the box goes on to move counts from where the plan was made for it.
+        assert!(Arc::ptr_eq(plan_of_new_list.inputs.tree(), plan.inputs.tree()));
+        let (list, _) = scene.scene.wanted_layer_plan(VIEWPORT, &[]).unwrap();
+        scene.scene.hold_layer_plan(list, plan_of_new_list);
+        scene.move_box_to(257.0);
+        assert!(scene.plan_that_serves().is_some());
+        scene.move_box_with_new_list_to(258.0);
+        assert!(scene.plan_that_serves().is_none());
     }
 
     #[test]

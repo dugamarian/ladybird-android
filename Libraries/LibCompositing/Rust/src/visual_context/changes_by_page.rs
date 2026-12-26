@@ -7,7 +7,10 @@
 //! What a page changes of a tree without changing which nodes the tree has: the values of single nodes, as a script
 //! does that moves boxes or fades them with each step of a scroll.
 
-use super::{EffectNodeData, EffectNodeIndex, EffectsData, SpatialData, SpatialNodeIndex, VisualContextTree};
+use super::{
+    EffectNode, EffectNodeData, EffectNodeIndex, EffectsData, SpatialData, SpatialNodeIndex, TransformData,
+    VisualContextTree,
+};
 use crate::display_list::commands::VISUAL_VIEWPORT_NODE_INDEX;
 
 /// Nodes of CSS transforms and nodes of effects of a tree, each kind in the order of their indices.
@@ -62,6 +65,48 @@ impl VisualContextTree {
                 .map(|(index, _)| index)
                 .collect(),
         }
+    }
+
+    /// The nodes of CSS transforms that transform their content otherwise than in `earlier`, and the nodes of effects of
+    /// another opacity than there, where nothing else that plans of layers and tiles read differs between the trees, and
+    /// a plan reads the same of both opacities of each effect. None where more differs.
+    pub fn transforms_and_opacities_that_alone_differ_from(&self, earlier: &Self) -> Option<TransformsAndEffects> {
+        if !self.differs_only_in_values_of_nodes_from(earlier) {
+            return None;
+        }
+        let mut differing = TransformsAndEffects::default();
+        for (index, (node, earlier_node)) in (0u32..).zip(self.spatial_nodes.iter().zip(&earlier.spatial_nodes)) {
+            let index = SpatialNodeIndex(index);
+            if node.parent != earlier_node.parent {
+                return None;
+            }
+            if index == VISUAL_VIEWPORT_NODE_INDEX || node.data.has_same_content_as(&earlier_node.data) {
+                continue;
+            }
+            let (SpatialData::Transform(transform), SpatialData::Transform(earlier)) = (&node.data, &earlier_node.data)
+            else {
+                return None;
+            };
+            let differs_only_in_how_it_transforms = TransformData {
+                matrix: transform.matrix,
+                origin: transform.origin,
+                ..*earlier
+            } == *transform;
+            if !transform.role.is_css_transform() || !differs_only_in_how_it_transforms {
+                return None;
+            }
+            differing.transforms.push(index);
+        }
+        for (index, (node, earlier_node)) in (0u32..).zip(self.effect_nodes.iter().zip(&earlier.effect_nodes)) {
+            if node == earlier_node {
+                continue;
+            }
+            if !effects_plan_layers_alike(node, earlier_node) {
+                return None;
+            }
+            differing.effects.push(EffectNodeIndex(index));
+        }
+        Some(differing)
     }
 
     /// Whether the node is one of a CSS transform, which the zoom of the visual viewport is not.
@@ -120,9 +165,12 @@ fn opacities_plan_layers_alike(opacity: f32, other: f32) -> bool {
 }
 
 /// Whether plans of layers read the same of both nodes.
-pub(super) fn effect_nodes_plan_layers_alike(data: &EffectNodeData, other: &EffectNodeData) -> bool {
-    let (EffectNodeData::Effects(effects), EffectNodeData::Effects(other)) = (data, other) else {
-        return data == other;
+pub(super) fn effects_plan_layers_alike(node: &EffectNode, other: &EffectNode) -> bool {
+    if (node.parent, node.spatial, node.output_clip) != (other.parent, other.spatial, other.output_clip) {
+        return false;
+    }
+    let (EffectNodeData::Effects(effects), EffectNodeData::Effects(other)) = (&node.data, &other.data) else {
+        return node.data == other.data;
     };
     let EffectsData {
         opacity,
@@ -141,8 +189,8 @@ pub(super) fn effect_nodes_plan_layers_alike(data: &EffectNodeData, other: &Effe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::visual_context::ClipNodeIndex;
     use crate::visual_context::test_nodes::{effects, scroll, transform};
-    use crate::visual_context::{ClipNodeIndex, TransformData};
     use libgfx_rust::{FloatPoint, translation_matrix};
 
     struct TreeWithBoxes {
@@ -214,6 +262,61 @@ mod tests {
                 .transforms,
             [boxes[0]]
         );
+    }
+
+    #[test]
+    fn transforms_and_opacities_alone_differ_only_where_a_plan_reads_the_same_of_all_the_rest() {
+        let TreeWithBoxes {
+            tree: earlier,
+            scroller,
+            boxes,
+            groups,
+        } = tree_with_boxes();
+        let differing_after = |change: &dyn Fn(&mut VisualContextTree)| {
+            let mut tree = earlier.clone();
+            change(&mut tree);
+            tree.transforms_and_opacities_that_alone_differ_from(&earlier)
+        };
+        let transforms_alone = |transforms: Vec<SpatialNodeIndex>| {
+            Some(TransformsAndEffects {
+                transforms,
+                effects: Vec::new(),
+            })
+        };
+        assert_eq!(differing_after(&|_| ()), transforms_alone(vec![]));
+        assert_eq!(
+            differing_after(&|tree| {
+                transform_of(tree, boxes[0]).matrix = translation_matrix(0.0, 1.0, 0.0);
+                transform_of(tree, boxes[1]).origin = FloatPoint { x: 5.0, y: 5.0 };
+                effects_of(tree, groups[1]).opacity = 0.25;
+            }),
+            Some(TransformsAndEffects {
+                transforms: boxes.to_vec(),
+                effects: vec![groups[1]],
+            })
+        );
+        // No plan reads the zoom, which frames show plans through.
+        assert_eq!(
+            differing_after(&|tree| {
+                transform_of(tree, VISUAL_VIEWPORT_NODE_INDEX).matrix = libgfx_rust::scale_matrix(2.0, 2.0, 1.0);
+            }),
+            transforms_alone(vec![])
+        );
+
+        let changes_plans_read: [&dyn Fn(&mut VisualContextTree); 7] = [
+            &|tree| effects_of(tree, groups[1]).opacity = 1.0,
+            &|tree| effects_of(tree, groups[1]).isolation = true,
+            &|tree| tree.effect_nodes[groups[1].0 as usize].spatial = boxes[0],
+            &|tree| transform_of(tree, boxes[0]).flattens_inherited_transform = true,
+            &|tree| tree.spatial_nodes[boxes[0].0 as usize].parent = VISUAL_VIEWPORT_NODE_INDEX,
+            &|tree| tree.spatial_nodes[boxes[0].0 as usize].data = scroll(),
+            &|tree| {
+                tree.append_spatial(scroll(), scroller);
+            },
+        ];
+        for (index, change) in changes_plans_read.into_iter().enumerate() {
+            assert_eq!(differing_after(change), None, "change {index}");
+        }
     }
 
     #[test]

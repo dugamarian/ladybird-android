@@ -16,7 +16,7 @@ use crate::backing_stores::StorePublication;
 use crate::context_scene::{ContextScene, PreparedVisualContextTree};
 use crate::frame_inputs::FrameInputs;
 use crate::host::{FfiCompositorCoreHost, FfiOverlayLabel, Host, PendingFrame, WebContentClientId};
-use crate::layer_plan::LayerPlanForFrame;
+use crate::layer_plan::{LayerPlanForFrame, StackPreparationTask};
 use crate::overlays::{CompositorLayersOverlayState, ContextOverlays, OverlayLabel, OverlayLabelShaper, UIOverlays};
 use crate::raster_host::RasterHost;
 use crate::raster_host::software_raster_for_testing::{
@@ -30,6 +30,7 @@ use libcompositing_rust::display_list::commands::{
     ClipMode, ClipNodeIndex, CompositorContextId, ContextRef, EffectNodeIndex, FillRect, FillRectWithRoundedCorners,
     SpatialNodeIndex, VISUAL_VIEWPORT_NODE_INDEX,
 };
+use libcompositing_rust::display_list::layers::LayerStack;
 use libcompositing_rust::display_list::replay::{NoCompositedContexts, ReplaySelection};
 use libcompositing_rust::display_list::storage::DisplayListStorage;
 use libcompositing_rust::easing::Easing;
@@ -358,6 +359,23 @@ fn group_of_opacity(opacity: f32) -> EffectNodeData {
     })
 }
 
+fn set_matrix(tree: &mut VisualContextTree, moved_box: ContextRef, matrix: FloatMatrix4x4) {
+    let mut node = tree.spatial_nodes[moved_box.spatial.0 as usize].clone();
+    let SpatialData::Transform(transform) = &mut node.data else {
+        unreachable!("the box has a transform")
+    };
+    transform.matrix = matrix;
+    assert!(tree.replace_spatial_node(moved_box.spatial, node));
+}
+
+fn set_opacity(tree: &mut VisualContextTree, group: ContextRef, opacity: f32) {
+    let node = EffectNode {
+        data: group_of_opacity(opacity),
+        ..tree.effect_nodes[group.effect.0 as usize].clone()
+    };
+    assert!(tree.replace_effect_node(group.effect, node));
+}
+
 struct Page {
     viewport_size: IntSize,
     tree: Arc<VisualContextTree>,
@@ -428,6 +446,9 @@ struct PresentedPage {
     now: MonotonicTime,
     /// How often a frame had to wait until the layers of the next stack were planned or their tiles keyed.
     waits_for_next_stack: u64,
+    /// How many plans of layers the frames took, and the stack of the latest.
+    plans_taken: u64,
+    stack_of_latest_plan: Option<Arc<LayerStack>>,
     /// How long a worker planned layers and keyed tiles for the frames, and the event loop prepared them.
     time_of_worker: std::time::Duration,
     time_of_event_loop: std::time::Duration,
@@ -472,6 +493,8 @@ impl PresentedPage {
             viewport_size: page.viewport_size,
             now,
             waits_for_next_stack: 0,
+            plans_taken: 0,
+            stack_of_latest_plan: None,
             time_of_worker: std::time::Duration::ZERO,
             time_of_event_loop: std::time::Duration::ZERO,
             frames: 0,
@@ -522,19 +545,31 @@ impl PresentedPage {
         change(&mut tree);
         self.published_tree = Arc::new(tree);
         let tree = PreparedVisualContextTree::new(self.published_tree.clone());
+        let started_at = Instant::now();
         assert!(self.scene.replace_visual_context_tree(tree, self.now));
         resolve_sticky_offsets(self.scene.current_visual_context_tree(), &mut self.scroll_state);
+        let tasks = RefCell::new(Vec::new());
+        self.presenting.request_layer_plan(
+            &mut self.scene,
+            self.presenting.layer_plan_viewport(),
+            self.scroll_state.device_offsets(),
+            &|task| tasks.borrow_mut().push(task),
+        );
+        self.time_of_event_loop += started_at.elapsed();
+        self.do_work_of_workers(tasks.into_inner());
+    }
+
+    /// Does the work that workers are given for the next frame, which they are done with by then.
+    fn do_work_of_workers(&mut self, tasks: Vec<StackPreparationTask>) {
+        let started_at = Instant::now();
+        for task in tasks {
+            task();
+        }
+        self.time_of_worker += started_at.elapsed();
     }
 
     fn transform_box(&mut self, moved_box: ContextRef, matrix: FloatMatrix4x4) {
-        self.change_tree(|tree| {
-            let mut node = tree.spatial_nodes[moved_box.spatial.0 as usize].clone();
-            let SpatialData::Transform(transform) = &mut node.data else {
-                unreachable!("the box has a transform")
-            };
-            transform.matrix = matrix;
-            assert!(tree.replace_spatial_node(moved_box.spatial, node));
-        });
+        self.change_tree(|tree| set_matrix(tree, moved_box, matrix));
     }
 
     fn move_box(&mut self, moved_box: ContextRef, by: FloatPoint) {
@@ -542,19 +577,14 @@ impl PresentedPage {
     }
 
     fn fade_group(&mut self, group: ContextRef, opacity: f32) {
-        self.change_tree(|tree| {
-            let node = EffectNode {
-                data: group_of_opacity(opacity),
-                ..tree.effect_nodes[group.effect.0 as usize].clone()
-            };
-            assert!(tree.replace_effect_node(group.effect, node));
-        });
+        self.change_tree(|tree| set_opacity(tree, group, opacity));
     }
 
     fn frame_inputs(&mut self, layer_plan: LayerPlanForFrame) -> FrameInputs {
         let raster = self.scene.raster_of_frame(self.presenting.viewport_to_frame());
         FrameInputs {
             visual_context_tree: raster.visual_context_tree,
+            tree_as_layers_are_planned: raster.tree_as_layers_are_planned,
             raster_to_frame: raster.raster_to_frame,
             layer_plan,
             raster_scale: raster.raster_scale,
@@ -588,6 +618,12 @@ impl PresentedPage {
                     LayerPlanRequest::Present(&submit),
                 )
                 .expect("the scene has a display list");
+            if let Some(plan) = layer_plan.held()
+                && !(self.stack_of_latest_plan.as_ref()).is_some_and(|stack| Arc::ptr_eq(stack, &plan.stack))
+            {
+                self.stack_of_latest_plan = Some(plan.stack.clone());
+                self.plans_taken += 1;
+            }
             let frame_inputs = self.frame_inputs(layer_plan);
             let env = Self::environment(&self.raster, &self.host, &self.raster_caches, self.now);
             self.presenting
@@ -601,11 +637,7 @@ impl PresentedPage {
             );
             let waits = prepared.is_none() && self.presenting.is_waiting_for_stack_preparation();
             self.time_of_event_loop += started_at.elapsed();
-            let started_at = Instant::now();
-            for task in tasks.into_inner() {
-                task();
-            }
-            self.time_of_worker += started_at.elapsed();
+            self.do_work_of_workers(tasks.into_inner());
             self.presenting.queue_frame_for_ready_stack_preparation();
             self.presenting.take_pending_present_frame_if_unblocked();
             if waits {
@@ -700,6 +732,7 @@ impl PresentedPage {
         );
         self.present();
         self.waits_for_next_stack = 0;
+        self.plans_taken = 0;
         self.time_of_worker = std::time::Duration::ZERO;
         self.time_of_event_loop = std::time::Duration::ZERO;
         self.frames = 0;
@@ -1357,6 +1390,29 @@ fn frames_with_the_last_of_many_cards_moved_by_script_show_their_list() {
     assert_frames_show_page(last_of_many_cards_moved_by_script(SMALL_VIEWPORT, 30));
 }
 
+/// Presents `count` frames, each after `change` with its number, and answers the numbers of those that waited until the
+/// layers of the next stack were planned or their tiles keyed. Each frame shows the page.
+fn frames_that_waited_of(
+    presented: &mut PresentedPage,
+    count: i32,
+    mut change: impl FnMut(&mut PresentedPage, i32),
+) -> Vec<i32> {
+    let mut frames_that_waited = Vec::new();
+    for frame in 0..count {
+        let waits = presented.waits_for_next_stack;
+        change(presented, frame);
+        presented.present();
+        if presented.waits_for_next_stack != waits {
+            frames_that_waited.push(frame);
+        }
+        presented.assert_latest_frame_shows_page(&format!("{frame}"));
+    }
+    frames_that_waited
+}
+
+/// The number of the first frame before which the compositor knows what a script changes with each step.
+const FRAMES_UNTIL_CHANGES_ARE_KNOWN: i32 = 4;
+
 // No plan of layers reads how opaque a group is that is neither transparent nor opaque, so once a section that a script
 // fades with each step of a scroll has layers of its own, frames wait for no other plan.
 #[test]
@@ -1366,18 +1422,14 @@ fn frames_with_a_section_faded_by_script_wait_for_no_plan() {
     let section = page.group(document, 0.5);
     add_stripes(&mut page, IntRect::new(0, 300, 300, 600), 7100, section);
     let mut presented = PresentedPage::new(&page.finish(), LayersOverlay::Off);
-    let mut frames_that_waited = Vec::new();
-    for frame in 0..30 {
-        let waits = presented.waits_for_next_stack;
+    let frames_that_waited = frames_that_waited_of(&mut presented, 30, |presented, frame| {
         presented.scroll_to(document.spatial, 20 * frame);
         presented.fade_group(section, 0.1 + 0.02 * frame as f32);
-        presented.present();
-        if presented.waits_for_next_stack != waits {
-            frames_that_waited.push(frame);
-        }
-    }
+    });
     assert!(
-        frames_that_waited.iter().all(|&frame| frame < 4),
+        frames_that_waited
+            .iter()
+            .all(|&frame| frame < FRAMES_UNTIL_CHANGES_ARE_KNOWN),
         "frames waited: {frames_that_waited:?}"
     );
 
@@ -1387,6 +1439,142 @@ fn frames_with_a_section_faded_by_script_wait_for_no_plan() {
         presented.present();
         presented.assert_latest_frame_shows_page(&format!("with the section at opacity {opacity}"));
     }
+}
+
+/// A page of a card that a script moves, below one box that the page paints after it and in the way of another.
+fn page_with_card_to_move() -> (Page, ContextRef) {
+    let mut page = PageBuilder::new(SMALL_VIEWPORT, 2400);
+    let document = page.document;
+    let bounds = IntRect::new(40, 100, 160, 200);
+    let card = page.box_to_move_without_a_word(document, bounds);
+    add_stripes(&mut page, bounds, 7200, card);
+    for (part, y) in [250, 900].into_iter().enumerate() {
+        let rect = IntRect::new(100, y, 150, 60);
+        page.fill(rect, color_of_part(7300 + part as i32), document);
+    }
+    (page.finish(), card)
+}
+
+fn down_by(distance: i32) -> FloatPoint {
+    FloatPoint {
+        x: 0.0,
+        y: distance as f32,
+    }
+}
+
+// A plan of layers holds while a script moves a box around where the plan was made for it, and the plan after it is made
+// before a frame needs it.
+#[test]
+fn frames_with_a_card_moved_by_script_wait_for_no_plan() {
+    const FRAME_COUNT: i32 = 60;
+    let (page, card) = page_with_card_to_move();
+    for step in [1, 7, 20, 60] {
+        let mut presented = PresentedPage::new(&page, LayersOverlay::Off);
+        let frames_that_waited = frames_that_waited_of(&mut presented, FRAME_COUNT, |presented, frame| {
+            presented.scroll_to(page.document, (step * frame).min(1700));
+            presented.move_box(card, down_by(step * frame));
+        });
+        assert!(
+            frames_that_waited
+                .iter()
+                .all(|&frame| frame < FRAMES_UNTIL_CHANGES_ARE_KNOWN),
+            "frames waited at {step} pixels a frame: {frames_that_waited:?}"
+        );
+        // One plan before the compositor knows what the script moves, and one for each hundred pixels and some after.
+        let most_plans = 2 + FRAMES_UNTIL_CHANGES_ARE_KNOWN + FRAME_COUNT * step / 100;
+        assert!(
+            presented.plans_taken <= most_plans as u64,
+            "{} plans at {step} pixels a frame",
+            presented.plans_taken
+        );
+    }
+}
+
+// A script that takes a card far away at once, to where the page paints a box over it, after the compositor had the next
+// plan made for where the card was before.
+#[test]
+fn a_plan_made_for_a_card_that_has_moved_on_too_far_is_not_taken() {
+    let (page, card) = page_with_card_to_move();
+    let mut presented = PresentedPage::new(&page, LayersOverlay::Off);
+    presented.scroll_to(page.document, 500);
+    let mut distance = 0;
+    while presented.presenting.pending_stack.plan.is_none() || distance < 100 {
+        presented.present();
+        distance += 10;
+        presented.move_box(card, down_by(distance));
+        assert!(distance < 1000, "the next plan is never asked for");
+    }
+    presented.move_box(card, down_by(distance + 700));
+    let waits_before = presented.waits_for_next_stack;
+    presented.present();
+    presented.assert_latest_frame_shows_page("after the card moved far");
+    // The frame makes a plan itself, and waits for the keys of its tiles alone.
+    assert_eq!(presented.waits_for_next_stack - waits_before, 1);
+}
+
+// A script that shows a section and hides it again before a frame shows it: the plan for the page as it was before is
+// one for the tree that the page publishes then too.
+#[test]
+fn a_page_that_a_script_changes_back_is_not_planned_for_every_frame() {
+    let mut page = PageBuilder::new(SMALL_VIEWPORT, 1800);
+    let document = page.document;
+    let section = page.group(document, 0.0);
+    add_stripes(&mut page, IntRect::new(0, 300, 300, 600), 7400, section);
+    let mut presented = PresentedPage::new(&page.finish(), LayersOverlay::Off);
+    presented.present();
+    presented.fade_group(section, 1.0);
+    presented.fade_group(section, 0.0);
+    presented.present();
+    let plans_taken = presented.plans_taken;
+    let frames_that_waited = frames_that_waited_of(&mut presented, 10, |presented, frame| {
+        presented.scroll_to(document.spatial, 20 * frame);
+    });
+    assert_eq!(frames_that_waited, []);
+    assert_eq!(presented.plans_taken, plans_taken);
+}
+
+// The scene tells by its own plan which trees frames show with the same tiles, while the stack on screen can be that of
+// the plan before, as when the tiles of the next stack are still being keyed. A stack that draws the opacity of a group
+// in its tiles goes on for no tree of another opacity, and one of a plan that does not hold any more for none at all.
+#[test]
+fn a_stack_goes_on_only_for_trees_that_its_own_plan_shows_with_the_same_tiles() {
+    let mut page = PageBuilder::new(SMALL_VIEWPORT, 1800);
+    let document = page.document;
+    let section = page.group(document, 0.5);
+    add_stripes(&mut page, IntRect::new(0, 300, 300, 600), 7500, section);
+    let bounds = IntRect::new(40, 100, 160, 200);
+    let card = page.box_to_move_without_a_word(document, bounds);
+    add_stripes(&mut page, bounds, 7600, card);
+    let mut presented = PresentedPage::new(&page.finish(), LayersOverlay::Off);
+    for step in 0..4 {
+        presented.move_box(card, down_by(step));
+        presented.present();
+    }
+    let why_stack_does_not_go_on_for = |presented: &mut PresentedPage, opacity: f32, distance: i32| {
+        let mut tree = (*presented.published_tree).clone();
+        set_opacity(&mut tree, section, opacity);
+        set_matrix(&mut tree, card, translation_matrix(0.0, distance as f32, 0.0));
+        let tree = Arc::new(tree);
+        let frame_inputs = presented.frame_inputs(LayerPlanForFrame::Pending);
+        tree.show_with_the_tiles_of(&frame_inputs.visual_context_tree);
+        let frame_inputs = FrameInputs {
+            visual_context_tree: tree.clone(),
+            tree_as_layers_are_planned: tree,
+            ..frame_inputs
+        };
+        let viewport_rect = IntRect::new(0, 0, SMALL_VIEWPORT.width, SMALL_VIEWPORT.height);
+        let live_frame = presented
+            .presenting
+            .live_frame_for(PendingFrame::within(viewport_rect), &frame_inputs);
+        live_frame.err()
+    };
+    assert_eq!(why_stack_does_not_go_on_for(&mut presented, 0.5, 3), None);
+    assert_eq!(why_stack_does_not_go_on_for(&mut presented, 0.5, 200), None);
+    assert_eq!(why_stack_does_not_go_on_for(&mut presented, 0.6, 3), Some("tree"));
+    assert_eq!(
+        why_stack_does_not_go_on_for(&mut presented, 0.5, 400),
+        Some("tree-of-plan")
+    );
 }
 
 // A card that a script scales and moves with the scroll and leaves between two pixels, at a scale that no raster of a
@@ -1482,10 +1670,11 @@ fn measure(mut scenario: Scenario) -> String {
     let counts = presented.raster_counts();
     let _ = writeln!(
         report,
-        "{}: {} frames, {} waits, {} tiles ({}), {:.2} a frame, at most {}, over 6 in {} frames",
+        "{}: {} frames, {} waits, {} plans, {} tiles ({}), {:.2} a frame, at most {}, over 6 in {} frames",
         scenario.name,
         presented.frames,
         presented.waits_for_next_stack,
+        presented.plans_taken,
         counts.total(),
         counts.text(),
         counts.total() as f64 / presented.frames as f64,
