@@ -6,7 +6,7 @@
 
 //! What WebContent last sent a context to draw, and the visual context tree it is drawn with: the one WebContent sent, with the visual viewport this context has pinch-zoomed or panned since, and with its visual animations sampled.
 
-use crate::changes_by_page::ChangesByPage;
+use crate::changes_by_page::{ChangesByPage, ViewOfPage};
 use crate::layer_plan::{
     FARTHEST_THE_PAGE_MOVES_A_BOX_WHILE_A_PLAN_HOLDS, LayerPlan, PreparedLayerPlan, WantedLayerPlan,
 };
@@ -242,18 +242,25 @@ fn raster_to_frame_through_visual_viewport(
 }
 
 impl ContextScene {
+    /// Takes a list with its tree while `view` is shown of the page.
     pub fn install(
         &mut self,
         display_list: Rc<DisplayList>,
         visual_context_tree: PreparedVisualContextTree,
+        view: ViewOfPage<'_>,
         now: MonotonicTime,
     ) {
         self.display_list = Some(display_list);
-        self.take_visual_context_tree(visual_context_tree, now);
+        self.take_visual_context_tree(visual_context_tree, view, now);
     }
 
-    fn take_visual_context_tree(&mut self, visual_context_tree: PreparedVisualContextTree, now: MonotonicTime) {
-        self.take_visual_context_tree_unless_content_is_unchanged(visual_context_tree, now);
+    fn take_visual_context_tree(
+        &mut self,
+        visual_context_tree: PreparedVisualContextTree,
+        view: ViewOfPage<'_>,
+        now: MonotonicTime,
+    ) {
+        self.take_visual_context_tree_unless_content_is_unchanged(visual_context_tree, view, now);
         let visual_context_tree = self.visual_context_tree.as_ref().unwrap();
         self.has_active_visual_animations = visual_context_tree.has_active_visual_animation_at(now.nanoseconds());
         // A replacement tree can be presented before the next vsync. Keep the time of the most recent sample so that
@@ -303,13 +310,14 @@ impl ContextScene {
     fn take_visual_context_tree_unless_content_is_unchanged(
         &mut self,
         tree: PreparedVisualContextTree,
+        view: ViewOfPage<'_>,
         now: MonotonicTime,
     ) {
         if let Some(held) = &self.visual_context_tree {
             if held.has_same_content_as(&tree.published) {
                 return;
             }
-            self.changes_by_page.tree_was_replaced(held, &tree.published, now);
+            self.changes_by_page.tree_was_replaced(held, &tree.published, view, now);
         }
         self.invalidate_visual_context_tree_for_compositing();
         let raster_tree = VisualContextTree::tree_of_layer_plans_for(&tree.for_layer_plans, self.raster_tree.as_ref());
@@ -332,10 +340,12 @@ impl ContextScene {
         self.layer_plan.as_ref().is_some_and(HeldLayerPlan::next_is_due)
     }
 
-    /// Returns false, leaving everything as it was, for a tree that does not fit the installed display list.
+    /// Takes a tree for the installed display list while `view` is shown of the page. Returns false, leaving everything as
+    /// it was, for one that does not fit the list.
     pub fn replace_visual_context_tree(
         &mut self,
         visual_context_tree: PreparedVisualContextTree,
+        view: ViewOfPage<'_>,
         now: MonotonicTime,
     ) -> bool {
         if self.display_list.as_ref().is_none_or(|list| {
@@ -362,7 +372,7 @@ impl ContextScene {
             );
             return false;
         }
-        self.take_visual_context_tree(visual_context_tree, now);
+        self.take_visual_context_tree(visual_context_tree, view, now);
         true
     }
 
@@ -780,6 +790,7 @@ mod tests {
         scene.install(
             Rc::new(display_list),
             PreparedVisualContextTree::new(tree),
+            ViewOfPage::default(),
             MonotonicTime::default(),
         );
         scene
@@ -1058,7 +1069,7 @@ mod tests {
 
         fn move_box_to(&mut self, y: f32) {
             let (tree, now) = self.next_tree_with_box_at(y);
-            assert!(self.scene.replace_visual_context_tree(tree, now));
+            assert!(self.scene.replace_visual_context_tree(tree, ViewOfPage::default(), now));
         }
 
         // As a page does that records its boxes again and finds them as they were.
@@ -1067,7 +1078,7 @@ mod tests {
             let list = DisplayListStorage::recorded(&self.records, tree.published.clone());
             let epoch = tree.published.structural_epoch;
             let list = DisplayList::new(list, DISPLAY_LIST_ID, epoch, None, None, Default::default());
-            self.scene.install(Rc::new(list), tree, now);
+            self.scene.install(Rc::new(list), tree, ViewOfPage::default(), now);
         }
 
         fn plan_that_serves(&self) -> Option<LayerPlan> {

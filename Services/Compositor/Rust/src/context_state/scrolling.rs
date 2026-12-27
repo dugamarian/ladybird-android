@@ -1040,7 +1040,7 @@ mod tests {
         ScrollData, SpatialData, TransformData, TransformDataRole, VISUAL_VIEWPORT_NODE_INDEX, VisualContextTree,
         scroll_state::NO_SCROLL_STATE_SLOT,
     };
-    use libgfx_rust::{FloatMatrix4x4, translation_matrix};
+    use libgfx_rust::{FloatMatrix4x4, FloatRect, translation_matrix};
     use libipc_rust::cpp_connection::RawAttachment;
     use libipc_rust::wire::{Decoder, EndpointMessage, decode_message_header};
     use std::cell::RefCell;
@@ -1169,6 +1169,7 @@ mod tests {
             context.scene.install(
                 Rc::new(display_list),
                 PreparedVisualContextTree::new(tree),
+                ViewOfPage::default(),
                 MonotonicTime::default(),
             );
             context.async_scrolling_viewport_rect = IntRect::new(0, 0, 100, 100);
@@ -1257,6 +1258,36 @@ mod tests {
         scroll_state
     }
 
+    fn box_moved_down_by(y: f32, bounds: FloatRect) -> SpatialData {
+        SpatialData::Transform(TransformData {
+            matrix: translation_matrix(0.0, y, 0.0),
+            origin: FloatPoint::default(),
+            sorting_context_root_index: None,
+            flattens_inherited_transform: false,
+            role: TransformDataRole::CssTransform,
+            synthetic_plane: false,
+            establishes_sorting_context: false,
+            bounds,
+        })
+    }
+
+    fn install_tree_with_empty_list(context: &mut ContextState, tree: &VisualContextTree) {
+        let display_list = DisplayList::new(
+            DisplayListStorage::empty(),
+            2,
+            tree.structural_epoch,
+            None,
+            None,
+            Default::default(),
+        );
+        context.scene.install(
+            Rc::new(display_list),
+            PreparedVisualContextTree::new(Arc::new(tree.clone())),
+            ViewOfPage::default(),
+            MonotonicTime::default(),
+        );
+    }
+
     fn keyboard_scroll_state_targeting_element() -> KeyboardScrollState {
         KeyboardScrollState {
             generation: 1,
@@ -1320,36 +1351,12 @@ mod tests {
     fn a_timer_waits_for_the_boxes_that_a_page_keeps_moving_to_come_to_rest() {
         let mut test = WheelTest::new(AsyncScrollNodeKind::Element);
         let mut tree = test.context.scene.current_visual_context_tree().as_ref().clone();
-        let moved_by = |y: f32| {
-            SpatialData::Transform(TransformData {
-                matrix: translation_matrix(0.0, y, 0.0),
-                origin: FloatPoint::default(),
-                sorting_context_root_index: None,
-                flattens_inherited_transform: false,
-                role: TransformDataRole::CssTransform,
-                synthetic_plane: false,
-                establishes_sorting_context: false,
-                bounds: Default::default(),
-            })
-        };
-        let moved_box = tree.append_spatial(moved_by(0.0), test.node_index);
+        let moved_box = tree.append_spatial(box_moved_down_by(0.0, FloatRect::default()), test.node_index);
         let at = |milliseconds: i64| MonotonicTime::default() + Duration::from_milliseconds(milliseconds);
-        let display_list = Rc::new(DisplayList::new(
-            DisplayListStorage::empty(),
-            2,
-            tree.structural_epoch,
-            None,
-            None,
-            Default::default(),
-        ));
-        test.context.scene.install(
-            display_list,
-            PreparedVisualContextTree::new(Arc::new(tree.clone())),
-            at(0),
-        );
+        install_tree_with_empty_list(&mut test.context, &tree);
         let mut move_box = |test: &mut WheelTest, y: f32, now: MonotonicTime| {
             let mut node = tree.spatial_nodes[moved_box.0 as usize].clone();
-            node.data = moved_by(y);
+            node.data = box_moved_down_by(y, FloatRect::default());
             assert!(tree.replace_spatial_node(moved_box, node));
             assert!(test.context.update_visual_context_tree(
                 PreparedVisualContextTree::new(Arc::new(tree.clone())),
@@ -1374,6 +1381,45 @@ mod tests {
 
         move_box(&mut test, 4.0, at(5000));
         assert_eq!(take_delays(&test), [Duration::from_milliseconds(500)]);
+    }
+
+    #[test]
+    fn of_more_boxes_than_get_layers_a_page_keeps_moving_those_near_to_what_its_context_shows() {
+        let mut test = WheelTest::new(AsyncScrollNodeKind::Element);
+        test.context.viewport_size = IntSize {
+            width: 100,
+            height: 100,
+        };
+        let mut tree = test.context.scene.current_visual_context_tree().as_ref().clone();
+        let bounds_of = |index: usize| FloatRect::new(0.0, 1_000.0 * index as f32, 100.0, 100.0);
+        let boxes: Vec<SpatialNodeIndex> = (0..40)
+            .map(|index| tree.append_spatial(box_moved_down_by(0.0, bounds_of(index)), test.node_index))
+            .collect();
+        install_tree_with_empty_list(&mut test.context, &tree);
+        let scrolled_to_box_30 = scroll_state_with_offset(test.node_index, FloatPoint { x: 0.0, y: 30_000.0 });
+        for step in 1..=3 {
+            for (index, &moved_box) in boxes.iter().enumerate() {
+                let mut node = tree.spatial_nodes[moved_box.0 as usize].clone();
+                node.data = box_moved_down_by(step as f32, bounds_of(index));
+                assert!(tree.replace_spatial_node(moved_box, node));
+            }
+            assert!(test.context.update_visual_context_tree(
+                PreparedVisualContextTree::new(Arc::new(tree.clone())),
+                scrolled_to_box_30.clone(),
+                keyboard_scroll_state_targeting_element(),
+                MonotonicTime::default() + Duration::from_milliseconds(10 * step),
+            ));
+        }
+        let (_, wanted_plan) = (test.context.scene)
+            .wanted_layer_plan(IntRect::default(), &[])
+            .expect("the context has a list with a tree");
+        let boxes_kept_moving = &wanted_plan.nodes_the_page_keeps_changing.transforms;
+        assert!(
+            boxes[23..=37]
+                .iter()
+                .all(|moved_box| boxes_kept_moving.contains(moved_box)),
+            "{boxes_kept_moving:?} of {boxes:?}"
+        );
     }
 
     #[test]

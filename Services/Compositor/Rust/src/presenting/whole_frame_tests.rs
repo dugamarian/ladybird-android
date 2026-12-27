@@ -13,6 +13,7 @@ use super::{
     ContextPresenting, FrameToPaint, LayerPlanRequest, PresentingEnvironment, RasterCachesOfContexts, replay_into,
 };
 use crate::backing_stores::StorePublication;
+use crate::changes_by_page::ViewOfPage;
 use crate::context_scene::{ContextScene, PreparedVisualContextTree};
 use crate::frame_inputs::FrameInputs;
 use crate::host::{FfiCompositorCoreHost, FfiOverlayLabel, Host, PendingFrame, WebContentClientId};
@@ -125,6 +126,7 @@ impl PresentedPage {
         scene.install(
             page.list.clone(),
             PreparedVisualContextTree::new(page.tree.clone()),
+            ViewOfPage::default(),
             now,
         );
         scene.set_scrollers_in_use(&page.tree.compositor_scroll_table().scrollers_a_wheel_can_scroll());
@@ -207,8 +209,12 @@ impl PresentedPage {
         change(&mut tree);
         self.published_tree = Arc::new(tree);
         let tree = PreparedVisualContextTree::new(self.published_tree.clone());
+        let view = ViewOfPage {
+            viewport_size: self.viewport_size,
+            scroll_offsets: self.scroll_state.device_offsets(),
+        };
         let started_at = Instant::now();
-        assert!(self.scene.replace_visual_context_tree(tree, self.now));
+        assert!(self.scene.replace_visual_context_tree(tree, view, self.now));
         resolve_sticky_offsets(self.scene.current_visual_context_tree(), &mut self.scroll_state);
         let tasks = RefCell::new(Vec::new());
         self.presenting.request_layer_plan(
@@ -1217,6 +1223,43 @@ fn boxes_moved_by_script_between_rests(viewport_size: IntSize, step: i32) -> Sce
     }
 }
 
+/// A long page whose script moves every picture by a part of how far the page is scrolled past it, wherever it is, as
+/// scripts do that give a page depth: more pictures at a time than get layers, and few of them in view.
+fn pictures_moved_by_script_all_down_the_page(viewport_size: IntSize, step: i32) -> Scenario {
+    let (width, height) = (viewport_size.width, viewport_size.height);
+    let largest_offset = 9 * height;
+    let mut page = PageBuilder::new(viewport_size, largest_offset + height);
+    let document = page.document;
+    let pictures: Vec<(ContextRef, i32)> = (0..40)
+        .map(|index| {
+            let bounds = IntRect::new(
+                width / 20 + index % 3 * width * 3 / 10,
+                height / 10 + index * height / 4,
+                width / 4,
+                height / 6,
+            );
+            let picture = page.box_to_move_without_a_word(document, bounds);
+            add_stripes(&mut page, bounds, 8000 + 10 * index, picture);
+            (picture, bounds.y)
+        })
+        .collect();
+    Scenario {
+        name: "pictures moved by script all down the page",
+        page: page.finish(),
+        frame_count: 2 * largest_offset / step,
+        change_before_frame: Box::new(move |presented, frame| {
+            let offset = offset_down_and_up(frame, step, largest_offset);
+            presented.scroll_to(document.spatial, offset);
+            presented.change_tree(|tree| {
+                for (index, &(picture, y)) in pictures.iter().enumerate() {
+                    let by = (offset - y) / (5 + index as i32 % 3);
+                    set_matrix(tree, picture, translation_matrix(0.0, by as f32, 0.0));
+                }
+            });
+        }),
+    }
+}
+
 fn scenarios(viewport_size: IntSize, step: i32) -> Vec<Scenario> {
     vec![
         page_nobody_touches(viewport_size),
@@ -1241,6 +1284,7 @@ fn scenarios(viewport_size: IntSize, step: i32) -> Vec<Scenario> {
         boxes_faded_by_the_compositor(viewport_size, step),
         cards_moved_in_stage_moved_by_script(viewport_size, step),
         boxes_moved_by_script_between_rests(viewport_size, step),
+        pictures_moved_by_script_all_down_the_page(viewport_size, step),
     ]
 }
 
@@ -1351,6 +1395,11 @@ fn frames_with_cards_moved_in_a_stage_moved_by_script_show_their_list() {
 #[test]
 fn frames_with_the_last_of_many_cards_moved_by_script_show_their_list() {
     assert_frames_show_page(last_of_many_cards_moved_by_script(SMALL_VIEWPORT, 30));
+}
+
+#[test]
+fn frames_with_pictures_moved_by_script_all_down_the_page_show_their_list() {
+    assert_frames_show_page(pictures_moved_by_script_all_down_the_page(SMALL_VIEWPORT, 70));
 }
 
 /// Presents `count` frames, each after `change` with its number, and answers the numbers of those that waited until the
@@ -1723,6 +1772,25 @@ fn only_the_frosted_pills_in_view_filter_what_is_below_them() {
             );
         }
     }
+}
+
+// Each picture has layers of its own by the time it comes into view, however many the script moves farther down.
+#[test]
+fn pictures_that_a_script_moves_all_down_a_page_are_not_rastered_for_moving() {
+    let mut scenario = pictures_moved_by_script_all_down_the_page(SMALL_VIEWPORT, 30);
+    let mut presented = PresentedPage::new(&scenario.page, LayersOverlay::On);
+    for frame in 0..FRAMES_UNTIL_CHANGES_ARE_KNOWN {
+        (scenario.change_before_frame)(&mut presented, frame);
+        presented.present();
+    }
+    presented.reset_counts();
+    for frame in FRAMES_UNTIL_CHANGES_ARE_KNOWN..scenario.frame_count {
+        (scenario.change_before_frame)(&mut presented, frame);
+        presented.present();
+    }
+    let counts = presented.raster_counts();
+    assert_eq!(counts.of(RasterCause::ContentHashChanged), 0, "{}", counts.text());
+    assert_eq!(counts.of(RasterCause::HeldLessThanNeeded), 0, "{}", counts.text());
 }
 
 // The layers overlay names what changed the key of each tile that is rastered anew. Where it could not, it would leave

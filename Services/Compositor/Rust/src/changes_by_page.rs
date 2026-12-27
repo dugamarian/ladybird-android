@@ -9,8 +9,13 @@
 //! is in the boxes otherwise, rather than by having it rastered again.
 
 use ak::time::{Duration, MonotonicTime};
-use libcompositing_rust::display_list::commands::{EffectNodeIndex, SpatialNodeIndex};
-use libcompositing_rust::visual_context::{NodesThePageKeepsChanging, VisualContextTree};
+use libcompositing_rust::display_list::commands::{EffectNodeIndex, SpatialNodeIndex, VISUAL_VIEWPORT_NODE_INDEX};
+use libcompositing_rust::visual_context::{
+    EntriesWorkedOutAsRead, NodesThePageKeepsChanging, SpatialData, SpatialNodeTransforms, VisualContextTree,
+    WorldTransformsWorkedOutAsRead,
+};
+use libgfx_rust::{FloatPoint, IntSize};
+use std::cell::LazyCell;
 use std::sync::Arc;
 
 /// A page keeps changing a node that it changes again within this time: longer than between two trees of a page that
@@ -25,9 +30,23 @@ const TIME_UNTIL_A_TRANSFORM_IS_AT_REST: Duration = Duration::from_milliseconds(
 const TIME_A_NODE_KEEPS_ITS_PLACE: Duration = Duration::from_milliseconds(1_000);
 
 /// How many nodes of either kind can be ones that the page keeps changing. What a frame composites and holds in memory
-/// grows with each, so a page that changes more at a time, as one that draws particles with boxes does, has all of them
-/// rastered with what is around them.
+/// grows with each. Of a page that changes more at a time, those nearest to the viewport are. Where more than these are
+/// in the viewport, as with a page that draws particles with boxes, no more of them are, as each change has the rest
+/// rastered with what is around them in any case.
 const MAXIMUM_COUNT_OF_NODES_THE_PAGE_KEEPS_CHANGING: usize = 16;
+
+/// How much nearer to the viewport than a node with a place another has to be to take it, in device pixels, so that no
+/// two of them take it from each other as a finger moves the page back and forth.
+const DISTANCE_BY_WHICH_A_NODE_IS_NEARER: f32 = 256.0;
+
+/// What a context shows of its page, which tells the boxes in view from those farther down.
+#[derive(Clone, Copy, Default)]
+pub struct ViewOfPage<'a> {
+    /// The size of the layout viewport, in device pixels.
+    pub viewport_size: IntSize,
+    /// The offset of each spatial node that scrolls or sticks.
+    pub scroll_offsets: &'a [FloatPoint],
+}
 
 struct ChangedNode<Index> {
     node: Index,
@@ -53,6 +72,7 @@ impl<Index: Copy + Ord> ChangedNodes<Index> {
         &mut self,
         changed_nodes: &[Index],
         page_changes_it_again: impl Fn(Index) -> bool,
+        distance_from_viewport: impl Fn(Index) -> f32,
         now: MonotonicTime,
     ) {
         self.nodes.retain(|changed| {
@@ -86,10 +106,50 @@ impl<Index: Copy + Ord> ChangedNodes<Index> {
                 nodes_to_keep_changing.push(node);
             }
         }
-        if !nodes_to_keep_changing.is_empty() && self.make_place_for(nodes_to_keep_changing.len(), now) {
+        if nodes_to_keep_changing.is_empty() {
+            return;
+        }
+        if self.make_place_for(nodes_to_keep_changing.len(), now) {
             for changed in &mut self.nodes {
                 changed.page_keeps_changing_it |= nodes_to_keep_changing.binary_search(&changed.node).is_ok();
             }
+        } else {
+            self.give_places_to_nearest_of(&nodes_to_keep_changing, distance_from_viewport);
+        }
+    }
+
+    /// Gives the places to those nearest to the viewport of `nodes`, which are in the order of their indices, and of
+    /// the nodes that have one. Leaves everything as it was where more of them are in the viewport than there are places.
+    fn give_places_to_nearest_of(&mut self, nodes: &[Index], distance_from_viewport: impl Fn(Index) -> f32) {
+        let mut distances: Vec<(bool, f32, Index)> = Vec::with_capacity(nodes.len());
+        let mut count_in_viewport = 0;
+        for changed in &self.nodes {
+            if !changed.page_keeps_changing_it && nodes.binary_search(&changed.node).is_err() {
+                continue;
+            }
+            let distance = distance_from_viewport(changed.node);
+            let is_outside_viewport = distance > 0.0;
+            if !is_outside_viewport {
+                count_in_viewport += 1;
+                if count_in_viewport > MAXIMUM_COUNT_OF_NODES_THE_PAGE_KEEPS_CHANGING {
+                    return;
+                }
+            }
+            let lead = if changed.page_keeps_changing_it {
+                DISTANCE_BY_WHICH_A_NODE_IS_NEARER
+            } else {
+                0.0
+            };
+            distances.push((is_outside_viewport, distance - lead, changed.node));
+        }
+        distances.sort_unstable_by(|a, b| {
+            (a.0.cmp(&b.0))
+                .then_with(|| a.1.total_cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        distances.truncate(MAXIMUM_COUNT_OF_NODES_THE_PAGE_KEEPS_CHANGING);
+        for changed in &mut self.nodes {
+            changed.page_keeps_changing_it = distances.iter().any(|(_, _, node)| *node == changed.node);
         }
     }
 
@@ -127,6 +187,31 @@ impl<Index: Copy + Ord> ChangedNodes<Index> {
     }
 }
 
+/// How far outside the viewport the nearest box around `node` is that its tree has the bounds of, along the axis on which
+/// it is farther. Zero for a box that is partly inside, and where there is none.
+fn distance_from_viewport_of_box_around(
+    node: SpatialNodeIndex,
+    tree: &VisualContextTree,
+    transforms_to_viewport: &impl SpatialNodeTransforms,
+    viewport_size: IntSize,
+) -> f32 {
+    let mut around = node;
+    while around != VISUAL_VIEWPORT_NODE_INDEX {
+        let node = &tree.spatial_nodes[around.0 as usize];
+        if let SpatialData::Transform(transform) = &node.data
+            && !transform.bounds.is_empty()
+        {
+            let shown = transforms_to_viewport.map_rect_to_root(around, transform.bounds);
+            let beside = (-shown.right()).max(shown.x - viewport_size.width as f32);
+            let above_or_below = (-shown.bottom()).max(shown.y - viewport_size.height as f32);
+            let distance = beside.max(above_or_below).max(0.0);
+            return if distance.is_finite() { distance } else { 0.0 };
+        }
+        around = node.parent;
+    }
+    0.0
+}
+
 /// What the page of a scene changes from one tree to the next.
 #[derive(Default)]
 pub struct ChangesByPage {
@@ -140,11 +225,29 @@ impl ChangesByPage {
         &self.nodes_the_page_keeps_changing
     }
 
-    /// Takes in that the page replaced the tree `earlier` with `tree` at `now`.
-    pub fn tree_was_replaced(&mut self, earlier: &VisualContextTree, tree: &VisualContextTree, now: MonotonicTime) {
+    /// Takes in that the page replaced the tree `earlier` with `tree` at `now`, while `view` was shown of it.
+    pub fn tree_was_replaced(
+        &mut self,
+        earlier: &VisualContextTree,
+        tree: &VisualContextTree,
+        view: ViewOfPage<'_>,
+        now: MonotonicTime,
+    ) {
         if earlier.structural_epoch == tree.structural_epoch {
             let changed = tree.transforms_and_effects_with_other_values_than(earlier);
-            self.transforms.nodes_changed(&changed.transforms, |_| false, now);
+            let transforms_to_viewport = LazyCell::new(|| {
+                WorldTransformsWorkedOutAsRead::new(
+                    tree,
+                    view.scroll_offsets,
+                    None,
+                    None,
+                    EntriesWorkedOutAsRead::default(),
+                )
+            });
+            let distance_from_viewport =
+                |node| distance_from_viewport_of_box_around(node, tree, &*transforms_to_viewport, view.viewport_size);
+            self.transforms
+                .nodes_changed(&changed.transforms, |_| false, distance_from_viewport, now);
             self.effects.nodes_changed(
                 &changed.effects,
                 |effect| {
@@ -155,6 +258,7 @@ impl ChangesByPage {
                         || tree.is_effects_node_without_effect(effect)
                         || earlier.effects_opacity(effect) == Some(0.0)
                 },
+                |effect| distance_from_viewport(tree.effect_nodes[effect.0 as usize].spatial),
                 now,
             );
         } else {
@@ -209,26 +313,56 @@ impl ChangesByPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libcompositing_rust::display_list::commands::{ClipNodeIndex, VISUAL_VIEWPORT_NODE_INDEX};
+    use libcompositing_rust::display_list::commands::ClipNodeIndex;
+    use libcompositing_rust::node_slot_id::NodeSlotId;
+    use libcompositing_rust::visual_context::scroll_state::NO_SCROLL_STATE_SLOT;
     use libcompositing_rust::visual_context::{
-        EffectNodeData, EffectsData, SpatialData, TransformData, TransformDataRole,
+        EffectNodeData, EffectsData, ScrollData, TransformData, TransformDataRole,
     };
-    use libgfx_rust::{CompositingAndBlendingOperator, FloatPoint, FloatRect, translation_matrix};
+    use libgfx_rust::{CompositingAndBlendingOperator, FloatRect, translation_matrix};
 
     // A page of boxes that a script moves and groups that it fades, with a new tree every 10 ms.
     struct Page {
         tree: VisualContextTree,
+        document: SpatialNodeIndex,
         boxes: Vec<SpatialNodeIndex>,
         groups: Vec<EffectNodeIndex>,
         changes: ChangesByPage,
         milliseconds: i64,
+        scrolled_by: f32,
     }
+
+    const PLACE_COUNT: usize = MAXIMUM_COUNT_OF_NODES_THE_PAGE_KEEPS_CHANGING;
+    const VIEWPORT_SIZE: IntSize = IntSize {
+        width: 400,
+        height: 800,
+    };
 
     impl Page {
         fn with(box_count: usize, opacities: &[f32]) -> Self {
+            Self::of_boxes(&vec![FloatRect::default(); box_count], opacities)
+        }
+
+        // A page of boxes 100 pixels high, one every 200 pixels down the page.
+        fn of_boxes_down_the_page(box_count: usize) -> Self {
+            let bounds: Vec<FloatRect> = (0..box_count)
+                .map(|index| FloatRect::new(0.0, 200.0 * index as f32, 400.0, 100.0))
+                .collect();
+            Self::of_boxes(&bounds, &[])
+        }
+
+        fn of_boxes(bounds_of_boxes: &[FloatRect], opacities: &[f32]) -> Self {
             let mut tree = VisualContextTree::create_identity();
-            let boxes = (0..box_count)
-                .map(|_| {
+            let scroller = || {
+                SpatialData::Scroll(ScrollData {
+                    state_slot: NO_SCROLL_STATE_SLOT,
+                    owner_paintable: NodeSlotId::INVALID,
+                })
+            };
+            let document = tree.append_spatial(scroller(), VISUAL_VIEWPORT_NODE_INDEX);
+            let boxes: Vec<SpatialNodeIndex> = bounds_of_boxes
+                .iter()
+                .map(|&bounds| {
                     let transform = TransformData {
                         matrix: translation_matrix(0.0, 0.0, 0.0),
                         origin: FloatPoint::default(),
@@ -237,14 +371,17 @@ mod tests {
                         role: TransformDataRole::CssTransform,
                         synthetic_plane: false,
                         establishes_sorting_context: false,
-                        bounds: FloatRect::default(),
+                        bounds,
                     };
-                    tree.append_spatial(SpatialData::Transform(transform), VISUAL_VIEWPORT_NODE_INDEX)
+                    tree.append_spatial(SpatialData::Transform(transform), document)
                 })
                 .collect();
-            let groups = opacities
-                .iter()
-                .map(|&opacity| {
+            // Each group is in a scroller in the box of its number, if there is one.
+            let groups = (0..)
+                .zip(opacities)
+                .map(|(index, &opacity)| {
+                    let around = boxes.get(index).copied().unwrap_or(document);
+                    let scroller = tree.append_spatial(scroller(), around);
                     let effects = EffectsData {
                         opacity,
                         blend_mode: CompositingAndBlendingOperator::Normal,
@@ -255,17 +392,19 @@ mod tests {
                     tree.append_effect(
                         EffectNodeData::Effects(effects),
                         EffectNodeIndex::NONE,
-                        VISUAL_VIEWPORT_NODE_INDEX,
+                        scroller,
                         ClipNodeIndex::NONE,
                     )
                 })
                 .collect();
             Self {
                 tree,
+                document,
                 boxes,
                 groups,
                 changes: ChangesByPage::default(),
                 milliseconds: 1_000,
+                scrolled_by: 0.0,
             }
         }
 
@@ -278,7 +417,13 @@ mod tests {
             let earlier = self.tree.clone();
             change(self);
             let now = self.now();
-            self.changes.tree_was_replaced(&earlier, &self.tree, now);
+            let mut scroll_offsets = vec![FloatPoint::default(); self.tree.spatial_nodes.len()];
+            scroll_offsets[self.document.0 as usize].y = -self.scrolled_by;
+            let view = ViewOfPage {
+                viewport_size: VIEWPORT_SIZE,
+                scroll_offsets: &scroll_offsets,
+            };
+            self.changes.tree_was_replaced(&earlier, &self.tree, view, now);
         }
 
         fn move_boxes(&mut self, boxes: std::ops::Range<usize>) {
@@ -287,18 +432,23 @@ mod tests {
                     let SpatialData::Transform(transform) = &mut page.tree.spatial_nodes[node.0 as usize].data else {
                         unreachable!("a box has a transform")
                     };
-                    transform.matrix = translation_matrix(0.0, page.milliseconds as f32, 0.0);
+                    transform.matrix = translation_matrix(0.0, page.milliseconds as f32 / 1_000.0, 0.0);
                 }
             });
         }
 
         fn fade(&mut self, group: usize, opacity: f32) {
+            self.fade_groups(group..group + 1, opacity);
+        }
+
+        fn fade_groups(&mut self, groups: std::ops::Range<usize>, opacity: f32) {
             self.publish(|page| {
-                let node = page.groups[group];
-                let EffectNodeData::Effects(effects) = &mut page.tree.effect_nodes[node.0 as usize].data else {
-                    unreachable!("a group has effects")
-                };
-                effects.opacity = opacity;
+                for node in &page.groups[groups] {
+                    let EffectNodeData::Effects(effects) = &mut page.tree.effect_nodes[node.0 as usize].data else {
+                        unreachable!("a group has effects")
+                    };
+                    effects.opacity = opacity;
+                }
             });
         }
 
@@ -361,20 +511,86 @@ mod tests {
     }
 
     #[test]
-    fn a_page_that_moves_more_boxes_at_a_time_than_get_layers_is_taken_to_keep_moving_none_of_them() {
-        let count = MAXIMUM_COUNT_OF_NODES_THE_PAGE_KEEPS_CHANGING;
-        let mut page = Page::with(count + 1, &[]);
-        for _ in 0..5 {
-            page.move_boxes(0..count + 1);
+    fn a_page_that_moves_more_boxes_in_the_viewport_than_get_layers_is_taken_to_keep_moving_none_of_them() {
+        let count = PLACE_COUNT;
+        let bounds: Vec<FloatRect> = (0..count + 1)
+            .map(|index| FloatRect::new(0.0, 40.0 * index as f32, 400.0, 30.0))
+            .collect();
+        for mut page in [Page::of_boxes(&bounds, &[]), Page::with(count + 1, &[])] {
+            for _ in 0..5 {
+                page.move_boxes(0..count + 1);
+            }
+            assert_eq!(page.boxes_kept_moving(), []);
+            page.move_boxes(1..count + 1);
+            assert_eq!(page.boxes_kept_moving(), (1..=count).collect::<Vec<_>>());
         }
+    }
+
+    // As a page does whose script moves every picture and heading with each step of a scroll, wherever they are.
+    #[test]
+    fn of_more_boxes_than_get_layers_a_page_is_taken_to_keep_moving_those_nearest_to_the_viewport() {
+        let mut page = Page::of_boxes_down_the_page(60);
+        page.move_boxes(0..60);
         assert_eq!(page.boxes_kept_moving(), []);
-        page.move_boxes(1..count + 1);
-        assert_eq!(page.boxes_kept_moving(), (1..=count).collect::<Vec<_>>());
+        page.move_boxes(0..60);
+        assert_eq!(page.boxes_kept_moving(), (0..PLACE_COUNT).collect::<Vec<_>>());
+
+        // The viewport shows the boxes from 20 to 23.
+        page.scrolled_by = 4_050.0;
+        page.move_boxes(0..60);
+        page.move_boxes(0..60);
+        let boxes_around_viewport = page.boxes_kept_moving();
+        assert_eq!(boxes_around_viewport.len(), PLACE_COUNT);
+        assert!(
+            (17..=27).all(|index| boxes_around_viewport.contains(&index)),
+            "{boxes_around_viewport:?}"
+        );
+        // A finger that moves the page back and forth has no box give its place to another.
+        for scrolled_by in [4_150.0, 4_000.0, 4_170.0, 4_050.0] {
+            page.scrolled_by = scrolled_by;
+            page.move_boxes(0..60);
+            assert_eq!(page.boxes_kept_moving(), boxes_around_viewport);
+        }
+    }
+
+    #[test]
+    fn a_box_in_the_viewport_takes_the_place_of_one_right_below_it_once_the_page_moves_it_again() {
+        let count = PLACE_COUNT;
+        let below_viewport = FloatRect::new(0.0, VIEWPORT_SIZE.height as f32 + 20.0, 400.0, 100.0);
+        let mut bounds = vec![below_viewport; count];
+        bounds.extend([FloatRect::new(0.0, 100.0, 400.0, 100.0); 2]);
+        let mut page = Page::of_boxes(&bounds, &[]);
+        page.move_boxes(0..count);
+        page.move_boxes(0..count);
+        page.move_boxes(0..count + 1);
+        assert_eq!(page.boxes_kept_moving(), (0..count).collect::<Vec<_>>());
+        page.move_boxes(0..count + 2);
+        let first_boxes = |box_count: usize| (0..box_count).collect::<Vec<_>>();
+        assert_eq!(page.boxes_kept_moving(), [first_boxes(count - 1), vec![count]].concat());
+        page.move_boxes(0..count + 2);
+        assert_eq!(
+            page.boxes_kept_moving(),
+            [first_boxes(count - 2), vec![count, count + 1]].concat()
+        );
+    }
+
+    #[test]
+    fn of_more_groups_than_get_layers_a_page_is_taken_to_keep_fading_those_in_the_boxes_nearest_to_the_viewport() {
+        let bounds: Vec<FloatRect> = (0..30)
+            .map(|index| FloatRect::new(500.0 * index as f32, 0.0, 400.0, 100.0))
+            .collect();
+        let mut page = Page::of_boxes(&bounds, &[0.5; 30]);
+        page.fade_groups(0..30, 0.6);
+        page.fade_groups(0..30, 0.7);
+        assert_eq!(
+            page.changes.nodes_the_page_keeps_changing().effects,
+            page.groups[..PLACE_COUNT]
+        );
     }
 
     #[test]
     fn a_box_the_page_moves_now_takes_the_place_of_the_one_it_left_alone_longest() {
-        let count = MAXIMUM_COUNT_OF_NODES_THE_PAGE_KEEPS_CHANGING;
+        let count = PLACE_COUNT;
         let mut page = Page::with(count + 2, &[]);
         for first in [1, 0] {
             page.move_boxes(first..count);

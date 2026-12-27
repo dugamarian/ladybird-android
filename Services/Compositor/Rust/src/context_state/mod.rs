@@ -17,6 +17,7 @@ mod wheel;
 use crate::async_scroll_update_outbox::{
     AsyncScrollUpdateOutbox, FIRST_OPERATION_ID_THE_MAIN_THREAD_REQUESTS, UserScrollGestureState,
 };
+use crate::changes_by_page::ViewOfPage;
 use crate::context_scene::{ContextScene, PreparedVisualContextTree};
 use crate::display_list_coverage_watch::{DisplayListCoverageWatch, ShownOfDisplayList};
 use crate::elastic_overscroll_controller::ElasticOverscrollController;
@@ -1096,7 +1097,11 @@ impl ContextState {
             return false;
         };
         let scroll_offsets_of_known_nodes = self.scroll_offsets_by_stable_id();
-        self.scene.install(Rc::new(update.display_list), update.tree, now);
+        let view = ViewOfPage {
+            viewport_size: self.viewport_size,
+            scroll_offsets: self.scroll_state_snapshot.device_offsets(),
+        };
+        self.scene.install(Rc::new(update.display_list), update.tree, view, now);
         self.wait_for_transforms_to_come_to_rest(now);
         self.keyboard_scroll_controller.forget_target();
         let previous_scroll_state = std::mem::replace(&mut self.scroll_state_snapshot, update.scroll_state_snapshot);
@@ -1216,7 +1221,11 @@ impl ContextState {
     ) -> bool {
         let scroll_offsets_of_known_nodes = self.scroll_offsets_by_stable_id();
         let previous_visual_context_tree = self.scene.visual_context_tree().clone();
-        if !self.scene.replace_visual_context_tree(visual_context_tree, now) {
+        let view = ViewOfPage {
+            viewport_size: self.viewport_size,
+            scroll_offsets: self.scroll_state_snapshot.device_offsets(),
+        };
+        if !self.scene.replace_visual_context_tree(visual_context_tree, view, now) {
             return false;
         }
         self.wait_for_transforms_to_come_to_rest(now);
