@@ -19,7 +19,9 @@ use crate::host::{
     WebContentClientId,
 };
 use crate::overlays::{CompositorLayersOverlayState, UIOverlays};
-use crate::page_for_testing::{Page, PageBuilder, color_of_part, set_matrix, set_opacity};
+use crate::page_for_testing::{
+    CornersOfPath, Page, PageBuilder, color_of_part, set_clip_path, set_matrix, set_opacity,
+};
 use crate::raster_host::software_raster_for_testing::{
     bounds_of_differing_pixels, latest_submitted_surface, pixels_of, software_raster_host, take_first_store_published,
     take_request_for_display_tick, take_work,
@@ -536,6 +538,13 @@ impl Phone {
         self.take_in_what_was_started();
     }
 
+    /// Of those that the UI heard of last.
+    fn tiles_rastered_since_reset(&self) -> u64 {
+        let layers = self.world.latest_layers.borrow();
+        let layers = layers.as_ref().expect("the overlay is on");
+        layers.layers.iter().map(|layer| layer.tiles_rastered_since_reset).sum()
+    }
+
     /// The table of statistics that the UI heard of last, line by line.
     fn lines_of_statistics(&self) -> Vec<String> {
         let layers = self.world.latest_layers.borrow();
@@ -570,7 +579,8 @@ impl Phone {
             .collect()
     }
 
-    /// The bounds of the pixels that the latest frame shows otherwise than a frame painted from nothing does.
+    /// The bounds of the pixels that the latest frame shows otherwise than a frame painted from nothing does, with
+    /// the same layers. Whether these show what the list draws is for the tests of presenting.
     fn difference_from_frame_painted_anew(&mut self) -> IntRect {
         let shown = latest_submitted_surface().expect("a frame was presented");
         let painted_anew = self
@@ -810,6 +820,73 @@ fn a_page_whose_script_moves_and_fades_boxes_gets_a_frame_with_each_refresh_that
         steps.iter().all(|step| [2, 3, 41].contains(step)),
         "steps {steps:?} went without a frame"
     );
+}
+
+#[test]
+fn a_page_whose_script_widens_a_section_gets_a_frame_with_each_refresh_that_the_finger_scrolls() {
+    let bounds = IntRect::new(0, 300, VIEWPORT.width, 1000);
+    // The section is as wide as the page from step 40 on.
+    let inset_in_step = |step: i32| (40 - step).max(0) as f32;
+    let rect_in_step = |step: i32| bounds.to_float().inflated(-2.0 * inset_in_step(step), 0.0);
+    let phone_showing_page = || {
+        let mut page = PageBuilder::new(VIEWPORT, PAGE_HEIGHT);
+        let section = page.clipped_to_path(page.document, rect_in_step(0), inset_in_step(0), CornersOfPath::Rounded);
+        for part in 0..bounds.height / 100 {
+            let stripe = IntRect::new(bounds.x, bounds.y + 100 * part, bounds.width, 100);
+            page.fill(stripe, color_of_part(part + 3), section);
+            page.frosted_pill(section, IntRect::new(60, stripe.y + 30, 180, 40), 4.0);
+        }
+        let mut phone = Phone::showing(page.finish());
+        // A plan is done only after the refresh that comes next.
+        phone.time_of_a_plan = Duration::from_microseconds(8000);
+        (phone, section)
+    };
+    let scroll = |phone: &mut Phone, section: ContextRef, after_step: fn(&mut Phone, i32)| {
+        for step in 0..60 {
+            phone.refresh_in_which_page_changes(
+                |phone| phone.finger_moves_by(12.0),
+                |tree| {
+                    set_clip_path(
+                        tree,
+                        section,
+                        rect_in_step(step),
+                        inset_in_step(step),
+                        CornersOfPath::Rounded,
+                    );
+                },
+            );
+            after_step(phone, step);
+        }
+    };
+
+    let (mut phone, section) = phone_showing_page();
+    let refresh_of_first_step = phone.latest_refresh + 1;
+    scroll(&mut phone, section, |phone, step| {
+        if step % 10 == 9 {
+            // What the script changed in the step is in the frame of the next refresh.
+            phone.rest_for(1);
+            phone.assert_latest_frame_is_as_painted_anew(&format!("after step {step}"));
+        }
+    });
+    let refreshes: Vec<i32> = phone
+        .take_refreshes_without_frame()
+        .into_iter()
+        .map(|refresh| refresh - refresh_of_first_step)
+        .collect();
+    // The page waits for the plan that it needs as the script sets in, and for no other.
+    assert!(
+        refreshes.iter().all(|refresh| [2, 3].contains(refresh)),
+        "refreshes {refreshes:?} went without a frame"
+    );
+    phone.rest_for(3);
+    phone.assert_latest_frame_is_as_painted_anew("after the page and the finger came to rest");
+
+    let (mut phone, section) = phone_showing_page();
+    phone.show_layers_overlay(1);
+    scroll(&mut phone, section, |_, _| {});
+    // Those that come into view, and those in the section once more as the script sets in.
+    let tiles_rastered = phone.tiles_rastered_since_reset();
+    assert!(tiles_rastered < 30, "{tiles_rastered} tiles were rastered");
 }
 
 #[test]
