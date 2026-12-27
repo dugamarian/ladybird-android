@@ -24,6 +24,13 @@
         inset: 15vh 10vw;
         border-radius: 32px;
     }
+    .card {
+        position: absolute;
+        width: 38%;
+        height: 35%;
+        border-radius: 24px;
+        background: rgb(255 255 255 / 0.4);
+    }
     .panel {
         position: absolute;
         left: 5vw;
@@ -46,21 +53,28 @@
         section.className = "section";
         section.innerHTML = `
             <div class="stage">
-                <div class="picture"></div>
+                <div class="picture">
+                    <div class="card" style="left: 8%; top: 55%"></div>
+                    <div class="card" style="right: 8%; top: 60%"></div>
+                </div>
                 <div class="panel">Moved by the script</div>
                 <div class="caption">Faded by the script. ${"The words around it stay as they are. ".repeat(3)}</div>
             </div>`;
         const [picture, panel, caption] = section.querySelectorAll(".picture, .panel, .caption");
+        const cards = section.querySelectorAll(".card");
         picture.style.background = `linear-gradient(${seed * 60}deg, hsl(${seed * 60} 80% 60%), hsl(${seed * 60 + 140} 80% 30%))`;
-        stages.push({ section, picture, panel, caption });
+        stages.push({ section, picture, cards, panel, caption });
         document.body.append(section);
     }
     // As pages do that tie what they show to how far they are scrolled.
     function update() {
-        for (const { section, picture, panel, caption } of stages) {
+        for (const { section, picture, cards, panel, caption } of stages) {
             const { top, height } = section.getBoundingClientRect();
             const progress = Math.min(Math.max(-top / (height - innerHeight), 0), 1);
             picture.style.transform = `scale(${1 - 0.4 * progress})`;
+            cards.forEach((card, index) => {
+                card.style.transform = `translateY(${-20 * (index + 1) * progress}vh)`;
+            });
             panel.style.transform = `translate3d(${30 * progress}vw, ${70 * progress}vh, 0)`;
             caption.style.opacity = Math.min(Math.max(4 * progress - 1, 0), 1);
         }
