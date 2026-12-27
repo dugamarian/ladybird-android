@@ -29,9 +29,10 @@ const RASTER_SCALE_STEPS_PER_UNIT: f32 = 64.0;
 const LARGEST_RASTER_SCALE_OF_TRANSFORM_THE_PAGE_CHANGES: f32 = 64.0;
 
 /// How far the page can move a box that it keeps moving from where a plan of layers was made for it while the plan still
-/// holds, in device pixels along either axis. A plan takes such a box to show anywhere within as far, so that a page
-/// that moves one with each step of a scroll needs a plan only every so many of them. The farther it is, the more of
-/// what is painted after the box is rastered apart from what is painted before it.
+/// holds, in device pixels along either axis, and how far it can take an edge of a clip that it keeps changing outwards.
+/// A plan takes such a box to show anywhere within as far, and such a clip to cut nothing within as far around it, so
+/// that a page that changes one with each step of a scroll needs a plan only every so many of them. The farther it is,
+/// the more of what is painted after the box is rastered apart from what is painted before it.
 pub const LEEWAY_OF_BOXES_THE_PAGE_MOVES_IN_DEVICE_PIXELS: i32 = 256;
 
 /// How content under a transform is rastered in a space of its own: in the coordinates of the node of the transform

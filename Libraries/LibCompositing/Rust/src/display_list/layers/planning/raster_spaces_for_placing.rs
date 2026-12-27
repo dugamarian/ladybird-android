@@ -10,8 +10,8 @@
 //! chains fixed in a space, and the extent of each space.
 
 use crate::display_list::animated_transform_spaces::{
-    RasterOfTransform, anchors_space_of_transform_the_page_changes, raster_of_transform_the_page_changes,
-    raster_shown_pixel_for_pixel,
+    LEEWAY_OF_BOXES_THE_PAGE_MOVES_IN_DEVICE_PIXELS, RasterOfTransform, anchors_space_of_transform_the_page_changes,
+    raster_of_transform_the_page_changes, raster_shown_pixel_for_pixel,
 };
 use crate::display_list::commands::{
     ClipNodeIndex, ContextRef, EffectNodeIndex, SpatialNodeIndex, VISUAL_VIEWPORT_NODE_INDEX,
@@ -352,7 +352,7 @@ pub(super) struct RasterSpacesForPlacing {
 impl RasterSpacesForPlacing {
     /// The spaces at the anchors of `tree`, without the extent of each but the viewport's, which placing reads of the
     /// geometry of each space.
-    fn at_anchors(
+    pub(super) fn at_anchors(
         tree: &VisualContextTree,
         anchors_of_tree: &RasterSpaceAnchorsOfTree,
         viewport_rect: IntRect,
@@ -387,6 +387,17 @@ impl RasterSpacesForPlacing {
         }
     }
 
+    /// `tree`, which the spaces are of, as a plan reads it that is to hold while the page goes on changing the clips with
+    /// spaces inside them: with these cutting nothing as far around them as the page can take their edges meanwhile.
+    /// None where there are none.
+    pub(super) fn tree_with_leeway_around_clips(&self, tree: &VisualContextTree) -> Option<VisualContextTree> {
+        let clips = self.spaces().iter().filter_map(RasterSpace::clip_around);
+        let tree_with_leeway = tree.with_leeway_around_clips(clips, LEEWAY_OF_BOXES_THE_PAGE_MOVES_IN_DEVICE_PIXELS)?;
+        // What a list keeps for the tree reads no clips.
+        tree_with_leeway.show_with_the_tiles_of(tree);
+        Some(tree_with_leeway)
+    }
+
     pub(super) fn spaces(&self) -> &[RasterSpace] {
         self.raster_spaces.spaces()
     }
@@ -416,6 +427,16 @@ impl RasterSpacesForPlacing {
             .iter()
             .any(|(space, _)| self.spaces()[space.0].clip_around() == Some(clip))
             .then_some(clip)
+    }
+
+    /// Whether content of `clip` is inside the clip that `space` is the space inside of.
+    pub(super) fn clip_is_in_clip_around_space(&self, clip: ClipNodeIndex, space: RasterSpaceIndex) -> bool {
+        let SpacesInsideClips { spaces, spaces_of_clip } = &self.spaces_inside_clips;
+        let spaces_of_clip = spaces_of_clip.get(clip.0 as usize).copied().unwrap_or(0);
+        spaces
+            .iter()
+            .position(|&(space_inside_clip, _)| space_inside_clip == space)
+            .is_some_and(|position| spaces_of_clip & (1 << position) != 0)
     }
 
     /// The space whose coordinates a frame composites rasters of `space` within `clip`, a clip of `spatial`, in: the
@@ -504,21 +525,20 @@ impl<'a> RasterSpaceGeometryForPlacing<'a> {
     }
 }
 
-/// The spaces at the anchors of `tree` and the geometry of each, in the device pixels of the viewport.
-pub(super) fn spaces_with_geometries<'a>(
+/// The geometry of each of `spaces`, which are at anchors of `tree`, in the device pixels of the viewport.
+pub(super) fn geometries_of_spaces<'a>(
     tree: &'a VisualContextTree,
-    anchors_of_tree: &RasterSpaceAnchorsOfTree,
+    spaces: &RasterSpacesForPlacing,
     scroll_offsets: &[FloatPoint],
     viewport_rect: IntRect,
-) -> (RasterSpacesForPlacing, Vec<RasterSpaceGeometryForPlacing<'a>>) {
-    let spaces = RasterSpacesForPlacing::at_anchors(tree, anchors_of_tree, viewport_rect);
+) -> Vec<RasterSpaceGeometryForPlacing<'a>> {
     let what_every_space_of_tree_shares = WhatEverySpaceOfTreeShares::of(tree);
     // A plan already sets every anchor's offset to zero. All spaces can share these offsets, including
     // animated spaces that need their own world transforms.
     let scroll_offsets: Arc<[FloatPoint]> = scroll_offsets.into();
     let geometry_of_viewport_space = RasterSpaceGeometryForPlacing::new(
         tree,
-        &spaces,
+        spaces,
         RasterSpaceIndex::VIEWPORT,
         scroll_offsets.clone(),
         viewport_rect,
@@ -526,11 +546,11 @@ pub(super) fn spaces_with_geometries<'a>(
         None,
     );
     let world_of_viewport_space = geometry_of_viewport_space.raster.world.clone();
-    let geometries: Vec<RasterSpaceGeometryForPlacing> = std::iter::once(geometry_of_viewport_space)
+    std::iter::once(geometry_of_viewport_space)
         .chain((1..spaces.spaces().len()).map(|space| {
             RasterSpaceGeometryForPlacing::new(
                 tree,
-                &spaces,
+                spaces,
                 RasterSpaceIndex(space),
                 scroll_offsets.clone(),
                 viewport_rect,
@@ -538,6 +558,5 @@ pub(super) fn spaces_with_geometries<'a>(
                 Some(&world_of_viewport_space),
             )
         }))
-        .collect();
-    (spaces, geometries)
+        .collect()
 }

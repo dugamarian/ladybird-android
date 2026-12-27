@@ -1533,6 +1533,57 @@ fn frames_with_a_card_moved_by_script_wait_for_no_plan() {
     }
 }
 
+// A plan of layers holds while a script opens a clip around where the plan was made for it, and the plan after it is made
+// before a frame needs it. The tiles of the layers it plans are keyed meanwhile too, though the frame that shows them has
+// the clip open farther. A clip that closes needs no other plan at all.
+#[test]
+fn frames_with_a_clip_changed_by_script_wait_for_no_plan() {
+    const FRAME_COUNT: i32 = 60;
+    for clips_to_path in [false, true] {
+        for step in [-7, 1, 7, 20] {
+            let mut page = PageBuilder::new(SMALL_VIEWPORT, 2400);
+            let document = page.document;
+            let bounds = IntRect::new(20, 100, 260, 2200);
+            let height_at = |frame: i32| if step < 0 { 900 } else { 100 } + step * frame;
+            let rect_at = |frame: i32| IntRect::new(bounds.x, bounds.y, bounds.width, height_at(frame));
+            let section = if clips_to_path {
+                page.clipped_to_path(document, rect_at(0).to_float(), 12.0)
+            } else {
+                page.clipped(document, rect_at(0), 12)
+            };
+            add_stripes(&mut page, bounds, 7800, section);
+            for (part, y) in [300, 700, 1300].into_iter().enumerate() {
+                let rect = IntRect::new(100, y, 150, 60);
+                page.fill(rect, color_of_part(7900 + part as i32), document);
+            }
+            let mut presented = PresentedPage::new(&page.finish(), LayersOverlay::Off);
+            let frames_that_waited = frames_that_waited_of(&mut presented, FRAME_COUNT, |presented, frame| {
+                presented.scroll_to(document.spatial, (step.abs() * frame).min(1700));
+                presented.change_tree(|tree| {
+                    if clips_to_path {
+                        set_clip_path(tree, section, rect_at(frame).to_float(), 12.0);
+                    } else {
+                        set_clip_rect(tree, section, rect_at(frame), 12);
+                    }
+                });
+            });
+            let steps = format!("steps of {step} pixels, a path: {clips_to_path}");
+            assert!(
+                frames_that_waited
+                    .iter()
+                    .all(|&frame| frame < FRAMES_UNTIL_CHANGES_ARE_KNOWN),
+                "frames waited at {steps}: {frames_that_waited:?}"
+            );
+            let most_plans = 2 + FRAMES_UNTIL_CHANGES_ARE_KNOWN + FRAME_COUNT * step.max(0) / 100;
+            assert!(
+                presented.plans_taken <= most_plans as u64,
+                "{} plans at {steps}",
+                presented.plans_taken
+            );
+        }
+    }
+}
+
 // A script that takes a card far away at once, to where the page paints a box over it, after the compositor had the next
 // plan made for where the card was before.
 #[test]
@@ -1775,6 +1826,7 @@ fn a_clip_that_a_script_changes_alone_is_shown_as_it_is() {
         Fill,
         FadedGroup,
         FrostedGroup,
+        FrostedPillInStuckGroup,
     }
     let bounds = IntRect::new(40, 150, 160, 200);
     let show_clip_changed = |clips_to_path: bool, (inset_step, radius_step): (i32, i32), content: Content| {
@@ -1790,8 +1842,18 @@ fn a_clip_that_a_script_changes_alone_is_shown_as_it_is() {
             Content::Fill => section,
             Content::FadedGroup => page.group(section, 0.5),
             Content::FrostedGroup => page.frosted(section, bounds, 0, 5.0),
+            Content::FrostedPillInStuckGroup => {
+                let stage = bounds.inflated_edges(0, 0, -80, 0);
+                let stuck = page.stuck_to_top(section, stage, 0.0, bounds);
+                page.group(stuck, 0.5)
+            }
         };
         page.fill(bounds, Color::from_rgba(200, 30, 60, 128), context);
+        if matches!(content, Content::FrostedPillInStuckGroup) {
+            add_stripes(&mut page, bounds, 7280, context);
+            // The filter of the pill reads what the clip comes to cut.
+            page.frosted_pill(context, IntRect::new(60, 170, 80, 30), 5.0);
+        }
         let mut presented = PresentedPage::new(&page.finish(), LayersOverlay::Off);
         for frame in 0..14 {
             presented.change_tree(|tree| {
@@ -1814,7 +1876,12 @@ fn a_clip_that_a_script_changes_alone_is_shown_as_it_is() {
             ));
         }
     };
-    for content in [Content::Fill, Content::FadedGroup, Content::FrostedGroup] {
+    for content in [
+        Content::Fill,
+        Content::FadedGroup,
+        Content::FrostedGroup,
+        Content::FrostedPillInStuckGroup,
+    ] {
         for clips_to_path in [false, true] {
             for steps in [(3, 0), (0, 4)] {
                 show_clip_changed(clips_to_path, steps, content);

@@ -51,8 +51,8 @@ struct HeldLayerPlan {
     display_list: Weak<DisplayList>,
     /// What the raster tree differs in from the tree the plan was made under, or none where the plan is not one for it.
     change_since_made: Option<ChangeWithinPlan>,
-    /// How much farther the latest raster tree has the page's boxes from where the plan was made for them than the one
-    /// before it had them, in device pixels.
+    /// How much farther the latest raster tree has the page's boxes and the edges of its clips from where the plan was
+    /// made for them than the one before it had them, in device pixels.
     latest_step: f32,
 }
 
@@ -93,7 +93,7 @@ impl HeldLayerPlan {
     }
 
     /// Whether to have the next plan made though this one holds, as it soon will not where the page goes on to move its
-    /// boxes as it did with its latest step.
+    /// boxes and the edges of its clips as it did with its latest step.
     fn next_is_due(&self) -> bool {
         let farthest = FARTHEST_THE_PAGE_MOVES_A_BOX_WHILE_A_PLAN_HOLDS
             - STEPS_OF_THE_PAGE_WHILE_THE_NEXT_PLAN_IS_MADE * self.latest_step;

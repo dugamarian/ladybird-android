@@ -34,7 +34,7 @@ pub use list_placement::{
 pub use placing::MAXIMUM_ANIMATED_NODES_WITH_LAYERS;
 
 use placing::place_list;
-use raster_spaces_for_placing::{RasterSpaceAnchorsOfTree, spaces_with_geometries};
+use raster_spaces_for_placing::{RasterSpaceAnchorsOfTree, RasterSpacesForPlacing, geometries_of_spaces};
 
 /// The stack the compositor composites frames from and where the list's contents are placed among its spaces,
 /// which the dump and layers overlay read.
@@ -200,17 +200,25 @@ fn plan_layer_stack_at_anchors(
     if let Some(why) = why_list_cannot_be_layered(inputs) {
         return one_layer(inputs, why, layering_obstacles, ListPlacement::default());
     }
-    let (spaces, geometries) = spaces_with_geometries(
-        inputs.tree,
-        anchors_of_tree,
+    let spaces = RasterSpacesForPlacing::at_anchors(inputs.tree, anchors_of_tree, inputs.viewport_rect);
+    let spaces_of_stack = spaces.spaces().to_vec();
+    let tree_with_leeway = spaces.tree_with_leeway_around_clips(inputs.tree);
+    let inputs_with_leeway = LayerStackInputs {
+        tree: tree_with_leeway.as_ref().unwrap_or(inputs.tree),
+        ..*inputs
+    };
+    let geometries = geometries_of_spaces(
+        inputs_with_leeway.tree,
+        &spaces,
         inputs.scroll_offsets,
         inputs.viewport_rect,
     );
-    let spaces_of_stack = spaces.spaces().to_vec();
-    let (placement, plan) = place_list(inputs, spaces, &geometries, &nesting_of_live_effects);
+    let (placement, plan) = place_list(&inputs_with_leeway, spaces, &geometries, &nesting_of_live_effects);
+    let planned = build_layer_stack(inputs, placement, plan, spaces_of_stack, layering_obstacles);
     PlannedLayers {
+        stack: planned.stack.with_clips_of(inputs.tree).unwrap_or(planned.stack),
         movers_without_spaces: anchors_of_tree.movers_without_spaces.clone(),
-        ..build_layer_stack(inputs, placement, plan, spaces_of_stack, layering_obstacles)
+        placement: planned.placement,
     }
 }
 

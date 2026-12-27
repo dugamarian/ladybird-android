@@ -405,6 +405,16 @@ impl SpatialData {
 }
 
 impl ClipNodeData {
+    /// The rect that the clip leaves nothing outside of, in the coordinates of its node. None for a clip that leaves what
+    /// is outside it.
+    pub fn bounds(&self) -> Option<FloatRect> {
+        match self {
+            Self::Rect(clip) => (clip.mode == ClipMode::Intersect).then_some(clip.rect),
+            Self::Path(clip_path) => Some(clip_path.bounding_rect.to_float()),
+            Self::Dead => None,
+        }
+    }
+
     pub fn clips_everything(&self) -> bool {
         match self {
             Self::Rect(clip) => clip.mode == ClipMode::Intersect && (clip.rect.width <= 0.0 || clip.rect.height <= 0.0),
@@ -1079,14 +1089,13 @@ impl VisualContextTree {
         self.compares_as(other, WhatOfTreesIsCompared::WhatPlansOfLayersRead)
     }
 
-    // Whether the trees have the same nodes and differ in nothing but the values of spatial and effect nodes, which are
-    // left to compare.
+    // Whether the trees have the same nodes and differ in nothing but the values of these, which are left to compare.
     fn differs_only_in_values_of_nodes_from(&self, other: &Self) -> bool {
         self.structural_epoch == other.structural_epoch
             && self.root_isolation_effect == other.root_isolation_effect
             && self.spatial_nodes.len() == other.spatial_nodes.len()
+            && self.clip_nodes.len() == other.clip_nodes.len()
             && self.effect_nodes.len() == other.effect_nodes.len()
-            && self.clip_nodes == other.clip_nodes
             && self.sampled_background_color_by_effect_index == other.sampled_background_color_by_effect_index
             && self.visual_animations == other.visual_animations
             && self.compositor_scroll_table == other.compositor_scroll_table
@@ -1096,6 +1105,7 @@ impl VisualContextTree {
         let ignores_visual_viewport = compared != WhatOfTreesIsCompared::Everything;
         self.animation_samples_taken_from_copy == other.animation_samples_taken_from_copy
             && self.differs_only_in_values_of_nodes_from(other)
+            && self.clip_nodes == other.clip_nodes
             && self
                 .spatial_nodes
                 .iter()

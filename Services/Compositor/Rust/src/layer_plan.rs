@@ -30,14 +30,15 @@ pub(crate) struct LayerPlan {
     pub notes: Arc<[NoteOnStack]>,
 }
 
-/// How far the page can move a box that it keeps moving from where a plan was made for it: the leeway plans give it but
-/// for a pixel, which the rounding of where frames draw it takes.
+/// How far the page can move a box that it keeps moving from where a plan was made for it, and take an edge of a clip
+/// that it keeps changing out from there: the leeway plans give both but for a pixel, which the rounding of where frames
+/// draw them takes.
 pub(crate) const FARTHEST_THE_PAGE_MOVES_A_BOX_WHILE_A_PLAN_HOLDS: f32 =
     (LEEWAY_OF_BOXES_THE_PAGE_MOVES_IN_DEVICE_PIXELS - 1) as f32;
 
 impl LayerPlan {
     /// What `tree` differs in from the tree that the plan was made under, or none where the plan is not one for `tree`
-    /// however little the page moves its boxes.
+    /// however little the page moves its boxes and the edges of its clips.
     pub fn change_since_made(&self, tree: &Arc<VisualContextTree>) -> Option<ChangeWithinPlan> {
         if Arc::ptr_eq(self.inputs.tree(), tree) {
             return Some(ChangeWithinPlan {

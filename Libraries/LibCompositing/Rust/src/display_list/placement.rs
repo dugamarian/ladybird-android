@@ -61,6 +61,7 @@ const MAXIMUM_RASTER_SPACE_ANCHOR_COUNT: usize = MAXIMUM_SCROLLER_SPACE_COUNT
 pub(super) const MAXIMUM_ROUNDED_OR_PATH_COMPOSITE_CLIP_COUNT_OF_NODE: usize = 8;
 /// How far past its bounds antialiasing can show content.
 pub(crate) const ANTIALIASING_MARGIN_IN_DEVICE_PIXELS: i32 = 3;
+const COMPOSITE_CLIP_EDGE_TOLERANCE_IN_DEVICE_PIXELS: f32 = 1.0 / 64.0;
 const LARGEST_DEVICE_PIXEL_RATIO_EXTENTS_COVER_PAGES_AT: f32 = 8.0;
 // Small enough that a rect twice as wide still fits in an `IntRect`.
 pub(crate) const EXTENT_LIMIT_IN_DEVICE_PIXELS: f32 =
@@ -247,6 +248,65 @@ impl CompositeClip {
         let offset = composite_offsets[self.raster_space_index.0];
         self.rect.translated(offset.x, offset.y)
     }
+}
+
+/// What a frame clips rasters to where it composites them within a clip of a tree.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ShapeOfCompositeClip {
+    pub rect: IntRect,
+    pub corner_radii: CornerRadii,
+    pub path: Option<CompositeClipPath>,
+}
+
+impl ShapeOfCompositeClip {
+    /// The shape of the clip of `data` in pixels that are `translation` from the coordinates of its node, with the edges
+    /// of a rect on the whole pixels nearest to them. None for a clip that leaves what is outside it.
+    pub fn of(data: &ClipNodeData, translation: FloatPoint) -> Option<Self> {
+        let bounds = data.bounds()?.translated(translation.x, translation.y);
+        Some(match data {
+            ClipNodeData::Path(data) => Self {
+                rect: enclosing_int_rect_within_extent_limit(bounds),
+                corner_radii: CornerRadii::default(),
+                path: Some(CompositeClipPath {
+                    path: data.path.clone(),
+                    fill_rule: data.fill_rule,
+                    path_to_clipped_pixels: AffineTransform {
+                        values: [1.0, 0.0, 0.0, 1.0, translation.x, translation.y],
+                    },
+                }),
+            },
+            ClipNodeData::Rect(data) => {
+                let [left, top, right, bottom] = edges_within_extent_limit(bounds).map(|edge| edge.round() as i32);
+                Self {
+                    rect: IntRect::new(left, top, right - left, bottom - top),
+                    corner_radii: data.corner_radii,
+                    path: None,
+                }
+            }
+            ClipNodeData::Dead => return None,
+        })
+    }
+
+    /// Whether frames can composite rasters within the clip of `data` as content rastered within it shows, where the
+    /// pixels are `translation` from the coordinates of its node: a path is antialiased wherever it is, but what the
+    /// edges of a rect cut between device pixels is not.
+    pub fn frames_can_composite_within(data: &ClipNodeData, translation: FloatPoint) -> bool {
+        let edge_is_on_whole_device_pixel =
+            |edge: f32| (edge - edge.round()).abs() <= COMPOSITE_CLIP_EDGE_TOLERANCE_IN_DEVICE_PIXELS;
+        data.bounds().is_some_and(|bounds| {
+            matches!(data, ClipNodeData::Path(_))
+                || edges_within_extent_limit(bounds.translated(translation.x, translation.y))
+                    .into_iter()
+                    .all(edge_is_on_whole_device_pixel)
+        })
+    }
+}
+
+// The left, top, right and bottom edges of a clip. One of one axis alone clips as much at the extent limit as at its far
+// edges on the other axis.
+fn edges_within_extent_limit(rect: FloatRect) -> [f32; 4] {
+    [rect.x, rect.y, rect.right(), rect.bottom()]
+        .map(|edge| edge.clamp(-EXTENT_LIMIT_IN_DEVICE_PIXELS, EXTENT_LIMIT_IN_DEVICE_PIXELS))
 }
 
 /// A path that rasters of content are clipped to as they are composited. The path stays in the coordinates of its clip
@@ -1439,11 +1499,7 @@ impl<'a> RasterSpaceGeometry<'a> {
             return None;
         }
         let node = &tree.clip_nodes[clip.0 as usize];
-        let rect = match &node.data {
-            ClipNodeData::Rect(data) if data.mode == ClipMode::Intersect => data.rect,
-            ClipNodeData::Path(path) => path.bounding_rect.to_float(),
-            _ => return None,
-        };
+        let rect = node.data.bounds()?;
         let matrix = self.world.draw_matrix(node.spatial);
         if !matrix.is_2d_affine() {
             return None;

@@ -359,6 +359,8 @@ struct StackOfFrames {
     /// animations, one viewport, and the scroll offsets the plan reads.
     layer_plan: Option<LayerPlan>,
     /// The stack of the plan, or of one layer, at the raster scale of the frames.
+    stack_as_planned: Arc<LayerStack>,
+    /// That stack with the clips that the page keeps changing as the latest frame has them.
     stack: Arc<LayerStack>,
     // Keeps the address of the list the frames draw from being taken by another list.
     display_list: Weak<DisplayList>,
@@ -406,12 +408,20 @@ impl StackOfFrames {
             took_plan_into_use: layer_plan.is_some(),
             layer_plan,
             tile_keys: (0..layer_count).map(|_| None).collect(),
+            stack_as_planned: stack.clone(),
             stack,
             display_list: Rc::downgrade(display_list),
             raster_spaces: None,
             geometry_by_space,
             what_every_space_of_tree_shares: None,
             names_of_layers_for_overlay: RefCell::default(),
+        }
+    }
+
+    /// Has the frame composite within the clips that the page keeps changing as `tree`, which it draws, has them.
+    fn take_clips_of(&mut self, tree: &VisualContextTree) {
+        if let Some(stack) = self.stack.with_clips_of(tree) {
+            self.stack = Arc::new(stack);
         }
     }
 
@@ -1521,7 +1531,9 @@ impl ContextPresenting {
             .live_stack
             .as_mut()
             .expect("a frame with layers has a stack");
+        live_stack.take_clips_of(tree);
         let geometries = live_stack.geometries_of_spaces(tree, scroll_offsets);
+        let stack_as_planned = live_stack.stack_as_planned.clone();
         let stack_the_frame_draws_with = live_stack.stack.clone();
         // A frame that scales its raster down shows more of the raster than its own pixels.
         let raster_shown_through_frame = frame.rect_of_raster_shown_in(viewport_rect);
@@ -1589,7 +1601,8 @@ impl ContextPresenting {
                 let (pending, task) = PendingTileKeying::new(TileKeyingJob {
                     storage: storage.clone(),
                     tree: tree.clone(),
-                    stack: stack_the_frame_draws_with.clone(),
+                    // The frame that takes the keys can have other clips.
+                    stack: stack_as_planned,
                     geometries: geometries.iter().map(|geometry| geometry.snapshot().clone()).collect(),
                     layers,
                     scrollbars: frame.frame_inputs.scrollbars.clone(),
@@ -1700,7 +1713,7 @@ impl ContextPresenting {
         let mut work_counts = FrameWorkCounts::default();
         let warmed_layers = if let Some(prepared) = tile_keying_attempt.take_completed() {
             let (layers, chunks_placed) =
-                prepared.into_layers_for_frame(storage, tree, &stack_the_frame_draws_with, |index, snapshot| {
+                prepared.into_layers_for_frame(storage, tree, &stack_as_planned, |index, snapshot| {
                     let geometry = &geometries[stack.space_of_layer(index).0];
                     tile_keys_by_layer[index.0].is_none() && Arc::ptr_eq(geometry.snapshot(), snapshot)
                 });

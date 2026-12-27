@@ -28,14 +28,16 @@ use crate::display_list::effect_geometry::{
     filter_may_spread_at_some_sample, filter_read_reach_in_device_pixels,
 };
 use crate::display_list::layers::{
-    AnimatedContentReach, CompositingNode, LARGEST_SUMMED_READ_REACH_OF_COMPOSITED_FILTERS_IN_DEVICE_PIXELS,
-    LayeredPlan, MAXIMUM_LAYER_COUNT_OF_LIVE_CONTENT_DRAWN_BY_ITS_RECORD, WhatThePageChangesOfPlan,
+    AnimatedContentReach, ClipThePageChanges, CompositingNode,
+    LARGEST_SUMMED_READ_REACH_OF_COMPOSITED_FILTERS_IN_DEVICE_PIXELS, LayeredPlan,
+    MAXIMUM_LAYER_COUNT_OF_LIVE_CONTENT_DRAWN_BY_ITS_RECORD, WhatThePageChangesOfPlan,
     WhyCompositorCannotCompositeEffect, WhyListIsOneLayer, rect_at_raster_scale,
 };
 use crate::display_list::placement::{
     ANTIALIASING_MARGIN_IN_DEVICE_PIXELS, CompositeClip, DepthSorting, FiltersAndClipsOfList, RasterSpace,
-    RasterSpaceAnchorKind, RasterSpaceIndex, ValuesFoldedDownSpatialChains, antialiased_reach_in_device_pixels,
-    compositor_scroll_record_of, space_and_ancestors_below_viewport, space_is_ancestor_or_self,
+    RasterSpaceAnchorKind, RasterSpaceIndex, ShapeOfCompositeClip, ValuesFoldedDownSpatialChains,
+    antialiased_reach_in_device_pixels, compositor_scroll_record_of, space_and_ancestors_below_viewport,
+    space_is_ancestor_or_self,
 };
 use crate::display_list::reach::Reach;
 use crate::display_list::storage::{DisplayListStorage, RunIndexInList};
@@ -113,6 +115,7 @@ pub(super) fn place_list(
         what_the_page_changes: WhatThePageChangesOfPlan {
             rect_moved_with_anchor_by_space_index: placed.rects_the_page_moves,
             effects_no_tile_draws: placing.effects_the_page_keeps_changing_but(&placed.effects_drawn_in_tiles),
+            clips: placing.clips_frames_composite_within(&placed.placement.runs),
         },
     };
     if plan_holds_too_many_nodes_or_spans(&plan) {
@@ -442,6 +445,37 @@ impl<'a> ListBeingPlaced<'a> {
             .iter()
             .copied()
             .filter(|effect| !effects_drawn_in_tiles.contains(effect))
+            .collect()
+    }
+
+    /// Of the clips with a space inside them, those that frames can composite the rasters of that space within, where
+    /// `placed_runs` are the runs of the list.
+    fn clips_frames_composite_within(&self, placed_runs: &[PlacedRun]) -> Vec<ClipThePageChanges> {
+        (self.tables.spaces().iter().enumerate())
+            .filter_map(|(index, space)| {
+                let node = space.clip_around()?;
+                let translation = self.tables.translation_of_clip_composited_in(
+                    self.tree,
+                    node,
+                    space.parent_index,
+                    self.geometries,
+                )?;
+                let is_drawn_in_tiles = self.list.runs().zip(placed_runs).any(|(run, placed)| {
+                    !placed.reach.is_empty()
+                        && self
+                            .tables
+                            .clip_is_in_clip_around_space(run.context.clip, RasterSpaceIndex(index))
+                        && !self.geometries[placed.location.raster_space_index.0]
+                            .raster
+                            .clip_is_left_to_composite(node)
+                });
+                Some(ClipThePageChanges {
+                    node,
+                    translation,
+                    shape: ShapeOfCompositeClip::of(&self.tree.clip_nodes[node.0 as usize].data, translation)?,
+                    is_drawn_in_tiles,
+                })
+            })
             .collect()
     }
 

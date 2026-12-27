@@ -7,7 +7,7 @@
 //! A display list packed into painted and foreign layers, nested inside composited effect groups.
 
 use crate::display_list::animated_transform_spaces::distance_page_moves_content;
-use crate::display_list::commands::{EffectNodeIndex, SpatialNodeIndex};
+use crate::display_list::commands::{ClipNodeIndex, EffectNodeIndex, SpatialNodeIndex};
 use crate::display_list::effect_geometry::{
     LARGEST_FILTER_READ_REACH_IN_DEVICE_PIXELS, filter_may_spread_at_some_sample,
 };
@@ -15,8 +15,8 @@ pub use crate::display_list::placement::{
     CompositeClip, CompositeClipPath, RasterOfPlane, RasterSpace, RasterSpaceAnchorKind, RasterSpaceIndex,
 };
 use crate::display_list::placement::{
-    EXTENT_LIMIT_IN_DEVICE_PIXELS, enclosing_int_rect_within_extent_limit, extent_limit_rect, is_finite_rect,
-    space_and_ancestors_below_viewport,
+    EXTENT_LIMIT_IN_DEVICE_PIXELS, ShapeOfCompositeClip, enclosing_int_rect_within_extent_limit, extent_limit_rect,
+    is_finite_rect, space_and_ancestors_below_viewport,
 };
 use crate::display_list::plane_spaces::space_to_frame_of_plane;
 use crate::display_list::reach::Reach;
@@ -285,6 +285,34 @@ fn corner_radii_at_raster_scale(radii: CornerRadii, factor: i32) -> CornerRadii 
     }
 }
 
+impl ShapeOfCompositeClip {
+    fn at_raster_scale(&self, factor: i32) -> Self {
+        Self {
+            rect: rect_at_raster_scale(self.rect, factor),
+            corner_radii: corner_radii_at_raster_scale(self.corner_radii, factor),
+            path: self.path.as_ref().map(|path| path.scaled(factor as f32)),
+        }
+    }
+}
+
+impl CompositeClip {
+    fn shape(&self) -> ShapeOfCompositeClip {
+        ShapeOfCompositeClip {
+            rect: self.rect,
+            corner_radii: self.corner_radii,
+            path: self.path.clone(),
+        }
+    }
+
+    fn set_shape(&mut self, shape: ShapeOfCompositeClip) {
+        ShapeOfCompositeClip {
+            rect: self.rect,
+            corner_radii: self.corner_radii,
+            path: self.path,
+        } = shape;
+    }
+}
+
 /// A transform of a space and its inverse, or none for a transform that shows nothing of the space: one with a value
 /// that is not finite, or one without an inverse of finite values.
 fn transform_and_inverse_that_show_space(transform: AffineTransform) -> Option<(AffineTransform, AffineTransform)> {
@@ -438,11 +466,24 @@ pub struct AnimatedContentReach {
 /// What changes from one tree to another where one plan of layers can be for both.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChangeWithinPlan {
-    /// How far the page moves a box at most, in device pixels along either axis.
+    /// How far the page moves a box or takes an edge of a clip outwards at most, in device pixels along either axis.
     pub farthest_move_in_device_pixels: f32,
     /// Whether frames show both trees with the same tiles, as they read all that changes only where they composite the
     /// layers.
     pub keeps_tiles: bool,
+}
+
+/// A clip that the page keeps changing, which frames composite rasters of what is inside it within.
+#[derive(Clone, Debug, PartialEq)]
+struct ClipThePageChanges {
+    node: ClipNodeIndex,
+    /// From the coordinates of the node to those of the raster space that frames composite within the clip in, in device
+    /// pixels.
+    translation: FloatPoint,
+    /// What the composite clips of the stack that are of the clip clip to, in the device pixels of the plan.
+    shape: ShapeOfCompositeClip,
+    /// Whether tiles hold something that the clip cuts in them.
+    is_drawn_in_tiles: bool,
 }
 
 /// Of the nodes that the page keeps changing, those that a plan holds for other values of.
@@ -455,6 +496,8 @@ pub(super) struct WhatThePageChangesOfPlan {
     /// The effects whose opacity frames read only where they composite the group of the effect, as no tile holds what
     /// is inside one with the effect applied, in the order of their indices.
     pub effects_no_tile_draws: Vec<EffectNodeIndex>,
+    /// The clips with spaces inside them, but for those that no frame can composite within, whose values the plan reads.
+    clips: Vec<ClipThePageChanges>,
 }
 
 /// The packed compositing tree with paint-order leaf indices for raster, damage and presentation. The first
@@ -1010,6 +1053,11 @@ impl LayerStack {
         };
         let mut stack = self.clone();
         stack.raster_scale = self.raster_scale.saturating_mul(factor);
+        for clips in stack.composite_clips_of_nodes_mut().filter(|clips| !clips.is_empty()) {
+            for clip in Arc::make_mut(clips) {
+                clip.set_shape(clip.shape().at_raster_scale(factor));
+            }
+        }
         for space in &mut stack.spaces {
             space.extent = scaled(space.extent);
             match &mut space.anchor_kind {
@@ -1027,35 +1075,12 @@ impl LayerStack {
                 _ => {}
             }
         }
-        let scale_clips = |clips: &mut Arc<[CompositeClip]>| {
-            if clips.is_empty() {
-                return;
-            }
-            for clip in Arc::make_mut(clips) {
-                clip.rect = scaled(clip.rect);
-                clip.corner_radii = corner_radii_at_raster_scale(clip.corner_radii, factor);
-                clip.path = clip.path.as_ref().map(|path| path.scaled(factor as f32));
-            }
-        };
         for node in stack.tree.iter_mut().flat_map(|group| &mut group.0) {
-            let placement = match node {
-                CompositingNode::Painted(layer) => {
-                    layer.reach = scaled(layer.reach);
-                    if let Some(clips) = &mut layer.composite_clips_inside_effect {
-                        scale_clips(clips);
-                    }
-                    &mut layer.placement
-                }
-                CompositingNode::Foreign { placement, media } => {
-                    media.reach = scaled(media.reach);
-                    placement
-                }
-                CompositingNode::EffectGroup { reach, placement, .. } => {
-                    *reach = scaled_reach(*reach);
-                    placement
-                }
-            };
-            scale_clips(&mut placement.composite_clips);
+            match node {
+                CompositingNode::Painted(layer) => layer.reach = scaled(layer.reach),
+                CompositingNode::Foreign { media, .. } => media.reach = scaled(media.reach),
+                CompositingNode::EffectGroup { reach, .. } => *reach = scaled_reach(*reach),
+            }
         }
         for swept_reach in stack.swept_reach_in_parent_space_by_space_index.iter_mut().flatten() {
             *swept_reach = scaled(*swept_reach);
@@ -1074,16 +1099,64 @@ impl LayerStack {
         stack
     }
 
+    /// The clips that every node is composited within, and for a painted layer those among them inside the effect around
+    /// it.
+    fn composite_clips_of_nodes_mut(&mut self) -> impl Iterator<Item = &mut Arc<[CompositeClip]>> {
+        self.tree.iter_mut().flat_map(|group| &mut group.0).flat_map(|node| {
+            let (placement, clips_inside_effect) = match node {
+                CompositingNode::Painted(layer) => (&mut layer.placement, layer.composite_clips_inside_effect.as_mut()),
+                CompositingNode::Foreign { placement, .. } | CompositingNode::EffectGroup { placement, .. } => {
+                    (placement, None)
+                }
+            };
+            std::iter::once(&mut placement.composite_clips).chain(clips_inside_effect)
+        })
+    }
+
+    /// The stack as frames of `tree`, which the plan holds for, composite it: within the clips that the page keeps
+    /// changing as the tree has them. None where those of the stack are as in the tree.
+    pub fn with_clips_of(&self, tree: &VisualContextTree) -> Option<LayerStack> {
+        let mut clips = self.what_the_page_changes.clips.clone();
+        for clip in &mut clips {
+            let shape = ShapeOfCompositeClip::of(&tree.clip_nodes[clip.node.0 as usize].data, clip.translation);
+            debug_assert!(shape.is_some(), "the plan holds for the tree");
+            if let Some(shape) = shape {
+                clip.shape = shape;
+            }
+        }
+        if clips == self.what_the_page_changes.clips {
+            return None;
+        }
+        let shape_of = |clip: &CompositeClip| {
+            let node = clip.node_the_page_keeps_changing?;
+            Some(&clips.iter().find(|clip| clip.node == node)?.shape)
+        };
+        let mut stack = self.clone();
+        for composite_clips in stack
+            .composite_clips_of_nodes_mut()
+            .filter(|composite_clips| composite_clips.iter().any(|clip| shape_of(clip).is_some()))
+        {
+            for composite_clip in Arc::make_mut(composite_clips) {
+                if let Some(shape) = shape_of(composite_clip) {
+                    composite_clip.set_shape(shape.at_raster_scale(self.raster_scale));
+                }
+            }
+        }
+        stack.what_the_page_changes.clips = clips;
+        Some(stack)
+    }
+
     /// What changes from `earlier` to `tree`, where a plan made under one of them, whose stack this is as planned, holds
-    /// under the other as long as the page moves no box farther than the leeway that plans give those it keeps moving:
-    /// the transforms of such boxes, and opacities between which a plan makes no difference. None where more changes.
+    /// under the other as long as the page moves no box and no edge of a clip farther than the leeway that plans give
+    /// those it keeps changing: the transforms of such boxes, such clips, and opacities between which a plan makes no
+    /// difference. None where more changes.
     pub fn change_within_plan(
         &self,
         earlier: &VisualContextTree,
         tree: &VisualContextTree,
     ) -> Option<ChangeWithinPlan> {
         debug_assert_eq!(self.raster_scale, 1);
-        let differing = tree.transforms_and_opacities_that_alone_differ_from(earlier)?;
+        let differing = tree.nodes_that_alone_differ_from(earlier)?;
         let what_the_page_changes = &self.what_the_page_changes;
         let space_or_one_around_it_moved = |space: RasterSpaceIndex| {
             space_and_ancestors_below_viewport(&self.spaces, space)
@@ -1116,14 +1189,35 @@ impl LayerStack {
                     Some(farthest.max(distance))
                 })
         })?;
+        let clips_differing: Vec<&ClipThePageChanges> = differing
+            .clips
+            .iter()
+            .map(|node| what_the_page_changes.clips.iter().find(|clip| clip.node == *node))
+            .collect::<Option<_>>()?;
+        let farthest_move = clips_differing.iter().try_fold(farthest_move, |farthest, clip| {
+            let bounds_in = |tree: &VisualContextTree| {
+                let data = &tree.clip_nodes[clip.node.0 as usize].data;
+                data.bounds()
+                    .filter(|_| ShapeOfCompositeClip::frames_can_composite_within(data, clip.translation))
+            };
+            let (bounds, earlier_bounds) = (bounds_in(tree)?, bounds_in(earlier)?);
+            let how_far_edges_are_farther_out = [
+                earlier_bounds.x - bounds.x,
+                earlier_bounds.y - bounds.y,
+                bounds.right() - earlier_bounds.right(),
+                bounds.bottom() - earlier_bounds.bottom(),
+            ];
+            Some(how_far_edges_are_farther_out.into_iter().fold(farthest, f32::max))
+        })?;
         Some(ChangeWithinPlan {
             farthest_move_in_device_pixels: farthest_move,
-            keeps_tiles: differing.effects.iter().all(|effect| {
-                what_the_page_changes
-                    .effects_no_tile_draws
-                    .binary_search(effect)
-                    .is_ok()
-            }),
+            keeps_tiles: clips_differing.iter().all(|clip| !clip.is_drawn_in_tiles)
+                && differing.effects.iter().all(|effect| {
+                    what_the_page_changes
+                        .effects_no_tile_draws
+                        .binary_search(effect)
+                        .is_ok()
+                }),
         })
     }
 

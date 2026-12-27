@@ -8,11 +8,13 @@
 //! does that moves boxes, fades them or clips them otherwise with each step of a scroll.
 
 use super::{
-    ClipData, ClipNodeData, ClipNodeIndex, EffectNode, EffectNodeData, EffectNodeIndex, EffectsData, SpatialData,
-    SpatialNodeIndex, TransformData, VisualContextTree,
+    ClipData, ClipNode, ClipNodeData, ClipNodeIndex, EffectNode, EffectNodeData, EffectNodeIndex, EffectsData,
+    SpatialData, SpatialNodeIndex, TransformData, VisualContextTree,
 };
 use crate::display_list::commands::{ClipMode, VISUAL_VIEWPORT_NODE_INDEX};
 use libgfx_rust::FloatRect;
+use libgfx_rust::path::Path;
+use std::sync::Arc;
 
 /// Nodes of CSS transforms, of effects and of clips of a tree, each kind in the order of their indices.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -78,10 +80,11 @@ impl VisualContextTree {
         }
     }
 
-    /// The nodes of CSS transforms that transform their content otherwise than in `earlier`, and the nodes of effects of
-    /// another opacity than there, where nothing else that plans of layers and tiles read differs between the trees, and
-    /// a plan reads the same of both opacities of each effect. None where more differs.
-    pub fn transforms_and_opacities_that_alone_differ_from(&self, earlier: &Self) -> Option<NodesOfTree> {
+    /// The nodes of CSS transforms that transform their content otherwise than in `earlier`, the nodes of effects of
+    /// another opacity than there, and the nodes of clips of other values, where nothing else that plans of layers and
+    /// tiles read differs between the trees, and a plan reads the same of both opacities of each effect. None where more
+    /// differs, or where one of the clips clips everything in one tree alone.
+    pub fn nodes_that_alone_differ_from(&self, earlier: &Self) -> Option<NodesOfTree> {
         if !self.differs_only_in_values_of_nodes_from(earlier) {
             return None;
         }
@@ -108,6 +111,15 @@ impl VisualContextTree {
             }
             differing.transforms.push(index);
         }
+        for (index, (node, earlier_node)) in (0u32..).zip(self.clip_nodes.iter().zip(&earlier.clip_nodes)) {
+            let place_of = |node: &ClipNode| (node.parent, node.spatial, node.clips_everything);
+            if place_of(node) != place_of(earlier_node) {
+                return None;
+            }
+            if node.data != earlier_node.data {
+                differing.clips.push(ClipNodeIndex(index));
+            }
+        }
         for (index, (node, earlier_node)) in (0u32..).zip(self.effect_nodes.iter().zip(&earlier.effect_nodes)) {
             if node == earlier_node {
                 continue;
@@ -118,6 +130,35 @@ impl VisualContextTree {
             differing.effects.push(EffectNodeIndex(index));
         }
         Some(differing)
+    }
+
+    /// The tree with the bounds of each of `clips` farther out by `leeway` on every side, and a clip to a path as one to
+    /// those bounds, for what is worked out of the tree to hold as the page changes the clips by no more than that. Clips
+    /// that clip everything, and those that leave what is outside them, stay as they are. None where all do.
+    pub fn with_leeway_around_clips(
+        &self,
+        clips: impl Iterator<Item = ClipNodeIndex>,
+        leeway: i32,
+    ) -> Option<VisualContextTree> {
+        let mut clips = clips
+            .filter(|clip| {
+                let node = &self.clip_nodes[clip.0 as usize];
+                !node.clips_everything && node.data.bounds().is_some()
+            })
+            .peekable();
+        clips.peek()?;
+        let mut tree = self.clone();
+        for clip in clips {
+            match &mut tree.clip_nodes[clip.0 as usize].data {
+                ClipNodeData::Rect(clip) => clip.rect = clip.rect.inflated(2.0 * leeway as f32, 2.0 * leeway as f32),
+                ClipNodeData::Path(clip) => {
+                    clip.bounding_rect = clip.bounding_rect.inflated_edges(leeway, leeway, leeway, leeway);
+                    clip.path = Arc::new(path_around(clip.bounding_rect.to_float()));
+                }
+                ClipNodeData::Dead => {}
+            }
+        }
+        Some(tree)
     }
 
     /// Whether the node is one of a CSS transform, which the zoom of the visual viewport is not.
@@ -176,6 +217,16 @@ impl VisualContextTree {
             Some(EffectNodeData::Effects(effects)) if !effects.needs_layer()
         )
     }
+}
+
+fn path_around(rect: FloatRect) -> Path {
+    let mut path = Path::new();
+    path.move_to(rect.top_left());
+    for corner in [rect.top_right(), rect.bottom_right(), rect.bottom_left()] {
+        path.line_to(corner);
+    }
+    path.close();
+    path
 }
 
 /// Whether a clip that intersects differs from what it was in `earlier` otherwise than as it moves with what is inside
@@ -395,7 +446,7 @@ mod tests {
     }
 
     #[test]
-    fn transforms_and_opacities_alone_differ_only_where_a_plan_reads_the_same_of_all_the_rest() {
+    fn nodes_alone_differ_only_where_a_plan_reads_the_same_of_all_the_rest() {
         let TreeWithBoxes {
             tree: earlier,
             scroller,
@@ -406,7 +457,7 @@ mod tests {
         let differing_after = |change: &dyn Fn(&mut VisualContextTree)| {
             let mut tree = earlier.clone();
             change(&mut tree);
-            tree.transforms_and_opacities_that_alone_differ_from(&earlier)
+            tree.nodes_that_alone_differ_from(&earlier)
         };
         let transforms_alone = |transforms: Vec<SpatialNodeIndex>| {
             Some(NodesOfTree {
@@ -420,11 +471,23 @@ mod tests {
                 transform_of(tree, boxes[0]).matrix = translation_matrix(0.0, 1.0, 0.0);
                 transform_of(tree, boxes[1]).origin = FloatPoint { x: 5.0, y: 5.0 };
                 effects_of(tree, groups[1]).opacity = 0.25;
+                tree.clip_nodes[clips[1].0 as usize].data = clip_of_height(201.0);
             }),
             Some(NodesOfTree {
                 transforms: boxes.to_vec(),
                 effects: vec![groups[1]],
-                clips: vec![],
+                clips: vec![clips[1]],
+            })
+        );
+        // A plan takes all of what a page clips anew to be clipped otherwise, though it moves with its box.
+        assert_eq!(
+            differing_after(&|tree| {
+                tree.clip_nodes[clips[0].0 as usize].data =
+                    clip(FloatRect::new(0.0, 50.0, 100.0, 100.0), ClipMode::Intersect);
+            }),
+            Some(NodesOfTree {
+                clips: vec![clips[0]],
+                ..Default::default()
             })
         );
         // No plan reads the zoom, which frames show plans through.
@@ -435,8 +498,11 @@ mod tests {
             transforms_alone(vec![])
         );
 
-        let changes_plans_read: [&dyn Fn(&mut VisualContextTree); 8] = [
-            &|tree| tree.clip_nodes[clips[0].0 as usize].data = clip_of_height(101.0),
+        let clip_node_of_height = |height: f32| ClipNode::new(clip_of_height(height), ClipNodeIndex::NONE, scroller);
+        let changes_plans_read: [&dyn Fn(&mut VisualContextTree); 10] = [
+            &|tree| tree.clip_nodes[clips[0].0 as usize] = clip_node_of_height(0.0),
+            &|tree| tree.clip_nodes[clips[0].0 as usize].spatial = boxes[0],
+            &|tree| tree.clip_nodes[clips[1].0 as usize].parent = clips[0],
             &|tree| effects_of(tree, groups[1]).opacity = 1.0,
             &|tree| effects_of(tree, groups[1]).isolation = true,
             &|tree| tree.effect_nodes[groups[1].0 as usize].spatial = boxes[0],
@@ -450,6 +516,63 @@ mod tests {
         for (index, change) in changes_plans_read.into_iter().enumerate() {
             assert_eq!(differing_after(change), None, "change {index}");
         }
+    }
+
+    #[test]
+    fn leeway_around_clips_takes_the_bounds_of_those_that_cut_something_farther_out() {
+        let mut tree = VisualContextTree::create_identity();
+        let mut append = |data: ClipNodeData| tree.append_clip(data, ClipNodeIndex::NONE, VISUAL_VIEWPORT_NODE_INDEX);
+        let rounded = ClipData {
+            rect: FloatRect::new(10.0, 20.5, 100.0, 50.0),
+            corner_radii: CornerRadii::uniform(8),
+            mode: ClipMode::Intersect,
+        };
+        let of_rounded_rect = append(ClipNodeData::Rect(rounded));
+        let mut triangle = Path::new();
+        triangle.move_to(FloatPoint { x: 0.5, y: 0.0 });
+        triangle.line_to(FloatPoint { x: 40.5, y: 0.0 });
+        triangle.line_to(FloatPoint { x: 0.5, y: 40.0 });
+        triangle.close();
+        let to_triangle = ClipPathData {
+            path: Arc::new(triangle),
+            bounding_rect: IntRect::new(0, 0, 41, 40),
+            fill_rule: WindingRule::EvenOdd,
+        };
+        let of_triangle = append(ClipNodeData::Path(to_triangle));
+        let of_no_leeway = [
+            clip(FloatRect::new(10.0, 20.0, 100.0, 50.0), ClipMode::Difference),
+            clip_of_height(0.0),
+        ]
+        .map(&mut append);
+        let not_named = append(clip_of_height(100.0));
+
+        let clips = [of_rounded_rect, of_triangle].into_iter().chain(of_no_leeway);
+        let with_leeway = tree.with_leeway_around_clips(clips, 7).expect("two clips have leeway");
+        let data_of = |tree: &VisualContextTree, clip: ClipNodeIndex| tree.clip_nodes[clip.0 as usize].data.clone();
+        assert!(
+            data_of(&with_leeway, of_rounded_rect)
+                == ClipNodeData::Rect(ClipData {
+                    rect: FloatRect::new(3.0, 13.5, 114.0, 64.0),
+                    ..rounded
+                })
+        );
+        let ClipNodeData::Path(with_leeway_around_triangle) = data_of(&with_leeway, of_triangle) else {
+            unreachable!("a clip to a path stays one")
+        };
+        let around_triangle = IntRect::new(-7, -7, 55, 54);
+        assert_eq!(with_leeway_around_triangle.bounding_rect, around_triangle);
+        assert_eq!(with_leeway_around_triangle.fill_rule, WindingRule::EvenOdd);
+        assert!(
+            with_leeway_around_triangle
+                .path
+                .surely_covers_rect(around_triangle.to_float(), WindingRule::EvenOdd)
+        );
+        for clip in of_no_leeway.into_iter().chain([not_named]) {
+            assert!(data_of(&with_leeway, clip) == data_of(&tree, clip), "clip {}", clip.0);
+        }
+
+        assert!(tree.with_leeway_around_clips(of_no_leeway.into_iter(), 7).is_none());
+        assert!(tree.with_leeway_around_clips(std::iter::empty(), 7).is_none());
     }
 
     #[test]
@@ -523,7 +646,11 @@ mod tests {
         assert!(!opacities_plan_layers_alike(0.0, 1.0));
 
         let TreeWithBoxes {
-            tree, boxes, groups, ..
+            tree,
+            boxes,
+            groups,
+            clips,
+            ..
         } = tree_with_boxes();
         let mut faded = tree.clone();
         effects_of(&mut faded, groups[1]).opacity = 0.25;
@@ -534,5 +661,8 @@ mod tests {
         let mut moved = tree.clone();
         transform_of(&mut moved, boxes[0]).matrix = translation_matrix(0.0, 1.0, 0.0);
         assert!(!tree.plans_layers_alike_as(&moved));
+        let mut clipped_otherwise = tree.clone();
+        clipped_otherwise.clip_nodes[clips[0].0 as usize].data = clip_of_height(101.0);
+        assert!(!tree.plans_layers_alike_as(&clipped_otherwise));
     }
 }
