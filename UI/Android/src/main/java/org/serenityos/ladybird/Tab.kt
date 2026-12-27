@@ -76,8 +76,22 @@ class Tab(
         private set
     var addressBarVisible = true
         private set
-    var topBarColor = Color.TRANSPARENT
-        private set
+    private var reportedTopBarColor = Color.TRANSPARENT
+
+    // Galaxy product pages can keep their navigation on screen without a reported header.
+    // Keep scrolling text out of the system icons even when the header probe misses.
+    val topBarColor: Int
+        get() {
+            if (reportedTopBarColor != Color.TRANSPARENT || isCrashed || isErrorPage || view == null)
+                return reportedTopBarColor
+            val address = android.net.Uri.parse(committedUrl ?: return Color.TRANSPARENT)
+            if (address.host != "www.samsung.com" && address.host != "samsung.com")
+                return Color.TRANSPARENT
+            val segments = address.pathSegments
+            if (segments.none { it.startsWith("galaxy-", ignoreCase = true) })
+                return Color.TRANSPARENT
+            return pageBackgroundColor or Color.BLACK
+        }
     var canGoBack = false
     var canGoForward = false
     var isLoading = false
@@ -190,7 +204,7 @@ class Tab(
         v.dispose()
         view = null
         addressBarVisible = true
-        topBarColor = Color.TRANSPARENT
+        reportedTopBarColor = Color.TRANSPARENT
         failPageContentRequests()
         isLoading = false
         canGoForward = false
@@ -280,7 +294,7 @@ class Tab(
         pendingResources = 0
         peakResources = 0
         themeColor = null
-        topBarColor = Color.TRANSPARENT
+        reportedTopBarColor = Color.TRANSPARENT
         favicon = null
         host.onTabStateChanged(this)
     }
@@ -365,9 +379,9 @@ class Tab(
     }
 
     override fun onTopBarColorChange(color: Int) {
-        if (topBarColor == color)
+        if (reportedTopBarColor == color)
             return
-        topBarColor = color
+        reportedTopBarColor = color
         host.onTabTopBarColorChanged(this)
     }
 
@@ -412,7 +426,7 @@ class Tab(
             return
         isCrashed = true
         addressBarVisible = true
-        topBarColor = Color.TRANSPARENT
+        reportedTopBarColor = Color.TRANSPARENT
         isLoading = false
         failPageContentRequests()
         view?.let {
