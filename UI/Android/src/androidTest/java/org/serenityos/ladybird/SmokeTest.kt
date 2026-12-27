@@ -513,6 +513,20 @@ class SmokeTest {
                 expectUnderClock(Color.rgb(0x18, 0x63, 0x36))
                 onView(withId(R.id.web_container)).perform(click())
                 expectUnderClock(Color.TRANSPARENT)
+
+                // Only the buttons take input. The two rows paint inside a transparent screen-sized shell.
+                onView(withId(R.id.web_container)).perform(click())
+                expectUnderClock(Color.rgb(0x17, 0x39, 0x69))
+                onView(withId(R.id.web_container)).perform(click())
+                expectUnderClock(Color.rgb(0x54, 0x25, 0x41))
+                // Slide the rows away while leaving the shell in place.
+                onView(withId(R.id.web_container)).perform(click())
+                expectUnderClock(Color.TRANSPARENT)
+                // A sticky row can also pass input through to the page.
+                onView(withId(R.id.web_container)).perform(click())
+                expectUnderClock(Color.rgb(0x18, 0x63, 0x36))
+                onView(withId(R.id.web_container)).perform(click())
+                expectUnderClock(Color.TRANSPARENT)
             }
         }
     }
@@ -842,7 +856,31 @@ class SmokeTest {
                             menu.style.cssText = "margin:0 16px";
                             document.body.appendChild(document.createElement("button"));
                             break;
-                        case 17: menu.remove(); break;
+                        case 17:
+                            menu.remove();
+                            document.querySelector("button").remove();
+                            break;
+                        case 18:
+                            menu.style.cssText = "position:fixed; inset:0; height:auto; background:transparent; pointer-events:none";
+                            menu.innerHTML = '<div><div style="height:56px; background:#173969">' +
+                                '<button style="position:static; pointer-events:auto"></button></div>' +
+                                '<div style="height:40px; background:#422678"></div></div>';
+                            document.querySelector("article").before(menu);
+                            break;
+                        case 19:
+                            if (document.elementFromPoint(innerWidth / 2, 1) !== document.querySelector("article"))
+                                break;
+                            menu.firstElementChild.firstElementChild.style.background = "#542541";
+                            scrollTo(0, 500);
+                            break;
+                        case 20:
+                            menu.firstElementChild.style.transform = "translateY(-100%)";
+                            break;
+                        case 21:
+                            menu.replaceChildren();
+                            menu.style.cssText = "pointer-events:none";
+                            break;
+                        case 22: menu.style.visibility = "hidden"; break;
                     }
                 });
             </script>

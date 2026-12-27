@@ -27,6 +27,8 @@ namespace Web::Painting {
 class HitTestQuery {
 public:
     [[nodiscard]] Optional<HitTestResult> hit_test(Layout::BegunRead const& read, CSSPixelPoint) const;
+    // Front to back, including boxes that let pointer input pass through.
+    [[nodiscard]] Vector<Compositing::RustFFI::NodeSlotId, 8> box_backgrounds_at_point(Layout::BegunRead const&, CSSPixelPoint) const;
     // The caret position the box hit at the point gives it, or when constraint_scope is given, the one that node's box
     // gives it wherever the point is.
     TraversalDecision hit_test_all(Layout::BegunRead const& read, CSSPixelPoint, Function<TraversalDecision(HitTestResult)> const&) const;

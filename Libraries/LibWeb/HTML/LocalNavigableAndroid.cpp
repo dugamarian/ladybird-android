@@ -91,49 +91,64 @@ struct PinnedBar {
     CSSPixels track_bottom {};
 };
 
-// The hit may be on a label or button inside the bar. Walking just its ancestors also works for bars made
-// of divs and avoids searching the whole page on every scroll.
-static PinnedBar pinned_bar(Layout::Node const* target, CSSPixelSize viewport, BarEdge edge, CSSPixels top_limit = 1)
+// The box that paints the row and the box that pins it need not be the same. In particular,
+// a transparent fixed shell can fill the screen or collapse to zero height. Neither its size nor
+// which of its controls accepts input tells us how much of the top edge the toolbar covers.
+static PinnedBar top_bar_at(Layout::BegunRead const& read, DOM::Document& document, Painting::HitTestQuery const& query, CSSPixelSize viewport, CSSPixelPoint point)
 {
-    PinnedBar bar;
-    for (auto const* node = target; node && !node->is_viewport(); node = node->parent_ptr()) {
-        auto const* box = as_if<Layout::NodeWithStyle>(node);
-        if (!box)
+    for (auto slot : query.box_backgrounds_at_point(read, point)) {
+        auto const* box = as_if<Layout::NodeWithStyle>(Painting::layout_node_for_committed_slot(read, document.layout_node_arena(), slot));
+        if (!box || !box->is_box() || box->opacity() == 0)
             continue;
-        if (box->opacity() == 0)
-            return {};
-        if (bar.box || !is_pinned_to_viewport(*box, edge))
+        bool pinned = is_pinned_to_viewport(*box, BarEdge::Top);
+        auto color = box->background_color();
+        if (!pinned && !color.alpha())
             continue;
-        auto rect = viewport_rect(*box);
-        if (spans_edge(rect, viewport, edge, top_limit)) {
-            bar.box = box;
-            if (edge == BarEdge::Bottom || box->background_color().alpha())
-                continue;
-        } else if (edge == BarEdge::Bottom || rect.height() >= 12) {
-            continue;
-        } else if (is_progress_track(rect, viewport) && box->background_color().alpha()) {
-            bar = { box, rect.bottom() };
-            continue;
-        }
 
-        // A transparent wrapper can even have zero height when its toolbar is absolutely positioned.
-        // Use the painted row on the hit path, still requiring it to span the top of the viewport.
-        for (auto const* child = target; child && child != box; child = child->parent_ptr()) {
-            auto const* row = as_if<Layout::NodeWithStyle>(child);
-            if (row && row->background_color().alpha() && spans_edge(viewport_rect(*row), viewport, edge, top_limit)) {
-                bar.box = row;
+        auto rect = viewport_rect(*box);
+        bool track = pinned && color.alpha() && is_progress_track(rect, viewport);
+        bool row = spans_edge(rect, viewport, BarEdge::Top, point.y());
+        // A button or the moving fill of a progress track must not hide the row it belongs to.
+        bool covers_top = color.alpha() == 255 && rect.bottom() >= 12 && rect.left() <= 1 && rect.right() >= viewport.width() - 1;
+        if (!track && !row && !covers_top)
+            continue;
+
+        bool visible = true;
+        bool scrolls_inside_wrapper = false;
+        for (auto const* node = box->parent_ptr(); node && !node->is_viewport(); node = node->parent_ptr()) {
+            auto const* ancestor = as_if<Layout::NodeWithStyle>(node);
+            if (!ancestor)
+                continue;
+            if (ancestor->opacity() == 0) {
+                visible = false;
                 break;
             }
+            if (pinned || !row || scrolls_inside_wrapper)
+                continue;
+            // A normal article row in a fixed scrolling pane still moves with the article.
+            if (ancestor->is_box() && ancestor->is_scroll_container() && Painting::has_committed_box(*ancestor)
+                && Painting::wheel_scrollable_axes(*ancestor).vertical)
+                scrolls_inside_wrapper = true;
+            else if (is_pinned_to_viewport(*ancestor, BarEdge::Top))
+                pinned = true;
         }
+        if (!visible)
+            continue;
+        if (track)
+            return { box, rect.bottom() };
+        if (pinned && row)
+            return { box, {} };
+        // Don't pick up a pinned row behind an opaque sheet or ordinary page content.
+        if (covers_top)
+            break;
     }
-    return bar;
+    return {};
 }
 
 static Color top_bar_color(Layout::BegunRead const& read, DOM::Document& document, Painting::HitTestQuery const& query, CSSPixelSize viewport)
 {
     auto bar_at = [&](CSSPixels x, CSSPixels y) {
-        auto hit = query.hit_test(read, { x, y });
-        return pinned_bar(hit.has_value() ? hit->layout_node(read) : nullptr, viewport, BarEdge::Top, y);
+        return top_bar_at(read, document, query, viewport, { x, y });
     };
 
     auto bar = bar_at(viewport.width() / 2, 1);
@@ -160,7 +175,21 @@ static bool has_bottom_bar(Layout::BegunRead const& read, Painting::HitTestQuery
     // A thin footer at the edge and one with a gap below it may not cover the same point.
     for (int distance : { 8, 20 }) {
         auto hit = query.hit_test(read, { viewport.width() / 2, viewport.height() - distance });
-        if (hit.has_value() && pinned_bar(hit->layout_node(read), viewport, BarEdge::Bottom).box)
+        if (!hit.has_value())
+            continue;
+        bool pinned = false;
+        for (auto const* node = hit->layout_node(read); node && !node->is_viewport(); node = node->parent_ptr()) {
+            auto const* box = as_if<Layout::NodeWithStyle>(node);
+            if (!box)
+                continue;
+            if (box->opacity() == 0) {
+                pinned = false;
+                break;
+            }
+            if (!pinned && is_pinned_to_viewport(*box, BarEdge::Bottom))
+                pinned = spans_edge(viewport_rect(*box), viewport, BarEdge::Bottom, 0);
+        }
+        if (pinned)
             return true;
     }
     return false;
