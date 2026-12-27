@@ -166,11 +166,16 @@ impl PageBuilder {
         ContextRef { clip, ..parent }
     }
 
-    /// Clips to the path along `rect` with rounded corners, as `clip-path: inset()` does.
-    pub(crate) fn clipped_to_path(&mut self, parent: ContextRef, rect: FloatRect, radius: f32) -> ContextRef {
-        let clip = self
-            .tree
-            .append_clip(clip_to_path_along(rect, radius), parent.clip, parent.spatial);
+    /// Clips to the path along `rect` with its corners rounded or cut off as far as `radius` from each.
+    pub(crate) fn clipped_to_path(
+        &mut self,
+        parent: ContextRef,
+        rect: FloatRect,
+        radius: f32,
+        corners: CornersOfPath,
+    ) -> ContextRef {
+        let clip = clip_to_path_along(rect, radius, corners);
+        let clip = self.tree.append_clip(clip, parent.clip, parent.spatial);
         ContextRef { clip, ..parent }
     }
 
@@ -414,8 +419,15 @@ fn clip_to_rect(rect: IntRect, radius: i32) -> ClipNodeData {
     })
 }
 
-/// A clip to the path along `rect` with rounded corners, which LibWeb traces so for `clip-path: inset()`.
-fn clip_to_path_along(rect: FloatRect, radius: f32) -> ClipNodeData {
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CornersOfPath {
+    /// The path is traced as by LibWeb for `clip-path: inset()`.
+    Rounded,
+    /// The path is no rounded rect, which a painter can clip to in another way.
+    CutOff,
+}
+
+fn clip_to_path_along(rect: FloatRect, radius: f32, corners: CornersOfPath) -> ClipNodeData {
     let (left, top, right, bottom) = (rect.x, rect.y, rect.right(), rect.bottom());
     let mut path = Path::new();
     path.move_to(FloatPoint {
@@ -432,11 +444,10 @@ fn clip_to_path_along(rect: FloatRect, radius: f32) -> ClipNodeData {
         let point = |(x, y)| FloatPoint { x, y };
         path.line_to(point(end_of_side));
         if radius > 0.0 {
-            let radii = FloatSize {
-                width: radius,
-                height: radius,
-            };
-            path.elliptical_arc_to(point(end_of_corner), radii, 0.0, false, true);
+            match corners {
+                CornersOfPath::Rounded => path.arc_to(point(end_of_corner), radius, false, true),
+                CornersOfPath::CutOff => path.line_to(point(end_of_corner)),
+            }
         }
     }
     path.close();
@@ -459,8 +470,14 @@ pub(crate) fn set_clip_rect(tree: &mut VisualContextTree, clipped: ContextRef, r
 }
 
 /// Has a context that `PageBuilder::clipped_to_path` made clip to the path along another rect.
-pub(crate) fn set_clip_path(tree: &mut VisualContextTree, clipped: ContextRef, rect: FloatRect, radius: f32) {
-    set_clip(tree, clipped, clip_to_path_along(rect, radius));
+pub(crate) fn set_clip_path(
+    tree: &mut VisualContextTree,
+    clipped: ContextRef,
+    rect: FloatRect,
+    radius: f32,
+    corners: CornersOfPath,
+) {
+    set_clip(tree, clipped, clip_to_path_along(rect, radius, corners));
 }
 
 pub(crate) fn set_matrix(tree: &mut VisualContextTree, moved_box: ContextRef, matrix: FloatMatrix4x4) {

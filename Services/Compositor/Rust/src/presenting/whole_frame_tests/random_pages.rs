@@ -58,7 +58,7 @@ struct MovedBox {
 
 struct ChangedClip {
     context: ContextRef,
-    is_path: bool,
+    path: Option<CornersOfPath>,
     rect_at_first: IntRect,
     /// How far the clip is inside its first rect, and how much more with each frame.
     insets: [i32; 4],
@@ -82,10 +82,9 @@ impl ChangedClip {
         let rect = self.rect_at_first.inflated_edges(top, right, bottom, left);
         let rect = IntRect::new(rect.x, rect.y, rect.width.max(0), rect.height.max(0));
         let radius = self.radius.min(rect.width / 2).min(rect.height / 2);
-        if self.is_path {
-            set_clip_path(tree, self.context, rect.to_float(), radius as f32);
-        } else {
-            set_clip_rect(tree, self.context, rect, radius);
+        match self.path {
+            Some(corners) => set_clip_path(tree, self.context, rect.to_float(), radius as f32, corners),
+            None => set_clip_rect(tree, self.context, rect, radius),
         }
     }
 }
@@ -176,17 +175,22 @@ impl RandomPage {
 
     fn clipped(&mut self, parent: ContextRef, rect: IntRect) -> ContextRef {
         let radius = if self.random.one_in(2) { 0 } else { 3 * UNIT };
-        let is_path = self.random.one_in(2);
-        let context = if is_path {
-            self.page.clipped_to_path(parent, rect.to_float(), radius as f32)
-        } else {
-            self.page.clipped(parent, rect, radius)
+        let path = match self.random.below(4) {
+            0 => Some(CornersOfPath::Rounded),
+            1 => Some(CornersOfPath::CutOff),
+            _ => None,
+        };
+        let context = match path {
+            Some(corners) => self
+                .page
+                .clipped_to_path(parent, rect.to_float(), radius as f32, corners),
+            None => self.page.clipped(parent, rect, radius),
         };
         if self.random.one_in(2) {
             self.lines.push(format!("c{} is changed", context.clip.0));
             self.changed_clips.push(ChangedClip {
                 context,
-                is_path,
+                path,
                 rect_at_first: rect,
                 insets: [0; 4],
                 steps: [0; 4],

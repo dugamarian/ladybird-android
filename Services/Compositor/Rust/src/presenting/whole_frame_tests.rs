@@ -20,7 +20,7 @@ use crate::host::{FfiCompositorCoreHost, FfiOverlayLabel, Host, PendingFrame, We
 use crate::layer_plan::{LayerPlanForFrame, StackPreparationTask};
 use crate::overlays::{CompositorLayersOverlayState, ContextOverlays, OverlayLabel, OverlayLabelShaper, UIOverlays};
 use crate::page_for_testing::{
-    Page, PageBuilder, color_of_part, set_clip_path, set_clip_rect, set_matrix, set_opacity,
+    CornersOfPath, Page, PageBuilder, color_of_part, set_clip_path, set_clip_rect, set_matrix, set_opacity,
 };
 use crate::raster_host::RasterHost;
 use crate::raster_host::software_raster_for_testing::{
@@ -1271,7 +1271,7 @@ fn section_widened_by_script(viewport_size: IntSize, step: i32) -> Scenario {
     let bounds = IntRect::new(0, height * 3 / 4, width, height * 2 / 3);
     let inset_at = move |offset: i32| (1.0 - offset as f32 / height as f32).max(0.0) * width as f32 / 8.0;
     let rect_shown_at = move |offset: i32| bounds.to_float().inflated(-2.0 * inset_at(offset), 0.0);
-    let section = page.clipped_to_path(document, rect_shown_at(0), inset_at(0));
+    let section = page.clipped_to_path(document, rect_shown_at(0), inset_at(0), CornersOfPath::Rounded);
     add_stripes(&mut page, bounds, 9000, section);
     Scenario {
         name: "section widened by script",
@@ -1280,7 +1280,15 @@ fn section_widened_by_script(viewport_size: IntSize, step: i32) -> Scenario {
         change_before_frame: Box::new(move |presented, frame| {
             let offset = offset_down_and_up(frame, step, 2 * height);
             presented.scroll_to(document.spatial, offset);
-            presented.change_tree(|tree| set_clip_path(tree, section, rect_shown_at(offset), inset_at(offset)));
+            presented.change_tree(|tree| {
+                set_clip_path(
+                    tree,
+                    section,
+                    rect_shown_at(offset),
+                    inset_at(offset),
+                    CornersOfPath::Rounded,
+                );
+            });
         }),
     }
 }
@@ -1547,7 +1555,7 @@ fn frames_with_a_clip_changed_by_script_wait_for_no_plan() {
             let height_at = |frame: i32| if step < 0 { 900 } else { 100 } + step * frame;
             let rect_at = |frame: i32| IntRect::new(bounds.x, bounds.y, bounds.width, height_at(frame));
             let section = if clips_to_path {
-                page.clipped_to_path(document, rect_at(0).to_float(), 12.0)
+                page.clipped_to_path(document, rect_at(0).to_float(), 12.0, CornersOfPath::Rounded)
             } else {
                 page.clipped(document, rect_at(0), 12)
             };
@@ -1561,7 +1569,7 @@ fn frames_with_a_clip_changed_by_script_wait_for_no_plan() {
                 presented.scroll_to(document.spatial, (step.abs() * frame).min(1700));
                 presented.change_tree(|tree| {
                     if clips_to_path {
-                        set_clip_path(tree, section, rect_at(frame).to_float(), 12.0);
+                        set_clip_path(tree, section, rect_at(frame).to_float(), 12.0, CornersOfPath::Rounded);
                     } else {
                         set_clip_rect(tree, section, rect_at(frame), 12);
                     }
@@ -1829,14 +1837,14 @@ fn a_clip_that_a_script_changes_alone_is_shown_as_it_is() {
         FrostedPillInStuckGroup,
     }
     let bounds = IntRect::new(40, 150, 160, 200);
-    let show_clip_changed = |clips_to_path: bool, (inset_step, radius_step): (i32, i32), content: Content| {
+    type Steps = (i32, i32);
+    let show_clip_changed = |path: Option<CornersOfPath>, (inset_step, radius_step): Steps, content: Content| {
         let mut page = PageBuilder::new(SMALL_VIEWPORT, 1200);
         let document = page.document;
         add_stripes(&mut page, IntRect::new(0, 100, 300, 400), 7270, document);
-        let section = if clips_to_path {
-            page.clipped_to_path(document, bounds.to_float(), 0.0)
-        } else {
-            page.clipped(document, bounds, 0)
+        let section = match path {
+            Some(corners) => page.clipped_to_path(document, bounds.to_float(), 0.0, corners),
+            None => page.clipped(document, bounds, 0),
         };
         let context = match content {
             Content::Fill => section,
@@ -1859,10 +1867,9 @@ fn a_clip_that_a_script_changes_alone_is_shown_as_it_is() {
             presented.change_tree(|tree| {
                 let rect = bounds.inflated_edges(-inset_step * frame, 0, 0, -inset_step * frame);
                 let radius = radius_step * frame;
-                if clips_to_path {
-                    set_clip_path(tree, section, rect.to_float(), radius as f32);
-                } else {
-                    set_clip_rect(tree, section, rect, radius);
+                match path {
+                    Some(corners) => set_clip_path(tree, section, rect.to_float(), radius as f32, corners),
+                    None => set_clip_rect(tree, section, rect, radius),
                 }
                 // The group has layers of its own for a while after the script last faded it.
                 if matches!(content, Content::FadedGroup) {
@@ -1872,7 +1879,7 @@ fn a_clip_that_a_script_changes_alone_is_shown_as_it_is() {
             presented.present();
             presented.assert_latest_frame_shows_page(&format!(
                 "{frame} of a {content:?} in a clip that is inset by {inset_step} and rounded by {radius_step} a frame, a \
-                 path: {clips_to_path}"
+                 path: {path:?}"
             ));
         }
     };
@@ -1882,9 +1889,9 @@ fn a_clip_that_a_script_changes_alone_is_shown_as_it_is() {
         Content::FrostedGroup,
         Content::FrostedPillInStuckGroup,
     ] {
-        for clips_to_path in [false, true] {
+        for path in [None, Some(CornersOfPath::Rounded), Some(CornersOfPath::CutOff)] {
             for steps in [(3, 0), (0, 4)] {
-                show_clip_changed(clips_to_path, steps, content);
+                show_clip_changed(path, steps, content);
             }
         }
     }

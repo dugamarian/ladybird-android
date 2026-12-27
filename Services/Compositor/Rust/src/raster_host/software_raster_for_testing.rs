@@ -29,7 +29,7 @@ use crate::webgl::host::{ContextOptions, DefaultBuffers, ImageCopy, PresentOutco
 use libcompositing_rust::display_list::commands::{CanvasId, ClipMode, ImageFrameResourceId, ReplayClip, ReplayLayer};
 use libcompositing_rust::host::{
     CanvasAtStart, FfiImageSource as FfiPaintedImageSource, FfiPaint, FfiRasterPainter, FfiShape, GlyphRunDraw,
-    ImageDraw, PaintSourceKind, RasterDraw, ShapeKind, Stroke, SurfaceDraw,
+    ImageDraw, PaintSourceKind, RasterDraw, RoundedRect, ShapeKind, Stroke, SurfaceDraw,
 };
 use libcompositing_rust::ipc_types::Web_Bindings_PredefinedColorSpace;
 use libgfx_rust::filter::Filter;
@@ -163,7 +163,7 @@ impl Bitmap {
     }
 }
 
-/// A rect or rounded rect in device pixels.
+/// A rect or rounded rect, in device pixels or in the coordinates that a matrix maps to these.
 #[derive(Clone, Copy, Debug)]
 struct DeviceShape {
     rect: FloatRect,
@@ -200,26 +200,34 @@ impl DeviceShape {
         IntRect::new(left, top, (right - left).max(0), (bottom - top).max(0))
     }
 
-    /// Whether the shape holds the center of a pixel that its rect holds the center of.
-    fn holds_pixel_within_rect(&self, x: i32, y: i32) -> bool {
-        let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+    /// Whether the shape holds a point that its rect holds.
+    fn holds_point_within_rect(&self, x: f64, y: f64) -> bool {
         let [top_left, top_right, bottom_right, bottom_left] = self.corner_radii;
-        let rounds_off = |radius: FloatSize, from_side: f32, from_end: f32| {
-            if from_side >= radius.width || from_end >= radius.height {
+        let rounds_off = |radius: FloatSize, from_side: f64, from_end: f64| {
+            let (width, height) = (f64::from(radius.width), f64::from(radius.height));
+            if from_side >= width || from_end >= height {
                 return false;
             }
-            let (across, along) = (
-                (radius.width - from_side) / radius.width,
-                (radius.height - from_end) / radius.height,
-            );
+            let (across, along) = ((width - from_side) / width, (height - from_end) / height);
             across * across + along * along > 1.0
         };
-        let (from_left, from_right) = (x - self.rect.x, self.rect.right() - x);
-        let (from_top, from_bottom) = (y - self.rect.y, self.rect.bottom() - y);
+        let (from_left, from_right) = (x - f64::from(self.rect.x), f64::from(self.rect.right()) - x);
+        let (from_top, from_bottom) = (y - f64::from(self.rect.y), f64::from(self.rect.bottom()) - y);
         !(rounds_off(top_left, from_left, from_top)
             || rounds_off(top_right, from_right, from_top)
             || rounds_off(bottom_right, from_right, from_bottom)
             || rounds_off(bottom_left, from_left, from_bottom))
+    }
+
+    fn holds_point(&self, x: f64, y: f64) -> bool {
+        (f64::from(self.rect.x)..f64::from(self.rect.right())).contains(&x)
+            && (f64::from(self.rect.y)..f64::from(self.rect.bottom())).contains(&y)
+            && self.holds_point_within_rect(x, y)
+    }
+
+    /// Whether the shape holds the center of a pixel that its rect holds the center of.
+    fn holds_pixel_within_rect(&self, x: i32, y: i32) -> bool {
+        self.holds_point_within_rect(f64::from(x) + 0.5, f64::from(y) + 0.5)
     }
 
     fn holds_pixel(&self, x: i32, y: i32) -> bool {
@@ -293,23 +301,37 @@ fn lines_around(path: &PathGeometryData) -> Vec<[(f64, f64); 2]> {
     lines
 }
 
-/// The device pixels of a rect whose centers a path holds.
-struct PixelsWithinPath {
+/// The device pixels of a rect whose centers a path or a rounded rect holds. The centers are mapped to the coordinates
+/// of the shape and not the shape to the pixels, whose rounding would depend on where the surface is that is drawn into.
+struct PixelsWithinShape {
     rect: IntRect,
     are_within: Vec<bool>,
 }
 
-impl PixelsWithinPath {
-    fn of(rect: IntRect, path: &PathGeometryData, winding_rule: WindingRule, matrix: AffineTransform) -> Self {
+impl PixelsWithinShape {
+    /// What a scale and a translation along one axis map to the center of a pixel.
+    fn mapped_to_center_of(pixel: i32, scale: f32, translation: f32) -> f64 {
+        (f64::from(pixel) + 0.5 - f64::from(translation)) / f64::from(scale)
+    }
+
+    fn of_rounded_rect(rect: IntRect, rounded_rect: &DeviceShape, matrix: AffineTransform) -> Self {
+        let are_within = (rect.y..rect.bottom())
+            .flat_map(|y| (rect.x..rect.right()).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                rounded_rect.holds_point(
+                    Self::mapped_to_center_of(x, matrix.a(), matrix.e()),
+                    Self::mapped_to_center_of(y, matrix.d(), matrix.f()),
+                )
+            })
+            .collect();
+        Self { rect, are_within }
+    }
+
+    fn of_path(rect: IntRect, path: &PathGeometryData, winding_rule: WindingRule, matrix: AffineTransform) -> Self {
         let lines = lines_around(path);
-        // The centers are mapped to the path and not the path to the pixels, whose rounding would depend on where the
-        // surface is that the path is drawn into.
-        let center_in_path = |pixel: i32, scale: f32, translation: f32| {
-            (f64::from(pixel) + 0.5 - f64::from(translation)) / f64::from(scale)
-        };
         let mut are_within = Vec::new();
         for y in rect.y..rect.bottom() {
-            let y = center_in_path(y, matrix.d(), matrix.f());
+            let y = Self::mapped_to_center_of(y, matrix.d(), matrix.f());
             let crossings: Vec<(f64, i32)> = lines
                 .iter()
                 .filter_map(|&[from, to]| {
@@ -319,7 +341,7 @@ impl PixelsWithinPath {
                 })
                 .collect();
             are_within.extend((rect.x..rect.right()).map(|x| {
-                let x = center_in_path(x, matrix.a(), matrix.e());
+                let x = Self::mapped_to_center_of(x, matrix.a(), matrix.e());
                 let turns: i32 = crossings
                     .iter()
                     .filter(|(crossing, _)| *crossing <= x)
@@ -341,12 +363,12 @@ impl PixelsWithinPath {
 }
 
 /// The device pixels that can be painted: those of a rect, less those that some shape rounds off or cuts out and those
-/// past some path.
+/// past some path or some rounded rect that need not be at whole pixels.
 #[derive(Clone)]
 struct DeviceClip {
     bounds: IntRect,
     shapes_and_modes: Vec<(DeviceShape, ClipMode)>,
-    paths: Vec<Rc<PixelsWithinPath>>,
+    pixels_within_shapes: Vec<Rc<PixelsWithinShape>>,
 }
 
 impl DeviceClip {
@@ -354,7 +376,7 @@ impl DeviceClip {
         Self {
             bounds,
             shapes_and_modes: Vec::new(),
-            paths: Vec::new(),
+            pixels_within_shapes: Vec::new(),
         }
     }
 
@@ -366,6 +388,16 @@ impl DeviceClip {
             }
         }
         self.shapes_and_modes.push((shape, mode));
+    }
+
+    fn cut_to_rounded_rect(&mut self, rounded_rect: &RoundedRect, matrix: AffineTransform) {
+        let &RoundedRect { rect, corner_radii } = rounded_rect;
+        self.bounds = self.bounds.intersected(enclosing_int_rect(matrix.map_rect(rect)));
+        if PAINTS_PIXELS.get() {
+            let shape = DeviceShape { rect, corner_radii };
+            let pixels = PixelsWithinShape::of_rounded_rect(self.bounds, &shape, matrix);
+            self.pixels_within_shapes.push(Rc::new(pixels));
+        }
     }
 
     fn cut_to_path(&mut self, path: &PathGeometryData, winding_rule: WindingRule, matrix: AffineTransform) {
@@ -380,8 +412,8 @@ impl DeviceClip {
         let bounds_of_path = matrix.map_rect(FloatRect::new(left, top, right - left, bottom - top));
         self.bounds = self.bounds.intersected(enclosing_int_rect(bounds_of_path));
         if PAINTS_PIXELS.get() {
-            let pixels = PixelsWithinPath::of(self.bounds, path, winding_rule, matrix);
-            self.paths.push(Rc::new(pixels));
+            let pixels = PixelsWithinShape::of_path(self.bounds, path, winding_rule, matrix);
+            self.pixels_within_shapes.push(Rc::new(pixels));
         }
     }
 
@@ -389,7 +421,7 @@ impl DeviceClip {
         self.shapes_and_modes
             .iter()
             .all(|(shape, mode)| shape.holds_pixel(x, y) == (*mode == ClipMode::Intersect))
-            && self.paths.iter().all(|path| path.holds_pixel(x, y))
+            && self.pixels_within_shapes.iter().all(|pixels| pixels.holds_pixel(x, y))
     }
 }
 
@@ -935,6 +967,7 @@ unsafe extern "C" fn begin_painting(
             paints_on_gpu: true,
             set_matrix,
             push_clip,
+            push_clip_rounded_rect,
             push_clip_path,
             push_layer,
             pop,
@@ -980,6 +1013,15 @@ unsafe extern "C" fn push_clip(context: *mut c_void, clip: *const ReplayClip) {
     let canvas = canvas_of(context);
     canvas.save(false);
     canvas.cut_clip(clip.rect, sizes_of_corner_radii(clip.corner_radii), clip.mode);
+}
+
+unsafe extern "C" fn push_clip_rounded_rect(context: *mut c_void, rounded_rect: *const RoundedRect) {
+    let canvas = canvas_of(context);
+    canvas.save(false);
+    // SAFETY: The replay lends the rounded rect for the call.
+    canvas
+        .clip
+        .cut_to_rounded_rect(unsafe { &*rounded_rect }, canvas.matrix);
 }
 
 unsafe extern "C" fn push_clip_path(
@@ -1553,6 +1595,41 @@ mod tests {
                     "the pixel at ({x}, {y}) of the path filled by {winding_rule:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_clip_to_a_rounded_rect_leaves_the_pixels_that_one_to_the_path_along_it_does() {
+        let point = |x: f32, y: f32| FloatPoint { x, y };
+        let size = |width: f32, height: f32| FloatSize { width, height };
+        let corner_radii = [size(2.5, 3.5), size(4.0, 4.0), size(0.0, 0.0), size(6.5, 2.0)];
+        let mut path = Path::new();
+        path.move_to(point(3.0, 2.25));
+        path.line_to(point(9.0, 2.25));
+        path.elliptical_arc_to(point(13.0, 6.25), corner_radii[1], 0.0, false, true);
+        path.line_to(point(13.0, 12.0));
+        path.line_to(point(7.0, 12.0));
+        path.elliptical_arc_to(point(0.5, 10.0), corner_radii[3], 0.0, false, true);
+        path.line_to(point(0.5, 5.75));
+        path.elliptical_arc_to(point(3.0, 2.25), corner_radii[0], 0.0, false, true);
+        path.close();
+        let rounded_rect = RoundedRect {
+            rect: FloatRect::new(0.5, 2.25, 12.5, 9.75),
+            corner_radii,
+        };
+        for (scale, translation) in [(1.0, 0.0), (1.0, 0.375), (2.625, -3.0), (0.5, 1.25)] {
+            let matrix = AffineTransform::new(scale, 0.0, 0.0, scale, translation, 2.0 * translation);
+            let clip_cut_by = |cut: &dyn Fn(&mut DeviceClip)| {
+                let mut clip = DeviceClip::within(IntRect::new(0, 0, 40, 40));
+                cut(&mut clip);
+                let pixels = (0..40).flat_map(|y| (0..40).map(move |x| (x, y)));
+                let pixels: Vec<_> = pixels.filter(|&(x, y)| clip.holds_pixel_within_bounds(x, y)).collect();
+                (clip.bounds, pixels)
+            };
+            let of_rounded_rect = clip_cut_by(&|clip| clip.cut_to_rounded_rect(&rounded_rect, matrix));
+            let of_path = clip_cut_by(&|clip| clip.cut_to_path(&path.geometry_data(), WindingRule::Nonzero, matrix));
+            assert_eq!(of_rounded_rect, of_path, "scaled by {scale} and moved by {translation}");
+            assert!(!of_path.1.is_empty());
         }
     }
 

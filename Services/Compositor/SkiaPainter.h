@@ -122,6 +122,7 @@ private:
 
     void set_matrix(Gfx::FloatMatrix4x4 const&);
     void push_clip(Compositing::ReplayClip const&);
+    void push_clip_rounded_rect(Compositing::RustFFI::RoundedRect const&);
     void push_clip_path(Gfx::PathData const&, u64 path_identity, Gfx::WindingRule);
     void clip_path_bytes(ReadonlyBytes, Gfx::WindingRule, Compositing::ClipMode);
     void push_transform(Gfx::AffineTransform const&);

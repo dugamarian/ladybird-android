@@ -271,6 +271,7 @@ pub struct FfiRasterPainter {
     pub paints_on_gpu: bool,
     pub set_matrix: unsafe extern "C" fn(*mut c_void, *const FloatMatrix4x4),
     pub push_clip: unsafe extern "C" fn(*mut c_void, *const ReplayClip),
+    pub push_clip_rounded_rect: unsafe extern "C" fn(*mut c_void, *const RoundedRect),
     /// Takes the contours of the path, the identity of the path, and the fill rule.
     pub push_clip_path: unsafe extern "C" fn(*mut c_void, *const PathGeometryData, u64, WindingRule),
     pub push_layer: unsafe extern "C" fn(*mut c_void, *const ReplayLayer),
@@ -350,6 +351,11 @@ impl ReplayPainter for FfiRasterPainter {
     fn push_clip(&mut self, clip: &ReplayClip) {
         // SAFETY: The C++ painter reads the clip synchronously.
         unsafe { (self.push_clip)(self.context, clip) };
+    }
+
+    fn push_clip_rounded_rect(&mut self, rounded_rect: &RoundedRect) {
+        // SAFETY: The C++ painter reads the rounded rect synchronously.
+        unsafe { (self.push_clip_rounded_rect)(self.context, rounded_rect) };
     }
 
     fn push_clip_path(&mut self, path: &Path, winding_rule: WindingRule) {

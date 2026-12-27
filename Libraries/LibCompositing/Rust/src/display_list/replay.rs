@@ -172,6 +172,7 @@ pub trait ReplayPainter {
 
     fn set_matrix(&mut self, matrix: &FloatMatrix4x4);
     fn push_clip(&mut self, clip: &ReplayClip);
+    fn push_clip_rounded_rect(&mut self, rounded_rect: &RoundedRect);
     fn push_clip_path(&mut self, path: &Path, winding_rule: WindingRule);
     fn push_layer(&mut self, layer: &ReplayLayer);
     fn pop(&mut self);
@@ -357,7 +358,13 @@ impl<'p, Painter: ReplayPainter + ?Sized> ReplayCanvas<'p, Painter> {
             let [x, y, width, height] = path.bounding_box();
             self.clip_to(FloatRect::new(x, y, width, height));
         }
-        self.painter.push_clip_path(path, winding_rule);
+        // A GPU works out how much of each pixel a rounded rect covers as it draws within one. To clip to other curves it
+        // takes a mask of them, which is painted and uploaded anew for each raster that is drawn within the clip.
+        if let Some((rect, corner_radii)) = path.as_rounded_rect() {
+            self.painter.push_clip_rounded_rect(&RoundedRect { rect, corner_radii });
+        } else {
+            self.painter.push_clip_path(path, winding_rule);
+        }
     }
 
     /// `bounds` hold the path, in the coordinates of the matrix.
@@ -3419,8 +3426,8 @@ mod tests {
     use crate::visual_context::test_nodes;
     use crate::visual_context::test_nodes::effects;
     use crate::visual_context::{
-        BackdropFilterData, BackfaceVisibilityData, ClipMode, EffectsData, MaskData, MaskLayerOrigin, SpatialData,
-        TransformData,
+        BackdropFilterData, BackfaceVisibilityData, ClipMode, ClipPathData, EffectsData, MaskData, MaskLayerOrigin,
+        SpatialData, TransformData,
     };
     use ak::math;
     use libgfx_rust::{
@@ -3523,6 +3530,8 @@ mod tests {
     enum PainterEvent {
         SetMatrix(FloatMatrix4x4),
         PushClip(FloatRect),
+        PushClipRoundedRect(RoundedRect),
+        PushClipPath,
         PushLayer(f32),
         Pop,
         PushPlaneClip(Vec<FloatVector3>),
@@ -3585,8 +3594,11 @@ mod tests {
         fn push_clip(&mut self, clip: &ReplayClip) {
             self.events.push(PainterEvent::PushClip(clip.rect));
         }
+        fn push_clip_rounded_rect(&mut self, rounded_rect: &RoundedRect) {
+            self.events.push(PainterEvent::PushClipRoundedRect(*rounded_rect));
+        }
         fn push_clip_path(&mut self, _path: &Path, _winding_rule: WindingRule) {
-            unreachable!("these tests build no clip paths");
+            self.events.push(PainterEvent::PushClipPath);
         }
         fn push_layer(&mut self, layer: &ReplayLayer) {
             self.events.push(PainterEvent::PushLayer(layer.opacity));
@@ -3880,6 +3892,54 @@ mod tests {
         assert_eq!(
             replay_image(image, Some(context_of(ClipNodeIndex::NONE, child))),
             [false]
+        );
+    }
+
+    #[test]
+    fn a_clip_to_a_path_along_a_rounded_rect_is_one_to_the_rounded_rect() {
+        let point = |x, y| FloatPoint { x, y };
+        let radii = FloatSize {
+            width: 8.5,
+            height: 4.0,
+        };
+        let events_of_clip_to = |trace_corner: &dyn Fn(&mut Path, FloatPoint)| {
+            let mut path = Path::new();
+            path.move_to(point(10.0, 20.0));
+            path.line_to(point(91.5, 20.0));
+            trace_corner(&mut path, point(100.0, 24.0));
+            path.line_to(point(100.0, 70.0));
+            path.line_to(point(10.0, 70.0));
+            path.close();
+            let mut tree = identity_tree();
+            let clip = tree.append_clip(
+                ClipNodeData::Path(ClipPathData {
+                    bounding_rect: IntRect::new(10, 20, 90, 50),
+                    path: Arc::new(path),
+                    fill_rule: WindingRule::EvenOdd,
+                }),
+                ClipNodeIndex::NONE,
+                VISUAL_VIEWPORT_NODE_INDEX,
+            );
+            let clipped = context_of(clip, EffectNodeIndex::NONE);
+            let mut runs = [run(VISUAL_VIEWPORT_NODE_INDEX, clipped, IntRect::new(40, 40, 10, 10))];
+            replay_selection(&tree, &mut runs, 8, ReplaySelection::default()).events
+        };
+        let square = FloatSize::default();
+        let rounded_rect = RoundedRect {
+            rect: FloatRect::new(10.0, 20.0, 90.0, 50.0),
+            corner_radii: [square, radii, square, square],
+        };
+        assert_eq!(
+            events_of_clip_to(&|path, end| path.elliptical_arc_to(end, radii, 0.0, false, true)),
+            vec![
+                PainterEvent::PushClipRoundedRect(rounded_rect),
+                PainterEvent::Run(0),
+                PainterEvent::Pop,
+            ]
+        );
+        assert_eq!(
+            events_of_clip_to(&|path, end| path.line_to(end)),
+            vec![PainterEvent::PushClipPath, PainterEvent::Run(0), PainterEvent::Pop]
         );
     }
 

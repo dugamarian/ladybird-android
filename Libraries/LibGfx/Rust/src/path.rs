@@ -27,6 +27,7 @@ pub(crate) mod geometry;
 mod glyph_outlines;
 mod hit_test;
 mod measure;
+mod rounded_rect;
 mod stroke;
 mod svg_text;
 
@@ -283,6 +284,12 @@ impl Path {
     /// Whether the fill of the path surely covers all of the rect (see [`hit_test::surely_covers_rect`]).
     pub fn surely_covers_rect(&self, rect: FloatRect, winding_rule: WindingRule) -> bool {
         hit_test::surely_covers_rect(&self.geometry, rect, winding_rule)
+    }
+
+    /// The rect with rounded corners that the fill of the path is, where it is one: the rect, and the horizontal and
+    /// vertical radius of each corner, clockwise from the top left one (see [`rounded_rect::rounded_rect_around`]).
+    pub fn as_rounded_rect(&self) -> Option<(FloatRect, [FloatSize; 4])> {
+        rounded_rect::rounded_rect_around(&self.geometry)
     }
 
     /// The outline of the area that stroking this path with the given style covers, as a path to fill with the

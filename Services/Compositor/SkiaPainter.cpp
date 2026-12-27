@@ -166,6 +166,7 @@ struct SkiaPainter::PainterCallbacks {
             .paints_on_gpu = painter.m_resources.skia_backend_context() != nullptr,
             .set_matrix = [](void* context, Gfx::FloatMatrix4x4 const* matrix) { PainterCallbacks::painter(context).set_matrix(*matrix); },
             .push_clip = [](void* context, ReplayClip const* clip) { PainterCallbacks::painter(context).push_clip(*clip); },
+            .push_clip_rounded_rect = [](void* context, RustFFI::RoundedRect const* rounded_rect) { PainterCallbacks::painter(context).push_clip_rounded_rect(*rounded_rect); },
             .push_clip_path = [](void* context, Gfx::FFI::PathGeometryData const* path, u64 path_identity, Gfx::WindingRule winding_rule) { PainterCallbacks::painter(context).push_clip_path(Gfx::PathData::from_ffi(*path), path_identity, winding_rule); },
             .push_layer = [](void* context, ReplayLayer const* layer) { PainterCallbacks::painter(context).push_layer(*layer); },
             .pop = [](void* context) { PainterCallbacks::painter(context).pop(); },
@@ -204,11 +205,12 @@ static SkRRect to_skia_rrect(auto const& rect, Gfx::CornerRadii const& corner_ra
     return rrect;
 }
 
-// NB: MakeRectXY() rounds the corners of scrollbar thumbs differently than setRectRadii().
+// NB: MakeRectXY() rounds the corners of scrollbar thumbs differently than setRectRadii(), which can also have equal radii
+//     that fill a side differ in their last bit. A GPU then clips to the rounded rect through a mask.
 static SkRRect to_skia_rrect(RustFFI::RoundedRect const& rounded_rect)
 {
     auto const& radii = rounded_rect.corner_radii;
-    if (radii[0].width() == radii[0].height() && radii[1] == radii[0] && radii[2] == radii[0] && radii[3] == radii[0])
+    if (radii[1] == radii[0] && radii[2] == radii[0] && radii[3] == radii[0])
         return SkRRect::MakeRectXY(to_skia_rect(rounded_rect.rect), radii[0].width(), radii[0].height());
     SkVector skia_radii[4];
     for (size_t i = 0; i < 4; ++i)
@@ -929,6 +931,13 @@ void SkiaPainter::push_clip(ReplayClip const& clip)
     auto& canvas = surface().canvas();
     canvas.save();
     clip_to_rounded_rect(canvas, clip.rect, clip.corner_radii, clip.mode == ClipMode::Difference ? SkClipOp::kDifference : SkClipOp::kIntersect, clip.anti_aliased);
+}
+
+void SkiaPainter::push_clip_rounded_rect(RustFFI::RoundedRect const& rounded_rect)
+{
+    auto& canvas = surface().canvas();
+    canvas.save();
+    canvas.clipRRect(to_skia_rrect(rounded_rect), true);
 }
 
 void SkiaPainter::push_clip_path(Gfx::PathData const& path, u64 path_identity, Gfx::WindingRule winding_rule)
