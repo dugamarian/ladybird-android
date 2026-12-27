@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clips</title>
+<style>
+    body {
+        margin: 0;
+        font: 20px/1.5 sans-serif;
+        color: #222;
+        background: white;
+    }
+    p {
+        margin: 0;
+        padding: 15vh 24px;
+    }
+    .section {
+        padding: 48px 24px;
+        color: white;
+    }
+    .section h2 {
+        margin: 0 0 24px;
+        font-size: 40px;
+        text-align: center;
+    }
+    .card {
+        height: 40vh;
+        margin-top: 24px;
+        border-radius: 24px;
+        background: rgb(255 255 255 / 0.2);
+    }
+    .track {
+        height: 250vh;
+    }
+    .stage {
+        position: sticky;
+        top: 0;
+        height: 100vh;
+    }
+    .side {
+        position: absolute;
+        inset: 0;
+        padding: 40vh 24px 0;
+        box-sizing: border-box;
+        font-size: 40px;
+        color: white;
+    }
+    .side.over {
+        text-align: right;
+    }
+</style>
+<body>
+<script>
+    const picture = seed => `
+        repeating-radial-gradient(circle at ${(seed * 37) % 100}% ${(seed * 53) % 100}%, hsl(${seed * 50} 80% 60% / 0.6) 0 12px, transparent 12px 48px),
+        linear-gradient(${seed * 40}deg, hsl(${seed * 50} 70% 40%), hsl(${seed * 50 + 120} 70% 20%))`;
+    const text = "Words between the sections, which scroll as they are. ".repeat(4);
+    const widened = [], uncovered = [];
+    for (let seed = 1; seed <= 6; ++seed) {
+        const section = document.createElement("div");
+        section.className = "section";
+        section.style.background = picture(seed);
+        section.innerHTML = `<h2>Widened by the script</h2><div class="card"></div><div class="card"></div><div class="card"></div>`;
+        widened.push(section);
+
+        const track = document.createElement("div");
+        track.className = "track";
+        track.innerHTML = `
+            <div class="stage">
+                <div class="side">Before</div>
+                <div class="side over">After</div>
+            </div>`;
+        const [before, after] = track.querySelectorAll(".side");
+        before.style.background = picture(seed + 20);
+        after.style.background = picture(seed + 40);
+        uncovered.push({ track, after, inCircle: seed % 2 == 0 });
+
+        for (const element of [section, track]) {
+            const paragraph = document.createElement("p");
+            paragraph.textContent = text;
+            document.body.append(paragraph, element);
+        }
+    }
+    const clamped = value => Math.min(Math.max(value, 0), 1);
+    // As pages do that have a section come out of its round corners as it scrolls into view, or show one picture over
+    // another bit by bit.
+    function update() {
+        for (const section of widened) {
+            const inset = 28 * clamped(section.getBoundingClientRect().top / innerHeight);
+            section.style.clipPath = `inset(0px ${inset}px round ${inset}px)`;
+        }
+        for (const { track, after, inCircle } of uncovered) {
+            const { top, height } = track.getBoundingClientRect();
+            const progress = clamped(-top / (height - innerHeight));
+            after.style.clipPath = inCircle ? `circle(${75 * progress}vmax)` : `inset(0px 0px 0px ${100 - 100 * progress}%)`;
+        }
+    }
+    addEventListener("scroll", () => requestAnimationFrame(update), { passive: true });
+    update();
+</script>
+</html>

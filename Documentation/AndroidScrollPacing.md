@@ -57,7 +57,7 @@ Each layer below the tables tells how many tiles it had rastered, and why.
 - `held less than needed`: the tile held only a part of its cell, as the layer reached no farther then. A layer has this again and again when what it draws moves over the tiles of a space that it doesn't move with.
 - `held pixels invalidated`: rastering the tile failed before. `held on another backend`: the page went from drawing on the GPU to drawing in memory, or back.
 
-A line `no layer for …` names an element that moves by itself and is still rastered with what is around it, and why. Seven scrollers in use, 32 sticky boxes and 32 boxes with an animated transform get layers at once, and up to 16 of the latter can be boxes that a script keeps moving. When a script moves more, those nearest to the viewport get layers, and when more than 16 are in view at once, no more do. The nodes `s12`, `c5` and `e7` have the names of the elements that made them where the page still has these.
+A line `no layer for …` names an element that moves by itself and is still rastered with what is around it, and why. Seven scrollers in use, 32 sticky boxes and 32 boxes with an animated transform get layers at once, and up to 16 of the latter can be boxes that a script keeps moving. When a script moves more, those nearest to the viewport get layers, and when more than 16 are in view at once, no more do. Up to 16 elements whose clip a script keeps changing, such as by `clip-path` or by the size or the corners of a box that hides what overflows it, get layers for what is inside them too, whose names say `clip@c94`. Frames then cut these layers rather than the tiles in them. The nodes `s12`, `c5` and `e7` have the names of the elements that made them where the page still has these.
 
 ## Test pages
 
@@ -78,7 +78,7 @@ The tests of the compositor hold simulated pages in [whole_frame_tests.rs](../Se
 CARGO_TARGET_DIR=Build/release/cargo/tests cargo test --release -p compositor_core --lib -- measure_scrolling --ignored --nocapture
 ```
 
-These counts are the same in each run, so they show what a change does to one cause of rastering. They don't tell how much faster a real site gets. In one trace of a phone each tile took a frame about 0.7 ms longer. The numbers before are of the engine as of commit ecd12520a9. Since then frosted elements, sticky boxes in sticky boxes and what a script keeps changing have got layers that keep their tiles.
+These counts are the same in each run, so they show what a change does to one cause of rastering. They don't tell how much faster a real site gets. In one trace of a phone each tile took a frame about 0.7 ms longer. The numbers before are of the engine as of commit ecd12520a9. Since then frosted elements, sticky boxes in sticky boxes and what a script keeps moving, fading or clipping have got layers that keep their tiles.
 
 | Page | Frames | Tiles before | Tiles after | Most in a frame before | After | Frames of over six tiles before | After |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -105,5 +105,6 @@ These counts are the same in each run, so they show what a change does to one ca
 | cards moved in a stage moved by script | 448 | 4548 | 118 | 14 | 19 | 407 | 2 |
 | boxes moved by script between rests | 1200 | 2236 | 148 | 10 | 16 | 275 | 10 |
 | pictures moved by script all down the page | 1346 | 14029 | 403 | 12 | 20 | 1346 | 2 |
+| section widened by script | 299 | 1088 | 52 | 10 | 12 | 100 | 1 |
 
 The pills in the scroller without a space are what is left of the most expensive pages: the eighth scroller in use at once gets no space of its own, so each step of the page moves its pills over the tiles that hold them.

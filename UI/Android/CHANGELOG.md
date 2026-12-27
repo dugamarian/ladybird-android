@@ -76,9 +76,10 @@ explains how releases are made.
 - What is about to scroll into view is drawn ahead, a part after each frame. Frames were late when a new row of the page
   came into view, about ten times a second.
 - Pages where a lot moves as you scroll, such as those that present a product, have far less of them drawn again.
-  Buttons and bars of frosted glass, boxes that stick inside others that stick, and boxes that a script moves, scales
-  or fades keep what was drawn of them. Each step of a scroll used to draw them again, along with what is around them,
-  which could take longer than a display leaves for a frame that refreshes 120 times a second.
+  Buttons and bars of frosted glass, boxes that stick inside others that stick, boxes that a script moves, scales or
+  fades, and sections that it widens or uncovers bit by bit keep what was drawn of them. Each step of a scroll used to
+  draw them again, along with what is around them, which could take longer than a display leaves for a frame that
+  refreshes 120 times a second.
 - **Show frame rate** in the developer tools counts the frames that the display showed, rather than those that the
   page drew, and tells how often the display refreshes.
 - The processes that load, lay out and draw pages use memory as the app does. They used to clear each block of memory
