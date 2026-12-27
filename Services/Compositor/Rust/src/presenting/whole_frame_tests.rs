@@ -19,7 +19,7 @@ use crate::frame_inputs::FrameInputs;
 use crate::host::{FfiCompositorCoreHost, FfiOverlayLabel, Host, PendingFrame, WebContentClientId};
 use crate::layer_plan::{LayerPlanForFrame, StackPreparationTask};
 use crate::overlays::{CompositorLayersOverlayState, ContextOverlays, OverlayLabel, OverlayLabelShaper, UIOverlays};
-use crate::page_for_testing::{Page, PageBuilder, color_of_part, set_matrix, set_opacity};
+use crate::page_for_testing::{Page, PageBuilder, color_of_part, set_clip_path, set_matrix, set_opacity};
 use crate::raster_host::RasterHost;
 use crate::raster_host::software_raster_for_testing::{
     RasterWork, bounds_of_pixels_differing_within, only_count_work, pixels_of, software_raster_host, take_work,
@@ -1260,6 +1260,29 @@ fn pictures_moved_by_script_all_down_the_page(viewport_size: IntSize, step: i32)
     }
 }
 
+/// A section that a script widens to the edges of the viewport as the page scrolls to it: with each step it changes the
+/// path that the section is clipped to.
+fn section_widened_by_script(viewport_size: IntSize, step: i32) -> Scenario {
+    let mut page = PageBuilder::new(viewport_size, 3 * viewport_size.height);
+    let document = page.document;
+    let (width, height) = (viewport_size.width, viewport_size.height);
+    let bounds = IntRect::new(0, height * 3 / 4, width, height * 2 / 3);
+    let inset_at = move |offset: i32| (1.0 - offset as f32 / height as f32).max(0.0) * width as f32 / 8.0;
+    let rect_shown_at = move |offset: i32| bounds.to_float().inflated(-2.0 * inset_at(offset), 0.0);
+    let section = page.clipped_to_path(document, rect_shown_at(0), inset_at(0));
+    add_stripes(&mut page, bounds, 9000, section);
+    Scenario {
+        name: "section widened by script",
+        page: page.finish(),
+        frame_count: 2 * 2 * height / step,
+        change_before_frame: Box::new(move |presented, frame| {
+            let offset = offset_down_and_up(frame, step, 2 * height);
+            presented.scroll_to(document.spatial, offset);
+            presented.change_tree(|tree| set_clip_path(tree, section, rect_shown_at(offset), inset_at(offset)));
+        }),
+    }
+}
+
 fn scenarios(viewport_size: IntSize, step: i32) -> Vec<Scenario> {
     vec![
         page_nobody_touches(viewport_size),
@@ -1285,6 +1308,7 @@ fn scenarios(viewport_size: IntSize, step: i32) -> Vec<Scenario> {
         cards_moved_in_stage_moved_by_script(viewport_size, step),
         boxes_moved_by_script_between_rests(viewport_size, step),
         pictures_moved_by_script_all_down_the_page(viewport_size, step),
+        section_widened_by_script(viewport_size, step),
     ]
 }
 
@@ -1400,6 +1424,11 @@ fn frames_with_the_last_of_many_cards_moved_by_script_show_their_list() {
 #[test]
 fn frames_with_pictures_moved_by_script_all_down_the_page_show_their_list() {
     assert_frames_show_page(pictures_moved_by_script_all_down_the_page(SMALL_VIEWPORT, 70));
+}
+
+#[test]
+fn frames_with_a_section_widened_by_script_show_their_list() {
+    assert_frames_show_page(section_widened_by_script(SMALL_VIEWPORT, 23));
 }
 
 /// Presents `count` frames, each after `change` with its number, and answers the numbers of those that waited until the

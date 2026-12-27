@@ -6,9 +6,9 @@
 
 //! A raster host that paints into memory, so that tests can present whole frames of a context and look at their pixels
 //! without Skia or a GPU. It paints what those tests record, without antialiasing: rects and rounded rects of one
-//! color, clips, groups that have an opacity, multiply or blur, and backdrop filters. It aborts at anything else. It
-//! also counts what a frame asked of it, such as the pixels of the layers it opened, which on a GPU cost memory and
-//! fill.
+//! color, clips to rects, rounded rects and paths, groups that have an opacity, multiply or blur, and backdrop filters.
+//! It aborts at anything else. It also counts what a frame asked of it, such as the pixels of the layers it opened,
+//! which on a GPU cost memory and fill.
 //!
 //! Each pixel is painted from what its center lies in. Content at whole device pixels so comes out the same whether it
 //! is painted straight into a frame or into a tile that the frame then shows.
@@ -33,10 +33,12 @@ use libcompositing_rust::host::{
 };
 use libcompositing_rust::ipc_types::Web_Bindings_PredefinedColorSpace;
 use libgfx_rust::filter::Filter;
+use libgfx_rust::path::PathVerb;
 use libgfx_rust::path::ffi::PathGeometryData;
 use libgfx_rust::{
-    AffineTransform, Color, CompositingAndBlendingOperator, CornerRadii, FloatMatrix4x4, FloatRect, FloatSize,
-    FloatVector3, IntPoint, IntRect, IntSize, WindingRule, affine_to_matrix, enclosing_int_rect, multiply_affine,
+    AffineTransform, Color, CompositingAndBlendingOperator, CornerRadii, FloatMatrix4x4, FloatPoint, FloatRect,
+    FloatSize, FloatVector3, IntPoint, IntRect, IntSize, WindingRule, affine_to_matrix, enclosing_int_rect,
+    multiply_affine,
 };
 use libmedia_rust::video_frame::VideoFrame;
 use std::cell::{Cell, RefCell};
@@ -237,11 +239,114 @@ fn sizes_of_corner_radii(radii: CornerRadii) -> [FloatSize; 4] {
     })
 }
 
-/// The device pixels that can be painted: those of a rect, less those that some shape rounds off or cuts out.
-#[derive(Clone, Debug)]
+/// The lines around what a path fills, in the coordinates of the path, its curves in lines too short to tell apart.
+fn lines_around(path: &PathGeometryData) -> Vec<[(f64, f64); 2]> {
+    const LINES_ALONG_A_CURVE: i32 = 64;
+    // SAFETY: The replay lends the path for the call that clips to it.
+    let (verbs, points, conic_weights) = unsafe {
+        (
+            ak::slice_from_raw_parts(path.verbs, path.verb_count),
+            ak::slice_from_raw_parts(path.points, path.point_count),
+            ak::slice_from_raw_parts(path.conic_weights, path.conic_weight_count),
+        )
+    };
+    let mut points = points.iter().map(|point| (f64::from(point.x), f64::from(point.y)));
+    let mut next_point = || points.next().expect("a path has the points of its verbs");
+    let mut conic_weights = conic_weights.iter().copied().map(f64::from);
+    let mut lines = Vec::new();
+    let mut start_of_contour = (0.0, 0.0);
+    let mut current = start_of_contour;
+    for &verb in verbs {
+        match PathVerb::from_u8(verb).expect("a path has verbs that are known") {
+            PathVerb::Move => {
+                lines.push([current, start_of_contour]);
+                start_of_contour = next_point();
+                current = start_of_contour;
+            }
+            PathVerb::Line => {
+                let end = next_point();
+                lines.push([current, end]);
+                current = end;
+            }
+            PathVerb::Conic => {
+                let (start, control, end) = (current, next_point(), next_point());
+                let weight = conic_weights.next().expect("a conic has a weight");
+                for line in 1..=LINES_ALONG_A_CURVE {
+                    let to = f64::from(line) / f64::from(LINES_ALONG_A_CURVE);
+                    let parts = [(1.0 - to) * (1.0 - to), 2.0 * weight * to * (1.0 - to), to * to];
+                    let mixed = |of_start: f64, of_control: f64, of_end: f64| {
+                        (parts[0] * of_start + parts[1] * of_control + parts[2] * of_end) / parts.iter().sum::<f64>()
+                    };
+                    let point = (mixed(start.0, control.0, end.0), mixed(start.1, control.1, end.1));
+                    lines.push([current, point]);
+                    current = point;
+                }
+            }
+            PathVerb::Close => {
+                lines.push([current, start_of_contour]);
+                current = start_of_contour;
+            }
+            verb => panic!("tests clip to no path with a {verb:?}"),
+        }
+    }
+    lines.push([current, start_of_contour]);
+    lines
+}
+
+/// The device pixels of a rect whose centers a path holds.
+struct PixelsWithinPath {
+    rect: IntRect,
+    are_within: Vec<bool>,
+}
+
+impl PixelsWithinPath {
+    fn of(rect: IntRect, path: &PathGeometryData, winding_rule: WindingRule, matrix: AffineTransform) -> Self {
+        let lines = lines_around(path);
+        // The centers are mapped to the path and not the path to the pixels, whose rounding would depend on where the
+        // surface is that the path is drawn into.
+        let center_in_path = |pixel: i32, scale: f32, translation: f32| {
+            (f64::from(pixel) + 0.5 - f64::from(translation)) / f64::from(scale)
+        };
+        let mut are_within = Vec::new();
+        for y in rect.y..rect.bottom() {
+            let y = center_in_path(y, matrix.d(), matrix.f());
+            let crossings: Vec<(f64, i32)> = lines
+                .iter()
+                .filter_map(|&[from, to]| {
+                    let (upper, lower, turn) = if from.1 < to.1 { (from, to, 1) } else { (to, from, -1) };
+                    let part = (y - upper.1) / (lower.1 - upper.1);
+                    (upper.1 <= y && y < lower.1).then_some((upper.0 + part * (lower.0 - upper.0), turn))
+                })
+                .collect();
+            are_within.extend((rect.x..rect.right()).map(|x| {
+                let x = center_in_path(x, matrix.a(), matrix.e());
+                let turns: i32 = crossings
+                    .iter()
+                    .filter(|(crossing, _)| *crossing <= x)
+                    .map(|(_, turn)| turn)
+                    .sum();
+                match winding_rule {
+                    WindingRule::Nonzero => turns != 0,
+                    WindingRule::EvenOdd => turns % 2 != 0,
+                }
+            }));
+        }
+        Self { rect, are_within }
+    }
+
+    fn holds_pixel(&self, x: i32, y: i32) -> bool {
+        self.rect.contains_point(IntPoint { x, y })
+            && self.are_within[(y - self.rect.y) as usize * self.rect.width as usize + (x - self.rect.x) as usize]
+    }
+}
+
+/// The device pixels that can be painted: those of a rect, less those that some shape rounds off or cuts out and those
+/// past some path.
+#[derive(Clone)]
 struct DeviceClip {
     bounds: IntRect,
     shapes_and_modes: Vec<(DeviceShape, ClipMode)>,
+    paths: Vec<Rc<PixelsWithinPath>>,
 }
 
 impl DeviceClip {
@@ -249,6 +354,7 @@ impl DeviceClip {
         Self {
             bounds,
             shapes_and_modes: Vec::new(),
+            paths: Vec::new(),
         }
     }
 
@@ -262,10 +368,28 @@ impl DeviceClip {
         self.shapes_and_modes.push((shape, mode));
     }
 
+    fn cut_to_path(&mut self, path: &PathGeometryData, winding_rule: WindingRule, matrix: AffineTransform) {
+        // SAFETY: The replay lends the path for the call that clips to it.
+        let points = unsafe { ak::slice_from_raw_parts(path.points, path.point_count) };
+        // A curve stays between its points.
+        let edge = |of: fn(&FloatPoint) -> f32, outermost: fn(f32, f32) -> f32| {
+            points.iter().map(of).reduce(outermost).unwrap_or_default()
+        };
+        let (left, top) = (edge(|point| point.x, f32::min), edge(|point| point.y, f32::min));
+        let (right, bottom) = (edge(|point| point.x, f32::max), edge(|point| point.y, f32::max));
+        let bounds_of_path = matrix.map_rect(FloatRect::new(left, top, right - left, bottom - top));
+        self.bounds = self.bounds.intersected(enclosing_int_rect(bounds_of_path));
+        if PAINTS_PIXELS.get() {
+            let pixels = PixelsWithinPath::of(self.bounds, path, winding_rule, matrix);
+            self.paths.push(Rc::new(pixels));
+        }
+    }
+
     fn holds_pixel_within_bounds(&self, x: i32, y: i32) -> bool {
         self.shapes_and_modes
             .iter()
             .all(|(shape, mode)| shape.holds_pixel(x, y) == (*mode == ClipMode::Intersect))
+            && self.paths.iter().all(|path| path.holds_pixel(x, y))
     }
 }
 
@@ -858,8 +982,16 @@ unsafe extern "C" fn push_clip(context: *mut c_void, clip: *const ReplayClip) {
     canvas.cut_clip(clip.rect, sizes_of_corner_radii(clip.corner_radii), clip.mode);
 }
 
-unsafe extern "C" fn push_clip_path(_: *mut c_void, _: *const PathGeometryData, _: u64, _: WindingRule) {
-    panic!("tests clip to no path");
+unsafe extern "C" fn push_clip_path(
+    context: *mut c_void,
+    path: *const PathGeometryData,
+    _: u64,
+    winding_rule: WindingRule,
+) {
+    let canvas = canvas_of(context);
+    canvas.save(false);
+    // SAFETY: The replay lends the path for the call.
+    canvas.clip.cut_to_path(unsafe { &*path }, winding_rule, canvas.matrix);
 }
 
 unsafe extern "C" fn push_layer(context: *mut c_void, layer: *const ReplayLayer) {
@@ -887,7 +1019,7 @@ unsafe extern "C" fn push(context: *mut c_void) {
 }
 
 unsafe extern "C" fn clip_path_bytes(_: *mut c_void, _: *const u8, _: usize, _: WindingRule, _: ClipMode) {
-    panic!("tests clip to no path");
+    panic!("tests clip to no path that is recorded as bytes");
 }
 
 unsafe extern "C" fn draw_glyph_run(_: *mut c_void, _: *const GlyphRunDraw<'_>, _: *const FfiPaint<'_>) {
@@ -1344,6 +1476,7 @@ pub(crate) fn bounds_of_pixels_differing_within(rect: IntRect, surface: &Bitmap,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use libgfx_rust::path::Path;
 
     const SIZE: IntSize = IntSize { width: 8, height: 4 };
     const RED: Color = Color::from_rgb(255, 0, 0);
@@ -1378,6 +1511,49 @@ mod tests {
         assert!(shape.holds_pixel(4, 0));
         assert!(shape.holds_pixel(2, 2));
         assert!(!shape.holds_pixel(8, 4));
+    }
+
+    #[test]
+    fn a_clip_to_a_path_leaves_the_pixels_whose_centers_the_path_goes_around() {
+        // The sides of a box whose corners are rounded but for the last, and in it the sides of a hole.
+        let radii = FloatSize {
+            width: 4.0,
+            height: 4.0,
+        };
+        let point = |x: f32, y: f32| FloatPoint { x, y };
+        let mut path = Path::new();
+        path.move_to(point(1.0, 2.0));
+        path.line_to(point(9.0, 2.0));
+        path.elliptical_arc_to(point(13.0, 6.0), radii, 0.0, false, true);
+        path.line_to(point(13.0, 8.0));
+        path.elliptical_arc_to(point(9.0, 12.0), radii, 0.0, false, true);
+        path.line_to(point(5.0, 12.0));
+        path.elliptical_arc_to(point(1.0, 8.0), radii, 0.0, false, true);
+        path.close();
+        path.move_to(point(6.0, 6.0));
+        path.line_to(point(8.0, 6.0));
+        path.line_to(point(8.0, 8.0));
+        path.line_to(point(6.0, 8.0));
+        let mut box_without_hole = CornerRadii::uniform(4);
+        box_without_hole.top_left = Default::default();
+        let box_without_hole = DeviceShape::of(
+            FloatRect::new(1.0, 2.0, 12.0, 10.0),
+            sizes_of_corner_radii(box_without_hole),
+            AffineTransform::identity(),
+        );
+        for winding_rule in [WindingRule::Nonzero, WindingRule::EvenOdd] {
+            let mut clip = DeviceClip::within(IntRect::new(0, 0, 16, 16));
+            clip.cut_to_path(&path.geometry_data(), winding_rule, AffineTransform::identity());
+            assert_eq!(clip.bounds, IntRect::new(1, 2, 12, 10));
+            for (x, y) in (0..16).flat_map(|y| (0..16).map(move |x| (x, y))) {
+                let is_in_hole = (6..8).contains(&x) && (6..8).contains(&y) && winding_rule == WindingRule::EvenOdd;
+                assert_eq!(
+                    clip.holds_pixel_within_bounds(x, y),
+                    box_without_hole.holds_pixel(x, y) && !is_in_hole,
+                    "the pixel at ({x}, {y}) of the path filled by {winding_rule:?}"
+                );
+            }
+        }
     }
 
     #[test]

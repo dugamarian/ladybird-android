@@ -23,12 +23,15 @@ use libcompositing_rust::visual_animation::{
 };
 use libcompositing_rust::visual_context::scroll_state::NO_SCROLL_STATE_SLOT;
 use libcompositing_rust::visual_context::{
-    BackdropFilterData, ClipData, ClipNodeData, CompositorScrollNodeRecord, CompositorScrollTable, EffectNodeData,
-    EffectsData, ScrollData, SpatialData, StickyData, TransformData, TransformDataRole, VisualContextTree,
+    BackdropFilterData, ClipData, ClipNodeData, ClipPathData, CompositorScrollNodeRecord, CompositorScrollTable,
+    EffectNodeData, EffectsData, ScrollData, SpatialData, StickyData, TransformData, TransformDataRole,
+    VisualContextTree,
 };
 use libgfx_rust::filter::Filter;
+use libgfx_rust::path::Path;
 use libgfx_rust::{
-    Color, CompositingAndBlendingOperator, CornerRadii, FloatMatrix4x4, FloatPoint, FloatSize, IntRect, IntSize,
+    Color, CompositingAndBlendingOperator, CornerRadii, FloatMatrix4x4, FloatPoint, FloatRect, FloatSize, IntRect,
+    IntSize, WindingRule, enclosing_int_rect,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -157,15 +160,17 @@ impl PageBuilder {
     }
 
     pub(crate) fn clipped(&mut self, parent: ContextRef, rect: IntRect, radius: i32) -> ContextRef {
-        let clip = self.tree.append_clip(
-            ClipNodeData::Rect(ClipData {
-                rect: rect.to_float(),
-                corner_radii: CornerRadii::uniform(radius),
-                mode: ClipMode::Intersect,
-            }),
-            parent.clip,
-            parent.spatial,
-        );
+        let clip = self
+            .tree
+            .append_clip(clip_to_rect(rect, radius), parent.clip, parent.spatial);
+        ContextRef { clip, ..parent }
+    }
+
+    /// Clips to the path along `rect` with rounded corners, as `clip-path: inset()` does.
+    pub(crate) fn clipped_to_path(&mut self, parent: ContextRef, rect: FloatRect, radius: f32) -> ContextRef {
+        let clip = self
+            .tree
+            .append_clip(clip_to_path_along(rect, radius), parent.clip, parent.spatial);
         ContextRef { clip, ..parent }
     }
 
@@ -399,6 +404,58 @@ pub(crate) fn group_of_opacity(opacity: f32) -> EffectNodeData {
         filter: None,
         backdrop_filter: None,
     })
+}
+
+fn clip_to_rect(rect: IntRect, radius: i32) -> ClipNodeData {
+    ClipNodeData::Rect(ClipData {
+        rect: rect.to_float(),
+        corner_radii: CornerRadii::uniform(radius),
+        mode: ClipMode::Intersect,
+    })
+}
+
+/// A clip to the path along `rect` with rounded corners, which LibWeb traces so for `clip-path: inset()`.
+fn clip_to_path_along(rect: FloatRect, radius: f32) -> ClipNodeData {
+    let (left, top, right, bottom) = (rect.x, rect.y, rect.right(), rect.bottom());
+    let mut path = Path::new();
+    path.move_to(FloatPoint {
+        x: left + radius,
+        y: top,
+    });
+    let side_and_corner_after_it = [
+        ((right - radius, top), (right, top + radius)),
+        ((right, bottom - radius), (right - radius, bottom)),
+        ((left + radius, bottom), (left, bottom - radius)),
+        ((left, top + radius), (left + radius, top)),
+    ];
+    for (end_of_side, end_of_corner) in side_and_corner_after_it {
+        let point = |(x, y)| FloatPoint { x, y };
+        path.line_to(point(end_of_side));
+        if radius > 0.0 {
+            let radii = FloatSize {
+                width: radius,
+                height: radius,
+            };
+            path.elliptical_arc_to(point(end_of_corner), radii, 0.0, false, true);
+        }
+    }
+    path.close();
+    ClipNodeData::Path(ClipPathData {
+        bounding_rect: enclosing_int_rect(rect),
+        path: Arc::new(path),
+        fill_rule: WindingRule::Nonzero,
+    })
+}
+
+fn set_clip(tree: &mut VisualContextTree, clipped: ContextRef, data: ClipNodeData) {
+    let mut node = tree.clip_nodes[clipped.clip.0 as usize].clone();
+    node.data = data;
+    assert!(tree.replace_clip_node(clipped.clip, node));
+}
+
+/// Has a context that `PageBuilder::clipped_to_path` made clip to the path along another rect.
+pub(crate) fn set_clip_path(tree: &mut VisualContextTree, clipped: ContextRef, rect: FloatRect, radius: f32) {
+    set_clip(tree, clipped, clip_to_path_along(rect, radius));
 }
 
 pub(crate) fn set_matrix(tree: &mut VisualContextTree, moved_box: ContextRef, matrix: FloatMatrix4x4) {
