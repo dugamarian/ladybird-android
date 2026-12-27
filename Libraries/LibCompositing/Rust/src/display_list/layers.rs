@@ -462,7 +462,8 @@ pub(super) struct WhatThePageChangesOfPlan {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerStack {
     /// The viewport's space, and for a stack of more than one layer, the spaces `RasterSpaces::spaces_at_anchors` makes
-    /// at the anchors `raster_space_anchors` gives for the tree, without the extent of each space but the viewport's.
+    /// at the anchors `raster_space_anchors` gives for the tree, and those `RasterSpaces::with_spaces_inside_clips` makes
+    /// inside clips that the page keeps changing, without the extent of each space but the viewport's.
     pub spaces: Vec<RasterSpace>,
     pub(super) tree: Vec<GroupChildren>,
     leaves: Vec<LeafLookup>,
@@ -702,6 +703,10 @@ fn identity_of_node(
     hasher.write_u64(spaces[raster_space_index.0].identity);
     for clip in composite_clips {
         hasher.write_u64(spaces[clip.raster_space_index.0].identity);
+        if let Some(node) = clip.node_the_page_keeps_changing {
+            hasher.write_u32(node.0);
+            continue;
+        }
         for value in [clip.rect.x, clip.rect.y, clip.rect.width, clip.rect.height] {
             hasher.write_i32(value);
         }
@@ -1685,6 +1690,7 @@ impl LayerStack {
 
     fn name_of_space(&self, raster_space_index: RasterSpaceIndex, node_namer: &dyn VisualContextNodeNamer) -> String {
         let raster_space = &self.spaces[raster_space_index.0];
+        let name_of_space_around = || self.name_of_space(raster_space.parent_index, node_namer);
         let anchor_kind_name = match raster_space.anchor_kind {
             RasterSpaceAnchorKind::Viewport => return "viewport".into(),
             RasterSpaceAnchorKind::ViewportScroller => return "document".into(),
@@ -1692,11 +1698,14 @@ impl LayerStack {
             RasterSpaceAnchorKind::StickyBox { .. } => "sticky",
             RasterSpaceAnchorKind::AnimatedTransform { .. } => "animated",
             RasterSpaceAnchorKind::Plane { .. } => "plane",
+            RasterSpaceAnchorKind::InsideClip { clip } => {
+                return format!("clip@c{} in {}", clip.0, name_of_space_around());
+            }
         };
         format!(
             "{anchor_kind_name}@{} in {}",
             node_namer.name_of_spatial_node(raster_space.anchor),
-            self.name_of_space(raster_space.parent_index, node_namer)
+            name_of_space_around()
         )
     }
 

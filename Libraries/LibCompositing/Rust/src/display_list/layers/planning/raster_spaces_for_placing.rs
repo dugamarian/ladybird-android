@@ -5,23 +5,25 @@
  */
 
 //! The raster spaces that a plan places a list among, and the geometry of each, with what placing reads past what
-//! rastering reads: the spatial nodes that move on their own relative to the spaces, the effects whose filters can
-//! spread their content farther on their own, the bounds of the clip chains fixed in a space, and the extent of each
-//! space.
+//! rastering reads: the spatial nodes that move on their own relative to the spaces, the spaces inside clips that
+//! content is in, the effects whose filters can spread their content farther on their own, the bounds of the clip
+//! chains fixed in a space, and the extent of each space.
 
 use crate::display_list::animated_transform_spaces::{
     RasterOfTransform, anchors_space_of_transform_the_page_changes, raster_of_transform_the_page_changes,
     raster_shown_pixel_for_pixel,
 };
-use crate::display_list::commands::{EffectNodeIndex, SpatialNodeIndex, VISUAL_VIEWPORT_NODE_INDEX};
+use crate::display_list::commands::{
+    ClipNodeIndex, ContextRef, EffectNodeIndex, SpatialNodeIndex, VISUAL_VIEWPORT_NODE_INDEX,
+};
 use crate::display_list::effect_geometry::filter_may_spread_at_some_sample;
 use crate::display_list::movers_without_spaces::{MoverWithoutSpace, movers_without_spaces};
 use crate::display_list::placement::{
     ClipChainBounds, RasterOfPlane, RasterSpace, RasterSpaceAnchorKind, RasterSpaceGeometry, RasterSpaceIndex,
     RasterSpaces, WhatEverySpaceOfTreeShares, compositor_scroll_record_of, enclosing_int_rect_within_extent_limit,
-    extent_limit_rect, is_finite_rect, raster_space_anchors, space_is_ancestor_or_self,
-    spatial_nodes_that_move_on_their_own_relative_to_spaces_at, spatial_nodes_whose_scroll_offset_placement_leaves_out,
-    translation_if_only_translates,
+    extent_limit_rect, is_finite_rect, raster_space_anchors, space_and_ancestors_below_viewport,
+    space_is_ancestor_or_self, space_moved_with, spatial_nodes_that_move_on_their_own_relative_to_spaces_at,
+    spatial_nodes_whose_scroll_offset_placement_leaves_out, translation_if_only_translates,
 };
 use crate::display_list::plane_spaces::{plane_is_shown_in_perspective, raster_scale_of_plane};
 use crate::display_list::reach::Reach;
@@ -36,6 +38,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 const ANCHOR_TRANSLATION_ROUNDING_OVERSHOOT_IN_DEVICE_PIXELS: i32 = 1;
+/// The most clips that the page keeps changing whose content gets a space.
+const MAXIMUM_CLIP_SPACE_COUNT: usize = 16;
 
 /// The rect that content within `rect` covers wherever a translation between `lowest` and `highest` takes it, with the
 /// rounding of that translation to whole device pixels.
@@ -90,18 +94,23 @@ fn extent_of_space(
     if let RasterSpaceAnchorKind::AnimatedTransform { .. } | RasterSpaceAnchorKind::Plane { .. } = space.anchor_kind {
         return unbounded;
     }
-    if let RasterSpaceAnchorKind::StickyBox { .. } = space.anchor_kind {
-        let extent_of_parent = if space.parent_index == RasterSpaceIndex::VIEWPORT {
+    let extent_of_parent = || {
+        if space.parent_index == RasterSpaceIndex::VIEWPORT {
             viewport_rect
         } else {
             extent_of_space(tree, spaces, space.parent_index, world, viewport_rect)
-        };
+        }
+    };
+    if space.clip_around().is_some() {
+        return extent_of_parent();
+    }
+    if let RasterSpaceAnchorKind::StickyBox { .. } = space.anchor_kind {
         let negated = |point: FloatPoint| FloatPoint {
             x: -point.x,
             y: -point.y,
         };
         let extent_of_parent_translated_back_by_every_box_offset = rect_swept_over_translations(
-            extent_of_parent,
+            extent_of_parent(),
             negated(space.highest_anchor_translation),
             negated(space.lowest_anchor_translation),
         );
@@ -132,14 +141,35 @@ fn extent_of_space(
     enclosing_int_rect_within_extent_limit(extent)
 }
 
+/// Of the clips that the page keeps changing, those whose content gets a space, those around others first.
+fn clips_with_spaces_inside(
+    tree: &VisualContextTree,
+    clips_the_page_keeps_changing: &[ClipNodeIndex],
+) -> Vec<ClipNodeIndex> {
+    let mut clips: Vec<ClipNodeIndex> = clips_the_page_keeps_changing
+        .iter()
+        .copied()
+        .filter(|clip| {
+            tree.clip_nodes
+                .get(clip.0 as usize)
+                .is_some_and(|node| node.data.is_live())
+        })
+        .take(MAXIMUM_CLIP_SPACE_COUNT)
+        .collect();
+    clips.sort_by_cached_key(|&clip| (tree.clip_chain_from(clip).count(), clip.0));
+    clips
+}
+
 /// What plans of layers work out of a tree, the scrollers in use on it and the nodes the page keeps changing of it alone,
 /// once for every plan under those: the anchors of the raster spaces the tree offers, how each that is a plane or a
-/// transform the page changes is rastered, and per spatial node, whether the node moves on its own relative to those
-/// spaces, and whether a plan leaves out the scroll offset of the node.
+/// transform the page changes is rastered, the clips whose content gets a space of its own, and per spatial node,
+/// whether the node moves on its own relative to those spaces, and whether a plan leaves out the scroll offset of the
+/// node.
 #[derive(Debug)]
 pub(super) struct RasterSpaceAnchorsOfTree {
     pub(super) scrollers_in_use: Arc<[SpatialNodeIndex]>,
     pub(super) anchors: Vec<SpatialNodeIndex>,
+    clips_with_spaces_inside: Vec<ClipNodeIndex>,
     raster_by_plane: HashMap<u32, RasterOfPlane>,
     raster_by_transform_the_page_changes: HashMap<u32, RasterOfTransform>,
     spatial_node_moves_on_its_own: Arc<[bool]>,
@@ -236,6 +266,7 @@ impl RasterSpaceAnchorsOfTree {
         let spatial_node_moves_on_its_own =
             spatial_nodes_that_move_on_their_own_relative_to_spaces_at(tree, &scrollers_in_use, &anchors);
         Self {
+            clips_with_spaces_inside: clips_with_spaces_inside(tree, &nodes_the_page_keeps_changing.clips),
             raster_by_plane,
             raster_by_transform_the_page_changes,
             leaves_out_scroll_offset_of_node: spatial_nodes_whose_scroll_offset_placement_leaves_out(
@@ -258,12 +289,62 @@ impl RasterSpaceAnchorsOfTree {
     }
 }
 
+/// Which of the raster spaces inside clips the content of each clip is in.
+#[derive(Debug, Default)]
+struct SpacesInsideClips {
+    /// Each with the space that it moves with, those inside others after them.
+    spaces: Vec<(RasterSpaceIndex, RasterSpaceIndex)>,
+    /// Per clip node, a bit for each of `spaces` that is inside the clip or one around it. Empty where there are none.
+    spaces_of_clip: Vec<u32>,
+}
+
+const _: () = assert!(MAXIMUM_CLIP_SPACE_COUNT <= u32::BITS as usize);
+
+impl SpacesInsideClips {
+    fn of(tree: &VisualContextTree, spaces: &[RasterSpace]) -> Self {
+        let mut spaces_inside_clips = Self::default();
+        for (index, space) in spaces.iter().enumerate() {
+            if let Some(clip) = space.clip_around() {
+                spaces_inside_clips.spaces_of_clip.resize(tree.clip_nodes.len(), 0);
+                spaces_inside_clips.spaces_of_clip[clip.0 as usize] |= 1 << spaces_inside_clips.spaces.len();
+                let space = RasterSpaceIndex(index);
+                spaces_inside_clips
+                    .spaces
+                    .push((space, space_moved_with(spaces, space)));
+            }
+        }
+        if !spaces_inside_clips.spaces.is_empty() {
+            tree.visit_clip_nodes_parents_first(|index| {
+                let parent = tree.clip_nodes[index].parent;
+                if !parent.is_none() {
+                    spaces_inside_clips.spaces_of_clip[index] |= spaces_inside_clips.spaces_of_clip[parent.0 as usize];
+                }
+            });
+        }
+        spaces_inside_clips
+    }
+
+    /// The innermost space of the clips from `clip` up among those that move with `space`.
+    fn innermost_of(&self, clip: ClipNodeIndex, space: RasterSpaceIndex) -> Option<RasterSpaceIndex> {
+        let spaces_of_clip = self.spaces_of_clip.get(clip.0 as usize).copied().unwrap_or(0);
+        self.spaces
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(position, (_, space_moved_with))| {
+                spaces_of_clip & (1 << position) != 0 && *space_moved_with == space
+            })
+            .map(|(_, &(space_inside_clip, _))| space_inside_clip)
+    }
+}
+
 /// The raster spaces of a tree at a set of anchors, with what placing a list among them reads past what rastering
-/// reads: per spatial node, whether it moves on its own relative to the spaces, and per effect node, whether how far
-/// its filters spread its content moves on its own.
+/// reads: per spatial node, whether it moves on its own relative to the spaces, per clip, the spaces inside clips that
+/// its content is in, and per effect node, whether how far its filters spread its content moves on its own.
 #[derive(Debug)]
 pub(super) struct RasterSpacesForPlacing {
     raster_spaces: RasterSpaces,
+    spaces_inside_clips: SpacesInsideClips,
     spatial_node_moves_on_its_own: Arc<[bool]>,
     effect_node_spread_moves_on_its_own: Vec<bool>,
 }
@@ -276,31 +357,30 @@ impl RasterSpacesForPlacing {
         anchors_of_tree: &RasterSpaceAnchorsOfTree,
         viewport_rect: IntRect,
     ) -> Self {
-        let raster_spaces = RasterSpaces::of_spaces(
+        let spaces = RasterSpaces::spaces_at_anchors(
             tree,
-            RasterSpaces::spaces_at_anchors(
-                tree,
-                &anchors_of_tree.anchors,
-                |anchor| anchors_of_tree.raster_by_plane.get(&anchor.0).copied(),
-                |anchor| {
-                    anchors_of_tree
-                        .raster_by_transform_the_page_changes
-                        .get(&anchor.0)
-                        .copied()
-                },
-                viewport_rect,
-            ),
+            &anchors_of_tree.anchors,
+            |anchor| anchors_of_tree.raster_by_plane.get(&anchor.0).copied(),
+            |anchor| {
+                anchors_of_tree
+                    .raster_by_transform_the_page_changes
+                    .get(&anchor.0)
+                    .copied()
+            },
+            viewport_rect,
         );
         debug_assert!(
-            raster_spaces
-                .spaces()
+            spaces
                 .iter()
                 .skip(1)
                 .map(|space| space.anchor)
                 .eq(anchors_of_tree.anchors.iter().copied()),
             "every anchor of a tree has a space"
         );
+        let spaces = RasterSpaces::with_spaces_inside_clips(tree, spaces, &anchors_of_tree.clips_with_spaces_inside);
+        let raster_spaces = RasterSpaces::of_spaces(tree, spaces);
         Self {
+            spaces_inside_clips: SpacesInsideClips::of(tree, raster_spaces.spaces()),
             spatial_node_moves_on_its_own: anchors_of_tree.spatial_node_moves_on_its_own.clone(),
             effect_node_spread_moves_on_its_own: effects_whose_spread_moves_on_its_own(tree),
             raster_spaces,
@@ -315,8 +395,45 @@ impl RasterSpacesForPlacing {
         self.raster_spaces.deepest_space_of(spatial)
     }
 
-    pub(super) fn moves_with(&self, spatial: SpatialNodeIndex, space: RasterSpaceIndex) -> bool {
-        space_is_ancestor_or_self(self.spaces(), space, self.deepest_space_of(spatial))
+    /// The deepest space that holds content of `context`: the one that its spatial node moves with, or the innermost of
+    /// the spaces inside the clips around it that move with that one.
+    pub(super) fn deepest_space_of_content(&self, context: ContextRef) -> RasterSpaceIndex {
+        let space = self.deepest_space_of(context.spatial);
+        self.spaces_inside_clips
+            .innermost_of(context.clip, space)
+            .unwrap_or(space)
+    }
+
+    /// Whether content of `context` moves with `space`, inside the clips that it is the space inside of.
+    pub(super) fn content_moves_with(&self, context: ContextRef, space: RasterSpaceIndex) -> bool {
+        space_is_ancestor_or_self(self.spaces(), space, self.deepest_space_of_content(context))
+    }
+
+    /// The node of `clip` if there is a space inside it.
+    pub(super) fn clip_with_space_inside(&self, clip: ClipNodeIndex) -> Option<ClipNodeIndex> {
+        self.spaces_inside_clips
+            .spaces
+            .iter()
+            .any(|(space, _)| self.spaces()[space.0].clip_around() == Some(clip))
+            .then_some(clip)
+    }
+
+    /// The space whose coordinates a frame composites rasters of `space` within `clip`, a clip of `spatial`, in: the
+    /// space around the one inside the clip for rasters of that one and of those in it, and the space that the clip
+    /// moves with for others.
+    pub(super) fn space_around_clip(
+        &self,
+        clip: ClipNodeIndex,
+        spatial: SpatialNodeIndex,
+        space: RasterSpaceIndex,
+    ) -> RasterSpaceIndex {
+        let spaces = self.spaces();
+        space_and_ancestors_below_viewport(spaces, space)
+            .find(|space| spaces[space.0].clip_around() == Some(clip))
+            .map_or_else(
+                || self.deepest_space_of(spatial),
+                |space_inside_clip| spaces[space_inside_clip.0].parent_index,
+            )
     }
 
     pub(super) fn spatial_moves_on_its_own(&self, spatial: SpatialNodeIndex) -> bool {

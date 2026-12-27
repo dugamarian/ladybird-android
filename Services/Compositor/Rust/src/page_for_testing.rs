@@ -453,6 +453,11 @@ fn set_clip(tree: &mut VisualContextTree, clipped: ContextRef, data: ClipNodeDat
     assert!(tree.replace_clip_node(clipped.clip, node));
 }
 
+/// Has a context that `PageBuilder::clipped` made clip to another rect.
+pub(crate) fn set_clip_rect(tree: &mut VisualContextTree, clipped: ContextRef, rect: IntRect, radius: i32) {
+    set_clip(tree, clipped, clip_to_rect(rect, radius));
+}
+
 /// Has a context that `PageBuilder::clipped_to_path` made clip to the path along another rect.
 pub(crate) fn set_clip_path(tree: &mut VisualContextTree, clipped: ContextRef, rect: FloatRect, radius: f32) {
     set_clip(tree, clipped, clip_to_path_along(rect, radius));

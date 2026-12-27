@@ -5,7 +5,8 @@
  */
 
 //! Frames of pages put together at random, of boxes in boxes that scripts and the compositor move, fade and scroll,
-//! that clip what is in them, stick to the viewport and filter what is below them.
+//! that clip what is in them, to rects and paths that scripts change, stick to the viewport and filter what is below
+//! them.
 
 use super::*;
 use libcompositing_rust::display_list::layers::{LayerIndex, NodeNamesFromIndices};
@@ -55,12 +56,37 @@ struct MovedBox {
     step: FloatPoint,
 }
 
+struct ChangedClip {
+    context: ContextRef,
+    is_path: bool,
+    rect_at_first: IntRect,
+    /// How far the clip is inside its first rect, and how much more with each frame.
+    insets: [i32; 4],
+    steps: [i32; 4],
+    radius: i32,
+}
+
+impl ChangedClip {
+    fn apply(&self, tree: &mut VisualContextTree) {
+        let [top, right, bottom, left] = self.insets.map(|inset| -inset);
+        let rect = self.rect_at_first.inflated_edges(top, right, bottom, left);
+        let rect = IntRect::new(rect.x, rect.y, rect.width.max(0), rect.height.max(0));
+        let radius = self.radius.min(rect.width / 2).min(rect.height / 2);
+        if self.is_path {
+            set_clip_path(tree, self.context, rect.to_float(), radius as f32);
+        } else {
+            set_clip_rect(tree, self.context, rect, radius);
+        }
+    }
+}
+
 struct RandomPage {
     random: Random,
     page: PageBuilder,
     part: i32,
     has_scaled_boxes: bool,
     moved_boxes: Vec<MovedBox>,
+    changed_clips: Vec<ChangedClip>,
     faded_groups: Vec<ContextRef>,
     /// The scrollers in the page with how far each scrolls.
     scrollers: Vec<(ContextRef, i32)>,
@@ -81,6 +107,7 @@ impl RandomPage {
             part: 0,
             has_scaled_boxes,
             moved_boxes: Vec::new(),
+            changed_clips: Vec::new(),
             faded_groups: Vec::new(),
             scrollers: Vec::new(),
             has_frosted_pills: false,
@@ -139,7 +166,24 @@ impl RandomPage {
 
     fn clipped(&mut self, parent: ContextRef, rect: IntRect) -> ContextRef {
         let radius = if self.random.one_in(2) { 0 } else { 3 * UNIT };
-        self.page.clipped(parent, rect, radius)
+        let is_path = self.random.one_in(2);
+        let context = if is_path {
+            self.page.clipped_to_path(parent, rect.to_float(), radius as f32)
+        } else {
+            self.page.clipped(parent, rect, radius)
+        };
+        if self.random.one_in(2) {
+            self.lines.push(format!("c{} is changed", context.clip.0));
+            self.changed_clips.push(ChangedClip {
+                context,
+                is_path,
+                rect_at_first: rect,
+                insets: [0; 4],
+                steps: [0; 4],
+                radius,
+            });
+        }
+        context
     }
 
     fn note(&mut self, what: &str, bounds: IntRect, context: ContextRef) {
@@ -276,6 +320,7 @@ struct RandomScript {
     random: Random,
     document: SpatialNodeIndex,
     moved_boxes: Vec<MovedBox>,
+    changed_clips: Vec<ChangedClip>,
     faded_groups: Vec<ContextRef>,
     scrollers: Vec<(ContextRef, i32)>,
     unit_of_scrolling: i32,
@@ -314,6 +359,28 @@ impl RandomScript {
             moved_box.offset.x = (moved_box.offset.x + moved_box.step.x).clamp(-farthest, farthest);
             moved_box.offset.y = (moved_box.offset.y + moved_box.step.y).clamp(-farthest, farthest);
         }
+        for changed_clip in &mut self.changed_clips {
+            if random.one_in(8) {
+                let changes = random.below(4) != 0;
+                for step in &mut changed_clip.steps {
+                    let moves = changes && random.one_in(2);
+                    *step = if moves { random.place(-6 * UNIT, 6 * UNIT) } else { 0 };
+                }
+                if random.one_in(4) {
+                    changed_clip.radius = random.place(0, 6 * UNIT);
+                }
+            }
+            let IntRect { width, height, .. } = changed_clip.rect_at_first;
+            let farthest_insets = [height, width, height, width];
+            for ((inset, step), farthest) in changed_clip
+                .insets
+                .iter_mut()
+                .zip(changed_clip.steps)
+                .zip(farthest_insets)
+            {
+                *inset = (*inset + step).clamp(-10 * UNIT, farthest);
+            }
+        }
         let opacities: Vec<(ContextRef, f32)> = self
             .faded_groups
             .iter()
@@ -322,8 +389,11 @@ impl RandomScript {
                 random.one_in(2).then_some((group, opacity))
             })
             .collect();
-        let moved_boxes = &self.moved_boxes;
+        let (moved_boxes, changed_clips) = (&self.moved_boxes, &self.changed_clips);
         presented.change_tree(|tree| {
+            for changed_clip in changed_clips {
+                changed_clip.apply(tree);
+            }
             for moved_box in moved_boxes {
                 let moved = translation_matrix(moved_box.offset.x, moved_box.offset.y, 0.0);
                 set_matrix(tree, moved_box.context, moved.multiplied(moved_box.matrix_at_rest));
@@ -339,12 +409,16 @@ impl RandomScript {
         for moved_box in &mut self.moved_boxes {
             moved_box.step = FloatPoint::default();
         }
+        for changed_clip in &mut self.changed_clips {
+            changed_clip.steps = [0; 4];
+        }
     }
 }
 
-/// Whether a stack had a space of a moved box in one of another.
+/// Whether a stack had a space of a moved box in one of another, and one that a layer was in inside a clip.
 struct SpacesOfRandomPage {
     moved_box_in_moved_box: bool,
+    layer_inside_changed_clip: bool,
 }
 
 fn assert_frames_of_random_page_show_its_list(seed: u64) -> SpacesOfRandomPage {
@@ -368,6 +442,7 @@ fn assert_frames_of_random_page_show_its_list(seed: u64) -> SpacesOfRandomPage {
         random: Random(script_seed),
         document,
         moved_boxes: random_page.moved_boxes,
+        changed_clips: random_page.changed_clips,
         faded_groups: random_page.faded_groups,
         scrollers: random_page.scrollers,
         unit_of_scrolling,
@@ -377,6 +452,7 @@ fn assert_frames_of_random_page_show_its_list(seed: u64) -> SpacesOfRandomPage {
     let mut presented = PresentedPage::new(&page, LayersOverlay::Off);
     let mut spaces = SpacesOfRandomPage {
         moved_box_in_moved_box: false,
+        layer_inside_changed_clip: false,
     };
     let mut check = |presented: &mut PresentedPage, frame: &str| {
         let differing = presented.difference_of_latest_frame_from_page_within(rect_compared);
@@ -388,6 +464,7 @@ fn assert_frames_of_random_page_show_its_list(seed: u64) -> SpacesOfRandomPage {
             stack.map_or_else(String::new, |stack| lines_of_stack(stack).join("\n")),
         );
         spaces.moved_box_in_moved_box |= stack.is_some_and(|stack| holds_moved_box_in_moved_box(stack));
+        spaces.layer_inside_changed_clip |= stack.is_some_and(|stack| holds_layer_inside_changed_clip(stack));
     };
     for frame in 0..30 {
         script.run_step(&mut presented);
@@ -421,6 +498,15 @@ fn holds_moved_box_in_moved_box(stack: &LayerStack) -> bool {
         .any(|(index, space)| is_of_moved_box(index) && is_of_moved_box(space.parent_index.0))
 }
 
+fn holds_layer_inside_changed_clip(stack: &LayerStack) -> bool {
+    stack.layers().any(|layer| {
+        matches!(
+            stack.spaces[layer.placement.raster_space_index.0].anchor_kind,
+            RasterSpaceAnchorKind::InsideClip { .. }
+        )
+    })
+}
+
 fn lines_of_stack(stack: &LayerStack) -> Vec<String> {
     (0..stack.layers().len())
         .map(|layer| stack.name_of_layer(LayerIndex(layer), &NodeNamesFromIndices))
@@ -430,13 +516,15 @@ fn lines_of_stack(stack: &LayerStack) -> Vec<String> {
 #[test]
 fn frames_of_random_pages_show_their_lists() {
     let mut pages_with_moved_box_in_moved_box = 0;
+    let mut pages_with_layer_inside_changed_clip = 0;
     for seed in 0..8 {
         let spaces = assert_frames_of_random_page_show_its_list(seed);
         pages_with_moved_box_in_moved_box += i32::from(spaces.moved_box_in_moved_box);
+        pages_with_layer_inside_changed_clip += i32::from(spaces.layer_inside_changed_clip);
     }
     assert!(
-        pages_with_moved_box_in_moved_box >= 4,
-        "{pages_with_moved_box_in_moved_box}"
+        pages_with_moved_box_in_moved_box >= 4 && pages_with_layer_inside_changed_clip >= 4,
+        "{pages_with_moved_box_in_moved_box}, {pages_with_layer_inside_changed_clip}"
     );
 }
 
@@ -452,14 +540,20 @@ fn check_many_random_pages() {
     };
     let (first_seed, seed_count) = (number("FIRST_SEED", 1000), number("SEED_COUNT", 200));
     let mut failed_seeds = Vec::new();
-    let mut pages_with_moved_box_in_moved_box = 0;
+    let (mut pages_with_moved_box_in_moved_box, mut pages_with_layer_inside_changed_clip) = (0, 0);
     for seed in first_seed..first_seed + seed_count {
         match std::panic::catch_unwind(|| assert_frames_of_random_page_show_its_list(seed)) {
-            Ok(spaces) => pages_with_moved_box_in_moved_box += u64::from(spaces.moved_box_in_moved_box),
+            Ok(spaces) => {
+                pages_with_moved_box_in_moved_box += u64::from(spaces.moved_box_in_moved_box);
+                pages_with_layer_inside_changed_clip += u64::from(spaces.layer_inside_changed_clip);
+            }
             Err(_) => failed_seeds.push(seed),
         }
     }
-    println!("{pages_with_moved_box_in_moved_box} of {seed_count} pages had a moved box in a moved box");
+    println!(
+        "of {seed_count} pages, {pages_with_moved_box_in_moved_box} had a moved box in a moved box and \
+         {pages_with_layer_inside_changed_clip} a layer inside a changed clip"
+    );
     assert!(
         failed_seeds.is_empty(),
         "{} failed: {failed_seeds:?}",

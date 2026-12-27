@@ -39,10 +39,14 @@ use crate::display_list::test_fixtures::{
 use crate::display_list::tiles::{CellRange, TILE_HEIGHT_IN_DEVICE_PIXELS};
 use crate::node_slot_id::NodeSlotId;
 use crate::visual_context::{
-    CompositorScrollNodeRecord, CompositorScrollTable, EffectNodeData, EffectsData, SpatialData, SpatialNodeTransforms,
-    StickyData, TransformData, WorldTransformsWorkedOutAsRead,
+    ClipNodeData, ClipPathData, CompositorScrollNodeRecord, CompositorScrollTable, EffectNodeData, EffectsData,
+    SpatialData, SpatialNodeTransforms, StickyData, TransformData, WorldTransformsWorkedOutAsRead,
 };
-use libgfx_rust::{AffineTransform, Color, CompositingAndBlendingOperator, FloatMatrix4x4, FloatRect, IntPoint};
+use libgfx_rust::path::Path;
+use libgfx_rust::{
+    AffineTransform, Color, CompositingAndBlendingOperator, CornerRadii, FloatMatrix4x4, FloatRect, IntPoint,
+    WindingRule,
+};
 
 fn layer_kinds(stack: &LayerStack) -> Vec<String> {
     stack
@@ -4364,6 +4368,323 @@ fn boxes_the_page_keeps_moving_inside_others_are_rastered_in_spaces_inside_their
     let planned_after_a_step = list.planned_while_the_page_keeps_changing(&nodes, &tree, &[]);
     assert_eq!(planned_after_a_step.stack.spaces, planned.stack.spaces);
     assert_eq!(layer_kinds(&planned_after_a_step.stack), layer_kinds(&planned.stack));
+}
+
+fn while_the_page_keeps_changing_clips(clips: &[ContextRef]) -> NodesThePageKeepsChanging {
+    NodesThePageKeepsChanging {
+        clips: clips.iter().map(|clipped| clipped.clip).collect(),
+        ..Default::default()
+    }
+}
+
+fn clip_to_path_around(rect: FloatRect) -> ClipNodeData {
+    let mut path = Path::new();
+    path.move_to(FloatPoint { x: rect.x, y: rect.y });
+    for (x, y) in [
+        (rect.right(), rect.y),
+        (rect.right(), rect.bottom()),
+        (rect.x, rect.bottom()),
+    ] {
+        path.line_to(FloatPoint { x, y });
+    }
+    path.close();
+    ClipNodeData::Path(ClipPathData {
+        path: Arc::new(path),
+        bounding_rect: libgfx_rust::enclosing_int_rect(rect),
+        fill_rule: WindingRule::Nonzero,
+    })
+}
+
+fn set_clip(tree: &mut VisualContextTree, clipped: ContextRef, data: ClipNodeData) {
+    tree.clip_nodes[clipped.clip.0 as usize].data = data;
+}
+
+// A section that a script clips closer to the edges of the page with each step of a scroll, to a rect or to a path, and
+// a footer over its end.
+#[test]
+fn what_is_inside_a_clip_the_page_keeps_changing_is_rastered_without_the_clip_in_a_space_of_its_own() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let bounds_of_page = IntRect::new(0, 0, 800, 2600);
+    let bounds_of_section = IntRect::new(0, 200, 800, 1000);
+    let section = clipped_context(&mut tree, document, bounds_of_section, Default::default());
+    let picture_larger_than_the_page = IntRect::new(-100, -100, 1200, 3000);
+    let list = ListOfOneChunk::default()
+        .with(fill(bounds_of_page, GREEN), document)
+        .with(fill(picture_larger_than_the_page, GREEN), section)
+        .with(fill(IntRect::new(0, 1100, 800, 200), GREEN), document);
+    assert_eq!(layer_kinds(&list.stack(&tree, &[])), ["base document"]);
+
+    let nodes = while_the_page_keeps_changing_clips(&[section]);
+    let planned = list.planned_while_the_page_keeps_changing(&nodes, &tree, &[]);
+    assert_eq!(
+        layer_kinds(&planned.stack),
+        [
+            "base document".to_string(),
+            format!("painted clip@c{} in document", section.clip.0),
+            "painted document".to_string(),
+        ]
+    );
+    let (document_space, space_of_section) = (RasterSpaceIndex(1), RasterSpaceIndex(2));
+    let layer_of_section = |stack: &LayerStack| {
+        let layer = stack.layer(LayerIndex(1));
+        (layer.identity, layer.reach, layer.placement.composite_clips.to_vec())
+    };
+    let (identity, reach, composite_clips) = layer_of_section(&planned.stack);
+    assert_eq!(reach, bounds_of_page);
+    assert_eq!(
+        composite_clips,
+        [CompositeClip {
+            raster_space_index: document_space,
+            spreading_filters_around: 0,
+            rect: bounds_of_section,
+            corner_radii: Default::default(),
+            path: None,
+            node_the_page_keeps_changing: Some(section.clip),
+        }]
+    );
+    // It moves with the document.
+    let offsets = [FloatPoint { x: 0.0, y: 0.0 }, FloatPoint { x: 0.0, y: -300.0 }];
+    let composite_offsets = planned.stack.composite_offsets(&offsets);
+    assert_eq!(composite_offsets[space_of_section.0], IntPoint { x: 0, y: -300 });
+    assert_eq!(
+        composite_offsets[space_of_section.0],
+        composite_offsets[document_space.0]
+    );
+
+    // What the clip leaves of the section is all that a step of the script changes.
+    let rounded = |rect: IntRect| {
+        ClipNodeData::Rect(crate::visual_context::ClipData {
+            rect: rect.to_float(),
+            corner_radii: CornerRadii::uniform(28),
+            mode: crate::display_list::commands::ClipMode::Intersect,
+        })
+    };
+    let bounds_after_a_step = bounds_of_section.inflated_edges(0, -28, -28, -28);
+    for clip_after_a_step in [
+        rounded(bounds_after_a_step),
+        clip_to_path_around(bounds_after_a_step.to_float()),
+    ] {
+        let clips_to_path = matches!(clip_after_a_step, ClipNodeData::Path(_));
+        set_clip(&mut tree, section, clip_after_a_step);
+        let planned_after_a_step = list.planned_while_the_page_keeps_changing(&nodes, &tree, &[]);
+        assert_eq!(planned_after_a_step.stack.spaces, planned.stack.spaces);
+        let (identity_after_a_step, reach_after_a_step, composite_clips) =
+            layer_of_section(&planned_after_a_step.stack);
+        assert_eq!((identity_after_a_step, reach_after_a_step), (identity, reach));
+        assert_eq!(composite_clips.len(), 1);
+        assert_eq!(composite_clips[0].rect, bounds_after_a_step);
+        assert_eq!(composite_clips[0].path.is_some(), clips_to_path);
+        assert_eq!(composite_clips[0].is_rounded(), !clips_to_path);
+    }
+}
+
+// A stage that a script clips, around a panel that it clips too, with a picture in the stage and a button in the panel
+// that sticks to the top of the viewport and holds a label that the script clips as well.
+#[test]
+fn spaces_inside_clips_the_page_keeps_changing_are_in_those_of_the_clips_around_them() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let bounds_of_stage = IntRect::new(0, 200, 800, 1000);
+    let bounds_of_panel = IntRect::new(100, 400, 400, 600);
+    let stage = clipped_context(&mut tree, document, bounds_of_stage, Default::default());
+    let held = clipped_context(&mut tree, stage, bounds_of_stage, Default::default());
+    let panel = clipped_context(&mut tree, held, bounds_of_panel, Default::default());
+    let button = ContextRef {
+        spatial: tree.append_spatial(
+            SpatialData::Sticky(box_sticking_to_top_of_document(document.spatial, 400.0, 50.0)),
+            document.spatial,
+        ),
+        ..panel
+    };
+    let bounds_of_label = IntRect::new(110, 410, 100, 30);
+    let label = clipped_context(&mut tree, button, bounds_of_label, Default::default());
+    let planned = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(bounds_of_stage, GREEN), held)
+        .with(fill(bounds_of_panel, GREEN), panel)
+        .with(fill(IntRect::new(100, 400, 200, 50), GREEN), button)
+        .with(fill(bounds_of_label, GREEN), label)
+        .planned_while_the_page_keeps_changing(
+            &while_the_page_keeps_changing_clips(&[label, panel, stage]),
+            &tree,
+            &[],
+        );
+    let (of_stage, of_panel) = (
+        format!("clip@c{} in document", stage.clip.0),
+        format!("clip@c{} in clip@c{} in document", panel.clip.0, stage.clip.0),
+    );
+    let of_button = format!("sticky@s{} in document", button.spatial.0);
+    let of_label = format!("clip@c{} in {of_button}", label.clip.0);
+    assert_eq!(
+        space_names(&planned.stack),
+        [
+            "viewport".to_string(),
+            "document".to_string(),
+            of_button.clone(),
+            of_stage.clone(),
+            of_panel.clone(),
+            of_label.clone(),
+        ]
+    );
+    assert_eq!(
+        layer_kinds(&planned.stack),
+        [
+            "base document".to_string(),
+            format!("painted {of_stage}"),
+            format!("painted {of_panel}"),
+            format!("painted {of_button}"),
+            format!("painted {of_label}"),
+        ]
+    );
+    let identities: std::collections::HashSet<u64> = planned.stack.spaces.iter().map(|space| space.identity).collect();
+    assert_eq!(identities.len(), planned.stack.spaces.len());
+    let clips_of_layer = |layer: usize| -> Vec<(usize, IntRect, Option<ClipNodeIndex>)> {
+        let layer = planned.stack.layer(LayerIndex(layer));
+        (layer.placement.composite_clips.iter())
+            .map(|clip| (clip.raster_space_index.0, clip.rect, clip.node_the_page_keeps_changing))
+            .collect()
+    };
+    let (document_space, space_of_button, space_of_stage) = (1, 2, 3);
+    assert_eq!(clips_of_layer(1), [(document_space, bounds_of_stage, Some(stage.clip))]);
+    // The clip that the script leaves alone is drawn in the tiles of the panel.
+    assert_eq!(
+        clips_of_layer(2),
+        [
+            (document_space, bounds_of_stage, Some(stage.clip)),
+            (space_of_stage, bounds_of_panel, Some(panel.clip)),
+        ]
+    );
+    let clips_around_button = [
+        (document_space, bounds_of_stage, None),
+        (document_space, bounds_of_panel, Some(panel.clip)),
+        (document_space, bounds_of_stage, Some(stage.clip)),
+    ];
+    assert_eq!(clips_of_layer(3), clips_around_button);
+    let clip_of_label = (space_of_button, bounds_of_label, Some(label.clip));
+    assert_eq!(clips_of_layer(4), [&clips_around_button[..], &[clip_of_label]].concat());
+}
+
+// A button that sticks to the top of the viewport, inside one of two clips that a script changes.
+#[test]
+fn a_layer_inside_a_clip_the_page_keeps_changing_is_named_by_the_clip() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let bounds = IntRect::new(0, 200, 800, 1000);
+    let sections = [0, 1].map(|_| clipped_context(&mut tree, document, bounds, Default::default()));
+    let button = tree.append_spatial(
+        SpatialData::Sticky(box_sticking_to_top_of_document(document.spatial, 400.0, 50.0)),
+        document.spatial,
+    );
+    let identities = sections.map(|section| {
+        let in_button = ContextRef {
+            spatial: button,
+            ..section
+        };
+        let planned = ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+            .with(fill(IntRect::new(100, 400, 200, 50), GREEN), in_button)
+            .planned_while_the_page_keeps_changing(&while_the_page_keeps_changing_clips(&sections), &tree, &[]);
+        assert_eq!(
+            layer_kinds(&planned.stack),
+            [
+                "base document".to_string(),
+                format!("painted sticky@s{} in document", button.0)
+            ]
+        );
+        planned.stack.layer(LayerIndex(1)).identity
+    });
+    assert_ne!(identities[0], identities[1]);
+}
+
+// Clips that a frame cannot composite rasters within: one between device pixels, one in a box that turns, and one of a
+// box that the page moves.
+#[test]
+fn a_clip_the_page_keeps_changing_is_drawn_in_tiles_where_no_frame_can_composite_within_it() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let bounds = FloatRect::new(100.0, 100.0, 300.0, 300.0);
+    let between_pixels = clipped_context(&mut tree, document, IntRect::new(0, 0, 100, 100), Default::default());
+    set_clip(
+        &mut tree,
+        between_pixels,
+        ClipNodeData::Rect(crate::visual_context::ClipData {
+            rect: FloatRect::new(0.0, 0.0, 100.5, 100.0),
+            corner_radii: Default::default(),
+            mode: crate::display_list::commands::ClipMode::Intersect,
+        }),
+    );
+    let spinner = spinner_in(&mut tree, document, bounds);
+    let in_spinner = clipped_context(&mut tree, spinner, IntRect::new(100, 100, 50, 50), Default::default());
+    let moved = transformed_context(&mut tree, document, bounds);
+    let in_moved_box = clipped_context(&mut tree, moved, IntRect::new(100, 100, 50, 50), Default::default());
+    let planned = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 100, 100), GREEN), between_pixels)
+        .with(fill(IntRect::new(100, 100, 300, 300), GREEN), in_spinner)
+        .with(fill(IntRect::new(100, 100, 300, 300), GREEN), in_moved_box)
+        .planned_while_the_page_keeps_changing(
+            &NodesThePageKeepsChanging {
+                transforms: vec![moved.spatial],
+                ..while_the_page_keeps_changing_clips(&[between_pixels, in_spinner, in_moved_box])
+            },
+            &tree,
+            &[],
+        );
+    let (of_spinner, of_moved_box) = (
+        format!("animated@s{} in document", spinner.spatial.0),
+        format!("animated@s{} in document", moved.spatial.0),
+    );
+    assert_eq!(
+        layer_kinds(&planned.stack),
+        [
+            "base document".to_string(),
+            format!("painted {of_spinner}"),
+            format!("painted {of_moved_box}"),
+        ]
+    );
+    // The clip between pixels gets to whole ones as the script goes on.
+    assert_eq!(
+        space_names(&planned.stack),
+        [
+            "viewport".to_string(),
+            "document".to_string(),
+            of_spinner,
+            of_moved_box,
+            format!("clip@c{} in document", between_pixels.clip.0),
+        ]
+    );
+}
+
+// A section that a script clips, with a picture that is faded in it, and one that is faded with the clip.
+#[test]
+fn an_effect_inside_a_clip_the_page_keeps_changing_is_drawn_in_the_tiles_of_the_space_inside_it() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let bounds = IntRect::new(0, 200, 800, 600);
+    let faded_with_clip = tree.append_effect_node_under(document, effects(0.5, CompositingAndBlendingOperator::Normal));
+    let section = clipped_context(&mut tree, document, bounds, Default::default());
+    let faded_in_clip = tree.append_effect_node_under(section, effects(0.5, CompositingAndBlendingOperator::Normal));
+    let clipped_in_effect = clipped_context(&mut tree, faded_with_clip, bounds, Default::default());
+    let planned = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(bounds, GREEN), section)
+        .with(fill(bounds, GREEN), faded_in_clip)
+        .with(fill(bounds, GREEN), clipped_in_effect)
+        .planned_while_the_page_keeps_changing(
+            &while_the_page_keeps_changing_clips(&[section, clipped_in_effect]),
+            &tree,
+            &[],
+        );
+    assert_eq!(
+        layer_kinds(&planned.stack),
+        [
+            "base document".to_string(),
+            format!("painted clip@c{} in document", section.clip.0),
+            format!("painted clip@c{} in document", clipped_in_effect.clip.0),
+        ]
+    );
+    assert_eq!(
+        whys_of_composited_effects(&planned),
+        [(
+            faded_with_clip.effect,
+            WhyEffectIsComposited::ItHoldsContentInAnotherSpace
+        )]
+    );
 }
 
 // A frame composites a raster within rects that it scrolls or holds, and a clip of a box that moves is none of them.

@@ -19,7 +19,9 @@ use crate::frame_inputs::FrameInputs;
 use crate::host::{FfiCompositorCoreHost, FfiOverlayLabel, Host, PendingFrame, WebContentClientId};
 use crate::layer_plan::{LayerPlanForFrame, StackPreparationTask};
 use crate::overlays::{CompositorLayersOverlayState, ContextOverlays, OverlayLabel, OverlayLabelShaper, UIOverlays};
-use crate::page_for_testing::{Page, PageBuilder, color_of_part, set_clip_path, set_matrix, set_opacity};
+use crate::page_for_testing::{
+    Page, PageBuilder, color_of_part, set_clip_path, set_clip_rect, set_matrix, set_opacity,
+};
 use crate::raster_host::RasterHost;
 use crate::raster_host::software_raster_for_testing::{
     RasterWork, bounds_of_pixels_differing_within, only_count_work, pixels_of, software_raster_host, take_work,

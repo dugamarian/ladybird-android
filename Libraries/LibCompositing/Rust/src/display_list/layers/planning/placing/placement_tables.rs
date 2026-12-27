@@ -25,7 +25,7 @@ use crate::display_list::placement::{
 };
 use crate::display_list::reach::Reach;
 use crate::fast_hash::{FastMap, FastSet};
-use crate::visual_context::{ClipNode, ClipNodeData, EffectNodeData, SpatialNodeTransforms, VisualContextTree};
+use crate::visual_context::{ClipNodeData, EffectNodeData, SpatialNodeTransforms, VisualContextTree};
 use libgfx_rust::{AffineTransform, IntRect};
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -81,11 +81,14 @@ impl CompositeClip {
 /// move together, so of each space the node keeps one clip without rounded corners or a path, the bounds of what every
 /// clip of the space leaves, and after it each clip whose rounded corners or path cut into those bounds. Such a clip of
 /// the same rect as the bounds stands for them too. The node keeps the clips on the two sides of a filter apart, as the
-/// filter reads past those around it.
+/// filter reads past those around it. It keeps a clip that the page keeps changing as it is, apart from all others.
 pub(super) fn composite_clips_as_a_node_keeps_them(clips: &[CompositeClip]) -> Vec<CompositeClip> {
     let bounded_together = |clip: &CompositeClip| (clip.raster_space_index, clip.spreading_filters_around);
+    let (clips_the_page_keeps_changing, clips): (Vec<&CompositeClip>, Vec<&CompositeClip>) = clips
+        .iter()
+        .partition(|clip| clip.node_the_page_keeps_changing.is_some());
     let mut bounds_of_clips: Vec<CompositeClip> = Vec::new();
-    for clip in clips {
+    for clip in &clips {
         match bounds_of_clips
             .iter_mut()
             .find(|bounds| bounded_together(bounds) == bounded_together(clip))
@@ -94,7 +97,7 @@ pub(super) fn composite_clips_as_a_node_keeps_them(clips: &[CompositeClip]) -> V
             None => bounds_of_clips.push(CompositeClip {
                 corner_radii: Default::default(),
                 path: None,
-                ..*clip
+                ..**clip
             }),
         }
     }
@@ -110,8 +113,10 @@ pub(super) fn composite_clips_as_a_node_keeps_them(clips: &[CompositeClip]) -> V
         if rounded_or_path_clips_cutting_into_bounds().all(|clip| clip.rect != rect_of_bounds) {
             clips_of_node.push(bounds);
         }
-        clips_of_node.extend(rounded_or_path_clips_cutting_into_bounds().cloned());
+        clips_of_node.extend(rounded_or_path_clips_cutting_into_bounds().copied().cloned());
     }
+    clips_of_node.extend(clips_the_page_keeps_changing.into_iter().cloned());
+    clips_of_node.sort_by_key(bounded_together);
     clips_of_node
 }
 
@@ -266,8 +271,8 @@ impl PlacementTables {
         self.spaces.deepest_space_of(spatial)
     }
 
-    pub fn moves_with(&self, spatial: SpatialNodeIndex, space: RasterSpaceIndex) -> bool {
-        self.spaces.moves_with(spatial, space)
+    pub fn deepest_space_of_content(&self, context: ContextRef) -> RasterSpaceIndex {
+        self.spaces.deepest_space_of_content(context)
     }
 
     /// Clips to apply to the item's layer, or none if the space cannot represent its spatial node,
@@ -280,7 +285,7 @@ impl PlacementTables {
         space: RasterSpaceIndex,
         filters_drawn_in_tiles: BackdropFiltersDrawnInTiles,
     ) -> CompositeClipsInSpace {
-        if !self.moves_with(context.spatial, space) {
+        if !self.spaces.content_moves_with(context, space) {
             return None;
         }
         if space == RasterSpaceIndex::VIEWPORT || context.clip.is_none() {
@@ -347,16 +352,21 @@ impl PlacementTables {
         })
     }
 
+    // How a frame composites rasters of `space` within `clip`, or none where it cannot.
     fn composite_form_of_clip(
         &self,
-        node: &ClipNode,
+        tree: &VisualContextTree,
+        clip: ClipNodeIndex,
+        space: RasterSpaceIndex,
         spreading_filters_around: u32,
         geometries: &[RasterSpaceGeometryForPlacing],
     ) -> Option<CompositeClip> {
+        let node = &tree.clip_nodes[clip.0 as usize];
         if self.spaces.spatial_moves_on_its_own(node.spatial) {
             return None;
         }
-        let clip_space = self.deepest_space_of(node.spatial);
+        let node_the_page_keeps_changing = self.spaces.clip_with_space_inside(clip);
+        let clip_space = self.spaces.space_around_clip(clip, node.spatial, space);
         let world = &geometries[clip_space.0].raster.world;
         let translation = translation_if_only_translates(&world.draw_matrix(node.spatial))?;
         let data = match &node.data {
@@ -376,6 +386,7 @@ impl PlacementTables {
                             values: [1.0, 0.0, 0.0, 1.0, translation.x, translation.y],
                         },
                     }),
+                    node_the_page_keeps_changing,
                 });
             }
             ClipNodeData::Rect(_) | ClipNodeData::Dead => return None,
@@ -401,6 +412,7 @@ impl PlacementTables {
             ),
             corner_radii: data.corner_radii,
             path: None,
+            node_the_page_keeps_changing,
         })
     }
 
@@ -422,8 +434,8 @@ impl PlacementTables {
             if !geometries[space.0].raster.clip_is_left_to_composite(clip) {
                 continue;
             }
-            let node = &tree.clip_nodes[clip.0 as usize];
-            let composite_clip = self.composite_form_of_clip(node, spreading_filters_around, geometries)?;
+            let composite_clip =
+                self.composite_form_of_clip(tree, clip, space, spreading_filters_around, geometries)?;
             let space_of_clip = composite_clip.raster_space_index;
             if space_of_clip == space || !space_is_ancestor_or_self(self.spaces(), space_of_clip, space) {
                 return None;
@@ -485,8 +497,8 @@ impl PlacementTables {
                 if !geometries[space.0].raster.clip_is_left_to_composite(clip) {
                     continue;
                 }
-                let node = &tree.clip_nodes[clip.0 as usize];
-                let composite_clip = self.composite_form_of_clip(node, spreading_filters_around, geometries)?;
+                let composite_clip =
+                    self.composite_form_of_clip(tree, clip, space, spreading_filters_around, geometries)?;
                 if !composite_clips.contains(&composite_clip) {
                     composite_clips.push(composite_clip);
                 }

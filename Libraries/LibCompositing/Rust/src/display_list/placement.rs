@@ -51,9 +51,8 @@ impl RasterSpaceIndex {
 pub const MAXIMUM_SCROLLER_SPACE_COUNT: usize = 7;
 // Enough for twenty section headers and a row of sticky table headers.
 const MAXIMUM_STICKY_BOX_SPACE_COUNT: usize = 32;
-/// The most spaces a placement makes: the viewport's, and one at each anchor.
-pub(super) const MAXIMUM_RASTER_SPACE_COUNT: usize = 1
-    + MAXIMUM_SCROLLER_SPACE_COUNT
+/// The most anchors that a placement makes spaces at.
+const MAXIMUM_RASTER_SPACE_ANCHOR_COUNT: usize = MAXIMUM_SCROLLER_SPACE_COUNT
     + MAXIMUM_STICKY_BOX_SPACE_COUNT
     + MAXIMUM_ANIMATED_TRANSFORM_SPACE_COUNT
     + MAXIMUM_PLANE_SPACE_COUNT;
@@ -98,6 +97,13 @@ pub enum RasterSpaceAnchorKind {
     /// is rastered as `raster` says and composited in the order the depth sort gives the planes of the context.
     Plane {
         raster: RasterOfPlane,
+    },
+    /// The anchor of the space that `clip` moves with, once more, for what of the content of that space is inside the
+    /// clip. The space holds that content in the same coordinates, without the clip, which the page keeps changing: a
+    /// frame composites the rasters within it. It is in no space that the compositor animates or that is of a plane,
+    /// and only others of its kind are in it.
+    InsideClip {
+        clip: ClipNodeIndex,
     },
 }
 
@@ -187,9 +193,20 @@ impl RasterSpace {
         matches!(self.anchor_kind, RasterSpaceAnchorKind::Plane { .. })
     }
 
+    /// The clip that the space holds the content inside of, if it is such a space.
+    pub(crate) fn clip_around(&self) -> Option<ClipNodeIndex> {
+        match self.anchor_kind {
+            RasterSpaceAnchorKind::InsideClip { clip } => Some(clip),
+            _ => None,
+        }
+    }
+
+    /// How far the anchor, scrolled by `offset`, takes the content of the space within the space it is in.
     pub fn anchor_translation_on_whole_device_pixels(&self, offset: FloatPoint) -> IntPoint {
         let sticky_box_origin = match self.anchor_kind {
             RasterSpaceAnchorKind::StickyBox { border_box_origin } => Some(border_box_origin),
+            // The space it is in moves with the same anchor.
+            RasterSpaceAnchorKind::InsideClip { .. } => return IntPoint::default(),
             _ => None,
         };
         let translation = translation_on_whole_device_pixels(offset, sticky_box_origin);
@@ -211,6 +228,8 @@ pub struct CompositeClip {
     pub rect: IntRect,
     pub corner_radii: CornerRadii,
     pub path: Option<CompositeClipPath>,
+    /// The node of a clip that the page keeps changing, which names the clip whatever it clips to.
+    pub node_the_page_keeps_changing: Option<ClipNodeIndex>,
 }
 
 impl CompositeClip {
@@ -312,6 +331,15 @@ pub(crate) fn space_and_ancestors_below_viewport(
         space = spaces[space.0].parent_index;
         Some(current)
     })
+}
+
+/// The space of `spaces` whose anchor moves the content of `space`: the space itself, or for one inside clips, the space
+/// that these move with.
+pub(crate) fn space_moved_with(spaces: &[RasterSpace], mut space: RasterSpaceIndex) -> RasterSpaceIndex {
+    while spaces[space.0].clip_around().is_some() {
+        space = spaces[space.0].parent_index;
+    }
+    space
 }
 
 pub(crate) fn space_is_ancestor_or_self(
@@ -754,7 +782,7 @@ pub fn raster_space_anchors(
     }
     anchors.extend(animated_transform_anchors(tree, transforms_the_page_keeps_changing));
     anchors.extend(plane_anchors(tree));
-    debug_assert!(anchors.len() < MAXIMUM_RASTER_SPACE_COUNT);
+    debug_assert!(anchors.len() <= MAXIMUM_RASTER_SPACE_ANCHOR_COUNT);
     anchors
 }
 
@@ -782,6 +810,7 @@ fn identity_of_transformed_anchor(seed: u64, anchor: SpatialNodeIndex, raster: R
 }
 const PLANE_ANCHOR_IDENTITY_SEED: u64 = 0x706c_616e_655f_7370;
 const STICKY_BOX_ANCHOR_IDENTITY_SEED: u64 = 0x7374_6963_6b79_5f62;
+const SPACE_INSIDE_CLIP_IDENTITY_SEED: u64 = 0x696e_7369_6465_5f63;
 
 fn identity_of_scroller_anchor(record: &CompositorScrollNodeRecord) -> u64 {
     let mut hasher = foldhash::fast::FixedState::with_seed(SCROLLER_ANCHOR_IDENTITY_SEED).build_hasher();
@@ -803,6 +832,13 @@ fn identity_of_sticky_box_anchor(sticky: &StickyData, node: SpatialNodeIndex) ->
     if page_leaves_box_unnamed {
         hasher.write_u32(node.0);
     }
+    hasher.finish() | 1
+}
+
+// A node index names the clip for as long as the tree keeps it, which outlives lists and what it clips to.
+fn identity_of_space_inside_clip(clip: ClipNodeIndex) -> u64 {
+    let mut hasher = foldhash::fast::FixedState::with_seed(SPACE_INSIDE_CLIP_IDENTITY_SEED).build_hasher();
+    hasher.write_u32(clip.0);
     hasher.finish() | 1
 }
 
@@ -926,6 +962,33 @@ fn space_at_anchor(
     })
 }
 
+// Per spatial node of `tree`, the deepest of `spaces` that it moves with. Of those at one anchor that is the first, which
+// the spaces inside clips come after.
+fn deepest_space_by_spatial_node(tree: &VisualContextTree, spaces: &[RasterSpace]) -> Vec<RasterSpaceIndex> {
+    let mut first_space_anchored_at_spatial_node: Vec<Option<RasterSpaceIndex>> = vec![None; tree.spatial_nodes.len()];
+    for (space_index, space) in spaces.iter().enumerate().skip(1) {
+        if let Some(first_space) = first_space_anchored_at_spatial_node.get_mut(space.anchor.0 as usize) {
+            first_space.get_or_insert(RasterSpaceIndex(space_index));
+        }
+    }
+    let mut deepest_space_of_spatial_node = vec![RasterSpaceIndex::VIEWPORT; tree.spatial_nodes.len()];
+    tree.visit_spatial_nodes_parents_first(|index| {
+        if index == VISUAL_VIEWPORT_NODE_INDEX.0 as usize {
+            return;
+        }
+        let node = &tree.spatial_nodes[index];
+        deepest_space_of_spatial_node[index] =
+            if let Some(space_anchored_at_node) = first_space_anchored_at_spatial_node[index] {
+                space_anchored_at_node
+            } else if matches!(node.data, SpatialData::AnchorScrollShift(_)) {
+                RasterSpaceIndex::VIEWPORT
+            } else {
+                deepest_space_of_spatial_node[node.parent.0 as usize]
+            };
+    });
+    deepest_space_of_spatial_node
+}
+
 /// The raster spaces of a tree at a set of anchors, and the deepest of them that each spatial node moves with.
 #[derive(Clone, Debug)]
 pub struct RasterSpaces {
@@ -985,30 +1048,51 @@ impl RasterSpaces {
         spaces
     }
 
+    /// `spaces`, which are at anchors of `tree`, and after them a space for what is inside each of `clips`, of which
+    /// those around others come first. It is in the space inside the next of the clips around it that moves with the
+    /// same anchor, or in the space of that anchor. What the compositor animates and what is in a plane gets none, as a
+    /// frame composites rasters only within clips that it scrolls or holds.
+    pub fn with_spaces_inside_clips(
+        tree: &VisualContextTree,
+        mut spaces: Vec<RasterSpace>,
+        clips: &[ClipNodeIndex],
+    ) -> Vec<RasterSpace> {
+        if clips.is_empty() {
+            return spaces;
+        }
+        let deepest_space_of_spatial_node = deepest_space_by_spatial_node(tree, &spaces);
+        for &clip in clips {
+            let node = &tree.clip_nodes[clip.0 as usize];
+            let space_of_clip = deepest_space_of_spatial_node[node.spatial.0 as usize];
+            if spaces[space_of_clip.0].space_of_transform().is_some() || spaces[space_of_clip.0].is_of_a_plane() {
+                continue;
+            }
+            let parent = tree
+                .clip_chain_from(node.parent)
+                .find_map(|clip_around| {
+                    let space_inside_it = spaces
+                        .iter()
+                        .position(|space| space.clip_around() == Some(clip_around))?;
+                    Some(RasterSpaceIndex(space_inside_it))
+                        .filter(|&space| space_moved_with(&spaces, space) == space_of_clip)
+                })
+                .unwrap_or(space_of_clip);
+            spaces.push(RasterSpace {
+                anchor: spaces[space_of_clip.0].anchor,
+                identity: identity_of_space_inside_clip(clip),
+                parent_index: parent,
+                anchor_kind: RasterSpaceAnchorKind::InsideClip { clip },
+                lowest_anchor_translation: FloatPoint::default(),
+                highest_anchor_translation: FloatPoint::default(),
+                extent: IntRect::default(),
+            });
+        }
+        spaces
+    }
+
     /// The given spaces, which a tree offers, and the deepest of them each spatial node of the tree moves with.
     pub fn of_spaces(tree: &VisualContextTree, spaces: Vec<RasterSpace>) -> Self {
-        let mut first_space_anchored_at_spatial_node: Vec<Option<RasterSpaceIndex>> =
-            vec![None; tree.spatial_nodes.len()];
-        for (space_index, space) in spaces.iter().enumerate().skip(1) {
-            if let Some(first_space) = first_space_anchored_at_spatial_node.get_mut(space.anchor.0 as usize) {
-                first_space.get_or_insert(RasterSpaceIndex(space_index));
-            }
-        }
-        let mut deepest_space_of_spatial_node = vec![RasterSpaceIndex::VIEWPORT; tree.spatial_nodes.len()];
-        tree.visit_spatial_nodes_parents_first(|index| {
-            if index == VISUAL_VIEWPORT_NODE_INDEX.0 as usize {
-                return;
-            }
-            let node = &tree.spatial_nodes[index];
-            deepest_space_of_spatial_node[index] =
-                if let Some(space_anchored_at_node) = first_space_anchored_at_spatial_node[index] {
-                    space_anchored_at_node
-                } else if matches!(node.data, SpatialData::AnchorScrollShift(_)) {
-                    RasterSpaceIndex::VIEWPORT
-                } else {
-                    deepest_space_of_spatial_node[node.parent.0 as usize]
-                };
-        });
+        let deepest_space_of_spatial_node = deepest_space_by_spatial_node(tree, &spaces);
         // A clip moves with its deepest space and all the spaces above it. Other spaces leave the
         // clip to the compositor. The viewport applies every clip, so it needs no flags.
         let mut clips_left_to_composite_by_space = vec![Vec::new(); spaces.len()];
@@ -1023,6 +1107,17 @@ impl RasterSpaces {
                 for space in space_and_ancestors_below_viewport(&spaces, deepest) {
                     clips_left_to_composite_by_space[space.0][index] = false;
                 }
+            }
+        }
+        // The space inside a clip leaves that clip to the compositor besides those that the space around it leaves.
+        for (index, space) in spaces.iter().enumerate() {
+            if let Some(clip) = space.clip_around() {
+                let mut clips = clips_left_to_composite_by_space[space.parent_index.0].clone();
+                clips.resize(tree.clip_nodes.len(), false);
+                if let Some(is_left_to_composite) = clips.get_mut(clip.0 as usize) {
+                    *is_left_to_composite = true;
+                }
+                clips_left_to_composite_by_space[index] = clips;
             }
         }
         Self {
@@ -1044,6 +1139,8 @@ impl RasterSpaces {
         self.spaces.is_empty()
     }
 
+    /// The deepest space that `spatial` moves with, which is never one inside a clip: those hold content by the clips it
+    /// is inside of.
     pub fn deepest_space_of(&self, spatial: SpatialNodeIndex) -> RasterSpaceIndex {
         self.deepest_space_of_spatial_node
             .get(spatial.0 as usize)

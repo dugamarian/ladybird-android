@@ -242,7 +242,7 @@ impl ListBeingPlaced<'_> {
             rects_the_page_moves,
         } = self.animated_spaces(&mut placement.animations_without_layers);
         for (i, run) in self.list.runs().enumerate() {
-            let space = self.tables.deepest_space_of(run.context.spatial);
+            let space = self.tables.deepest_space_of_content(run.context);
             placement.runs.push(self.place_run_at_or_above(i, run, space, &swept));
         }
         (placement.placed_media, placement.media_without_layers) = self.place_media(&placement.runs);
@@ -634,7 +634,8 @@ impl ScenePlacement<'_, '_> {
                     clip: node.output_clip,
                     effect: *effect,
                 };
-                let output_location = self.effect_location(effect_context, p.tables.deepest_space_of(node.spatial));
+                let output_location =
+                    self.effect_location(effect_context, p.tables.deepest_space_of_content(effect_context));
                 let own = output_location.raster_space_index;
                 let mut space = own;
                 let prefix_end = result.flat_prefix.as_ref().map_or(runs.start, |prefix| prefix.runs.end);

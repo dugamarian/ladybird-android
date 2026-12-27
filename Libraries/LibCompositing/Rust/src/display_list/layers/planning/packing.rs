@@ -62,6 +62,8 @@ impl SpaceGraph<'_> {
             (RasterSpaceAnchorKind::Plane { .. }, Reach::Within(rect)) => {
                 (self.project_plane_rect)(raster, rect).map_or(Reach::Anywhere, Reach::Within)
             }
+            // It is in the coordinates of the space around it.
+            (RasterSpaceAnchorKind::InsideClip { .. }, reach) => reach,
             (_, Reach::Within(rect)) => Reach::Within(rect_swept_over_translations(
                 rect,
                 raster.lowest_anchor_translation,
