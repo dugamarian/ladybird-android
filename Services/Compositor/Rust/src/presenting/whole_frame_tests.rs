@@ -32,6 +32,7 @@ use libcompositing_rust::display_list::commands::{CompositorContextId, ContextRe
 use libcompositing_rust::display_list::layers::{LayerStack, RasterSpaceAnchorKind};
 use libcompositing_rust::display_list::replay::{NoCompositedContexts, ReplaySelection};
 use libcompositing_rust::display_list::tile_keys::TileKeyChange;
+use libcompositing_rust::display_list::tiles::SIZE_OF_TILE_SURFACE;
 use libcompositing_rust::scrolling::{ScrollStateSnapshot, resolve_sticky_offsets};
 use libcompositing_rust::visual_context::{TransformDataRole, VisualContextTree};
 use libgfx_rust::{Color, FloatMatrix4x4, FloatPoint, IntRect, IntSize, scale_matrix, translation_matrix};
@@ -1439,6 +1440,39 @@ fn frames_with_pictures_moved_by_script_all_down_the_page_show_their_list() {
 #[test]
 fn frames_with_a_section_widened_by_script_show_their_list() {
     assert_frames_show_page(section_widened_by_script(SMALL_VIEWPORT, 23));
+}
+
+#[test]
+fn pages_scrolled_down_and_up_again_and_again_take_no_more_memory() {
+    only_count_work();
+    let bytes_of_tile_surface = 4 * SIZE_OF_TILE_SURFACE.width as u64 * SIZE_OF_TILE_SURFACE.height as u64;
+    for mut scenario in scenarios(SMALL_VIEWPORT, 20) {
+        let mut presented = PresentedPage::new(&scenario.page, LayersOverlay::Off);
+        let mut memory_after_round = |round: u32| {
+            for frame in 0..scenario.frame_count {
+                (scenario.change_before_frame)(&mut presented, frame);
+                presented.present();
+                // Spare tiles and spare surfaces, each with as many pixels as the tiles held or a few more.
+                let memory = presented.presenting.layers.tiles.memory();
+                assert!(
+                    memory.kept_for_later <= 2 * memory.held_by_layers + 6 * bytes_of_tile_surface,
+                    "frame {frame} in round {round} of the {} keeps {memory:?}",
+                    scenario.name
+                );
+            }
+            presented.presenting.layers.tiles.memory()
+        };
+        let after_first_round = memory_after_round(1);
+        for round in 2..=4 {
+            let memory = memory_after_round(round);
+            assert!(
+                memory.held_by_layers <= after_first_round.held_by_layers
+                    && memory.kept_for_later <= after_first_round.kept_for_later,
+                "round {round} of the {} leaves {memory:?} rather than {after_first_round:?}",
+                scenario.name
+            );
+        }
+    }
 }
 
 /// Presents `count` frames, each after `change` with its number, and answers the numbers of those that waited until the
