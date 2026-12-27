@@ -205,6 +205,9 @@ impl RasterSpace {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompositeClip {
     pub raster_space_index: RasterSpaceIndex,
+    /// How many of the effects that the clip is inside have a filter that may spread what it filters. Such a filter
+    /// reads past the clips around it, and only within those inside it.
+    pub spreading_filters_around: u32,
     pub rect: IntRect,
     pub corner_radii: CornerRadii,
     pub path: Option<CompositeClipPath>,

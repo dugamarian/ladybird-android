@@ -10,8 +10,8 @@
 use libcompositing_rust::animation_timing::{AnimationEffectTiming, TimeValue};
 use libcompositing_rust::display_list::builder::DisplayListBuilder;
 use libcompositing_rust::display_list::commands::{
-    ClipMode, ClipNodeIndex, ContextRef, EffectNodeIndex, FillRect, FillRectWithRoundedCorners, SpatialNodeIndex,
-    UniqueNodeId, VISUAL_VIEWPORT_NODE_INDEX,
+    BackdropFilterRegion, ClipMode, ClipNodeIndex, ContextRef, EffectNodeIndex, FillRect, FillRectWithRoundedCorners,
+    SpatialNodeIndex, UniqueNodeId, VISUAL_VIEWPORT_NODE_INDEX,
 };
 use libcompositing_rust::display_list::storage::DisplayListStorage;
 use libcompositing_rust::easing::Easing;
@@ -334,7 +334,7 @@ impl PageBuilder {
     }
 
     pub(crate) fn frosted(&mut self, parent: ContextRef, region: IntRect, radius: i32, blur: f32) -> ContextRef {
-        self.tree.append_effect_node_under(
+        let inside = self.tree.append_effect_node_under(
             parent,
             EffectNodeData::Effects(EffectsData {
                 isolation: false,
@@ -347,7 +347,9 @@ impl PageBuilder {
                     corner_radii: CornerRadii::uniform(radius),
                 }),
             }),
-        )
+        );
+        self.list.append(&BackdropFilterRegion { rect: region }, &[], inside);
+        inside
     }
 
     /// A pill that filters what is below it and holds a label, as the buttons over a gallery do.

@@ -2333,9 +2333,10 @@ fn a_hidden_sticky_menu_does_not_cover_the_page_above_the_viewport() {
     })
     .stack;
     let placement = stack.composite_offsets(&offsets);
+    let no_filters = stack.read_reaches_of_composited_filters(|_| 0);
     let visible_part = |run| {
         stack
-            .composite_clip_of_layer_in_viewport(stack.layer_of_run(run).unwrap(), &placement, 0)
+            .composite_clip_of_layer_in_viewport(stack.layer_of_run(run).unwrap(), &placement, &no_filters)
             .unwrap_or(frame)
             .intersected(frame)
     };
@@ -3605,8 +3606,9 @@ fn composited_effects_nest_in_a_plan_as_deep_as_the_limit() {
 fn the_read_reaches_of_the_composited_filters_around_a_layer_add_up_to_at_most_the_largest_sum() {
     let stack = page_with_nested_composited_effects().planned().stack;
     let read_reach_of_one_filter = 5000;
-    let read_reaches = stack.summed_read_reaches_of_composited_filters(|_| read_reach_of_one_filter);
+    let read_reaches = stack.read_reaches_of_composited_filters(|_| read_reach_of_one_filter);
     for group in stack.groups() {
+        assert_eq!(read_reaches.of_groups[group.group_index.0], read_reach_of_one_filter);
         let expected = if group.parent.is_some() {
             read_reach_of_one_filter
         } else {
@@ -4514,23 +4516,57 @@ fn what_the_compositor_animates_in_a_box_the_page_keeps_moving_reaches_wherever_
     );
 }
 
-// A section of the page within a clip of its own that is blurred, with a stage in it that reaches below the section and
-// clips a box that sticks to the top of the viewport, whose raster the frame clips.
+// A blur of what is within a clip of its own.
+fn blurred_within(tree: &mut VisualContextTree, parent: ContextRef, bounds_of_clip: IntRect) -> ContextRef {
+    let clipped = clipped_context(tree, parent, bounds_of_clip, Default::default());
+    let filter = libgfx_rust::filter::Filter::blur(4.0, 4.0, None).serialize();
+    element_with_filter(tree, clipped, Some(Arc::new(filter)))
+}
+
+// The inside of a box that sticks to the top of the viewport, in a stage of the document that clips it, so that the
+// frame clips the raster of the box to the stage.
+fn stuck_in_stage(tree: &mut VisualContextTree, parent: ContextRef, bounds_of_stage: IntRect) -> ContextRef {
+    let stage = clipped_context(tree, parent, bounds_of_stage, Default::default());
+    let IntRect { y, height, .. } = bounds_of_stage;
+    let sticky_box = SpatialData::Sticky(box_sticking_to_top_of_document(parent.spatial, y as f32, height as f32));
+    ContextRef {
+        spatial: tree.append_spatial(sticky_box, parent.spatial),
+        ..stage
+    }
+}
+
+// How far the filter of `effect` reads in device pixels, where nothing scales the page.
+fn read_reach_of_filter_of(tree: &VisualContextTree, effect: EffectNodeIndex) -> i32 {
+    let EffectNodeData::Effects(effects) = &tree.effect_nodes[effect.0 as usize].data else {
+        unreachable!("only an element is filtered")
+    };
+    let filter = effects.filter.as_ref().expect("the element has a filter");
+    composited_filter_read_reach_in_device_pixels(filter, &FloatMatrix4x4::identity())
+}
+
+fn rects_of(clips: &[CompositeClip]) -> Vec<IntRect> {
+    clips.iter().map(|clip| clip.rect).collect()
+}
+
+// The clip of the layer of a run before the page is scrolled, with each filter reading as far as `read_reach`.
+fn clip_of_layer_of_run_as_far_as_filters_read(stack: &LayerStack, run_index: usize, read_reach: i32) -> IntRect {
+    let layer_index = stack.layer_of_run(run_index).expect("the run has a layer");
+    let composite_offsets = vec![IntPoint::default(); stack.spaces.len()];
+    let read_reaches = stack.read_reaches_of_composited_filters(|_| read_reach);
+    stack
+        .composite_clip_of_layer_in_viewport(layer_index, &composite_offsets, &read_reaches)
+        .expect("the frame clips the layer")
+}
+
+const BOUNDS_OF_BLURRED_SECTION: IntRect = IntRect::new(100, 100, 400, 300);
+
 #[test]
 fn a_layer_tells_the_clips_inside_the_effect_around_it_from_those_the_effect_is_composited_within() {
-    let bounds_of_section = IntRect::new(100, 100, 400, 300);
+    let bounds_of_section = BOUNDS_OF_BLURRED_SECTION;
     let bounds_of_stage = IntRect::new(150, 350, 200, 200);
     let (mut tree, _, document) = tree_with_document_scroll();
-    let section = clipped_context(&mut tree, document, bounds_of_section, Default::default());
-    let filter = libgfx_rust::filter::Filter::blur(4.0, 4.0, None).serialize();
-    let read_reach = composited_filter_read_reach_in_device_pixels(&filter, &FloatMatrix4x4::identity());
-    let blurred = element_with_filter(&mut tree, section, Some(Arc::new(filter)));
-    let stage = clipped_context(&mut tree, blurred, bounds_of_stage, Default::default());
-    let sticky_box = SpatialData::Sticky(box_sticking_to_top_of_document(document.spatial, 350.0, 200.0));
-    let stuck = ContextRef {
-        spatial: tree.append_spatial(sticky_box, document.spatial),
-        ..stage
-    };
+    let blurred = blurred_within(&mut tree, document, bounds_of_section);
+    let stuck = stuck_in_stage(&mut tree, blurred, bounds_of_stage);
     let list = ListOfOneChunk::default()
         .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
         .with(fill(IntRect::new(0, 350, 800, 200), GREEN), stuck);
@@ -4540,65 +4576,168 @@ fn a_layer_tells_the_clips_inside_the_effect_around_it_from_those_the_effect_is_
         panic!("{} groups", groups.len());
     };
     assert_eq!(group.effect, blurred.effect);
-    let layer_of_box = stack.layer_of_run(1).expect("the box has a layer");
-    let layer = stack.layer(layer_of_box);
-    let rects = |clips: &[CompositeClip]| clips.iter().map(|clip| clip.rect).collect::<Vec<_>>();
-    let part_of_stage_in_section = bounds_of_stage.intersected(bounds_of_section);
-    assert_eq!(rects(&layer.placement.composite_clips), [part_of_stage_in_section]);
-    assert_eq!(rects(layer.composite_clips_inside_effect), [bounds_of_stage]);
+    let layer = stack.layer(stack.layer_of_run(1).expect("the box has a layer"));
+    let clips = &layer.placement.composite_clips;
+    assert_eq!(rects_of(clips), [bounds_of_section, bounds_of_stage]);
+    assert_eq!(
+        clips
+            .iter()
+            .map(|clip| clip.spreading_filters_around)
+            .collect::<Vec<_>>(),
+        [0, 1]
+    );
+    assert_eq!(rects_of(layer.composite_clips_inside_effect), [bounds_of_stage]);
 
     // The section shows what the blur spreads into it from the part of the stage below it.
-    let composite_offsets = vec![IntPoint::default(); stack.spaces.len()];
-    let clip_where_filters_read =
-        |read_reach| stack.composite_clip_of_layer_in_viewport(layer_of_box, &composite_offsets, read_reach);
-    assert_eq!(clip_where_filters_read(0), Some(part_of_stage_in_section));
+    let read_reach = read_reach_of_filter_of(&tree, blurred.effect);
     assert_eq!(
-        clip_where_filters_read(read_reach),
-        Some(IntRect::new(150, 350, 200, 50 + read_reach))
+        clip_of_layer_of_run_as_far_as_filters_read(&stack, 1, 0),
+        bounds_of_stage.intersected(bounds_of_section)
+    );
+    assert_eq!(
+        clip_of_layer_of_run_as_far_as_filters_read(&stack, 1, read_reach),
+        IntRect::new(150, 350, 200, 50 + read_reach)
     );
     // The blur spreads the box past the stage, which clips the box alone.
     let Reach::Within(reach_of_group) = group.reach else {
         panic!("{:?}", group.reach);
     };
     let spread = bounds_of_stage.inflated_edges(read_reach, read_reach, read_reach, read_reach);
+    let shown = spread.intersected(bounds_of_section);
+    assert!(reach_of_group.contains_rect(shown), "{reach_of_group:?}");
+    let offsets = vec![FloatPoint::default(); tree.spatial_nodes.len()];
+    let reach_of_layer = stack.reach_of_layer_in_viewport(
+        stack.layer_of_run(1).expect("the box has a layer"),
+        &stack.composite_offsets(&offsets),
+        &spaces_to_frame(&stack, &tree, &offsets),
+    );
+    assert!(reach_of_layer.contains_rect(shown), "{reach_of_layer:?}");
+    assert!(bounds_of_section.contains_rect(reach_of_layer), "{reach_of_layer:?}");
+}
+
+// The stage is right below the section, and shares nothing with it.
+#[test]
+fn a_blur_reads_what_a_clip_inside_it_shows_beside_the_clip_it_is_composited_within() {
+    let bounds_of_stage = IntRect::new(150, 402, 200, 200);
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let blurred = blurred_within(&mut tree, document, BOUNDS_OF_BLURRED_SECTION);
+    let stuck = stuck_in_stage(&mut tree, blurred, bounds_of_stage);
+    let faded = tree.append_effect_node_under(stuck, effects(0.5, CompositingAndBlendingOperator::Normal));
+    let list = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(BOUNDS_OF_BLURRED_SECTION, GREEN), blurred)
+        .with(fill(bounds_of_stage, GREEN), stuck)
+        .with(fill(IntRect::new(100, 380, 400, 40), GREEN), blurred)
+        .with(canvas(bounds_of_stage, 1), faded);
+    let stack = list.stack(&tree, &[]);
+    let part_read = IntRect::new(150, 402, 200, 10);
+    assert_eq!(clip_of_layer_of_run_as_far_as_filters_read(&stack, 2, 12), part_read);
+    let groups: Vec<_> = stack.groups().collect();
+    let [group_of_section, group_of_canvas] = groups[..] else {
+        panic!("{} groups", groups.len());
+    };
+    let right_above_stage = IntRect::new(150, 392, 200, 8);
     assert!(
-        reach_of_group.contains_rect(spread.intersected(bounds_of_section)),
-        "{reach_of_group:?}"
+        matches!(group_of_section.reach, Reach::Within(reach) if reach.contains_rect(right_above_stage)),
+        "{:?}",
+        group_of_section.reach
+    );
+
+    // What is painted over the box is above its layer.
+    let layers = [1, 2, 3].map(|run| stack.layer_of_run(run).expect("it has a layer"));
+    assert!(layers.is_sorted_by(|below, above| below < above), "{layers:?}");
+
+    // A group inside the blur shows there as well.
+    assert_eq!(group_of_canvas.effect, faded.effect);
+    assert!(
+        matches!(group_of_canvas.reach, Reach::Within(reach) if reach.contains_rect(part_read)),
+        "{:?}",
+        group_of_canvas.reach
+    );
+    let composite_offsets = vec![IntPoint::default(); stack.spaces.len()];
+    assert_eq!(
+        stack.composite_clip_of_group_in_viewport(
+            group_of_canvas.group_index,
+            &composite_offsets,
+            &stack.read_reaches_of_composited_filters(|effect| if effect == blurred.effect { 12 } else { 0 })
+        ),
+        Some(part_read)
     );
 }
 
-// As above, with a stage right below the section, which shares nothing with it.
+// Two stages that show the same of the section, one of which reaches farther below it.
 #[test]
-fn a_blur_reads_what_a_clip_inside_it_shows_beside_the_clip_it_is_composited_within() {
-    let bounds_of_section = IntRect::new(100, 100, 400, 300);
-    let bounds_of_stage = IntRect::new(150, 402, 200, 200);
+fn what_a_blur_reads_through_clips_that_differ_past_the_clip_around_it_is_in_layers_of_its_own() {
     let (mut tree, _, document) = tree_with_document_scroll();
-    let section = clipped_context(&mut tree, document, bounds_of_section, Default::default());
-    let filter = libgfx_rust::filter::Filter::blur(4.0, 4.0, None).serialize();
-    let blurred = element_with_filter(&mut tree, section, Some(Arc::new(filter)));
-    let stage = clipped_context(&mut tree, blurred, bounds_of_stage, Default::default());
-    let sticky_box = SpatialData::Sticky(box_sticking_to_top_of_document(document.spatial, 402.0, 200.0));
-    let stuck = ContextRef {
-        spatial: tree.append_spatial(sticky_box, document.spatial),
-        ..stage
+    let blurred = blurred_within(&mut tree, document, BOUNDS_OF_BLURRED_SECTION);
+    let (bounds_of_stage, bounds_of_lower_stage) = (IntRect::new(150, 300, 200, 102), IntRect::new(150, 300, 200, 110));
+    let stuck = stuck_in_stage(&mut tree, blurred, bounds_of_stage);
+    let stuck_in_lower_stage = ContextRef {
+        clip: clipped_context(&mut tree, blurred, bounds_of_lower_stage, Default::default()).clip,
+        ..stuck
     };
-    let list = ListOfOneChunk::default()
+    let stack = ListOfOneChunk::default()
         .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
-        .with(fill(IntRect::new(0, 402, 800, 200), GREEN), stuck);
-    let stack = list.stack(&tree, &[]);
-    let layer_of_box = stack.layer_of_run(1).expect("the box has a layer");
-    let composite_offsets = vec![IntPoint::default(); stack.spaces.len()];
+        .with(fill(bounds_of_lower_stage, GREEN), stuck)
+        .with(fill(bounds_of_lower_stage, GREEN), stuck_in_lower_stage)
+        .stack(&tree, &[]);
+    let clips_of_layer_of_run = |run| {
+        let layer = stack.layer(stack.layer_of_run(run).expect("the box has a layer"));
+        rects_of(layer.composite_clips_inside_effect)
+    };
+    assert_eq!(clips_of_layer_of_run(1), [bounds_of_stage]);
+    assert_eq!(clips_of_layer_of_run(2), [bounds_of_lower_stage]);
+}
+
+// A stage above a section that is right below another, both blurred: the upper one shows what its blur spreads from the
+// lower one of what the blur of that spreads from the stage.
+#[test]
+fn each_blur_reads_past_the_clips_between_it_and_the_blur_around_it() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let blurred = blurred_within(&mut tree, document, BOUNDS_OF_BLURRED_SECTION);
+    let bounds_of_inner_section = IntRect::new(100, 402, 400, 100);
+    let blurred_twice = blurred_within(&mut tree, blurred, bounds_of_inner_section);
+    let bounds_of_stage = IntRect::new(150, 380, 200, 20);
+    let stuck = stuck_in_stage(&mut tree, blurred_twice, bounds_of_stage);
+    let bounds_of_lower_stage = IntRect::new(400, 402, 50, 100);
+    let stuck_in_lower_stage = stuck_in_stage(&mut tree, blurred_twice, bounds_of_lower_stage);
+    let stuck_in_no_stage = ContextRef {
+        clip: blurred_twice.clip,
+        ..stuck
+    };
+    let stack = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(bounds_of_stage, GREEN), stuck)
+        .with(fill(bounds_of_lower_stage, GREEN), stuck_in_lower_stage)
+        .with(fill(bounds_of_inner_section, GREEN), stuck_in_no_stage)
+        .stack(&tree, &[]);
+    let layer = stack.layer(stack.layer_of_run(1).expect("the box has a layer"));
+    let clips = &layer.placement.composite_clips;
     assert_eq!(
-        stack.composite_clip_of_layer_in_viewport(layer_of_box, &composite_offsets, 12),
-        Some(bounds_of_stage)
+        rects_of(clips),
+        [BOUNDS_OF_BLURRED_SECTION, bounds_of_inner_section, bounds_of_stage]
     );
-    let group = stack.groups().next().expect("the frame composites the blur");
-    let right_above_stage = IntRect::new(150, 392, 200, 8);
-    assert!(
-        matches!(group.reach, Reach::Within(reach) if reach.contains_rect(right_above_stage)),
-        "{:?}",
-        group.reach
+    assert_eq!(layer.composite_clips_inside_effect, &clips[2..]);
+    // The outer blur reads the inner section down to 412, for which the inner one reads from 390 to 424.
+    assert_eq!(
+        [1, 2].map(|run| clip_of_layer_of_run_as_far_as_filters_read(&stack, run, 12)),
+        [IntRect::new(150, 390, 200, 10), IntRect::new(400, 402, 50, 22)]
     );
+    // An outer blur that reads one pixel past its section reads nothing of the inner one, two pixels below.
+    assert!(clip_of_layer_of_run_as_far_as_filters_read(&stack, 3, 1).is_empty());
+    let groups: Vec<_> = stack.groups().collect();
+    let [outer, inner] = groups[..] else {
+        panic!("{} groups", groups.len());
+    };
+    let read_of_inner_section = IntRect::new(150, 402, 200, 8);
+    let shown_of_outer_section = IntRect::new(150, 392, 200, 8);
+    for (group, rect) in [(inner, read_of_inner_section), (outer, shown_of_outer_section)] {
+        assert!(
+            matches!(group.reach, Reach::Within(reach) if reach.contains_rect(rect)),
+            "{:?}",
+            group.reach
+        );
+    }
 }
 
 // A section that a script fades with each step of a scroll, in and out: at every opacity but none, its content is in
@@ -5247,4 +5386,108 @@ fn a_box_the_page_kept_moving_has_no_space_where_it_rests_turned() {
     };
     assert_eq!(space_count(&while_the_page_keeps_changing(&[card.spatial], &[])), 3);
     assert_eq!(space_count(&at_rest(&[card.spatial])), 2);
+}
+
+#[test]
+fn a_backdrop_filter_in_a_blur_reads_the_layers_below_it_beside_the_clip_around_the_blur() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let blurred = blurred_within(&mut tree, document, BOUNDS_OF_BLURRED_SECTION);
+    let right_below_section = IntRect::new(150, 402, 200, 200);
+    let stuck = stuck_in_stage(&mut tree, blurred, right_below_section);
+    let glass = frosted_glass(&mut tree, blurred, IntRect::new(150, 410, 200, 40));
+    let stack = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(right_below_section, GREEN), stuck)
+        .with(fill(IntRect::new(200, 420, 20, 20), GREEN), glass)
+        .stack(&tree, &[]);
+    let effects: Vec<_> = stack.groups().map(|group| group.effect).collect();
+    assert_eq!(effects, [blurred.effect, glass.effect]);
+}
+
+#[test]
+fn what_a_blur_spreads_is_within_the_clips_around_it() {
+    let bounds_of_stage = IntRect::new(150, 350, 200, 200);
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let faded = tree.append_effect_node_under(document, effects(0.5, CompositingAndBlendingOperator::Normal));
+    let stuck = stuck_in_stage(&mut tree, faded, bounds_of_stage);
+    let filter = libgfx_rust::filter::Filter::blur(4.0, 4.0, None).serialize();
+    let blurred = element_with_filter(&mut tree, stuck, Some(Arc::new(filter)));
+    let stack = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(IntRect::new(160, 360, 50, 50), GREEN), faded)
+        .with(fill(IntRect::new(0, 350, 800, 200), GREEN), blurred)
+        .stack(&tree, &[]);
+    let groups: Vec<_> = stack.groups().collect();
+    let [group_of_faded, ..] = groups[..] else {
+        panic!("no groups");
+    };
+    assert_eq!(group_of_faded.effect, faded.effect);
+    assert_eq!(group_of_faded.reach, Reach::Within(bounds_of_stage));
+}
+
+#[test]
+fn a_blur_reaches_no_farther_than_it_spreads_what_only_the_clip_around_it_cuts() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let blurred = blurred_within(&mut tree, document, BOUNDS_OF_BLURRED_SECTION);
+    let sticky_box = SpatialData::Sticky(box_sticking_to_top_of_document(document.spatial, 200.0, 50.0));
+    let stuck = ContextRef {
+        spatial: tree.append_spatial(sticky_box, document.spatial),
+        ..blurred
+    };
+    let bounds_of_box = IntRect::new(250, 200, 50, 50);
+    let stack = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(bounds_of_box, GREEN), stuck)
+        .stack(&tree, &[]);
+    let groups: Vec<_> = stack.groups().collect();
+    let [group] = groups[..] else {
+        panic!("{} groups", groups.len());
+    };
+    let Reach::Within(reach) = group.reach else {
+        panic!("{:?}", group.reach);
+    };
+    let read_reach_and_edge = read_reach_of_filter_of(&tree, blurred.effect) + 1;
+    assert_eq!(reach.x, bounds_of_box.x - read_reach_and_edge);
+    assert_eq!(reach.right(), bounds_of_box.right() + read_reach_and_edge);
+}
+
+#[test]
+fn what_loses_its_space_in_a_blur_keeps_its_paint_order_beside_the_clip_around_the_blur() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let blurred = blurred_within(&mut tree, document, BOUNDS_OF_BLURRED_SECTION);
+    let below_section = IntRect::new(150, 410, 200, 200);
+    let slide_with_layers = transformed_context(&mut tree, blurred, below_section.to_float());
+    let slide = transformed_context(&mut tree, blurred, below_section.to_float());
+    let blending = tree.append_effect_node_under(slide, effects(1.0, CompositingAndBlendingOperator::Multiply));
+    tree.set_visual_animations(vec![
+        slide_played_once_after_a_delay(slide_with_layers.spatial),
+        slide_played_once_after_a_delay(slide.spatial),
+    ]);
+    // What is painted last is over what the slide holds itself, and beside what blends in it.
+    let (upper_part, lower_part) = (IntRect::new(150, 430, 200, 50), IntRect::new(150, 520, 200, 90));
+    let planned = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(below_section, GREEN), slide_with_layers)
+        .with(fill(below_section, GREEN), slide)
+        .with(fill(lower_part, GREEN), blending)
+        .with(fill(upper_part, GREEN), slide_with_layers)
+        .planned(&tree, &[]);
+    assert_eq!(
+        planned.placement.animations_without_layers,
+        [(
+            AnimatedNode::Transform(slide.spatial),
+            WhyAnimationHasNoLayer::ItHoldsAnEffectThatReadsWhatIsBelowIt
+        )]
+    );
+    let layers = [1, 2, 3, 4].map(|run| planned.stack.layer_of_run(run).expect("it has a layer"));
+    assert!(layers.is_sorted(), "{layers:?}");
+    let reach_of_group = |effect| {
+        let group = planned.stack.groups().find(|group| group.effect == effect);
+        group.expect("a frame composites it").reach
+    };
+    let spread_into_section = IntRect::new(150, 395, 200, 5);
+    for (effect, drawn) in [(blurred.effect, spread_into_section), (blending.effect, lower_part)] {
+        let reach = reach_of_group(effect);
+        assert_eq!(reach.united(Reach::Within(drawn)), reach);
+    }
 }

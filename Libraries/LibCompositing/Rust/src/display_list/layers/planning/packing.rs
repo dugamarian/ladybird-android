@@ -41,11 +41,15 @@ impl LayerPlacement {
 }
 
 impl SpaceGraph<'_> {
+    /// Where what reaches `reach` in `space` reaches in the space around that one, which `space` is set to, for something
+    /// at `placement` with `spreading_filters_around` it. What the filters read of it the clips around them don't cut,
+    /// so it reaches as far as the clips inside all of the filters leave it.
     pub(super) fn lift(
         &self,
         space: &mut RasterSpaceIndex,
         reach: Reach<IntRect>,
         placement: &LayerPlacement,
+        spreading_filters_around: u32,
     ) -> Reach<IntRect> {
         let raster = &self.spaces[space.0];
         let reach = match (raster.anchor_kind, reach) {
@@ -69,7 +73,9 @@ impl SpaceGraph<'_> {
         placement
             .composite_clips
             .iter()
-            .filter(|clip| clip.raster_space_index == *space)
+            .filter(|clip| {
+                clip.raster_space_index == *space && clip.spreading_filters_around >= spreading_filters_around
+            })
             .fold(reach, |reach, clip| reach.limited_to(clip.rect))
     }
 
@@ -80,11 +86,12 @@ impl SpaceGraph<'_> {
         space: RasterSpaceIndex,
         mut reach: Reach<IntRect>,
         placement: &LayerPlacement,
+        spreading_filters_around: u32,
     ) -> (Reach<IntRect>, LayerPlacement) {
         let mut placement = placement.clone();
         while placement.raster_space_index != space {
             let mut lifted_into = placement.raster_space_index;
-            reach = self.lift(&mut lifted_into, reach, &placement);
+            reach = self.lift(&mut lifted_into, reach, &placement, spreading_filters_around);
             placement = placement.in_parent_space(lifted_into);
         }
         (reach, placement)
@@ -96,14 +103,15 @@ impl SpaceGraph<'_> {
         mut first_reach: Reach<IntRect>,
         second: &LayerPlacement,
         mut second_reach: Reach<IntRect>,
+        spreading_filters_around: u32,
     ) -> bool {
         let (mut first_space, mut second_space) = (first.raster_space_index, second.raster_space_index);
         // Space indices are topologically ordered, so lifting the larger one meets at the lowest common ancestor.
         while first_space != second_space {
             if first_space.0 > second_space.0 {
-                first_reach = self.lift(&mut first_space, first_reach, first);
+                first_reach = self.lift(&mut first_space, first_reach, first, spreading_filters_around);
             } else {
-                second_reach = self.lift(&mut second_space, second_reach, second);
+                second_reach = self.lift(&mut second_space, second_reach, second, spreading_filters_around);
             }
         }
         first_reach.meets(second_reach)
@@ -124,13 +132,20 @@ pub(super) fn merge_target(
     siblings: &[SiblingBounds],
     placement: &LayerPlacement,
     reach: Reach<IntRect>,
+    spreading_filters_around: u32,
 ) -> Option<usize> {
     let mut target = None;
     for (index, sibling) in siblings.iter().enumerate().rev() {
         if sibling.painted && &sibling.location == placement {
             target = Some(index);
         }
-        if graph.swept_overlap(placement, reach, &sibling.location, sibling.ordering) {
+        if graph.swept_overlap(
+            placement,
+            reach,
+            &sibling.location,
+            sibling.ordering,
+            spreading_filters_around,
+        ) {
             break;
         }
     }

@@ -12,7 +12,9 @@ use crate::display_list::animated_transform_spaces::{
     anchors_space_of_transform_the_page_changes, spatial_nodes_under_transform_animations,
 };
 use crate::display_list::commands::{ClipMode, ClipNodeIndex, ContextRef, EffectNodeIndex, SpatialNodeIndex};
-use crate::display_list::effect_geometry::backdrop_filter_read_reach;
+use crate::display_list::effect_geometry::{
+    backdrop_filter_read_reach, filter_may_spread_at_some_sample, nearest_effects_at_or_above_where,
+};
 use crate::display_list::layers::planning::raster_spaces_for_placing::{
     RasterSpaceGeometryForPlacing, RasterSpacesForPlacing, rect_swept_over_translations,
 };
@@ -78,32 +80,31 @@ impl CompositeClip {
 /// The clips a node keeps of `clips`, which hold no clip twice, in the order of their spaces. The clips of one space
 /// move together, so of each space the node keeps one clip without rounded corners or a path, the bounds of what every
 /// clip of the space leaves, and after it each clip whose rounded corners or path cut into those bounds. Such a clip of
-/// the same rect as the bounds stands for them too.
+/// the same rect as the bounds stands for them too. The node keeps the clips on the two sides of a filter apart, as the
+/// filter reads past those around it.
 pub(super) fn composite_clips_as_a_node_keeps_them(clips: &[CompositeClip]) -> Vec<CompositeClip> {
-    let mut bounds_of_clips_of_each_space: Vec<CompositeClip> = Vec::new();
+    let bounded_together = |clip: &CompositeClip| (clip.raster_space_index, clip.spreading_filters_around);
+    let mut bounds_of_clips: Vec<CompositeClip> = Vec::new();
     for clip in clips {
-        match bounds_of_clips_of_each_space
+        match bounds_of_clips
             .iter_mut()
-            .find(|bounds| bounds.raster_space_index == clip.raster_space_index)
+            .find(|bounds| bounded_together(bounds) == bounded_together(clip))
         {
             Some(bounds) => bounds.rect = bounds.rect.intersected(clip.rect),
-            None => bounds_of_clips_of_each_space.push(CompositeClip {
-                raster_space_index: clip.raster_space_index,
-                rect: clip.rect,
+            None => bounds_of_clips.push(CompositeClip {
                 corner_radii: Default::default(),
                 path: None,
+                ..*clip
             }),
         }
     }
-    bounds_of_clips_of_each_space.sort_by_key(|bounds| bounds.raster_space_index);
+    bounds_of_clips.sort_by_key(bounded_together);
     let mut clips_of_node = Vec::with_capacity(clips.len());
-    for bounds in bounds_of_clips_of_each_space {
-        let (space_of_bounds, rect_of_bounds) = (bounds.raster_space_index, bounds.rect);
+    for bounds in bounds_of_clips {
+        let (clips_bounded, rect_of_bounds) = (bounded_together(&bounds), bounds.rect);
         let rounded_or_path_clips_cutting_into_bounds = || {
             clips.iter().filter(move |clip| {
-                clip.raster_space_index == space_of_bounds
-                    && !clip.is_plain_rect()
-                    && !clip.leaves_all_of(rect_of_bounds)
+                bounded_together(clip) == clips_bounded && !clip.is_plain_rect() && !clip.leaves_all_of(rect_of_bounds)
             })
         };
         if rounded_or_path_clips_cutting_into_bounds().all(|clip| clip.rect != rect_of_bounds) {
@@ -141,6 +142,16 @@ pub(super) enum BackdropFiltersDrawnInTiles {
     All,
 }
 
+/// What decides the clips that rasters of a context leave to apply when they are composited, besides the context's
+/// spatial node.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ClipsAskedAbout {
+    clip: ClipNodeIndex,
+    innermost_spreading_filter: EffectNodeIndex,
+    backdrop_to_keep_uncut: EffectNodeIndex,
+    space: RasterSpaceIndex,
+}
+
 struct ClipsAsANodeKeepsThem {
     clips: Vec<CompositeClip>,
     kept_clips: Arc<[CompositeClip]>,
@@ -158,11 +169,15 @@ pub(super) struct PlacementTables {
     /// Per space, whether the compositor animates the transform of its anchor, rather than only the page changing it.
     compositor_animates_anchor_of_space: Vec<bool>,
     nearest_backdrop_to_keep_uncut: Vec<EffectNodeIndex>,
+    /// Per effect, the nearest effect at or above it whose filter may spread what it filters.
+    nearest_spreading_filter: Vec<EffectNodeIndex>,
+    /// Per effect, how many effects at and above it have such a filter.
+    spreading_filters_at_and_around: Vec<u32>,
     /// Per effect, whether the frame filters the page below it whatever layers the list gets, so that only the frame
     /// ever draws its backdrop filter.
     frame_draws_backdrop_filter_of_effect: Vec<bool>,
     deepest_space_and_backdrop_filter_read_rect_by_effect: Vec<Option<(RasterSpaceIndex, IntRect)>>,
-    cached_composite_clips: RefCell<FastMap<(ClipNodeIndex, EffectNodeIndex, RasterSpaceIndex), CompositeClipsInSpace>>,
+    cached_composite_clips: RefCell<FastMap<ClipsAskedAbout, CompositeClipsInSpace>>,
     /// The clips a node keeps of each list of clips asked about so far. The contexts of a list are under few lists of
     /// clips, and testing a path against the bounds of a list walks the path.
     cached_clips_as_a_node_keeps_them: RefCell<Vec<ClipsAsANodeKeepsThem>>,
@@ -182,15 +197,26 @@ impl PlacementTables {
             .iter()
             .map(|space| is_animated_space(space) && !anchors_space_of_transform_the_page_changes(tree, space.anchor))
             .collect();
-        let nearest_backdrop_to_keep_uncut =
-            crate::display_list::effect_geometry::nearest_effects_at_or_above_where(tree, |effect, node| {
-                Some(effect) != tree.root_isolation_effect
-                    && match &node.data {
-                        EffectNodeData::Effects(effects) => effects.backdrop_filter.is_some(),
-                        EffectNodeData::Mask(mask) => mask.masks_backdrop,
-                        _ => false,
-                    }
-            });
+        let nearest_backdrop_to_keep_uncut = nearest_effects_at_or_above_where(tree, |effect, node| {
+            Some(effect) != tree.root_isolation_effect
+                && match &node.data {
+                    EffectNodeData::Effects(effects) => effects.backdrop_filter.is_some(),
+                    EffectNodeData::Mask(mask) => mask.masks_backdrop,
+                    _ => false,
+                }
+        });
+        let nearest_spreading_filter =
+            nearest_effects_at_or_above_where(tree, |effect, _| filter_may_spread_at_some_sample(tree, effect));
+        let mut spreading_filters_at_and_around = vec![0; tree.effect_nodes.len()];
+        tree.visit_effect_nodes_parents_first(|index| {
+            let parent = tree.effect_nodes[index].parent;
+            let around = spreading_filters_at_and_around
+                .get(parent.0 as usize)
+                .copied()
+                .unwrap_or(0);
+            let filter_of_effect_spreads = nearest_spreading_filter[index] == EffectNodeIndex(index as u32);
+            spreading_filters_at_and_around[index] = around + u32::from(filter_of_effect_spreads);
+        });
         let deepest_space_and_backdrop_filter_read_rect_by_effect = tree
             .effect_nodes
             .iter()
@@ -211,6 +237,8 @@ impl PlacementTables {
             spatial_node_moves_with_animation_samples,
             compositor_animates_anchor_of_space,
             nearest_backdrop_to_keep_uncut,
+            nearest_spreading_filter,
+            spreading_filters_at_and_around,
             frame_draws_backdrop_filter_of_effect: vec![false; tree.effect_nodes.len()],
             deepest_space_and_backdrop_filter_read_rect_by_effect,
             cached_composite_clips: RefCell::default(),
@@ -258,17 +286,24 @@ impl PlacementTables {
         if space == RasterSpaceIndex::VIEWPORT || context.clip.is_none() {
             return Some(Arc::default());
         }
-        // Once the item moves with the space, only its clips and the backdrop they must leave uncut matter.
+        // Once the item moves with the space, only its clips, the filters that read past them, and the backdrop they
+        // must leave uncut matter.
         let mut backdrop = self.nearest_backdrop_to_keep_uncut(context.effect);
         if filters_drawn_in_tiles == BackdropFiltersDrawnInTiles::LeftToTilesByFrame {
             while !backdrop.is_none() && self.frame_draws_backdrop_filter_of(backdrop) {
                 backdrop = self.nearest_backdrop_to_keep_uncut(tree.effect_nodes[backdrop.0 as usize].parent);
             }
         }
+        let asked_about = ClipsAskedAbout {
+            clip: context.clip,
+            innermost_spreading_filter: self.nearest_spreading_filter_at_or_above(context.effect),
+            backdrop_to_keep_uncut: backdrop,
+            space,
+        };
         self.cached_composite_clips
             .borrow_mut()
-            .entry((context.clip, backdrop, space))
-            .or_insert_with(|| self.clips_in_space(tree, geometries, context.clip, backdrop, space))
+            .entry(asked_about)
+            .or_insert_with(|| self.clips_in_space(tree, geometries, asked_about))
             .clone()
     }
 
@@ -279,9 +314,43 @@ impl PlacementTables {
             .unwrap_or(EffectNodeIndex::NONE)
     }
 
+    fn nearest_spreading_filter_at_or_above(&self, effect: EffectNodeIndex) -> EffectNodeIndex {
+        self.nearest_spreading_filter
+            .get(effect.0 as usize)
+            .copied()
+            .unwrap_or(EffectNodeIndex::NONE)
+    }
+
+    /// How many effects at and above `effect` have a filter that may spread what it filters.
+    pub fn spreading_filters_at_and_around(&self, effect: EffectNodeIndex) -> u32 {
+        self.spreading_filters_at_and_around
+            .get(effect.0 as usize)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// The clips that content of `clip` and `effect` is within, innermost first, each with how many of the effects
+    /// around the content whose filter may spread it are around the clip too.
+    fn clips_with_spreading_filters_around<'a>(
+        &'a self,
+        tree: &'a VisualContextTree,
+        clip: ClipNodeIndex,
+        effect: EffectNodeIndex,
+    ) -> impl Iterator<Item = (ClipNodeIndex, u32)> + 'a {
+        let mut innermost_filter = self.nearest_spreading_filter_at_or_above(effect);
+        tree.clip_chain_from(clip).map(move |clip| {
+            while !innermost_filter.is_none() && tree.effect_output_clip(innermost_filter) == clip {
+                innermost_filter =
+                    self.nearest_spreading_filter_at_or_above(tree.effect_nodes[innermost_filter.0 as usize].parent);
+            }
+            (clip, self.spreading_filters_at_and_around(innermost_filter))
+        })
+    }
+
     fn composite_form_of_clip(
         &self,
         node: &ClipNode,
+        spreading_filters_around: u32,
         geometries: &[RasterSpaceGeometryForPlacing],
     ) -> Option<CompositeClip> {
         if self.spaces.spatial_moves_on_its_own(node.spatial) {
@@ -297,6 +366,7 @@ impl PlacementTables {
                 let bounds = world.map_rect_to_root(node.spatial, data.bounding_rect.to_float());
                 return Some(CompositeClip {
                     raster_space_index: clip_space,
+                    spreading_filters_around,
                     rect: enclosing_int_rect_within_extent_limit(bounds),
                     corner_radii: Default::default(),
                     path: Some(CompositeClipPath {
@@ -322,6 +392,7 @@ impl PlacementTables {
         }
         Some(CompositeClip {
             raster_space_index: clip_space,
+            spreading_filters_around,
             rect: IntRect::new(
                 left.round() as i32,
                 top.round() as i32,
@@ -337,16 +408,22 @@ impl PlacementTables {
         &self,
         tree: &VisualContextTree,
         geometries: &[RasterSpaceGeometryForPlacing],
-        clip: ClipNodeIndex,
-        mut backdrop: EffectNodeIndex,
-        space: RasterSpaceIndex,
+        ClipsAskedAbout {
+            clip,
+            innermost_spreading_filter,
+            backdrop_to_keep_uncut: mut backdrop,
+            space,
+        }: ClipsAskedAbout,
     ) -> CompositeClipsInSpace {
         let mut composite_clips = Vec::new();
-        for clip in tree.clip_chain_from(clip) {
+        for (clip, spreading_filters_around) in
+            self.clips_with_spreading_filters_around(tree, clip, innermost_spreading_filter)
+        {
             if !geometries[space.0].raster.clip_is_left_to_composite(clip) {
                 continue;
             }
-            let composite_clip = self.composite_form_of_clip(&tree.clip_nodes[clip.0 as usize], geometries)?;
+            let node = &tree.clip_nodes[clip.0 as usize];
+            let composite_clip = self.composite_form_of_clip(node, spreading_filters_around, geometries)?;
             let space_of_clip = composite_clip.raster_space_index;
             if space_of_clip == space || !space_is_ancestor_or_self(self.spaces(), space_of_clip, space) {
                 return None;
@@ -387,28 +464,29 @@ impl PlacementTables {
         Some(kept_clips)
     }
 
-    /// Of the clips that a raster of `space` is composited within where it holds content clipped to each of
-    /// `clips_of_content`, those up to `end_clip`, which every one of these is in, as a node keeps them. None where a
-    /// frame would not composite within so many.
+    /// Of the clips that a raster of `space` is composited within where it holds content of `contexts`, those up to
+    /// `end_clip`, which each of the contexts is in, as a node keeps them. None where a frame would not composite within
+    /// so many.
     pub fn composite_clips_up_to(
         &self,
         tree: &VisualContextTree,
         geometries: &[RasterSpaceGeometryForPlacing],
-        clips_of_content: impl Iterator<Item = ClipNodeIndex>,
+        contexts: impl Iterator<Item = ContextRef>,
         end_clip: ClipNodeIndex,
         space: RasterSpaceIndex,
     ) -> Option<Vec<CompositeClip>> {
         let mut clips_followed = FastSet::default();
         let mut composite_clips = Vec::new();
-        for clip_of_content in clips_of_content {
-            for clip in tree
-                .clip_chain_from(clip_of_content)
-                .take_while(|&clip| clip != end_clip && clips_followed.insert(clip))
+        for context in contexts {
+            for (clip, spreading_filters_around) in self
+                .clips_with_spreading_filters_around(tree, context.clip, context.effect)
+                .take_while(|&(clip, _)| clip != end_clip && clips_followed.insert(clip))
             {
                 if !geometries[space.0].raster.clip_is_left_to_composite(clip) {
                     continue;
                 }
-                let composite_clip = self.composite_form_of_clip(&tree.clip_nodes[clip.0 as usize], geometries)?;
+                let node = &tree.clip_nodes[clip.0 as usize];
+                let composite_clip = self.composite_form_of_clip(node, spreading_filters_around, geometries)?;
                 if !composite_clips.contains(&composite_clip) {
                     composite_clips.push(composite_clip);
                 }

@@ -333,21 +333,41 @@ impl ScenePlacement<'_, '_> {
         lowest_common_ancestor_space(self.graph.spaces, a, b)
     }
 
-    fn reach_in(&self, index: usize, space: RasterSpaceIndex) -> IntRect {
-        let item = &self.resolved[index];
-        if let Some(planes) = &item.planes {
-            return planes.iter().fold(IntRect::default(), |reach, plane| {
-                reach.united(self.reach_lifted_into(&plane.location, plane.reach, space))
-            });
-        }
-        self.reach_lifted_into(&item.location, item.reach, space)
+    // How many effects around an item, inside which the frame draws it, have a filter that may spread it.
+    fn spreading_filters_around_item(&self, index: usize) -> u32 {
+        let p = self.placing;
+        let item = &self.scene.items[index];
+        let effect_around = match item.kind {
+            SceneItem::DrawRun => p.list.run(item.runs.start).context.effect,
+            SceneItem::SortingContext3D { enclosing, .. } => enclosing,
+            SceneItem::EffectScope { effect, .. } => p.tree.effect_nodes[effect.0 as usize].parent,
+        };
+        p.tables.spreading_filters_at_and_around(effect_around)
     }
 
-    fn reach_lifted_into(&self, location: &LayerPlacement, reach: IntRect, space: RasterSpaceIndex) -> IntRect {
+    // Where an item reaches in `space`, as far as the filters around it read what it draws.
+    fn reach_in(&self, index: usize, space: RasterSpaceIndex) -> IntRect {
+        let item = &self.resolved[index];
+        let filters_around = self.spreading_filters_around_item(index);
+        if let Some(planes) = &item.planes {
+            return planes.iter().fold(IntRect::default(), |reach, plane| {
+                reach.united(self.reach_lifted_into(&plane.location, plane.reach, space, filters_around))
+            });
+        }
+        self.reach_lifted_into(&item.location, item.reach, space, filters_around)
+    }
+
+    fn reach_lifted_into(
+        &self,
+        location: &LayerPlacement,
+        reach: IntRect,
+        space: RasterSpaceIndex,
+        spreading_filters_around: u32,
+    ) -> IntRect {
         let mut from = location.raster_space_index;
         let mut reach = Reach::Within(reach);
         while from != space {
-            reach = self.graph.lift(&mut from, reach, location);
+            reach = self.graph.lift(&mut from, reach, location, spreading_filters_around);
         }
         self.placing.geometries[space.0].part_of_extent_reached_by(reach)
     }
@@ -367,14 +387,14 @@ impl ScenePlacement<'_, '_> {
             return reach;
         };
         let spaces = self.graph.spaces;
-        let clips_of_run_between_its_raster_and_group = |run_index: usize| {
-            let composite_clips = &self.result.placement.runs[run_index].location.composite_clips;
-            (composite_clips.iter()).filter(|clip| space_is_ancestor_or_self(spaces, space, clip.raster_space_index))
-        };
-        if runs
-            .clone()
-            .all(|run_index| clips_of_run_between_its_raster_and_group(run_index).next().is_none())
-        {
+        let filters_at_and_around = p.tables.spreading_filters_at_and_around(effect_context.effect);
+        let some_clip_inside_cuts_what_filter_spreads = runs.any(|run_index| {
+            (self.result.placement.runs[run_index].location.composite_clips.iter()).any(|clip| {
+                clip.spreading_filters_around >= filters_at_and_around
+                    && space_is_ancestor_or_self(spaces, space, clip.raster_space_index)
+            })
+        });
+        if reach.is_empty() || !some_clip_inside_cuts_what_filter_spreads {
             return reach;
         }
         let space_of_effect = p.tables.deepest_space_of(effect_context.spatial);
@@ -384,12 +404,13 @@ impl ScenePlacement<'_, '_> {
                 let space = &spaces[space_of_effect.0];
                 space.raster_root().is_none() && !space.is_of_a_plane()
             });
-        // A clip inside the effect and one around it that share nothing leave an empty rect together, which does not
-        // tell how far they are apart.
-        let some_clips_share_nothing =
-            runs.any(|run_index| clips_of_run_between_its_raster_and_group(run_index).any(|clip| clip.rect.is_empty()));
-        let reach_within_clips_around_effect = p.reach_within_fixed_clips(space, effect_context);
-        let spread = if effect_is_as_large_in_space && !some_clips_share_nothing && !reach.is_empty() {
+        let reach_within_clips_around_effect = if filters_at_and_around > 1 {
+            // A filter around this one reads past the clips around it.
+            Reach::Anywhere
+        } else {
+            p.reach_within_fixed_clips(space, effect_context)
+        };
+        let spread = if effect_is_as_large_in_space {
             let spread_past_clips = reach.inflated_edges(read_reach, read_reach, read_reach, read_reach);
             reach_within_clips_around_effect.limited_to(spread_past_clips)
         } else {
@@ -503,8 +524,14 @@ impl ScenePlacement<'_, '_> {
             effect,
         };
         let location = self.effect_location(effect_context, p.tables.deepest_space_of(node.spatial));
+        let filters_around = p.tables.spreading_filters_at_and_around(effect);
         let reach = planes.iter().fold(IntRect::default(), |reach, plane| {
-            reach.united(self.reach_lifted_into(&plane.location, plane.reach, location.raster_space_index))
+            reach.united(self.reach_lifted_into(
+                &plane.location,
+                plane.reach,
+                location.raster_space_index,
+                filters_around,
+            ))
         });
         (location, reach)
     }
@@ -692,14 +719,9 @@ impl ScenePlacement<'_, '_> {
                     if let Some(prefix) = &result.flat_prefix {
                         let location = &prefix.location;
                         let rect = self.rasterize(prefix.runs.clone(), location);
-                        let mut from = location.raster_space_index;
-                        let mut reach = Reach::Within(rect);
-                        while from != space {
-                            reach = self.graph.lift(&mut from, reach, location);
-                        }
-                        result.reach = result
-                            .reach
-                            .united(p.geometries[space.0].part_of_extent_reached_by(reach));
+                        let filters_around = p.tables.spreading_filters_at_and_around(*effect);
+                        let reach = self.reach_lifted_into(location, rect, space, filters_around);
+                        result.reach = result.reach.united(reach);
                     }
                     if result.group.is_some() {
                         result.reach =
@@ -729,7 +751,12 @@ impl ScenePlacement<'_, '_> {
         result
     }
 
-    fn destination(&self, child: &Resolved, siblings: &[SiblingBounds]) -> (Option<usize>, bool) {
+    fn destination(
+        &self,
+        child: &Resolved,
+        siblings: &[SiblingBounds],
+        spreading_filters_around: u32,
+    ) -> (Option<usize>, bool) {
         // Only painted children can merge. A backdrop reader also needs the target to tell
         // whether it reads across layers, even if it already has a group of its own.
         if !child.is_painted() && child.read == Reach::Nothing {
@@ -740,13 +767,18 @@ impl ScenePlacement<'_, '_> {
             siblings,
             &child.location,
             Reach::Within(child.reach).united(child.read),
+            spreading_filters_around,
         );
         let crosses_layers = child.read != Reach::Nothing
             && siblings.iter().enumerate().any(|(i, sibling)| {
                 Some(i) != target
-                    && self
-                        .graph
-                        .swept_overlap(&child.location, child.read, &sibling.location, sibling.backdrop)
+                    && self.graph.swept_overlap(
+                        &child.location,
+                        child.read,
+                        &sibling.location,
+                        sibling.backdrop,
+                        spreading_filters_around,
+                    )
             });
         (target, crosses_layers)
     }
@@ -759,6 +791,8 @@ impl ScenePlacement<'_, '_> {
     // reader is in the frame.
     fn pack_children(&mut self, children: &[usize], enclosing: Option<EffectNodeIndex>) -> Option<PaintedPrefix> {
         let mut siblings: Vec<SiblingBounds> = Vec::new();
+        let filters_around =
+            (self.placing.tables).spreading_filters_at_and_around(enclosing.unwrap_or(EffectNodeIndex::NONE));
         if enclosing.is_none() {
             let first = children
                 .iter()
@@ -810,7 +844,7 @@ impl ScenePlacement<'_, '_> {
                 self.resolved[i].slot = Some(slot);
                 continue;
             }
-            let (mut target, mut needs_backdrop_layer) = self.destination(child, &siblings);
+            let (mut target, mut needs_backdrop_layer) = self.destination(child, &siblings, filters_around);
             if let SceneItem::EffectScope { effect, .. } = item.kind
                 && child.read != Reach::Nothing
                 && !self.placing.tables.frame_draws_backdrop_filter_of(effect)
@@ -827,12 +861,12 @@ impl ScenePlacement<'_, '_> {
                         || child.group.is_some()
                         || child.location.raster_space_index != native)
                 {
-                    self.demote_animated_space(native, &mut siblings);
+                    self.demote_animated_space(native, &mut siblings, filters_around);
                     if let Some(prefix) = &mut prefix {
                         prefix.location = self.location_where_content_is_taken(&prefix.location);
                     }
                     child = &self.resolved[i];
-                    (target, needs_backdrop_layer) = self.destination(child, &siblings);
+                    (target, needs_backdrop_layer) = self.destination(child, &siblings, filters_around);
                     native = p.nearest_space_taking_content(native, &self.result.swept);
                 }
             }
@@ -906,10 +940,15 @@ impl ScenePlacement<'_, '_> {
         let space = self
             .placing
             .nearest_space_taking_content(location.raster_space_index, &self.result.swept);
-        self.graph.lifted_into(space, Reach::Nothing, location).1
+        self.graph.lifted_into(space, Reach::Nothing, location, 0).1
     }
 
-    fn demote_animated_space(&mut self, native: RasterSpaceIndex, siblings: &mut [SiblingBounds]) {
+    fn demote_animated_space(
+        &mut self,
+        native: RasterSpaceIndex,
+        siblings: &mut [SiblingBounds],
+        spreading_filters_around_siblings: u32,
+    ) {
         let p = self.placing;
         self.result.swept[native.0] = None;
         self.result.placement.animations_without_layers.push((
@@ -927,10 +966,10 @@ impl ScenePlacement<'_, '_> {
         let items = std::mem::take(&mut self.items_in_space[native.0]);
         for &i in &items {
             let item = &self.scene.items[i];
+            let filters_around = self.spreading_filters_around_item(i);
             let child = &mut self.resolved[i];
-            let (reach, location) = self
-                .graph
-                .lifted_into(space, Reach::Within(child.reach), &child.location);
+            let (reach, location) =
+                (self.graph).lifted_into(space, Reach::Within(child.reach), &child.location, filters_around);
             child.reach = p.geometries[space.0].part_of_extent_reached_by(reach);
             child.location = location;
             if let SceneItem::EffectScope { effect, .. } = item.kind
@@ -946,8 +985,10 @@ impl ScenePlacement<'_, '_> {
             .iter_mut()
             .filter(|sibling| sibling.location.raster_space_index == native)
         {
-            let (ordering, location) = self.graph.lifted_into(space, sibling.ordering, &sibling.location);
-            (sibling.backdrop, _) = self.graph.lifted_into(space, sibling.backdrop, &sibling.location);
+            let lifted =
+                |reach| (self.graph).lifted_into(space, reach, &sibling.location, spreading_filters_around_siblings);
+            let (ordering, location) = lifted(sibling.ordering);
+            (sibling.backdrop, _) = lifted(sibling.backdrop);
             sibling.ordering = ordering;
             sibling.location = location;
         }

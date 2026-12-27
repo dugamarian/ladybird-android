@@ -202,19 +202,10 @@ impl ScenePlacement<'_, '_> {
             return None;
         }
         let p = self.placing;
-        let clips_of_content = layer
-            .runs
-            .iter()
-            .cloned()
-            .flatten()
-            .map(|run_index| p.list.run(run_index).context.clip);
-        let clips = p.tables.composite_clips_up_to(
-            p.tree,
-            p.geometries,
-            clips_of_content,
-            clip,
-            layer.placement.raster_space_index,
-        )?;
+        let contexts = (layer.runs.iter().cloned().flatten()).map(|run_index| p.list.run(run_index).context);
+        let clips =
+            p.tables
+                .composite_clips_up_to(p.tree, p.geometries, contexts, clip, layer.placement.raster_space_index)?;
         (clips[..] != layer.placement.composite_clips[..]).then(|| clips.into())
     }
 

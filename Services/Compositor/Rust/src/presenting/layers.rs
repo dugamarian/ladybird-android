@@ -46,7 +46,7 @@ use libcompositing_rust::display_list::effect_geometry::{
 use libcompositing_rust::display_list::layers::{
     CompositeChild, CompositeClipPath, CompositingIdentity, GroupIndex, Layer, LayerContent, LayerIdentity, LayerIndex,
     LayerPresentation, LayerStack, LayeringObstacles, NamedVisualContextNode, NodeNamesFromIndices, RasterSpaceIndex,
-    SpaceToFrame, SummedReadReachesOfFilters, VisualContextNodeNamer, WhatWindowServerShowsOfFrame, WhyFrameHoldsLayer,
+    ReadReachesOfFilters, SpaceToFrame, VisualContextNodeNamer, WhatWindowServerShowsOfFrame, WhyFrameHoldsLayer,
     WhyListIsOneLayer, WindowServerCompositing, WindowServerPlacementsOfEffects, WindowServerPlacementsOfMedia,
 };
 use libcompositing_rust::display_list::placement::{
@@ -837,8 +837,8 @@ fn read_reaches_of_composited_filters(
     stack: &LayerStack,
     tree: &VisualContextTree,
     world_of_frame: &WorldTransformsWorkedOutAsRead<'_>,
-) -> SummedReadReachesOfFilters {
-    stack.summed_read_reaches_of_composited_filters(|effect| {
+) -> ReadReachesOfFilters {
+    stack.read_reaches_of_composited_filters(|effect| {
         let effect_node = &tree.effect_nodes[effect.0 as usize];
         spreading_filter_of(effect_node).map_or(0, |filter| {
             composited_filter_read_reach_in_device_pixels(filter, &world_of_frame.draw_matrix(effect_node.spatial))
@@ -1093,7 +1093,7 @@ fn layer_reaches_into_frame(
     stack: &LayerStack,
     tree: &VisualContextTree,
     compositing: &LayerCompositingInFrame,
-    composited_filter_read_reaches: &SummedReadReachesOfFilters,
+    composited_filter_read_reaches: &ReadReachesOfFilters,
     composite_offsets: &[IntPoint],
     spaces_to_frame: &[SpaceToFrame],
     viewport_rect: IntRect,
@@ -1119,7 +1119,8 @@ fn layer_reaches_into_frame(
         if draws_only_what_it_holds {
             return false;
         }
-        let composite_clip = stack.composite_clip_of_node_in_viewport(group.placement, composite_offsets);
+        let composite_clip =
+            stack.composite_clip_of_group_in_viewport(group_index, composite_offsets, composited_filter_read_reaches);
         match group.reach {
             Reach::Nothing => false,
             Reach::Within(reach) => !rect_in_frame_as_filters_spread_it(
@@ -1215,7 +1216,7 @@ fn composited_effects_of_frame(
     tile_keying_by_raster_space: &[TileKeyingOfRasterSpace<'_>],
     composite_offsets: &[IntPoint],
     spaces_to_frame: &[SpaceToFrame],
-    read_reach_of_filters_around_groups: &[i32],
+    composited_filter_read_reaches: &ReadReachesOfFilters,
     viewport_rect: IntRect,
     composited_effect_by_node_of_painted_frame: Option<&HashMap<CompositingIdentity, CompositedEffectInFrame>>,
 ) -> CompositedEffectsOfFrame {
@@ -1228,8 +1229,12 @@ fn composited_effects_of_frame(
     for composited in stack.groups() {
         let node = composited;
         let space_to_frame = spaces_to_frame[node.placement.raster_space_index.0];
-        let composite_clip = stack.composite_clip_of_node_in_viewport(node.placement, composite_offsets);
-        let read_reach_of_filters_around = read_reach_of_filters_around_groups[node.group_index.0];
+        let composite_clip = stack.composite_clip_of_group_in_viewport(
+            node.group_index,
+            composite_offsets,
+            composited_filter_read_reaches,
+        );
+        let read_reach_of_filters_around = composited_filter_read_reaches.around_groups[node.group_index.0];
         let read_for_viewport = inflated(viewport_rect, read_reach_of_filters_around);
         let drawn_in_frame = match node.reach {
             Reach::Within(rect) => rect_in_frame_of_space(rect, space_to_frame, composite_clip, read_for_viewport),
@@ -1529,8 +1534,7 @@ impl ContextPresenting {
         let composited_filter_read_reaches = read_reaches_of_composited_filters(stack, tree, &world_of_frame);
         let composited_filter_read_reach_by_layer = &composited_filter_read_reaches.around_layers;
         let composite_clip_of_layer = |layer_index: LayerIndex| {
-            let read_reach = composited_filter_read_reach_by_layer[layer_index.0];
-            stack.composite_clip_of_layer_in_viewport(layer_index, &composite_offsets, read_reach)
+            stack.composite_clip_of_layer_in_viewport(layer_index, &composite_offsets, &composited_filter_read_reaches)
         };
         let keying_inputs_of_layer = |layer_index: LayerIndex, composite_clip: Option<IntRect>| {
             let raster_space_index = stack.space_of_layer(layer_index);
@@ -1858,7 +1862,7 @@ impl ContextPresenting {
             &tile_keying_by_raster_space,
             &composite_offsets,
             &spaces_to_frame,
-            &composited_filter_read_reaches.around_groups,
+            &composited_filter_read_reaches,
             rect_of_raster_shown,
             painted.map(|painted| &painted.composited_effect_by_node),
         );
