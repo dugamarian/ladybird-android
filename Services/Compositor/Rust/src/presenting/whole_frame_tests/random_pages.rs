@@ -1,0 +1,468 @@
+/*
+ * Copyright (c) 2026-present, the Ladybird developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+//! Frames of pages put together at random, of boxes in boxes that scripts and the compositor move, fade and scroll,
+//! that clip what is in them, stick to the viewport and filter what is below them.
+
+use super::*;
+use libcompositing_rust::display_list::layers::{LayerIndex, NodeNamesFromIndices};
+
+/// Numbers that look random and are the same in every run for a seed.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        // SplitMix64.
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mix = self.0;
+        mix = (mix ^ (mix >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mix = (mix ^ (mix >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mix ^ (mix >> 31)
+    }
+
+    fn below(&mut self, end: i32) -> i32 {
+        (self.next() % end.max(1) as u64) as i32
+    }
+
+    fn one_in(&mut self, count: i32) -> bool {
+        self.below(count) == 0
+    }
+
+    /// A multiple of the unit of the places on a page from `from` to `to`.
+    fn place(&mut self, from: i32, to: i32) -> i32 {
+        from + self.below((to - from) / UNIT + 1) * UNIT
+    }
+}
+
+// What is in boxes that shrink it, to `SMALLEST_SCALE` at most, is on whole pixels where its places and how far it moves
+// are multiples of this. A raster of a box that is shown between pixels differs from the page a little.
+const UNIT: i32 = 4;
+const SMALLEST_SCALE: f32 = 0.25;
+
+const VIEWPORT: IntSize = IntSize {
+    width: 240,
+    height: 360,
+};
+const PAGE_HEIGHT: i32 = 1440;
+
+struct MovedBox {
+    context: ContextRef,
+    matrix_at_rest: FloatMatrix4x4,
+    offset: FloatPoint,
+    step: FloatPoint,
+}
+
+struct RandomPage {
+    random: Random,
+    page: PageBuilder,
+    part: i32,
+    has_scaled_boxes: bool,
+    moved_boxes: Vec<MovedBox>,
+    faded_groups: Vec<ContextRef>,
+    /// The scrollers in the page with how far each scrolls.
+    scrollers: Vec<(ContextRef, i32)>,
+    has_frosted_pills: bool,
+    /// What is in the page, for whoever looks into a frame that is wrong.
+    lines: Vec<String>,
+}
+
+impl RandomPage {
+    fn new(seed: u64) -> Self {
+        let mut random = Random(seed);
+        let has_scaled_boxes = random.one_in(3);
+        let page = PageBuilder::new(VIEWPORT, PAGE_HEIGHT);
+        let document = page.document;
+        let mut page = Self {
+            random,
+            page,
+            part: 0,
+            has_scaled_boxes,
+            moved_boxes: Vec::new(),
+            faded_groups: Vec::new(),
+            scrollers: Vec::new(),
+            has_frosted_pills: false,
+            lines: Vec::new(),
+        };
+        for section in 0..4 {
+            let bounds = IntRect::new(
+                0,
+                section * PAGE_HEIGHT / 4,
+                VIEWPORT.width,
+                PAGE_HEIGHT / 4 + 20 * UNIT,
+            );
+            page.add_boxes(document, bounds, 1.0, 4);
+        }
+        page
+    }
+
+    fn next_color(&mut self) -> Color {
+        self.part += 1;
+        let color = color_of_part(8000 + self.part);
+        if self.random.one_in(4) {
+            Color::from_rgba(color.red(), color.green(), color.blue(), 128)
+        } else {
+            color
+        }
+    }
+
+    fn rect_near(&mut self, bounds: IntRect) -> IntRect {
+        let (width, height) = (
+            self.random.place(6 * UNIT, bounds.width.max(6 * UNIT)),
+            self.random.place(6 * UNIT, bounds.height.max(6 * UNIT)),
+        );
+        let past_edge = 5 * UNIT;
+        let mut rect = IntRect::new(
+            self.random
+                .place(bounds.x - past_edge, (bounds.right() - width).max(bounds.x) + past_edge),
+            self.random.place(
+                bounds.y - past_edge,
+                (bounds.bottom() - height).max(bounds.y) + past_edge,
+            ),
+            width,
+            height,
+        );
+        if self.random.one_in(4) {
+            // Right beside the bounds, as far as a blur of what is in them reads.
+            let gap = self.random.place(0, UNIT);
+            match self.random.below(4) {
+                0 => rect.x = bounds.x - width - gap,
+                1 => rect.x = bounds.right() + gap,
+                2 => rect.y = bounds.y - height - gap,
+                _ => rect.y = bounds.bottom() + gap,
+            }
+        }
+        rect
+    }
+
+    fn clipped(&mut self, parent: ContextRef, rect: IntRect) -> ContextRef {
+        let radius = if self.random.one_in(2) { 0 } else { 3 * UNIT };
+        self.page.clipped(parent, rect, radius)
+    }
+
+    fn note(&mut self, what: &str, bounds: IntRect, context: ContextRef) {
+        let IntRect { x, y, width, height } = bounds;
+        self.lines.push(format!(
+            "{what} at {x},{y} {width}x{height} in s{} c{} e{}",
+            context.spatial.0, context.clip.0 as i32, context.effect.0 as i32
+        ));
+    }
+
+    fn fill(&mut self, rect: IntRect, context: ContextRef) {
+        let color = self.next_color();
+        self.note(&format!("{color:?}"), rect, context);
+        if self.random.one_in(4) {
+            self.page.fill_rounded(rect, 2 * UNIT, color, context);
+        } else {
+            self.page.fill(rect, color, context);
+        }
+    }
+
+    /// Adds what is in a box, which the page shows `scale` times as large as it is, and in which others can be up to
+    /// `depth` deep.
+    fn add_boxes(&mut self, parent: ContextRef, bounds: IntRect, scale: f32, depth: u32) {
+        for _ in 0..1 + self.random.below(3) {
+            let rect = self.rect_near(bounds);
+            let kind = if depth == 0 { 0 } else { self.random.below(17) };
+            let mut scale_inside = scale;
+            let inside = match kind {
+                0..=2 => {
+                    self.fill(rect, parent);
+                    continue;
+                }
+                3..=6 => {
+                    let scale_of_box = self.scale_of_moved_box(scale);
+                    scale_inside *= scale_of_box;
+                    self.moved_box(parent, rect, scale_of_box)
+                }
+                7 => {
+                    let animated = self.page.box_to_move_without_a_word(parent, rect);
+                    let step_count = 5 + self.random.below(10);
+                    let step = self.random.place(UNIT, 4 * UNIT);
+                    self.page
+                        .animate_down_in_steps(animated, (step * step_count) as f32, step_count);
+                    animated
+                }
+                8 | 9 => self.clipped(parent, rect),
+                10 => {
+                    let group = self.page.group(parent, 0.5);
+                    match self.random.below(3) {
+                        0 => self.page.animate_opacity(group),
+                        1 => self.faded_groups.push(group),
+                        _ => {}
+                    }
+                    group
+                }
+                11 => {
+                    let height = rect.height.min(10 * UNIT);
+                    let rect = IntRect::new(rect.x, rect.y, rect.width.max(3 * height), height);
+                    let pill = self.page.frosted_pill(parent, rect, 3.0);
+                    self.note("frosted pill", rect, pill);
+                    self.has_frosted_pills = true;
+                    continue;
+                }
+                12 => self.page.multiplied(parent),
+                13 => self.page.blurred(parent, 1.5),
+                15 => {
+                    let clipped = self.clipped(parent, rect);
+                    self.page.blurred(clipped, 1.5)
+                }
+                14 => {
+                    let container = bounds.inflated_edges(0, 0, 40 * UNIT, 0);
+                    if self.random.one_in(2) {
+                        self.page.stuck_to_top(parent, rect, 5.0, container)
+                    } else {
+                        self.page.stuck_to_bottom(parent, rect, 5.0, container)
+                    }
+                }
+                _ => {
+                    let largest_offset = 40 * UNIT;
+                    let clipped = self.page.clipped(parent, rect, 0);
+                    let scroller = self.page.scroller(
+                        clipped,
+                        rect,
+                        FloatPoint {
+                            x: 0.0,
+                            y: largest_offset as f32,
+                        },
+                    );
+                    self.scrollers.push((scroller, largest_offset));
+                    let content = rect.inflated_edges(0, 0, largest_offset, 0);
+                    self.fill(content, scroller);
+                    self.add_boxes(scroller, content, scale, depth - 1);
+                    continue;
+                }
+            };
+            self.note(&format!("box of kind {kind}"), rect, inside);
+            self.fill(rect, inside);
+            self.add_boxes(inside, rect, scale_inside, depth - 1);
+        }
+    }
+
+    fn scale_of_moved_box(&mut self, scale_around: f32) -> f32 {
+        if !self.has_scaled_boxes || self.random.one_in(2) {
+            1.0
+        } else if self.random.one_in(2) && scale_around > SMALLEST_SCALE {
+            0.5
+        } else {
+            2.0
+        }
+    }
+
+    fn moved_box(&mut self, parent: ContextRef, bounds: IntRect, scale: f32) -> ContextRef {
+        let context = if self.random.one_in(3) {
+            self.page.box_to_move(parent, bounds)
+        } else {
+            self.page.box_to_move_without_a_word(parent, bounds)
+        };
+        let corner = bounds.to_float();
+        let matrix_at_rest = translation_matrix(corner.x - scale * corner.x, corner.y - scale * corner.y, 0.0)
+            .multiplied(scale_matrix(scale, scale, 1.0));
+        set_matrix(&mut self.page.tree, context, matrix_at_rest);
+        self.moved_boxes.push(MovedBox {
+            context,
+            matrix_at_rest,
+            offset: FloatPoint::default(),
+            step: FloatPoint::default(),
+        });
+        context
+    }
+}
+
+/// How the page and its boxes go on from one frame to the next.
+struct RandomScript {
+    random: Random,
+    document: SpatialNodeIndex,
+    moved_boxes: Vec<MovedBox>,
+    faded_groups: Vec<ContextRef>,
+    scrollers: Vec<(ContextRef, i32)>,
+    unit_of_scrolling: i32,
+    scroll_offset: i32,
+    scroll_step: i32,
+}
+
+impl RandomScript {
+    fn run_step(&mut self, presented: &mut PresentedPage) {
+        let random = &mut self.random;
+        if random.one_in(8) {
+            self.scroll_step = (random.below(31) - 15) * self.unit_of_scrolling;
+        }
+        self.scroll_offset = (self.scroll_offset + self.scroll_step).clamp(0, PAGE_HEIGHT - VIEWPORT.height);
+        presented.scroll_to(self.document, self.scroll_offset);
+        for &(scroller, largest_offset) in &self.scrollers {
+            if random.one_in(4) {
+                presented.scroll_to(scroller.spatial, random.place(0, largest_offset));
+            }
+        }
+        for moved_box in &mut self.moved_boxes {
+            if random.one_in(8) {
+                moved_box.step = match random.below(4) {
+                    0 => FloatPoint::default(),
+                    1 => FloatPoint {
+                        x: (random.place(-10 * UNIT, 10 * UNIT)) as f32,
+                        y: 0.0,
+                    },
+                    _ => FloatPoint {
+                        x: 0.0,
+                        y: (random.place(-10 * UNIT, 10 * UNIT)) as f32,
+                    },
+                };
+            }
+            let farthest = (100 * UNIT) as f32;
+            moved_box.offset.x = (moved_box.offset.x + moved_box.step.x).clamp(-farthest, farthest);
+            moved_box.offset.y = (moved_box.offset.y + moved_box.step.y).clamp(-farthest, farthest);
+        }
+        let opacities: Vec<(ContextRef, f32)> = self
+            .faded_groups
+            .iter()
+            .filter_map(|&group| {
+                let opacity = random.below(9) as f32 / 8.0;
+                random.one_in(2).then_some((group, opacity))
+            })
+            .collect();
+        let moved_boxes = &self.moved_boxes;
+        presented.change_tree(|tree| {
+            for moved_box in moved_boxes {
+                let moved = translation_matrix(moved_box.offset.x, moved_box.offset.y, 0.0);
+                set_matrix(tree, moved_box.context, moved.multiplied(moved_box.matrix_at_rest));
+            }
+            for (group, opacity) in opacities {
+                set_opacity(tree, group, opacity);
+            }
+        });
+    }
+
+    fn rest(&mut self) {
+        self.scroll_step = 0;
+        for moved_box in &mut self.moved_boxes {
+            moved_box.step = FloatPoint::default();
+        }
+    }
+}
+
+/// Whether a stack had a space of a moved box in one of another.
+struct SpacesOfRandomPage {
+    moved_box_in_moved_box: bool,
+}
+
+fn assert_frames_of_random_page_show_its_list(seed: u64) -> SpacesOfRandomPage {
+    const FRAMES_UNTIL_AT_REST: i32 = 64;
+    let mut random_page = RandomPage::new(seed);
+    let script_seed = random_page.random.next();
+    let document = random_page.page.document.spatial;
+    let unit_of_scrolling = if random_page.has_scaled_boxes { UNIT } else { 1 };
+    let lines = std::mem::take(&mut random_page.lines);
+    // A pill that is drawn in a tile reads what is past the edge of the viewport as well, where one that is drawn
+    // into the frame reads what is within the edge mirrored there.
+    let edge_left_out = if random_page.has_frosted_pills { 10 * UNIT } else { 0 };
+    let rect_compared = IntRect::new(0, 0, VIEWPORT.width, VIEWPORT.height).inflated_edges(
+        -edge_left_out,
+        -edge_left_out,
+        -edge_left_out,
+        -edge_left_out,
+    );
+    let page = random_page.page.finish();
+    let mut script = RandomScript {
+        random: Random(script_seed),
+        document,
+        moved_boxes: random_page.moved_boxes,
+        faded_groups: random_page.faded_groups,
+        scrollers: random_page.scrollers,
+        unit_of_scrolling,
+        scroll_offset: 0,
+        scroll_step: 5 * UNIT,
+    };
+    let mut presented = PresentedPage::new(&page, LayersOverlay::Off);
+    let mut spaces = SpacesOfRandomPage {
+        moved_box_in_moved_box: false,
+    };
+    let mut check = |presented: &mut PresentedPage, frame: &str| {
+        let differing = presented.difference_of_latest_frame_from_page_within(rect_compared);
+        let stack = presented.stack_of_latest_plan.as_ref();
+        assert!(
+            differing.is_empty(),
+            "frame {frame} of the page of seed {seed} differs from its list within {differing:?}:\n{}\n{}",
+            lines.join("\n"),
+            stack.map_or_else(String::new, |stack| lines_of_stack(stack).join("\n")),
+        );
+        spaces.moved_box_in_moved_box |= stack.is_some_and(|stack| holds_moved_box_in_moved_box(stack));
+    };
+    for frame in 0..30 {
+        script.run_step(&mut presented);
+        presented.present();
+        check(&mut presented, &frame.to_string());
+    }
+    script.rest();
+    for _ in 0..FRAMES_UNTIL_AT_REST {
+        presented.present();
+    }
+    check(&mut presented, "at rest");
+    for frame in 0..10 {
+        script.run_step(&mut presented);
+        presented.present();
+        check(&mut presented, &format!("{frame} after the rest"));
+    }
+    spaces
+}
+
+fn holds_moved_box_in_moved_box(stack: &LayerStack) -> bool {
+    let is_of_moved_box = |space: usize| {
+        matches!(
+            stack.spaces[space].anchor_kind,
+            RasterSpaceAnchorKind::AnimatedTransform { .. }
+        )
+    };
+    stack
+        .spaces
+        .iter()
+        .enumerate()
+        .any(|(index, space)| is_of_moved_box(index) && is_of_moved_box(space.parent_index.0))
+}
+
+fn lines_of_stack(stack: &LayerStack) -> Vec<String> {
+    (0..stack.layers().len())
+        .map(|layer| stack.name_of_layer(LayerIndex(layer), &NodeNamesFromIndices))
+        .collect()
+}
+
+#[test]
+fn frames_of_random_pages_show_their_lists() {
+    let mut pages_with_moved_box_in_moved_box = 0;
+    for seed in 0..8 {
+        let spaces = assert_frames_of_random_page_show_its_list(seed);
+        pages_with_moved_box_in_moved_box += i32::from(spaces.moved_box_in_moved_box);
+    }
+    assert!(
+        pages_with_moved_box_in_moved_box >= 4,
+        "{pages_with_moved_box_in_moved_box}"
+    );
+}
+
+/// Checks the pages of the seeds from `FIRST_SEED` on, `SEED_COUNT` of them, and tells of all that go wrong.
+#[test]
+#[ignore = "checks more random pages than each run of the tests does"]
+fn check_many_random_pages() {
+    let number = |name: &str, default: u64| {
+        std::env::var(name)
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(default)
+    };
+    let (first_seed, seed_count) = (number("FIRST_SEED", 1000), number("SEED_COUNT", 200));
+    let mut failed_seeds = Vec::new();
+    let mut pages_with_moved_box_in_moved_box = 0;
+    for seed in first_seed..first_seed + seed_count {
+        match std::panic::catch_unwind(|| assert_frames_of_random_page_show_its_list(seed)) {
+            Ok(spaces) => pages_with_moved_box_in_moved_box += u64::from(spaces.moved_box_in_moved_box),
+            Err(_) => failed_seeds.push(seed),
+        }
+    }
+    println!("{pages_with_moved_box_in_moved_box} of {seed_count} pages had a moved box in a moved box");
+    assert!(
+        failed_seeds.is_empty(),
+        "{} failed: {failed_seeds:?}",
+        failed_seeds.len()
+    );
+}

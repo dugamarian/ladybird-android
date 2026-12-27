@@ -319,6 +319,13 @@ impl PageBuilder {
         self.tree.append_effect_node_under(parent, group_of_opacity(opacity))
     }
 
+    /// A group whose colors are multiplied with those of what is below it.
+    pub(crate) fn multiplied(&mut self, parent: ContextRef) -> ContextRef {
+        self.group_with(parent, |effects| {
+            effects.blend_mode = CompositingAndBlendingOperator::Multiply;
+        })
+    }
+
     pub(crate) fn blurred(&mut self, parent: ContextRef, blur: f32) -> ContextRef {
         self.group_with(parent, |effects| {
             effects.filter = Some(Arc::new(Filter::blur(blur, blur, None).serialize()));

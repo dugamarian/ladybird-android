@@ -21,12 +21,12 @@ use crate::overlays::{CompositorLayersOverlayState, ContextOverlays, OverlayLabe
 use crate::page_for_testing::{Page, PageBuilder, color_of_part, set_matrix, set_opacity};
 use crate::raster_host::RasterHost;
 use crate::raster_host::software_raster_for_testing::{
-    RasterWork, bounds_of_differing_pixels, only_count_work, pixels_of, software_raster_host, take_work,
+    RasterWork, bounds_of_pixels_differing_within, only_count_work, pixels_of, software_raster_host, take_work,
 };
 use crate::surfaces::painting_surface::{PaintingSurface, PixelRange};
 use ak::time::{Duration, MonotonicTime};
 use libcompositing_rust::display_list::commands::{CompositorContextId, ContextRef, SpatialNodeIndex};
-use libcompositing_rust::display_list::layers::LayerStack;
+use libcompositing_rust::display_list::layers::{LayerStack, RasterSpaceAnchorKind};
 use libcompositing_rust::display_list::replay::{NoCompositedContexts, ReplaySelection};
 use libcompositing_rust::display_list::tile_keys::TileKeyChange;
 use libcompositing_rust::scrolling::{ScrollStateSnapshot, resolve_sticky_offsets};
@@ -41,6 +41,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 mod blurred_groups;
+mod random_pages;
 
 const FRAME_INTERVAL: Duration = Duration::from_microseconds(8333);
 
@@ -341,9 +342,18 @@ impl PresentedPage {
 
     /// The bounds of the pixels that the latest frame shows otherwise than the list replayed whole does.
     fn difference_of_latest_frame_from_page(&mut self) -> IntRect {
+        self.difference_of_latest_frame_from_page_within(IntRect::new(
+            0,
+            0,
+            self.viewport_size.width,
+            self.viewport_size.height,
+        ))
+    }
+
+    fn difference_of_latest_frame_from_page_within(&mut self, rect: IntRect) -> IntRect {
         let latest_surface = self.latest_surface.clone().expect("a frame was presented");
         let expected = self.list_replayed_whole();
-        bounds_of_differing_pixels(pixels_of(&latest_surface), pixels_of(&expected))
+        bounds_of_pixels_differing_within(rect, pixels_of(&latest_surface), pixels_of(&expected))
     }
 
     fn assert_latest_frame_shows_page(&mut self, when: &str) {
@@ -1163,6 +1173,50 @@ fn cards_moved_in_stage_moved_by_script(viewport_size: IntSize, step: i32) -> Sc
     }
 }
 
+/// A page that is read a stretch at a time: it scrolls for a while and then rests for longer than what a script moves
+/// takes to come to rest. A script moves a card and grows a picture as far as the page has scrolled, by parts of a
+/// pixel as well, and changes nothing while the page rests.
+fn boxes_moved_by_script_between_rests(viewport_size: IntSize, step: i32) -> Scenario {
+    const FRAMES_OF_STRETCH: i32 = 30;
+    const FRAMES_OF_REST: i32 = 90;
+    const STRETCH_COUNT: i32 = 10;
+    let (width, height) = (viewport_size.width, viewport_size.height);
+    let largest_offset = STRETCH_COUNT * FRAMES_OF_STRETCH * step;
+    let mut page = PageBuilder::new(viewport_size, largest_offset + height);
+    let document = page.document;
+    let bounds_of_picture = IntRect::new(width / 10, height / 3, width * 4 / 5, height / 2);
+    let picture = page.box_to_move_without_a_word(document, bounds_of_picture);
+    add_stripes(&mut page, bounds_of_picture, 6500, picture);
+    let bounds_of_card = IntRect::new(width / 5, height, width / 2, height / 3);
+    let card = page.box_to_move_without_a_word(document, bounds_of_card);
+    add_stripes(&mut page, bounds_of_card, 6510, card);
+    Scenario {
+        name: "boxes moved by script between rests",
+        page: page.finish(),
+        frame_count: STRETCH_COUNT * (FRAMES_OF_STRETCH + FRAMES_OF_REST),
+        change_before_frame: Box::new(move |presented, frame| {
+            let stretch = frame / (FRAMES_OF_STRETCH + FRAMES_OF_REST);
+            let frame_of_stretch = frame % (FRAMES_OF_STRETCH + FRAMES_OF_REST);
+            if frame_of_stretch >= FRAMES_OF_STRETCH {
+                return;
+            }
+            let offset = (stretch * FRAMES_OF_STRETCH + frame_of_stretch + 1) * step;
+            presented.scroll_to(document.spatial, offset);
+            presented.change_tree(|tree| {
+                let moved = translation_matrix(0.0, offset as f32 * 0.31, 0.0);
+                set_matrix(tree, card, moved);
+                let scale = 1.0 + 0.2 * offset as f32 / largest_offset as f32;
+                let corner = bounds_of_picture.to_float();
+                let grown = translation_matrix(0.0, offset as f32 * 0.9, 0.0)
+                    .multiplied(translation_matrix(corner.x, corner.y, 0.0))
+                    .multiplied(scale_matrix(scale, scale, 1.0))
+                    .multiplied(translation_matrix(-corner.x, -corner.y, 0.0));
+                set_matrix(tree, picture, grown);
+            });
+        }),
+    }
+}
+
 fn scenarios(viewport_size: IntSize, step: i32) -> Vec<Scenario> {
     vec![
         page_nobody_touches(viewport_size),
@@ -1186,6 +1240,7 @@ fn scenarios(viewport_size: IntSize, step: i32) -> Vec<Scenario> {
         many_cards_around_section_faded_by_script(viewport_size, step),
         boxes_faded_by_the_compositor(viewport_size, step),
         cards_moved_in_stage_moved_by_script(viewport_size, step),
+        boxes_moved_by_script_between_rests(viewport_size, step),
     ]
 }
 
