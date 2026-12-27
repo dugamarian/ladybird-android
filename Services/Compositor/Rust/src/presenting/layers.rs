@@ -48,6 +48,7 @@ use libcompositing_rust::display_list::layers::{
     LayerPresentation, LayerStack, LayeringObstacles, NamedVisualContextNode, NodeNamesFromIndices, RasterSpaceIndex,
     ReadReachesOfFilters, SpaceToFrame, VisualContextNodeNamer, WhatWindowServerShowsOfFrame, WhyFrameHoldsLayer,
     WhyListIsOneLayer, WindowServerCompositing, WindowServerPlacementsOfEffects, WindowServerPlacementsOfMedia,
+    paths_of_composite_clips_in_viewport, rounded_composite_clips_in_viewport,
 };
 use libcompositing_rust::display_list::placement::{
     RasterSpace, RasterSpaceGeometry, RasterSpaceGeometrySnapshot, RasterSpaces, WhatEverySpaceOfTreeShares,
@@ -1190,11 +1191,14 @@ fn damage_of_layers_moved_by_animated_transforms(
 
 /// An effect as a frame composites it. A frame that composites it alike draws the same of the same layers and the same
 /// backdrop.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct CompositedEffectInFrame {
     content_hash: ContentHash,
     space_to_frame: SpaceToFrame,
+    /// What the clips that `content_hash` leaves out cut of what it draws, as for the raster of a layer.
     composite_clip: Option<IntRect>,
+    rounded_composite_clips: Vec<(IntRect, CornerRadii)>,
+    paths_of_composite_clips: Vec<CompositeClipPath>,
     /// Where it draws in the frame, and what it reads there of what is below it.
     reach_in_frame: IntRect,
 }
@@ -1247,6 +1251,14 @@ fn composited_effects_of_frame(
                 .content_hash_of_composited_effect(composited.effect),
             space_to_frame,
             composite_clip,
+            rounded_composite_clips: rounded_composite_clips_in_viewport(
+                &node.placement.composite_clips,
+                composite_offsets,
+            ),
+            paths_of_composite_clips: paths_of_composite_clips_in_viewport(
+                &node.placement.composite_clips,
+                composite_offsets,
+            ),
             reach_in_frame: node_reach_in_frame,
         };
         let effect_in_painted_frame =
@@ -1642,10 +1654,14 @@ impl ContextPresenting {
                     identity: layer.identity,
                     space_to_frame: spaces_to_frame[layer.placement.raster_space_index.0],
                     composite_clip: composite_clip_of_layer(layer_index),
-                    rounded_composite_clips: stack
-                        .rounded_composite_clips_of_layer_in_viewport(layer_index, &composite_offsets),
-                    paths_of_composite_clips: stack
-                        .paths_of_composite_clips_of_layer_in_viewport(layer_index, &composite_offsets),
+                    rounded_composite_clips: rounded_composite_clips_in_viewport(
+                        layer.composite_clips_inside_effect,
+                        &composite_offsets,
+                    ),
+                    paths_of_composite_clips: paths_of_composite_clips_in_viewport(
+                        layer.composite_clips_inside_effect,
+                        &composite_offsets,
+                    ),
                     presentation,
                     reaches_into_frame: true,
                 };

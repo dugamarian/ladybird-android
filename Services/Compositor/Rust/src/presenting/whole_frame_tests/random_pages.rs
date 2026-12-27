@@ -64,9 +64,19 @@ struct ChangedClip {
     insets: [i32; 4],
     steps: [i32; 4],
     radius: i32,
+    step_of_radius: i32,
 }
 
 impl ChangedClip {
+    fn go_on(&mut self) {
+        let IntRect { width, height, .. } = self.rect_at_first;
+        let farthest_insets = [height, width, height, width];
+        for ((inset, step), farthest) in self.insets.iter_mut().zip(self.steps).zip(farthest_insets) {
+            *inset = (*inset + step).clamp(-10 * UNIT, farthest);
+        }
+        self.radius = (self.radius + self.step_of_radius).clamp(0, 10 * UNIT);
+    }
+
     fn apply(&self, tree: &mut VisualContextTree) {
         let [top, right, bottom, left] = self.insets.map(|inset| -inset);
         let rect = self.rect_at_first.inflated_edges(top, right, bottom, left);
@@ -181,6 +191,7 @@ impl RandomPage {
                 insets: [0; 4],
                 steps: [0; 4],
                 radius,
+                step_of_radius: 0,
             });
         }
         context
@@ -255,10 +266,11 @@ impl RandomPage {
                 }
                 14 => {
                     let container = bounds.inflated_edges(0, 0, 40 * UNIT, 0);
+                    let inset = UNIT as f32;
                     if self.random.one_in(2) {
-                        self.page.stuck_to_top(parent, rect, 5.0, container)
+                        self.page.stuck_to_top(parent, rect, inset, container)
                     } else {
-                        self.page.stuck_to_bottom(parent, rect, 5.0, container)
+                        self.page.stuck_to_bottom(parent, rect, inset, container)
                     }
                 }
                 _ => {
@@ -280,7 +292,10 @@ impl RandomPage {
                 }
             };
             self.note(&format!("box of kind {kind}"), rect, inside);
-            self.fill(rect, inside);
+            // A clip or a group can hold nothing but others.
+            if !self.random.one_in(4) {
+                self.fill(rect, inside);
+            }
             self.add_boxes(inside, rect, scale_inside, depth - 1);
         }
     }
@@ -328,6 +343,15 @@ struct RandomScript {
     scroll_step: i32,
 }
 
+/// Something that the script of a random page changes.
+#[derive(Clone, Copy, Debug)]
+enum ChangedThing {
+    PlaceOfBox(usize),
+    InsetsOfClip(usize),
+    CornersOfClip(usize),
+    OpacityOfGroup(usize),
+}
+
 impl RandomScript {
     fn run_step(&mut self, presented: &mut PresentedPage) {
         let random = &mut self.random;
@@ -355,9 +379,6 @@ impl RandomScript {
                     },
                 };
             }
-            let farthest = (100 * UNIT) as f32;
-            moved_box.offset.x = (moved_box.offset.x + moved_box.step.x).clamp(-farthest, farthest);
-            moved_box.offset.y = (moved_box.offset.y + moved_box.step.y).clamp(-farthest, farthest);
         }
         for changed_clip in &mut self.changed_clips {
             if random.one_in(8) {
@@ -366,19 +387,8 @@ impl RandomScript {
                     let moves = changes && random.one_in(2);
                     *step = if moves { random.place(-6 * UNIT, 6 * UNIT) } else { 0 };
                 }
-                if random.one_in(4) {
-                    changed_clip.radius = random.place(0, 6 * UNIT);
-                }
-            }
-            let IntRect { width, height, .. } = changed_clip.rect_at_first;
-            let farthest_insets = [height, width, height, width];
-            for ((inset, step), farthest) in changed_clip
-                .insets
-                .iter_mut()
-                .zip(changed_clip.steps)
-                .zip(farthest_insets)
-            {
-                *inset = (*inset + step).clamp(-10 * UNIT, farthest);
+                let rounds = random.one_in(4);
+                changed_clip.step_of_radius = if rounds { random.place(-UNIT, UNIT) } else { 0 };
             }
         }
         let opacities: Vec<(ContextRef, f32)> = self
@@ -389,6 +399,19 @@ impl RandomScript {
                 random.one_in(2).then_some((group, opacity))
             })
             .collect();
+        self.go_on(presented, &opacities);
+    }
+
+    /// Has the page change a frame further, with its groups of `opacities` faded to them.
+    fn go_on(&mut self, presented: &mut PresentedPage, opacities: &[(ContextRef, f32)]) {
+        for moved_box in &mut self.moved_boxes {
+            let farthest = (100 * UNIT) as f32;
+            moved_box.offset.x = (moved_box.offset.x + moved_box.step.x).clamp(-farthest, farthest);
+            moved_box.offset.y = (moved_box.offset.y + moved_box.step.y).clamp(-farthest, farthest);
+        }
+        for changed_clip in &mut self.changed_clips {
+            changed_clip.go_on();
+        }
         let (moved_boxes, changed_clips) = (&self.moved_boxes, &self.changed_clips);
         presented.change_tree(|tree| {
             for changed_clip in changed_clips {
@@ -398,10 +421,47 @@ impl RandomScript {
                 let moved = translation_matrix(moved_box.offset.x, moved_box.offset.y, 0.0);
                 set_matrix(tree, moved_box.context, moved.multiplied(moved_box.matrix_at_rest));
             }
-            for (group, opacity) in opacities {
+            for &(group, opacity) in opacities {
                 set_opacity(tree, group, opacity);
             }
         });
+    }
+
+    /// Picks something that the page changes, if it changes anything.
+    fn something_to_change(&mut self) -> Option<ChangedThing> {
+        let clips = 0..self.changed_clips.len();
+        let things: Vec<ChangedThing> = (0..self.moved_boxes.len())
+            .map(ChangedThing::PlaceOfBox)
+            .chain(clips.clone().map(ChangedThing::InsetsOfClip))
+            .chain(clips.map(ChangedThing::CornersOfClip))
+            .chain((0..self.faded_groups.len()).map(ChangedThing::OpacityOfGroup))
+            .collect();
+        (!things.is_empty()).then(|| things[self.random.below(things.len() as i32) as usize])
+    }
+
+    /// Has the page change nothing but `thing`, which a frame then repaints nothing else for.
+    fn change_alone(&mut self, presented: &mut PresentedPage, thing: ChangedThing) {
+        self.rest();
+        let random = &mut self.random;
+        let mut opacities = Vec::new();
+        match thing {
+            ChangedThing::PlaceOfBox(index) => {
+                self.moved_boxes[index].step = FloatPoint {
+                    x: random.place(-4 * UNIT, 4 * UNIT) as f32,
+                    y: random.place(-4 * UNIT, 4 * UNIT) as f32,
+                };
+            }
+            ChangedThing::InsetsOfClip(index) => {
+                self.changed_clips[index].steps = std::array::from_fn(|_| random.place(-2 * UNIT, 2 * UNIT));
+            }
+            ChangedThing::CornersOfClip(index) => {
+                self.changed_clips[index].step_of_radius = random.place(-2 * UNIT, 2 * UNIT);
+            }
+            ChangedThing::OpacityOfGroup(index) => {
+                opacities.push((self.faded_groups[index], random.below(9) as f32 / 8.0));
+            }
+        }
+        self.go_on(presented, &opacities);
     }
 
     fn rest(&mut self) {
@@ -411,6 +471,7 @@ impl RandomScript {
         }
         for changed_clip in &mut self.changed_clips {
             changed_clip.steps = [0; 4];
+            changed_clip.step_of_radius = 0;
         }
     }
 }
@@ -480,6 +541,16 @@ fn assert_frames_of_random_page_show_its_list(seed: u64) -> SpacesOfRandomPage {
         script.run_step(&mut presented);
         presented.present();
         check(&mut presented, &format!("{frame} after the rest"));
+    }
+    for _ in 0..4 {
+        let Some(thing) = script.something_to_change() else {
+            break;
+        };
+        for frame in 0..4 {
+            script.change_alone(&mut presented, thing);
+            presented.present();
+            check(&mut presented, &format!("{frame} that changes {thing:?} alone"));
+        }
     }
     spaces
 }

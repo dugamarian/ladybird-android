@@ -26,7 +26,7 @@ use libcompositing_rust::display_list::layers::{
 use libcompositing_rust::display_list::placement::RasterSpaceGeometry;
 use libcompositing_rust::display_list::reach::Reach;
 use libcompositing_rust::visual_context::VisualContextTree;
-use libgfx_rust::{Color, IntPoint, IntRect, IntSize, translation_matrix};
+use libgfx_rust::{Color, CornerRadii, IntPoint, IntRect, IntSize, translation_matrix};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -145,6 +145,21 @@ impl HasherOfSurfaceContent {
         let top_left = self.top_left_in_raster;
         path.translated(-top_left.x as f32, -top_left.y as f32)
             .hash_into(&mut self.hasher);
+    }
+
+    fn write_corners_and_paths_in_raster(
+        &mut self,
+        rounded_rects: &[(IntRect, CornerRadii)],
+        paths: &[CompositeClipPath],
+    ) {
+        self.write((rounded_rects.len(), paths.len()));
+        for (rect, corner_radii) in rounded_rects {
+            self.write_rect_in_raster(Some(*rect));
+            self.write(corner_radii);
+        }
+        for path in paths {
+            self.write_path_in_raster(path);
+        }
     }
 
     fn write_space_to_frame(&mut self, space_to_frame: SpaceToFrame) {
@@ -303,12 +318,13 @@ impl ContextPresenting {
             for group_index in stack.groups_around_layer(layer_index) {
                 let node = &stack.group(group_index);
                 hasher.write(node.identity);
-                hasher.write(
-                    painted
-                        .composited_effect_by_node
-                        .get(&node.identity)
-                        .map(|effect| effect.content_hash),
-                );
+                if let Some(effect) = painted.composited_effect_by_node.get(&node.identity) {
+                    hasher.write(effect.content_hash);
+                    hasher.write_corners_and_paths_in_raster(
+                        &effect.rounded_composite_clips,
+                        &effect.paths_of_composite_clips,
+                    );
+                }
                 hasher.write_space_to_frame(layer_update.spaces_to_frame[node.placement.raster_space_index.0]);
                 hasher.write_rect_in_raster(
                     stack.composite_clip_of_node_in_viewport(node.placement, &layer_update.composite_offsets),
@@ -320,13 +336,10 @@ impl ContextPresenting {
             hasher.write(compositing.identity);
             hasher.write_space_to_frame(compositing.space_to_frame);
             hasher.write_rect_in_raster(compositing.composite_clip);
-            for (rounded_clip_rect, corner_radii) in &compositing.rounded_composite_clips {
-                hasher.write_rect_in_raster(Some(*rounded_clip_rect));
-                hasher.write(corner_radii);
-            }
-            for path in &compositing.paths_of_composite_clips {
-                hasher.write_path_in_raster(path);
-            }
+            hasher.write_corners_and_paths_in_raster(
+                &compositing.rounded_composite_clips,
+                &compositing.paths_of_composite_clips,
+            );
             match painted.media_replayed_by_identity.get(&compositing.identity) {
                 Some(media_replayed) => hasher.write(media_replayed.content_hash),
                 None => {

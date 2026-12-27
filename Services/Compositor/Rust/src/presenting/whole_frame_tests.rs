@@ -1769,6 +1769,61 @@ fn a_group_that_fades_layers_over_each_other_fades_them_as_one() {
 }
 
 #[test]
+fn a_clip_that_a_script_changes_alone_is_shown_as_it_is() {
+    #[derive(Clone, Copy, Debug)]
+    enum Content {
+        Fill,
+        FadedGroup,
+        FrostedGroup,
+    }
+    let bounds = IntRect::new(40, 150, 160, 200);
+    let show_clip_changed = |clips_to_path: bool, (inset_step, radius_step): (i32, i32), content: Content| {
+        let mut page = PageBuilder::new(SMALL_VIEWPORT, 1200);
+        let document = page.document;
+        add_stripes(&mut page, IntRect::new(0, 100, 300, 400), 7270, document);
+        let section = if clips_to_path {
+            page.clipped_to_path(document, bounds.to_float(), 0.0)
+        } else {
+            page.clipped(document, bounds, 0)
+        };
+        let context = match content {
+            Content::Fill => section,
+            Content::FadedGroup => page.group(section, 0.5),
+            Content::FrostedGroup => page.frosted(section, bounds, 0, 5.0),
+        };
+        page.fill(bounds, Color::from_rgba(200, 30, 60, 128), context);
+        let mut presented = PresentedPage::new(&page.finish(), LayersOverlay::Off);
+        for frame in 0..14 {
+            presented.change_tree(|tree| {
+                let rect = bounds.inflated_edges(-inset_step * frame, 0, 0, -inset_step * frame);
+                let radius = radius_step * frame;
+                if clips_to_path {
+                    set_clip_path(tree, section, rect.to_float(), radius as f32);
+                } else {
+                    set_clip_rect(tree, section, rect, radius);
+                }
+                // The group has layers of its own for a while after the script last faded it.
+                if matches!(content, Content::FadedGroup) {
+                    set_opacity(tree, context, 0.5 + 0.05 * frame.min(6) as f32);
+                }
+            });
+            presented.present();
+            presented.assert_latest_frame_shows_page(&format!(
+                "{frame} of a {content:?} in a clip that is inset by {inset_step} and rounded by {radius_step} a frame, a \
+                 path: {clips_to_path}"
+            ));
+        }
+    };
+    for content in [Content::Fill, Content::FadedGroup, Content::FrostedGroup] {
+        for clips_to_path in [false, true] {
+            for steps in [(3, 0), (0, 4)] {
+                show_clip_changed(clips_to_path, steps, content);
+            }
+        }
+    }
+}
+
+#[test]
 fn only_the_frosted_pills_in_view_filter_what_is_below_them() {
     let mut page = PageBuilder::new(SMALL_VIEWPORT, 3000);
     let document = page.document;

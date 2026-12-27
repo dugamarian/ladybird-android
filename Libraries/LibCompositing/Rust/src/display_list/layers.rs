@@ -694,6 +694,34 @@ impl WindowServerPresentationOfMedia {
     }
 }
 
+/// The paths among `composite_clips`, in the viewport, where a frame composites each raster space at
+/// `composite_offsets`.
+pub fn paths_of_composite_clips_in_viewport(
+    composite_clips: &[CompositeClip],
+    composite_offsets: &[IntPoint],
+) -> Vec<CompositeClipPath> {
+    composite_clips
+        .iter()
+        .filter_map(|clip| {
+            let offset = composite_offsets[clip.raster_space_index.0];
+            Some(clip.path.as_ref()?.translated(offset.x as f32, offset.y as f32))
+        })
+        .collect()
+}
+
+/// The clips with rounded corners among `composite_clips`, in the viewport, where a frame composites each raster space
+/// at `composite_offsets`.
+pub fn rounded_composite_clips_in_viewport(
+    composite_clips: &[CompositeClip],
+    composite_offsets: &[IntPoint],
+) -> Vec<(IntRect, CornerRadii)> {
+    composite_clips
+        .iter()
+        .filter(|clip| clip.is_rounded())
+        .map(|clip| (clip.rect_in_viewport(composite_offsets), clip.corner_radii))
+        .collect()
+}
+
 fn identity_of_node(
     spaces: &[RasterSpace],
     raster_space_index: RasterSpaceIndex,
@@ -1313,38 +1341,6 @@ impl LayerStack {
             .iter()
             .map(|clip| clip.rect_in_viewport(composite_offsets))
             .reduce(IntRect::intersected)
-    }
-
-    /// The paths of the composite clips that the raster of a layer is composited within inside the innermost effect
-    /// around it, in the viewport, which the clip of `composite_clip_of_layer_in_viewport` bounds.
-    pub fn paths_of_composite_clips_of_layer_in_viewport(
-        &self,
-        layer_index: LayerIndex,
-        composite_offsets: &[IntPoint],
-    ) -> Vec<CompositeClipPath> {
-        self.layer(layer_index)
-            .composite_clips_inside_effect
-            .iter()
-            .filter_map(|clip| {
-                let offset = composite_offsets[clip.raster_space_index.0];
-                Some(clip.path.as_ref()?.translated(offset.x as f32, offset.y as f32))
-            })
-            .collect()
-    }
-
-    /// The rounded composite clips that the raster of a layer is composited within inside the innermost effect around
-    /// it, in the viewport, which the clip of `composite_clip_of_layer_in_viewport` bounds.
-    pub fn rounded_composite_clips_of_layer_in_viewport(
-        &self,
-        layer_index: LayerIndex,
-        composite_offsets: &[IntPoint],
-    ) -> Vec<(IntRect, CornerRadii)> {
-        self.layer(layer_index)
-            .composite_clips_inside_effect
-            .iter()
-            .filter(|clip| clip.is_rounded())
-            .map(|clip| (clip.rect_in_viewport(composite_offsets), clip.corner_radii))
-            .collect()
     }
 
     pub fn groups_around_layer(&self, layer: LayerIndex) -> impl Iterator<Item = GroupIndex> + '_ {
