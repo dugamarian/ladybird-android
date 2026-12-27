@@ -53,15 +53,17 @@ static CSSPixelRect viewport_rect(Layout::NodeWithStyle const& box)
 
 // A bottom panel can be much taller than a header, but a floating chat button or a full-screen
 // background should count as neither.
-static bool spans_edge(CSSPixelRect const& rect, CSSPixelSize viewport, BarEdge edge, CSSPixels top_offset)
+static bool spans_edge(CSSPixelRect const& rect, CSSPixelSize viewport, BarEdge edge, CSSPixels top_limit)
 {
     CSSPixels margin = viewport.width() / (edge == BarEdge::Top ? 10 : 5);
     if (rect.left() > margin || rect.right() < viewport.width() - margin)
         return false;
     if (edge == BarEdge::Bottom)
         return rect.bottom() >= viewport.height() - bottom_bar_inset && rect.top() >= viewport.height() / 4 && rect.height() >= 12;
-    return rect.top() <= top_offset + 1 && rect.bottom() >= top_offset + 12
-        && rect.height() <= 160 && rect.height() <= viewport.height() / 2;
+    // A tall sticky masthead can slide all but its navigation row above the viewport.
+    auto visible_height = rect.bottom() - max(rect.top(), CSSPixels {});
+    return rect.top() <= top_limit && visible_height >= 12
+        && visible_height <= 160 && visible_height <= viewport.height() / 2;
 }
 
 // A reading progress track must span the whole screen. Don't mistake the last few pixels of a
@@ -91,7 +93,7 @@ struct PinnedBar {
 
 // The hit may be on a label or button inside the bar. Walking just its ancestors also works for bars made
 // of divs and avoids searching the whole page on every scroll.
-static PinnedBar pinned_bar(Layout::Node const* target, CSSPixelSize viewport, BarEdge edge, CSSPixels top_offset = 0)
+static PinnedBar pinned_bar(Layout::Node const* target, CSSPixelSize viewport, BarEdge edge, CSSPixels top_limit = 1)
 {
     PinnedBar bar;
     for (auto const* node = target; node && !node->is_viewport(); node = node->parent_ptr()) {
@@ -103,47 +105,53 @@ static PinnedBar pinned_bar(Layout::Node const* target, CSSPixelSize viewport, B
         if (bar.box || !is_pinned_to_viewport(*box, edge))
             continue;
         auto rect = viewport_rect(*box);
-        if (spans_edge(rect, viewport, edge, top_offset))
+        if (spans_edge(rect, viewport, edge, top_limit)) {
             bar.box = box;
-        else if (edge == BarEdge::Top && top_offset == 0 && is_progress_track(rect, viewport) && box->background_color().alpha())
+            if (edge == BarEdge::Bottom || box->background_color().alpha())
+                continue;
+        } else if (edge == BarEdge::Bottom || rect.height() >= 12) {
+            continue;
+        } else if (is_progress_track(rect, viewport) && box->background_color().alpha()) {
             bar = { box, rect.bottom() };
+            continue;
+        }
+
+        // A transparent wrapper can even have zero height when its toolbar is absolutely positioned.
+        // Use the painted row on the hit path, still requiring it to span the top of the viewport.
+        for (auto const* child = target; child && child != box; child = child->parent_ptr()) {
+            auto const* row = as_if<Layout::NodeWithStyle>(child);
+            if (row && row->background_color().alpha() && spans_edge(viewport_rect(*row), viewport, edge, top_limit)) {
+                bar.box = row;
+                break;
+            }
+        }
     }
     return bar;
 }
 
 static Color top_bar_color(Layout::BegunRead const& read, DOM::Document& document, Painting::HitTestQuery const& query, CSSPixelSize viewport)
 {
-    auto hit = query.hit_test(read, { viewport.width() / 2, 1 });
-    if (!hit.has_value())
-        return Color::Transparent;
-    auto const* target = hit->layout_node(read);
-    auto bar = pinned_bar(target, viewport, BarEdge::Top);
+    auto bar_at = [&](CSSPixels x, CSSPixels y) {
+        auto hit = query.hit_test(read, { x, y });
+        return pinned_bar(hit.has_value() ? hit->layout_node(read) : nullptr, viewport, BarEdge::Top, y);
+    };
+
+    auto bar = bar_at(viewport.width() / 2, 1);
+    // A floating control can cover the center, or a separator can sit above the toolbar.
+    // Probe inside the row, away from the center, before letting the article show behind the clock.
+    if (!bar.box)
+        bar = bar_at(viewport.width() / 4, 8);
     if (!bar.box)
         return Color::Transparent;
 
     // Some articles pin a poll or navigation panel immediately below the reading progress track.
-    // Only probe again when we found a track. Its own background stays constant as the fill moves.
-    auto const top_offset = bar.track_bottom;
-    if (top_offset > 0) {
-        auto below = query.hit_test(read, { viewport.width() / 2, top_offset + 1 });
-        auto const* below_target = below.has_value() ? below->layout_node(read) : nullptr;
-        if (auto panel = pinned_bar(below_target, viewport, BarEdge::Top, top_offset); panel.box) {
+    // Its own background stays constant as the fill moves.
+    if (bar.track_bottom > 0) {
+        if (auto panel = bar_at(viewport.width() / 2, bar.track_bottom + 1); panel.box)
             bar = panel;
-            target = below_target;
-        }
     }
 
-    // A transparent fixed wrapper often has a full-width child that supplies the bar's color.
     auto color = bar.box->background_color();
-    if (!color.alpha()) {
-        for (auto const* node = target; node && node != bar.box; node = node->parent_ptr()) {
-            auto const* box = as_if<Layout::NodeWithStyle>(node);
-            if (box && box->background_color().alpha() && spans_edge(viewport_rect(*box), viewport, BarEdge::Top, top_offset)) {
-                color = box->background_color();
-                break;
-            }
-        }
-    }
     return color.alpha() == 255 ? color : document.canvas_background_color(read).blend(color);
 }
 

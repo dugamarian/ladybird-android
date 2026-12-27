@@ -94,6 +94,8 @@ explains how releases are made.
 - The Ladybird engine as of the evening of 22 December 2026, which frees the memory of hidden tabs sooner.
 
 ### Fixed
+- Page content stays out of the clock and battery area when a site pins a toolbar inside a collapsed header,
+  leaves only its navigation row visible or places a button over its center.
 - Swiping sideways changes slides in galleries controlled by JavaScript. Swiping up or down over the same gallery
   still scrolls the page.
 - In dark mode, a light site that Ladybird darkens no longer shows a white strip behind the clock and battery as you

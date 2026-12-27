@@ -466,31 +466,31 @@ class SmokeTest {
                 onView(withId(R.id.web_container)).perform(click())
                 expectBar(Color.TRANSPARENT)
 
-                // A transparent fill alone cannot tell whether the hidden menu leaked behind the clock.
-                // Sample the lower part of the strip, allowing for the system icons and camera cutout.
-                fun expectArticleUnderClock() {
-                    expectBar(Color.TRANSPARENT)
+                // Check the pixels too, allowing for the system icons and camera cutout.
+                fun expectUnderClock(fill: Int) {
+                    expectBar(fill)
+                    val expected = if (fill == Color.TRANSPARENT) Color.rgb(PAGE_RED, PAGE_GREEN, PAGE_BLUE) else fill
                     val strip = Rect()
                     scenario.onActivity { it.findViewById<View>(R.id.status_bar_background).getGlobalVisibleRect(strip) }
                     if (strip.isEmpty) return
                     strip.top += strip.height() / 2
-                    assertTrue("The hidden menu covered the article under the clock", waitUntil(PAINT_TIMEOUT_SECONDS) {
-                        pageColorCovers(strip, minimumPercent = 60)
+                    assertTrue("Expected 0x${expected.toUInt().toString(16)} under the clock", waitUntil(PAINT_TIMEOUT_SECONDS) {
+                        colorCovers(strip, expected, minimumPercent = 60)
                     })
                 }
 
                 // Hide a sticky menu with a negative top inset and slide it back on screen.
                 onView(withId(R.id.web_container)).perform(click())
-                expectArticleUnderClock()
+                expectUnderClock(Color.TRANSPARENT)
                 onView(withId(R.id.web_container)).perform(click())
                 expectBar(Color.rgb(0x54, 0x25, 0x41))
                 onView(withId(R.id.web_container)).perform(click())
-                expectArticleUnderClock()
+                expectUnderClock(Color.TRANSPARENT)
                 // A fixed menu translated above the viewport must disappear too.
                 onView(withId(R.id.web_container)).perform(click())
                 expectBar(Color.rgb(0x17, 0x39, 0x69))
                 onView(withId(R.id.web_container)).perform(click())
-                expectArticleUnderClock()
+                expectUnderClock(Color.TRANSPARENT)
 
                 // A reading progress track can pin above a poll. Once the poll leaves, use the
                 // track's background even when its moving fill covers the center of the screen.
@@ -501,7 +501,18 @@ class SmokeTest {
                 onView(withId(R.id.web_container)).perform(click())
                 expectBar(Color.rgb(0x42, 0x26, 0x78))
                 onView(withId(R.id.web_container)).perform(click())
-                expectArticleUnderClock()
+                expectUnderClock(Color.TRANSPARENT)
+
+                // Two rows in a collapsed fixed wrapper, then just the bottom row of a tall sticky header.
+                onView(withId(R.id.web_container)).perform(click())
+                expectUnderClock(Color.rgb(0x17, 0x39, 0x69))
+                onView(withId(R.id.web_container)).perform(click())
+                expectUnderClock(Color.rgb(0x54, 0x25, 0x41))
+                // A floating button covers the middle of the toolbar, then remains on its own.
+                onView(withId(R.id.web_container)).perform(click())
+                expectUnderClock(Color.rgb(0x18, 0x63, 0x36))
+                onView(withId(R.id.web_container)).perform(click())
+                expectUnderClock(Color.TRANSPARENT)
             }
         }
     }
@@ -817,6 +828,21 @@ class SmokeTest {
                             menu.remove();
                             track.remove();
                             break;
+                        case 14:
+                            menu.style.cssText = "position:fixed; inset:0 0 auto; height:0; background:transparent";
+                            menu.innerHTML = '<div style="position:absolute; inset:0 0 auto; height:56px; background:#173969"></div>' +
+                                '<div style="position:absolute; inset:56px 0 auto; height:40px; background:#422678"></div>';
+                            document.querySelector("article").before(menu);
+                            break;
+                        case 15:
+                            menu.replaceChildren();
+                            menu.style.cssText = "top:-144px; height:200px; background:#542541";
+                            break;
+                        case 16:
+                            menu.style.cssText = "margin:0 16px";
+                            document.body.appendChild(document.createElement("button"));
+                            break;
+                        case 17: menu.remove(); break;
                     }
                 });
             </script>
