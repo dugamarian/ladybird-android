@@ -30,7 +30,9 @@ explains how releases are made.
   current site, tap the icon by the address. This also pauses ad and tracker blocking on that site.
 - The developer tools can show the compositor's layers. **Show compositor layers** outlines each layer on the page and
   flashes the parts that each frame draws again. A box in the corner says why a page has a single layer and which
-  layers were drawn again most often, and names the elements that made them.
+  layers were drawn again most often, names the elements that made them, and says why they had to be drawn again. It
+  also tells how evenly frames reach the display, how many came late, and what each part of drawing them took, over
+  the last second, the last five seconds and since you tapped **Reset**.
 - A system trace, such as one recorded with **System Tracing** in Android's developer options, shows what the
   compositor does for each frame, and which refresh of the display each frame is for.
 - Downloads go on when you switch to another app. A notification shows how they go, with buttons to pause or cancel
@@ -73,6 +75,12 @@ explains how releases are made.
   As in other apps, what you see follows the finger one refresh later than it could.
 - What is about to scroll into view is drawn ahead, a part after each frame. Frames were late when a new row of the page
   came into view, about ten times a second.
+- Pages where a lot moves as you scroll, such as those that present a product, have far less of them drawn again.
+  Buttons and bars of frosted glass, boxes that stick inside others that stick, and boxes that a script moves, scales
+  or fades keep what was drawn of them. Each step of a scroll used to draw them again, along with what is around them,
+  which could take longer than a display leaves for a frame that refreshes 120 times a second.
+- **Show frame rate** in the developer tools counts the frames that the display showed, rather than those that the
+  page drew, and tells how often the display refreshes.
 - The processes that load, lay out and draw pages use memory as the app does. They used to clear each block of memory
   before using it, and hand a large one back to Android as soon as they freed it, only to ask for it again for the next
   one. The threads that lay out a page also wait less for each other to get memory.
@@ -120,6 +128,9 @@ explains how releases are made.
   again, which sometimes took a frame 10 to 20 ms. The limit now grows with what the page holds, up to 256 MiB, and
   shrinks back after the page lets go.
 - A flick could skip a refresh while a frame was waiting to be handed to Android.
+- A plain panel that a site moves no longer shows a thin line across it that comes and goes.
+- Blurred parts of a page look right where something cuts them off. They are blurred up to that edge, blur what is
+  right beyond it as well, and keep smooth rounded corners.
 - The page no longer flashes or stretches when the address bar slides in or out while scrolling.
 - When a site slides a fixed or sticky header off the top of the page, the menu no longer shows behind the
   clock and battery. The article can still scroll through that area.
