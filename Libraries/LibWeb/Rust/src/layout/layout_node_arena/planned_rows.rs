@@ -571,6 +571,7 @@ impl LayoutNodeArena {
         let head = self.first_rows_by_style_node.head_mut(style_node);
         self.next_rows_with_same_style_node[index] = std::mem::replace(head, slot);
         self.take_over_rows_of_bound_node(slot);
+        self.heed_rebuild_in_scroll_anchoring(slot);
     }
 
     /// Links `first_child` to `last_child`, rows a planned build made and linked under `parent`, as `parent`'s

@@ -8,6 +8,7 @@
 //! memory. What each frame shows is compared with its display list replayed whole, and the tiles the frames rastered
 //! are counted by layer and by why.
 
+use super::frame_statistics::FrameWorkCounts;
 use super::layer_overlay::{RasterCause, RasterCountsByCause};
 use super::{
     ContextPresenting, FrameToPaint, LayerPlanRequest, PresentingEnvironment, RasterCachesOfContexts, replay_into,
@@ -33,7 +34,7 @@ use libcompositing_rust::display_list::layers::{LayerStack, RasterSpaceAnchorKin
 use libcompositing_rust::display_list::replay::{NoCompositedContexts, ReplaySelection};
 use libcompositing_rust::display_list::tile_keys::TileKeyChange;
 use libcompositing_rust::display_list::tiles::SIZE_OF_TILE_SURFACE;
-use libcompositing_rust::scrolling::{ScrollStateSnapshot, resolve_sticky_offsets};
+use libcompositing_rust::scrolling::{DisplayList, ScrollStateSnapshot, resolve_sticky_offsets};
 use libcompositing_rust::visual_context::{TransformDataRole, VisualContextTree};
 use libgfx_rust::{Color, FloatMatrix4x4, FloatPoint, IntRect, IntSize, scale_matrix, translation_matrix};
 use libipc_rust::cpp_connection::RawAttachment;
@@ -88,6 +89,20 @@ struct ShaperWithoutFonts;
 impl OverlayLabelShaper for ShaperWithoutFonts {
     fn shape_overlay_label(&self, _: Option<&str>, _: f32, _: f64, _: &str) -> Option<OverlayLabel> {
         None
+    }
+}
+
+impl ContextPresenting {
+    /// The list that the frame painted last drew, and what it drew the list with.
+    pub(crate) fn list_painted_last(&self) -> Option<(Rc<DisplayList>, FrameInputs)> {
+        let painted = self.painted_frame.as_ref()?;
+        Some((painted.display_list.clone(), painted.frame_inputs.clone()))
+    }
+
+    /// What the frame painted last took, if the compositor layers overlay is on, which tells it.
+    pub(crate) fn work_of_frame_painted_last(&self) -> Option<FrameWorkCounts> {
+        let frame = self.layer_overlay.latest_frame()?;
+        Some(frame.model.work_counts_of_frame)
     }
 }
 
@@ -260,11 +275,13 @@ impl PresentedPage {
             layer_plan,
             raster_scale: raster.raster_scale,
             presented_scroll_state_snapshot: self.scroll_state.clone(),
+            device_pixels_per_css_pixel: 1.0,
             scrollbars: Vec::new(),
             painted_at: self.now,
-            overlays: self
-                .overlays
-                .picture_of_frame(self.viewport_size, 1.0, &ShaperWithoutFonts),
+            overlays: Rc::new(
+                self.overlays
+                    .picture_of_frame(self.viewport_size, 1.0, &ShaperWithoutFonts),
+            ),
         }
     }
 
@@ -1699,9 +1716,10 @@ fn a_stack_goes_on_only_for_trees_that_its_own_plan_shows_with_the_same_tiles() 
             ..frame_inputs
         };
         let viewport_rect = IntRect::new(0, 0, SMALL_VIEWPORT.width, SMALL_VIEWPORT.height);
-        let live_frame = presented
-            .presenting
-            .live_frame_for(PendingFrame::within(viewport_rect), &frame_inputs);
+        let live_frame =
+            presented
+                .presenting
+                .live_frame_for(presented.now, PendingFrame::within(viewport_rect), &frame_inputs);
         live_frame.err()
     };
     assert_eq!(why_stack_does_not_go_on_for(&mut presented, 0.5, 3), None);

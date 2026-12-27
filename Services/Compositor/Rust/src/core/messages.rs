@@ -127,6 +127,7 @@ fn is_valid_scroll_request(scroll_request: &ScrollRequest) -> bool {
     if scroll_request
         .jump_offset
         .is_some_and(|jump_offset| !is_finite(jump_offset))
+        || !scroll_request.viewport_anchoring_total_at_jump.is_finite()
     {
         return false;
     }

@@ -45,6 +45,7 @@ pub struct FfiGeometryHostCallbacks {
         crate::layout::node_data::NodeSlotId,
         crate::layout::used_values::FfiCssPixelPoint,
     ),
+    did_anchor_viewport: extern "C" fn(*mut std::ffi::c_void, crate::layout::used_values::FfiCssPixelPoint),
 }
 
 impl FfiGeometryHostCallbacks {
@@ -57,6 +58,15 @@ impl FfiGeometryHostCallbacks {
         offset: crate::layout::used_values::FfiCssPixelPoint,
     ) {
         (self.set_scroll_offset)(self.context, read, slot, offset);
+    }
+
+    /// Stores where scroll anchoring moved the viewport to as it was laid out.
+    pub(crate) fn did_anchor_viewport(
+        &self,
+        _: &crate::stage::MainThread,
+        offset: crate::layout::used_values::FfiCssPixelPoint,
+    ) {
+        (self.did_anchor_viewport)(self.context, offset);
     }
 }
 

@@ -14,6 +14,7 @@ use crate::client_work_queues::ClientWorkQueues;
 use crate::context_scene::PreparedVisualContextTree;
 use crate::context_state::PreparedDisplayListInstallation;
 use crate::cpp_object::FfiCppObject;
+use crate::frame_inputs::FrameInputs;
 use crate::host::{
     ClientWorkQueueHost, FfiClientWorkQueueHost, FfiCompositorCoreHost, FfiOverlayLabel, Host, PresentationId,
     WebContentClientId,
@@ -22,6 +23,8 @@ use crate::overlays::{CompositorLayersOverlayState, UIOverlays};
 use crate::page_for_testing::{
     CornersOfPath, Page, PageBuilder, color_of_part, set_clip_path, set_matrix, set_opacity,
 };
+use crate::presenting::frame_statistics::FrameWorkCounts;
+use crate::presenting::{FrameToPaint, replay_into};
 use crate::raster_host::software_raster_for_testing::{
     bounds_of_differing_pixels, latest_submitted_surface, pixels_of, software_raster_host, take_first_store_published,
     take_request_for_display_tick, take_work,
@@ -29,15 +32,17 @@ use crate::raster_host::software_raster_for_testing::{
 use crate::surfaces::painting_surface::PixelRange;
 use ak::time::{Duration, MonotonicTime};
 use libcompositing_rust::display_list::commands::CompositorContextId;
+use libcompositing_rust::display_list::replay::{NoCompositedContexts, ReplaySelection};
 use libcompositing_rust::ipc_types::{
     Compositing_CompositorLayersDescription as CompositorLayersDescription,
     Compositing_ContextVisibility as ContextVisibility, Web_ScrollFlick as ScrollFlick, compositor_presentation_client,
+    compositor_web_content_client,
 };
 use libcompositing_rust::scrolling::{
-    DevicePixelPoint, KeyModifier, KeyboardScrollState, MouseButton, MouseEvent, MouseEventType, PinchEvent,
-    PointerInputData, ScrollGesturePhase, ScrollStateSnapshot, WheelDeltaPrecision,
+    DevicePixelPoint, DisplayList, KeyModifier, KeyboardScrollState, MouseButton, MouseEvent, MouseEventType,
+    PinchEvent, PointerInputData, ScrollGesturePhase, ScrollStateSnapshot, WheelDeltaPrecision,
 };
-use libcompositing_rust::visual_context::{ContextRef, VisualContextTree};
+use libcompositing_rust::visual_context::{ContextRef, SpatialData, VisualContextTree};
 use libgfx_rust::{IntPoint, IntRect, IntSize, translation_matrix};
 use libipc_rust::cpp_connection::RawAttachment;
 use libipc_rust::wire::{Decoder, EndpointMessage, decode_message_header};
@@ -62,8 +67,9 @@ const TIME_OF_PAGE: Duration = Duration::from_microseconds(5000);
 
 type DidPresentFrame = compositor_presentation_client::messages::DidPresentFrame;
 type DidUpdateCompositorLayers = compositor_presentation_client::messages::DidUpdateCompositorLayers;
+type RenderingOpportunity = compositor_web_content_client::messages::RenderingOpportunity;
 
-/// What the compositor tells the UI and asks of its host.
+/// What the compositor tells the UI and the page, and asks of its host.
 #[derive(Default)]
 struct World {
     now: Cell<MonotonicTime>,
@@ -71,6 +77,8 @@ struct World {
     timers: RefCell<BTreeMap<u64, MonotonicTime>>,
     frames_delivered: RefCell<Vec<DidPresentFrame>>,
     latest_layers: RefCell<Option<CompositorLayersDescription>>,
+    /// Whether the page was told to draw since it last did.
+    page_is_to_draw: Cell<bool>,
 }
 
 /// # Safety
@@ -81,7 +89,13 @@ unsafe fn world_of<'a>(world: *mut c_void) -> &'a World {
     unsafe { &*world.cast::<World>() }
 }
 
-unsafe extern "C" fn post_to_page(_: *mut c_void, _: u64, _: ak::Span<'_, u8>, _: ak::Span<'_, RawAttachment>) {}
+unsafe extern "C" fn post_to_page(world: *mut c_void, _: u64, bytes: ak::Span<'_, u8>, _: ak::Span<'_, RawAttachment>) {
+    let header = decode_message_header(&mut Decoder::new(bytes.as_slice(), [])).unwrap();
+    if header == (RenderingOpportunity::ENDPOINT_MAGIC, RenderingOpportunity::MESSAGE_ID) {
+        // SAFETY: The host is the world of the phone.
+        unsafe { world_of(world) }.page_is_to_draw.set(true);
+    }
+}
 
 unsafe extern "C" fn post_to_ui(
     world: *mut c_void,
@@ -193,6 +207,8 @@ struct Phone {
     core: CompositorCore,
     page: Page,
     viewport_size: IntSize,
+    /// How far scroll anchoring moved the viewport down the page in all, so that what it shows stayed in place.
+    viewport_anchoring_total: f64,
     /// How long the worker takes over each job, which plans layers or keys their tiles.
     time_of_a_plan: Duration,
     worker_is_busy_until: MonotonicTime,
@@ -258,6 +274,7 @@ impl Phone {
         let mut phone = Self {
             core,
             viewport_size: page.viewport_size,
+            viewport_anchoring_total: 0.0,
             page,
             time_of_a_plan: Duration::from_microseconds(2000),
             worker_is_busy_until: start,
@@ -291,12 +308,18 @@ impl Phone {
         self.start + Duration::from_seconds_f64(f64::from(refresh) / REFRESH_RATE)
     }
 
+    /// The scroll state that the page sends with what it draws.
+    fn scroll_state_of_page(&self) -> ScrollStateSnapshot {
+        // NB: The compositor scrolls the page by itself, and reads no offsets from the page that it knows of.
+        ScrollStateSnapshot::default().with_viewport_anchoring_total(self.viewport_anchoring_total)
+    }
+
     /// Has the page send its list, as after it laid out its content.
     fn page_draws(&mut self) {
         let update = PreparedDisplayListInstallation::new(
             self.page.list_for_scrolling(),
             PreparedVisualContextTree::new(self.page.tree.clone()),
-            ScrollStateSnapshot::default(),
+            self.scroll_state_of_page(),
             keyboard_that_scrolls_nothing(),
         );
         assert!(self.core.install_display_list_update(CONTEXT, update, self.now()));
@@ -311,7 +334,7 @@ impl Phone {
         assert!(self.core.update_visual_context_tree(
             CONTEXT,
             PreparedVisualContextTree::new(self.page.tree.clone()),
-            ScrollStateSnapshot::default(),
+            self.scroll_state_of_page(),
             keyboard_that_scrolls_nothing(),
             self.now()
         ));
@@ -478,8 +501,28 @@ impl Phone {
         change: impl FnOnce(&mut VisualContextTree),
     ) {
         self.refresh_with(input);
-        self.live_until(self.time_of_refresh(self.latest_refresh) + TIME_OF_PAGE);
+        self.live_until_page_draws();
         self.page_changes_tree(change);
+    }
+
+    /// Lives on until what the page draws for the latest refresh gets to the compositor.
+    fn live_until_page_draws(&mut self) {
+        self.live_until(self.time_of_refresh(self.latest_refresh) + TIME_OF_PAGE);
+    }
+
+    /// Has the page ask for its turn to draw, as it does while a script or an animation of it goes on.
+    fn page_asks_for_its_turn(&mut self) {
+        self.core
+            .request_rendering_opportunity(CONTEXT, REFRESH_RATE, self.now());
+        self.take_in_what_was_started();
+    }
+
+    /// Has the page draw if it got its turn since it last did, and ask for the next.
+    fn page_takes_its_turn(&mut self, draw: impl FnOnce(&mut Self)) {
+        if self.world.page_is_to_draw.take() {
+            draw(self);
+            self.page_asks_for_its_turn();
+        }
     }
 
     /// Has the finger scroll the page down by `distance` in its step for the latest refresh.
@@ -591,6 +634,52 @@ impl Phone {
         let origin = IntPoint { x: 0, y: 0 };
         assert!(self.core.paint_screenshot(CONTEXT, &painted_anew, origin, self.now()));
         bounds_of_differing_pixels(pixels_of(&shown), pixels_of(&painted_anew))
+    }
+
+    fn list_painted_last(&self) -> (Rc<DisplayList>, FrameInputs) {
+        let presenting = self.core.presenting_of(CONTEXT).unwrap().borrow();
+        presenting.list_painted_last().expect("a frame was painted")
+    }
+
+    /// How far scroll anchoring moved the viewport in all for the layout that the latest frame shows.
+    fn viewport_anchoring_total_shown(&self) -> f64 {
+        let (_, inputs) = self.list_painted_last();
+        inputs.presented_scroll_state_snapshot.viewport_anchoring_total()
+    }
+
+    /// How far down the finger scrolled the content that the latest frame shows, wherever its layout has it.
+    fn distance_shown(&self) -> f64 {
+        let (_, inputs) = self.list_painted_last();
+        let offset = inputs
+            .presented_scroll_state_snapshot
+            .device_offset_for_index(self.page.document);
+        -f64::from(offset.y) - self.viewport_anchoring_total_shown()
+    }
+
+    fn work_of_latest_frame(&self) -> FrameWorkCounts {
+        let presenting = self.core.presenting_of(CONTEXT).unwrap().borrow();
+        presenting.work_of_frame_painted_last().expect("the overlay is on")
+    }
+
+    /// The bounds of the pixels that the latest frame shows otherwise than the list that it drew does when it is replayed
+    /// whole, without layers or tiles.
+    fn difference_from_list_painted(&self) -> IntRect {
+        let shown = latest_submitted_surface().expect("a frame was presented");
+        let replayed = self
+            .core
+            .raster()
+            .create_surface(self.viewport_size, None, false, PixelRange::Standard)
+            .expect("a surface in memory");
+        let (display_list, frame_inputs) = self.list_painted_last();
+        let frame = FrameToPaint {
+            display_list: &display_list,
+            frame_inputs: &frame_inputs,
+            updates_layer_overlay: false,
+        };
+        self.core.raster().clear(&replayed, frame.surface_clear_color());
+        let environment = self.core.environment(CONTEXT, self.now(), &NoCompositedContexts);
+        replay_into(&environment, &replayed, &frame, ReplaySelection::default());
+        bounds_of_differing_pixels(pixels_of(&shown), pixels_of(&replayed))
     }
 
     fn assert_latest_frame_is_as_painted_anew(&mut self, when: &str) {
@@ -955,4 +1044,187 @@ fn the_statistics_tell_which_refreshes_went_without_a_frame_and_why() {
             "missed since reset: {missed} as the stack of layers is being prepared"
         ))
     );
+}
+
+/// A page under a header that folds while the finger scrolls down and unfolds while it scrolls up, as those of many
+/// sites do. Each layout that folds the header further moves all below it up. A script goes on meanwhile, which moves a
+/// panel of frosted pills and widens a section.
+struct PageUnderFoldingHeader {
+    height_of_header: i32,
+    step_of_script: i32,
+    /// The layouts have trees of the same nodes.
+    structural_epoch: Option<u64>,
+}
+
+impl PageUnderFoldingHeader {
+    /// So tall that the layers have more tiles for a new layout than there is the time to raster in a refresh.
+    const VIEWPORT: IntSize = IntSize {
+        width: 120,
+        height: 1500,
+    };
+    const HEIGHT_OF_OPEN_HEADER: i32 = 72;
+    const HEIGHT_OF_FOLDED_HEADER: i32 = 60;
+    const HEIGHT_A_LAYOUT_FOLDS: i32 = 3;
+    /// How far down the page is scrolled where the header starts to fold.
+    const DISTANCE_WITH_OPEN_HEADER: f64 = 240.0;
+
+    fn new() -> Self {
+        Self {
+            height_of_header: Self::HEIGHT_OF_OPEN_HEADER,
+            step_of_script: 0,
+            structural_epoch: None,
+        }
+    }
+
+    fn laid_out(&mut self) -> Page {
+        let (width, top) = (Self::VIEWPORT.width, self.height_of_header);
+        let mut page = PageBuilder::with_content_from(Self::VIEWPORT, PAGE_HEIGHT, top);
+        page.tree.structural_epoch = *self.structural_epoch.get_or_insert(page.tree.structural_epoch);
+        let document = page.document;
+
+        let section = IntRect::new(0, top + 900, width, 3000);
+        let inset = (30 - self.step_of_script).max(0) as f32;
+        let rect_shown = section.to_float().inflated(-2.0 * inset, 0.0);
+        let clip = page.clipped_to_path(document, rect_shown, inset, CornersOfPath::Rounded);
+        for part in 0..section.height / 100 {
+            let stripe = IntRect::new(0, section.y + 100 * part, width, 100);
+            page.fill(stripe, color_of_part(part + 3), clip);
+        }
+
+        let panel = page.box_to_move_without_a_word(document, IntRect::new(30, top, 60, PAGE_HEIGHT - top));
+        for part in 0..(PAGE_HEIGHT - top) / 400 {
+            let card = IntRect::new(30, top + part * 400 + 40, 60, 160);
+            page.fill(card, color_of_part(part + 5), panel);
+            page.frosted_pill(panel, IntRect::new(40, card.y + 40, 40, 40), 4.0);
+        }
+        let moved_by = translation_matrix(0.0, self.step_of_script as f32 * 3.0, 0.0);
+        set_matrix(&mut page.tree, panel, moved_by);
+
+        let header = IntRect::new(0, 0, width, top);
+        let stuck = page.stuck_to_top(document, header, 0.0, IntRect::new(0, 0, width, PAGE_HEIGHT));
+        page.fill(header, color_of_part(7), stuck);
+        page.finish()
+    }
+
+    /// How far scroll anchoring moved the viewport in all for the layout that `tree` is of.
+    fn viewport_anchoring_total_of(tree: &VisualContextTree) -> f64 {
+        let height_of_header = tree.spatial_nodes.iter().find_map(|node| match &node.data {
+            SpatialData::Sticky(header) => Some(header.border_box_size.height),
+            _ => None,
+        });
+        f64::from(height_of_header.expect("the header sticks")) - f64::from(Self::HEIGHT_OF_OPEN_HEADER)
+    }
+
+    /// Has the page of `phone` draw the next step of its script, and of its header where that is on its way.
+    fn draw_next_step(&mut self, phone: &mut Phone, finger_scrolls_down: bool) {
+        self.step_of_script += 1;
+        let height_before = self.height_of_header;
+        self.height_of_header = if finger_scrolls_down && phone.distance_shown() > Self::DISTANCE_WITH_OPEN_HEADER {
+            (height_before - Self::HEIGHT_A_LAYOUT_FOLDS).max(Self::HEIGHT_OF_FOLDED_HEADER)
+        } else if finger_scrolls_down {
+            height_before
+        } else {
+            (height_before + Self::HEIGHT_A_LAYOUT_FOLDS).min(Self::HEIGHT_OF_OPEN_HEADER)
+        };
+        phone.page = self.laid_out();
+        if self.height_of_header == height_before {
+            phone.page_changes_tree(|_| {});
+        } else {
+            phone.viewport_anchoring_total += f64::from(self.height_of_header - height_before);
+            phone.page_draws();
+        }
+    }
+
+    /// Lives through refreshes with a step of the finger by `distance` each, in which the page draws its next step
+    /// whenever it gets its turn. Calls `look` in each, once its frame is there and before the page draws.
+    fn scroll(&mut self, phone: &mut Phone, refresh_count: i32, distance: f64, mut look: impl FnMut(&mut Phone)) {
+        for _ in 0..refresh_count {
+            phone.drag(distance);
+            phone.live_until_page_draws();
+            look(phone);
+            phone.page_takes_its_turn(|phone| self.draw_next_step(phone, distance > 0.0));
+        }
+    }
+
+    /// Scrolls down like that until a frame shows the layout for which scroll anchoring moved the viewport by `total` in
+    /// all.
+    fn scroll_down_until_shown(&mut self, phone: &mut Phone, total: f64, mut look: impl FnMut(&mut Phone)) {
+        for _ in 0..40 {
+            if phone.viewport_anchoring_total_shown() == total {
+                return;
+            }
+            self.scroll(phone, 1, 12.0, &mut look);
+        }
+        panic!("no frame shows the layout that is anchored by {total}");
+    }
+}
+
+#[test]
+fn a_page_whose_header_folds_while_its_script_goes_on_scrolls_with_each_refresh() {
+    let mut page = PageUnderFoldingHeader::new();
+    let mut phone = Phone::showing(page.laid_out());
+    phone.page_asks_for_its_turn();
+    let mut layouts_shown = Vec::new();
+    for (refresh_count, distance_a_refresh) in [(50, 12.0), (18, -12.0)] {
+        let distance_before = phone.distance_shown();
+        let mut refresh = 0;
+        page.scroll(&mut phone, refresh_count, distance_a_refresh, |phone| {
+            refresh += 1;
+            let distance = phone.distance_shown() - distance_before;
+            assert_eq!(distance, distance_a_refresh * f64::from(refresh), "refresh {refresh}");
+            let differing = phone.difference_from_list_painted();
+            assert!(
+                differing.is_empty(),
+                "the frame of refresh {refresh} differs from its list within {differing:?}"
+            );
+            // The frame draws all of the one layout.
+            let (_, inputs) = phone.list_painted_last();
+            let layout_shown = inputs.presented_scroll_state_snapshot.viewport_anchoring_total();
+            for tree in [&inputs.visual_context_tree, &inputs.tree_as_layers_are_planned] {
+                assert_eq!(
+                    PageUnderFoldingHeader::viewport_anchoring_total_of(tree),
+                    layout_shown,
+                    "refresh {refresh}"
+                );
+            }
+            layouts_shown.push(layout_shown);
+        });
+    }
+    assert_eq!(phone.take_refreshes_without_frame(), []);
+    // Each layout comes to show, though frames go on with the one before until its tiles are rastered.
+    layouts_shown.dedup();
+    assert_eq!(layouts_shown, [0.0, -3.0, -6.0, -9.0, -12.0, -9.0, -6.0, -3.0]);
+    assert_eq!(phone.viewport_anchoring_total, 0.0);
+    phone.rest_for(3);
+    assert_eq!(phone.viewport_anchoring_total_shown(), 0.0);
+    phone.assert_latest_frame_is_as_painted_anew("after the finger came to rest");
+}
+
+#[test]
+fn the_statistics_count_what_the_stacks_of_layouts_take_that_frames_put_off() {
+    let mut page = PageUnderFoldingHeader::new();
+    let mut phone = Phone::showing(page.laid_out());
+    phone.page_asks_for_its_turn();
+    page.scroll_down_until_shown(&mut phone, -3.0, |_| {});
+    // The page drew the next layout with the frame that showed this one.
+    phone.show_layers_overlay(1);
+    let mut layout_before = -3.0;
+    let (mut tiles_keyed, mut tiles_rastered) = (0, 0);
+    page.scroll_down_until_shown(&mut phone, -12.0, |phone| {
+        let work = phone.work_of_latest_frame();
+        // The frames that put the stack of a layout off do not take its plan into use.
+        let layout = phone.viewport_anchoring_total_shown();
+        assert_eq!(work.took_plan_into_use, layout != layout_before);
+        layout_before = layout;
+        // There is the time for four tiles in a refresh, next to the frame as well as in it.
+        let rastered_ahead = work.since_frame_before.tiles_rastered_ahead;
+        assert!(work.tiles_rastered <= 4 && rastered_ahead <= 4, "{work:?}");
+        tiles_keyed += work.cells_binned;
+        tiles_rastered += work.tiles_rastered + rastered_ahead;
+    });
+    assert_eq!(tiles_rastered, tiles_keyed);
+    phone.rest_for(20);
+    assert_eq!(phone.statistics("missed"), ["0"; 3]);
+    // The page gets its turn with the tick whose frame shows its layout.
+    assert_eq!(phone.statistics("page ms"), ["3.4/3.4/3.4"; 3]);
 }

@@ -249,6 +249,7 @@ impl LayoutNodeArena {
         self.request_inline_ink_overflow_recalculation(slot);
         // A style decides whether a box can be hit, its corners, its writing mode and its stroke.
         self.note_hit_test_items_changed();
+        self.heed_restyle_in_scroll_anchoring(slot, previous);
         let (Some(previous), Some(style)) = (previous, self.node_style_if_live(slot)) else {
             return;
         };

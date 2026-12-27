@@ -359,6 +359,14 @@ pub struct FrameWorkCounts {
     pub since_frame_before: TileTotals,
 }
 
+impl FrameWorkCounts {
+    /// Takes in what keying the tiles of a stack took that the frame then put off.
+    pub fn add_keying_of_stack_put_off(&mut self, stack_put_off: &FrameWorkCounts) {
+        self.cells_binned += stack_put_off.cells_binned;
+        self.chunks_placed += stack_put_off.chunks_placed;
+    }
+}
+
 /// What the tiles of a context went through, in counts that only grow.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TileTotals {

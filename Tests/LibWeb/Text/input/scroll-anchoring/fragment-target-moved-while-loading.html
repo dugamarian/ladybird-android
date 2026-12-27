@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<script>
+    // Scroll anchoring makes up for some of the layout shifts that move the target of the fragment while the document
+    // loads. That is no scroll away from the target, so once the document has loaded, it is scrolled to again.
+    asyncTest(async () => {
+        const imageURL = await httpTestServer().createEcho("GET", "/fragment-target-moved-while-loading.svg", {
+            status: 200,
+            headers: {
+                "Content-Type": "image/svg+xml",
+                "Cache-Control": "no-store",
+            },
+            body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>',
+            delay_ms: 500,
+        });
+
+        const targetURL = new URL("../../data/fragment-target-moved-while-loading.html", location.href);
+        targetURL.searchParams.set("image", imageURL);
+        targetURL.hash = "target";
+        location.href = targetURL;
+    });
+</script>

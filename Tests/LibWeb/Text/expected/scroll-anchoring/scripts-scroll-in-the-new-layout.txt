@@ -1,0 +1,17 @@
+nothing: 0, 250
+window.scrollBy(0, 10): 0, 260
+window.scrollBy(10, 0): 10, 250
+window.scrollBy(0, -10): 0, 240
+window.scrollTo(0, 0): 0, 0
+window.scrollTo(0, 500): 0, 500
+window.scrollTo({ left: 10 }): 10, 250
+window.scrollTo({ top: 150 }): 0, 150
+scrollingElement.scrollBy(0, 10): 0, 260
+scrollingElement.scrollTo({ left: 10 }): 10, 250
+scrollingElement.scrollTop += 10: 0, 260
+scrollingElement.scrollTop = 0: 0, 0
+scrollingElement.scrollLeft = 10: 10, 250
+scrollingElement.scrollLeft = 0: 0, 250
+last.scrollIntoView(): 0, 300
+last.scrollIntoView({ block: 'nearest' }): 0, 250
+last.focus(): 0, 250

@@ -728,8 +728,8 @@ impl EndState {
 
         // AD-HOC: Perform the final lifecycle-driven text-fragment search after all
         //         load-event-delaying resources have settled and the load event has run. This also
-        //         observes content added by a load handler and corrects layout shifts in the absence of
-        //         CSS scroll anchoring.
+        //         observes content added by a load handler and corrects the layout shifts that CSS
+        //         scroll anchoring does not make up for.
         // https://drafts.csswg.org/css-scroll-anchoring/
         if query(document, Query::HasPendingTextDirectives) {
             let scrolling_blocked_in_new_document = query(document, Query::ForceLoadAtTop);

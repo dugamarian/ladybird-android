@@ -107,6 +107,7 @@ struct Compositing::AsyncScrollOffset {
     Optional<float> visual_viewport_scale;
     u64 applied_scroll_request_id;
     u64 user_input_scroll_count;
+    double viewport_anchoring_total;
 }
 
 [ExistingCpp, RustDerive=Copy+Eq+Hash+Default]
@@ -201,6 +202,7 @@ struct Compositing::ScrollRequest {
     Web::AsyncScrollNodeStableID stable_node_id;
     u64 request_id;
     Optional<Gfx::FloatPoint> jump_offset;
+    double viewport_anchoring_total_at_jump;
     Optional<float> visual_viewport_scale;
     Optional<Compositing::RequestedRelativeScroll> relative_scroll;
     bool relative_scroll_moves_visual_viewport_first;

@@ -43,6 +43,7 @@ pub mod record;
 pub(crate) mod recorded_scrolling;
 pub(crate) mod recording_slot;
 pub(crate) mod replaced_paint_facts;
+pub(crate) mod scroll_anchoring;
 pub(crate) mod scroll_chain;
 pub(crate) mod scroll_resnap;
 pub(crate) mod scroll_snap;

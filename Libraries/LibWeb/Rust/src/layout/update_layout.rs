@@ -35,6 +35,7 @@ use crate::painting::style_queries::{handle_value, is_abstract_image};
 use crate::render_state::{ArenaChange, BegunRead, DocumentHost};
 use crate::stage::MainThread;
 use std::ffi::c_void;
+use std::time::Instant;
 
 mod main_thread_entries;
 
@@ -733,6 +734,8 @@ pub(crate) struct LayoutRoundAnswer {
     /// The image resources the round's build owes the rows it stamped, which the host attaches once its layout update
     /// is over.
     owed_images: Vec<OwedImage>,
+    /// All that scroll anchoring moved the viewport by as the round ended, for the host to move it along.
+    viewport_anchoring_total: f64,
     /// The scroll offsets the new overflow moved out of range, each clamped into it, where the round prepared the layout
     /// it committed for rendering, for the host to store.
     clamped_scroll_offsets: Vec<(NodeSlotId, CssPixelPoint)>,
@@ -906,6 +909,7 @@ impl ClockRound {
         if build.lacks_document_style(state.arena()) {
             return Err(ClockRoundDeclined("a build that needs the document's style"));
         }
+        state.arena_mut().select_scroll_anchor();
         // The round cannot call the host, which hears of the boxes nodes gain and lose once it is over.
         state.arena_mut().queue_box_presence();
         let mut answer = LayoutRoundAnswer {
@@ -918,6 +922,7 @@ impl ClockRound {
             },
             rebuilt_roots: Vec::new(),
             owed_images: Vec::new(),
+            viewport_anchoring_total: 0.0,
             clamped_scroll_offsets: Vec::new(),
         };
         let work = OwedHostWork::default();
@@ -971,7 +976,14 @@ impl LayoutRoundJob {
         let _trace = libcore_rust::android_trace::section(c"Ladybird.Layout");
         let work = OwedHostWork::default();
         let viewport_size = (self.facts.viewport_inline_size_raw, self.facts.viewport_block_size_raw);
+        // NB: A layout that measures the content is not shown: the layout after it moves what the viewport shows.
+        let measures_content_inline_size = self.facts.measures_content_inline_size;
+        state.arena_mut().select_scroll_anchor();
         let mut answer = self.run_with(state, &work);
+        if answer.committed_layout() && !measures_content_inline_size {
+            state.arena_mut().adjust_viewport_to_scroll_anchor(Instant::now());
+        }
+        answer.viewport_anchoring_total = state.arena().scroll_anchoring.viewport().anchoring_total();
         answer.work = work.resolve(state.arena_mut());
         answer.owed_images = OwedImage::take_from(state.arena_mut());
         state.arena_mut().note_layout_round_ended(viewport_size);
@@ -994,6 +1006,7 @@ impl LayoutRoundJob {
             end: LayoutRoundEnd::FullLayout,
             rebuilt_roots: Vec::new(),
             owed_images: Vec::new(),
+            viewport_anchoring_total: 0.0,
             clamped_scroll_offsets: Vec::new(),
         };
         let stage = LayoutStageFacts {
@@ -1149,13 +1162,15 @@ impl LayoutRoundAnswer {
             .any(CommitNotifications::awaits_container_query_evaluation)
     }
 
+    /// Whether the round went on to a layout, and committed it.
+    fn committed_layout(&self) -> bool {
+        matches!(self.end, LayoutRoundEnd::PartialLayout | LayoutRoundEnd::FullLayout)
+    }
+
     /// Prepares `arena` for rendering where the round committed a layout, as the host's commit of it asks, so that the
     /// host waits for no preparation of its own after the round.
     fn prepare_committed_layout_for_rendering(&mut self, arena: &mut LayoutNodeArena) {
-        if matches!(
-            self.end,
-            LayoutRoundEnd::Built { .. } | LayoutRoundEnd::NeedsDocumentStyle
-        ) {
+        if !self.committed_layout() {
             return;
         }
         // The commit has the host update the visual contexts, which refreshes the sticky constraints.
@@ -1167,7 +1182,8 @@ impl LayoutRoundAnswer {
     /// Pays what the round owes `document_host`, in the order it came to owe it. The boxes nodes
     /// gained and lost and the host calls the round owes come first, then a build's commit messages
     /// and styled scroll containers, after which the tree the build replaced is retired; then what
-    /// the layout stages owe, and the scroll offsets the round's preparation clamped.
+    /// the layout stages owe, where scroll anchoring moved the viewport to, and the scroll offsets
+    /// the round's preparation clamped, which are those the boxes have since.
     pub(crate) fn pay(&mut self, main_thread: &MainThread, document_host: &DocumentHost, read: &BegunRead) {
         let host = layout_update_host(document_host);
         let layout_host = FfiLayoutHostCallbacks::of(main_thread);
@@ -1202,7 +1218,13 @@ impl LayoutRoundAnswer {
             commit.notify_host(main_thread, read, &layout_host);
         }
         super::trace::name_layout_trace_owners(main_thread, read);
+        let anchored_viewport_scroll_offset = document_host
+            .host_tables()
+            .anchor_viewport(self.viewport_anchoring_total);
         if let Some(geometry_host) = document_host.host_tables().geometry_host.get() {
+            if let Some(offset) = anchored_viewport_scroll_offset {
+                geometry_host.did_anchor_viewport(main_thread, offset.into());
+            }
             for (slot, offset) in self.clamped_scroll_offsets.drain(..) {
                 geometry_host.set_scroll_offset(main_thread, read, slot, offset.into());
             }
@@ -1581,6 +1603,7 @@ mod tests {
             end,
             rebuilt_roots: Vec::new(),
             owed_images: Vec::new(),
+            viewport_anchoring_total: 0.0,
             clamped_scroll_offsets: Vec::new(),
         };
         let mut arena = LayoutNodeArena::new();

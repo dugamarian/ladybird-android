@@ -121,6 +121,14 @@ pub extern "C" fn web_navigable_scrolling_did_store_viewport_scroll_offset(
     }
 }
 
+/// Notes that scroll anchoring moved the viewport by `distance` in the layout of the active document.
+#[unsafe(no_mangle)]
+pub extern "C" fn web_navigable_scrolling_did_anchor_viewport(scrolling: &Scrolling, distance: FfiCssPixelPoint) {
+    let _call_in = scrolling.call_in(None);
+    scrolling.forget_facts();
+    scrolling.did_anchor_viewport(distance.into());
+}
+
 /// Answers whether the re-snap waits for a scroll or a gesture of the box to settle.
 #[unsafe(no_mangle)]
 pub extern "C" fn web_navigable_scrolling_re_snap(

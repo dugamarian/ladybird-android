@@ -893,6 +893,11 @@ void PageClient::schedule_compositor_watchdog()
 {
     VERIFY(!m_frame_timer->is_active());
     auto delay = 4.0 * m_last_rendering_opportunity_frame_interval;
+#if defined(AK_OS_ANDROID)
+    // The Compositor holds an opportunity back for as long as this, until a frame shows what the page drew last (see
+    // LONGEST_TIME_STACKS_ARE_PUT_OFF in its next_stack.rs).
+    delay += 100;
+#endif
     m_compositor_watchdog_deadline = Web::HighResolutionTime::unsafe_shared_current_time() + delay;
     m_frame_timer_purpose = FrameTimerPurpose::CompositorWatchdog;
     m_frame_timer->restart(AK::Duration::from_seconds_f64(delay / 1000));

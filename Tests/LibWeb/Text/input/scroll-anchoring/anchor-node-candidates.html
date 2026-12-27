@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<style>
+    html {
+        scroll-padding-top: var(--scroll-padding-top, auto);
+    }
+
+    body {
+        margin: 0;
+    }
+
+    .page {
+        position: relative;
+    }
+
+    .page div {
+        height: 100px;
+    }
+
+    .page > .rest {
+        height: 3000px;
+    }
+</style>
+<script src="../include.js"></script>
+<div id="stage"></div>
+<script>
+    // Each case scrolls the page by 150 pixels and adds a box 100 pixels tall somewhere. The page scrolls along if that
+    // moves the box that the viewport is anchored to: the first one that it shows whole, or else the innermost one that
+    // it shows the start of.
+    const cases = {
+        "a box before one that shows in part": {
+            html: `<div></div><div class="after"></div><div></div>`,
+        },
+        "a box after one that shows in part": {
+            html: `<div></div><div></div><div class="after"></div><div></div>`,
+        },
+        "a box before the one that shows in part, in a wrapper": {
+            html: `<section><div></div><div class="after"></div><div></div></section>`,
+        },
+        "a box after the one that shows in part, in a wrapper": {
+            html: `<section><div></div><div></div><div class="after"></div></section>`,
+        },
+        "a box before one that is excluded and one that is not": {
+            html: `<div></div><div class="after" style="overflow-anchor: none"></div><div></div>`,
+        },
+        "a box between one that is excluded and one that is not": {
+            html: `<div></div><div style="overflow-anchor: none"></div><div class="after"></div>`,
+        },
+        "a box in a wrapper that is excluded": {
+            html: `<section style="overflow-anchor: none"><div></div><div class="after"></div><div></div></section>`,
+            rest: `<div class="rest" style="overflow-anchor: none"></div>`,
+        },
+        "a box in a wrapper that is excluded, before a box that is excluded only by the wrapper": {
+            html: `<section style="overflow-anchor: none"><div></div><div class="after"></div><div style="overflow-anchor: auto"></div></section>`,
+            rest: `<div class="rest" style="overflow-anchor: none"></div>`,
+        },
+        "a box in a page that is excluded": {
+            html: `<div></div><div class="after"></div><div></div>`,
+            excluded: document.documentElement,
+        },
+        "a box before a sticky one and one that is not": {
+            html: `<div></div><div class="after" style="position: sticky; top: 0"></div><div></div>`,
+        },
+        "a box between a sticky one and one that is not": {
+            html: `<div></div><div style="position: sticky; top: 0"></div><div class="after"></div>`,
+        },
+        "a box before others, beside a fixed one": {
+            html: `<div style="position: fixed; top: 0; width: 100px"></div><div></div><div class="after"></div><div></div>`,
+        },
+        "a box before others, under one that covers the page and comes first": {
+            html: `<div style="position: absolute; inset: 0; height: auto; pointer-events: none"></div><div></div><div class="after"></div>`,
+        },
+        "a box before others, under one that covers the page and comes last": {
+            html: `<div></div><div class="after"></div><div style="position: absolute; inset: 0; height: auto; pointer-events: none"></div>`,
+        },
+        "a box before one that scroll padding covers": {
+            html: `<div></div><div class="after"></div><div></div>`,
+            scrollPadding: "60px",
+        },
+        "a box after one that scroll padding covers": {
+            html: `<div></div><div></div><div class="after"></div>`,
+            scrollPadding: "60px",
+        },
+        "a box before the text that shows": {
+            html: `<div class="after" style="height: auto; font: 20px / 20px serif"><span></span>${"line<br>".repeat(40)}</div>`,
+        },
+        "a box after a float that shows": {
+            html: `<div></div><section><div style="float: left; width: 50px; height: 200px"></div></section>`,
+            rest: `<div class="after rest"></div>`,
+        },
+        "a box after one that clips what would show": {
+            html: `<section style="height: 100px; overflow: hidden"><div style="height: 500px"></div></section>`,
+            rest: `<div class="after rest"></div>`,
+        },
+        "a box after an empty one": {
+            html: `<div></div><section style="height: 50px"></section><section></section>`,
+            rest: `<div class="after rest"></div>`,
+        },
+        "a box before others, after an absolutely positioned one that shows whole": {
+            html: `<div style="position: absolute; top: 200px; width: 50px"></div><div></div><div class="after"></div>`,
+        },
+    };
+
+    test(() => {
+        for (const [name, { html, rest, scrollPadding, excluded }] of Object.entries(cases)) {
+            if (scrollPadding) document.documentElement.style.setProperty("--scroll-padding-top", scrollPadding);
+            if (excluded) excluded.style.overflowAnchor = "none";
+            stage.innerHTML = `<div class="page">${html}${rest ?? `<div class="rest"></div>`}</div>`;
+            document.scrollingElement.scrollTop = 150;
+            stage.querySelector(".after").before(document.createElement("div"));
+            println(`${name}: scrolls by ${document.scrollingElement.scrollTop - 150}`);
+            stage.innerHTML = "";
+            document.documentElement.style.cssText = "";
+            window.scrollTo(0, 0);
+        }
+    });
+</script>

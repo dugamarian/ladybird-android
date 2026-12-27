@@ -31,6 +31,9 @@ struct AsyncScrollOffset {
     u64 applied_scroll_request_id { 0 };
     // How many times the compositor had scrolled the box for user input of its own when it reported this.
     u64 user_input_scroll_count { 0 };
+    // The total of the viewport's scroll anchoring adjustments in the frame the compositor had when it reported this. The
+    // offset of the viewport is as of that frame's layout.
+    double viewport_anchoring_total { 0 };
 
     void merge_later_scroll(AsyncScrollOffset const& later)
     {
@@ -44,6 +47,7 @@ struct AsyncScrollOffset {
         compositor_scroll_offset = later.compositor_scroll_offset;
         applied_scroll_request_id = later.applied_scroll_request_id;
         user_input_scroll_count = later.user_input_scroll_count;
+        viewport_anchoring_total = later.viewport_anchoring_total;
         if (later.visual_viewport_scale.has_value())
             visual_viewport_scale = later.visual_viewport_scale;
         if (later.last_relative_scroll_delta.x() != 0)

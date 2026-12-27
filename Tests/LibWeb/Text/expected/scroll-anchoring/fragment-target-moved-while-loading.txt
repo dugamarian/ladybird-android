@@ -1,0 +1,3 @@
+Target at first: 100
+Target after a box above the viewport grew: 100
+Target after the load, and after a box in the viewport grew too: 100

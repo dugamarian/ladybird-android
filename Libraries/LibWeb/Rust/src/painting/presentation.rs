@@ -500,14 +500,14 @@ impl Presentation {
     pub(crate) fn take_visual_context_tree(&mut self, visual_contexts: ClockTickVisualContexts) {
         let ClockTickVisualContexts {
             tree,
-            scroll_offsets,
+            scroll_state,
             restructured,
         } = visual_contexts;
         // A tree of another structure takes a new display list recorded against it. And a tree a tick updated takes the
         // scroll offsets of its own nodes, which the frame was recorded with. A frame that records nothing seals no tree,
         // and takes the render state's: the compositor's display list was cut from a tree of its structure.
-        if let Some(scroll_offsets) = scroll_offsets {
-            self.scroll_state = ScrollStateSnapshot::from_device_offsets(scroll_offsets);
+        if let Some(scroll_state) = scroll_state {
+            self.scroll_state = scroll_state;
         }
         if !restructured && let Some(epoch) = self.seal.visual_context_tree_structural_epoch {
             assert_eq!(
@@ -531,7 +531,7 @@ impl Presentation {
         if let Some(tree) = visual_context_tree {
             self.take_visual_context_tree(ClockTickVisualContexts {
                 tree,
-                scroll_offsets: None,
+                scroll_state: None,
                 restructured: false,
             });
         }

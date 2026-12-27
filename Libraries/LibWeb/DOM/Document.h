@@ -873,6 +873,8 @@ public:
     void dismiss_text_fragment_indication();
     bool pending_text_directive_scroll_allowed() const { return m_pending_text_directive_scroll_allowed; }
     void scroll_to_the_element_fragment_again_if_nothing_scrolled_since();
+    // Notes that scroll anchoring moved the viewport by the distance.
+    void did_anchor_viewport(Badge<HTML::LocalNavigable>, CSSPixelPoint distance);
     bool check_if_a_text_directive_can_be_scrolled(Optional<URL::Origin> const&, Optional<HTML::UserNavigationInvolvement>);
     bool text_directive_user_activation() const { return m_text_directive_user_activation; }
     void set_text_directive_user_activation(bool value) { m_text_directive_user_activation = value; }
@@ -2269,7 +2271,7 @@ private:
     Optional<AK::UnixDateTime> m_last_modified;
 
     // The element the fragment last scrolled into view while the document loaded, and the viewport's scroll offset that
-    // scroll left, so that the load can correct a layout shift above the element.
+    // scroll left, which scroll anchoring moves along, so that the load can correct a layout shift above the element.
     GC::Weak<Element> m_element_fragment_scrolled_to_while_loading;
     Optional<CSSPixelPoint> m_viewport_scroll_offset_after_element_fragment_scroll;
 

@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<style>
+    body {
+        margin: 0;
+    }
+
+    .page > div {
+        height: 100px;
+    }
+
+    .page > .rest {
+        height: 3000px;
+    }
+</style>
+<script src="../include.js"></script>
+<div id="stage"></div>
+<script>
+    // Each case scrolls the page and then changes it. Where that moves what the viewport shows, the page scrolls along,
+    // so that the box shown stays where it was.
+    const HTML = `<div class="above"></div><div class="shown"></div><div class="below"></div><div class="rest"></div>`;
+    const cases = {
+        "a box above grows": {
+            change: page => (page.above.style.height = "200px"),
+        },
+        "a box above shrinks": {
+            change: page => (page.above.style.height = "40px"),
+        },
+        "a box above goes away": {
+            change: page => (page.above.style.display = "none"),
+        },
+        "a box is added above": {
+            change: page => page.above.before(document.createElement("div")),
+        },
+        "a box is added above, and again": {
+            change: page => {
+                page.above.before(document.createElement("div"));
+                document.body.offsetHeight;
+                page.above.after(document.createElement("div"));
+            },
+        },
+        "a box is added above and goes away again": {
+            change: page => {
+                const added = document.createElement("div");
+                page.above.before(added);
+                document.body.offsetHeight;
+                added.remove();
+            },
+        },
+        "the box that shows grows": {
+            change: page => (page.shown.style.height = "300px"),
+        },
+        "a box below grows": {
+            change: page => (page.below.style.height = "300px"),
+        },
+        "a box is added below": {
+            change: page => page.shown.after(document.createElement("div")),
+        },
+        "a box above grows by a part of a pixel, four times": {
+            change: page => {
+                for (const height of [100.25, 100.5, 100.75, 101]) {
+                    page.above.style.height = `${height}px`;
+                    document.body.offsetHeight;
+                }
+            },
+        },
+        "a box above grows, with the page at its very top": {
+            scrollTop: 0,
+            change: page => (page.above.style.height = "200px"),
+        },
+        "a box above grows, with the page scrolled to its end": {
+            scrollTop: 100000,
+            change: page => (page.above.style.height = "200px"),
+        },
+        "a box above goes away, with the page scrolled to its end": {
+            scrollTop: 100000,
+            change: page => (page.above.style.display = "none"),
+        },
+    };
+
+    test(() => {
+        for (const [name, { scrollTop = 150, change }] of Object.entries(cases)) {
+            stage.innerHTML = `<div class="page">${HTML}</div>`;
+            const page = Object.fromEntries(
+                ["above", "shown", "below", "rest"].map(name => [name, stage.querySelector(`.${name}`)])
+            );
+            document.scrollingElement.scrollTop = scrollTop;
+            const watched = scrollTop > 1000 ? page.rest : page.shown;
+            const before = watched.getBoundingClientRect().top;
+            const scrollTopBefore = document.scrollingElement.scrollTop;
+            change(page);
+            const moved = watched.getBoundingClientRect().top - before;
+            println(
+                `${name}: scrolls by ${document.scrollingElement.scrollTop - scrollTopBefore}, moves by ${moved} on the screen`
+            );
+            stage.innerHTML = "";
+            window.scrollTo(0, 0);
+        }
+    });
+</script>

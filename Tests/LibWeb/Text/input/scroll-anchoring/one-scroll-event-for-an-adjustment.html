@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<style>
+    body {
+        margin: 0;
+    }
+
+    div {
+        height: 100px;
+    }
+
+    #rest {
+        height: 3000px;
+    }
+</style>
+<script src="../include.js"></script>
+<div id="above"></div>
+<div id="shown"></div>
+<div id="below"></div>
+<div id="rest"></div>
+<script>
+    promiseTest(async () => {
+        const frames = async () => {
+            for (let i = 0; i < 4; ++i) await animationFrame();
+        };
+        const events = [];
+        for (const type of ["scroll", "scrollend"])
+            document.addEventListener(type, () => events.push(`${type} at ${document.scrollingElement.scrollTop}`));
+        const report = async (name, change) => {
+            await frames();
+            events.length = 0;
+            change();
+            await frames();
+            println(`${name}: ${events.join(", ") || "no event"}`);
+        };
+
+        window.scrollTo(0, 150);
+        await report("a box above grows", () => (above.style.height = "200px"));
+        await report("a box above grows twice in a task", () => {
+            above.style.height = "300px";
+            document.body.offsetHeight;
+            above.style.height = "400px";
+        });
+        await report("a box below grows", () => (below.style.height = "200px"));
+        await report("a box above grows, with the page excluded", () => {
+            document.documentElement.style.overflowAnchor = "none";
+            above.style.height = "500px";
+        });
+        println(`scrollTop: ${document.scrollingElement.scrollTop}`);
+    });
+</script>

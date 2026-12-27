@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<style>
+    body {
+        margin: 0;
+    }
+
+    #above {
+        height: 1000px;
+    }
+
+    #shown {
+        height: 5000px;
+    }
+</style>
+<div id="above"></div>
+<div id="shown"></div>
+<script>
+    // The compositor scrolls the page in the layout it shows, while the page is laid out anew and scrolls along with
+    // what it shows. Neither takes back what the other did.
+    promiseTest(async () => {
+        const pageOffset = () => document.scrollingElement.scrollTop;
+        const compositorOffset = () => internals.compositorScrollState().scrollOffset.y;
+        const offsetsAfterFrames = async () => {
+            await animationFrame();
+            await animationFrame();
+            internals.synchronizeCompositor();
+            return `page at ${pageOffset()}, compositor at ${compositorOffset()}`;
+        };
+
+        await animationFrame();
+        await animationFrame();
+        window.scrollTo(0, 1500);
+        println(`at first: ${await offsetsAfterFrames()}`);
+
+        // The user scrolls the page while this task keeps it from hearing of that.
+        internals.wheelThroughUIProcess(50, 50, 0, 100, true, "ongoing");
+        const giveUpAt = performance.now() + 5000;
+        while (compositorOffset() === 1500 && performance.now() < giveUpAt) internals.synchronizeCompositor();
+        above.style.height = "1300px";
+        println(`a box above grows by 300 as the user scrolls by 100: page at ${pageOffset()}, compositor at ${compositorOffset()}`);
+        println(`once each has heard of the other: ${await offsetsAfterFrames()}`);
+        await internals.wheelThroughUIProcess(50, 50, 0, 0, true, "ended");
+
+        above.style.height = "1000px";
+        window.scrollBy(0, 50);
+        println(`the box shrinks again, and a script scrolls by 50: ${await offsetsAfterFrames()}`);
+
+        // A wheel step takes a while to travel its distance.
+        const start = pageOffset();
+        const stepEnded = scrollendEvent(document);
+        const stepMoved = new Promise(resolve => document.addEventListener("scroll", resolve, { once: true }));
+        await internals.wheelThroughUIProcess(50, 50, 0, 100);
+        await stepMoved;
+        println(`a wheel step is on its way: ${pageOffset() > start && pageOffset() < start + 100}`);
+        above.style.height = "2000px";
+        await stepEnded;
+        println(`the box grew by 1000 meanwhile: ${await offsetsAfterFrames()}`);
+    });
+</script>

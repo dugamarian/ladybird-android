@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<style>
+    body {
+        margin: 0;
+    }
+
+    .page {
+        width: 2000px;
+        height: 4000px;
+    }
+
+    .page > div {
+        height: 100px;
+    }
+</style>
+<script src="../include.js"></script>
+<div id="stage"></div>
+<script>
+    // Each case scrolls the page by 150 pixels and adds a box 100 pixels tall above what shows, which scrolls it to 250.
+    // What the script does next to scroll the page goes from there.
+    const cases = {
+        "nothing": () => {},
+        "window.scrollBy(0, 10)": () => window.scrollBy(0, 10),
+        "window.scrollBy(10, 0)": () => window.scrollBy(10, 0),
+        "window.scrollBy(0, -10)": () => window.scrollBy(0, -10),
+        "window.scrollTo(0, 0)": () => window.scrollTo(0, 0),
+        "window.scrollTo(0, 500)": () => window.scrollTo(0, 500),
+        "window.scrollTo({ left: 10 })": () => window.scrollTo({ left: 10 }),
+        "window.scrollTo({ top: 150 })": () => window.scrollTo({ top: 150 }),
+        "scrollingElement.scrollBy(0, 10)": () => document.scrollingElement.scrollBy(0, 10),
+        "scrollingElement.scrollTo({ left: 10 })": () => document.scrollingElement.scrollTo({ left: 10 }),
+        "scrollingElement.scrollTop += 10": () => (document.scrollingElement.scrollTop += 10),
+        "scrollingElement.scrollTop = 0": () => (document.scrollingElement.scrollTop = 0),
+        "scrollingElement.scrollLeft = 10": () => (document.scrollingElement.scrollLeft = 10),
+        "scrollingElement.scrollLeft = 0": () => (document.scrollingElement.scrollLeft = 0),
+        "last.scrollIntoView()": page => page.lastElementChild.scrollIntoView(),
+        "last.scrollIntoView({ block: 'nearest' })": page => page.lastElementChild.scrollIntoView({ block: "nearest" }),
+        "last.focus()": page => page.lastElementChild.focus(),
+    };
+
+    test(() => {
+        for (const [name, scroll] of Object.entries(cases)) {
+            stage.innerHTML = `<div class="page"><div></div><div class="shown"></div><div tabindex="0"></div></div>`;
+            window.scrollTo(0, 150);
+            const page = stage.firstElementChild;
+            page.prepend(document.createElement("div"));
+            scroll(page);
+            const { scrollLeft, scrollTop } = document.scrollingElement;
+            println(`${name}: ${scrollLeft}, ${scrollTop}`);
+            stage.innerHTML = "";
+            window.scrollTo(0, 0);
+        }
+    });
+</script>

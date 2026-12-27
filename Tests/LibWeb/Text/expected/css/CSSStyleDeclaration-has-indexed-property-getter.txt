@@ -313,6 +313,7 @@ All properties associated with getComputedStyle(document.body):
     "outline-offset",
     "outline-style",
     "outline-width",
+    "overflow-anchor",
     "overflow-block",
     "overflow-clip-margin-block-end",
     "overflow-clip-margin-block-start",

@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<style>
+    body {
+        margin: 0;
+    }
+
+    #above {
+        height: 500px;
+    }
+
+    #between {
+        height: 100px;
+    }
+
+    #target {
+        height: 50px;
+        scroll-margin-top: 100px;
+    }
+
+    #after {
+        height: 2000px;
+    }
+</style>
+<div id="above"></div>
+<div id="between"></div>
+<div id="target">target</div>
+<div id="after"></div>
+<script>
+    // The load of the image keeps the document loading.
+    const image = document.createElement("img");
+    image.src = new URL(location.href).searchParams.get("image");
+    document.body.appendChild(image);
+
+    const lines = [];
+    const report = what => lines.push(`${what}: ${document.getElementById("target").getBoundingClientRect().top}`);
+
+    document.addEventListener("DOMContentLoaded", () => {
+        setTimeout(() => {
+            report("Target at first");
+            document.getElementById("above").style.height = "800px";
+            report("Target after a box above the viewport grew");
+            // Scroll anchoring does not make up for what grows in the viewport.
+            document.getElementById("between").style.height = "300px";
+        }, 0);
+    });
+
+    window.addEventListener("load", () => {
+        requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+                report("Target after the load, and after a box in the viewport grew too");
+                internals.signalTestIsDone(`${lines.join("\n")}\n`);
+            });
+        });
+    });
+</script>

@@ -345,6 +345,7 @@ impl_computed_payload_clone_and_eq!(MiscInteractionValues {
     scrollbar_width,
     overscroll_behavior_x,
     overscroll_behavior_y,
+    overflow_anchor,
     will_change,
     implicit_will_change => implicit_will_change_layout_inputs_equal,
 });
@@ -2698,6 +2699,7 @@ fn group_field_descriptors(group: usize) -> &'static [GroupFieldDescriptor] {
             SCROLLBAR_WIDTH @ scrollbar_width => EnumKeyword(enums::keyword_to_scrollbar_width),
             OVERSCROLL_BEHAVIOR_X @ overscroll_behavior_x => EnumKeyword(enums::keyword_to_overscroll_behavior),
             OVERSCROLL_BEHAVIOR_Y @ overscroll_behavior_y => EnumKeyword(enums::keyword_to_overscroll_behavior),
+            OVERFLOW_ANCHOR @ overflow_anchor => EnumKeyword(enums::keyword_to_overflow_anchor),
             WILL_CHANGE => RequireKeyword(k::AUTO),
         },
         group_index::INHERITED_TEXT => fields! { InheritedTextValues:
@@ -6882,6 +6884,7 @@ impl MiscInteractionValues {
             scrollbar_width: 0,
             overscroll_behavior_x: crate::css::css_enums::overscroll_behavior::AUTO,
             overscroll_behavior_y: crate::css::css_enums::overscroll_behavior::AUTO,
+            overflow_anchor: crate::css::css_enums::overflow_anchor::AUTO,
             will_change: initial(property_id::WILL_CHANGE),
             implicit_will_change: RetainedWillChangePropertyList::from_vec(Vec::new()),
         }

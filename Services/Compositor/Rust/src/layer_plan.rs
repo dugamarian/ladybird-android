@@ -57,6 +57,7 @@ impl LayerPlan {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum LayerPlanForFrame {
     Held(LayerPlan),
     Pending,

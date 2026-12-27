@@ -101,6 +101,9 @@ struct ScrollRequest {
     Web::AsyncScrollNodeStableID stable_node_id;
     u64 request_id { 0 };
     Optional<Gfx::FloatPoint> jump_offset;
+    // The total of the viewport's scroll anchoring adjustments when it was asked to jump. An adjustment made since moved
+    // what the viewport jumps to by as much.
+    double viewport_anchoring_total_at_jump { 0 };
     // The scale the visual viewport jumps to along with its offset.
     Optional<float> visual_viewport_scale;
     // A relative scroll after the jump. For the viewport, it can move the visual viewport's position in the page, which

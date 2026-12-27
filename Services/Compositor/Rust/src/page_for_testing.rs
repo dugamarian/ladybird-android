@@ -56,6 +56,11 @@ pub(crate) struct PageBuilder {
 impl PageBuilder {
     /// A page of the width of the viewport, of which each 100 pixels down have a color of their own.
     pub(crate) fn new(viewport_size: IntSize, page_height: i32) -> Self {
+        Self::with_content_from(viewport_size, page_height, 0)
+    }
+
+    /// Such a page whose colors start `top` pixels down, as where a header is above them.
+    pub(crate) fn with_content_from(viewport_size: IntSize, page_height: i32, top: i32) -> Self {
         let mut tree = VisualContextTree::create_identity();
         let root = tree.append_effect(
             EffectNodeData::Effects(EffectsData {
@@ -88,8 +93,8 @@ impl PageBuilder {
             y: (page_height - viewport_size.height) as f32,
         };
         page.document = page.scroller(viewport, scrollport, largest_offset);
-        for part in 0..(page_height + 99) / 100 {
-            let bounds = IntRect::new(0, part * 100, viewport_size.width, 100);
+        for part in 0..(page_height - top + 99) / 100 {
+            let bounds = IntRect::new(0, top + part * 100, viewport_size.width, 100);
             page.fill(bounds, color_of_part(part), page.document);
         }
         page

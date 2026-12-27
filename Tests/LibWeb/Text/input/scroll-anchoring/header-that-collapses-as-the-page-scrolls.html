@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<style>
+    body {
+        margin: 0;
+    }
+
+    header {
+        position: sticky;
+        top: 0;
+    }
+
+    header > div {
+        height: 60px;
+    }
+
+    nav {
+        overflow: hidden;
+        max-height: 40px;
+        transition: max-height 200ms;
+    }
+
+    nav > div {
+        height: 40px;
+    }
+
+    .scrolls-down nav {
+        max-height: 0;
+    }
+
+    main > div {
+        height: 500px;
+    }
+</style>
+<script src="../include.js"></script>
+<header>
+    <div></div>
+    <nav><div></div></nav>
+</header>
+<main>
+    <div></div>
+    <div></div>
+    <div id="shown"></div>
+    <div></div>
+    <div></div>
+    <div></div>
+</main>
+<script>
+    // The header is in the flow, above everything the page shows, and part of it folds up and unfolds over many frames as
+    // the page is scrolled down and up. The page must not move on the screen meanwhile.
+    promiseTest(async () => {
+        const top = () => shown.getBoundingClientRect().top;
+        window.scrollTo(0, 1000);
+        await animationFrame();
+        await animationFrame();
+
+        for (const scrollsDown of [true, false]) {
+            const topBefore = top();
+            const scrollTopBefore = document.scrollingElement.scrollTop;
+            let ended = false;
+            document.addEventListener("transitionend", () => (ended = true), { once: true });
+            document.documentElement.classList.toggle("scrolls-down", scrollsDown);
+            let moved = 0;
+            let framesOnTheWay = 0;
+            while (!ended) {
+                await animationFrame();
+                moved = Math.max(moved, Math.abs(top() - topBefore));
+                const height = document.querySelector("nav").offsetHeight;
+                if (height > 0 && height < 40) ++framesOnTheWay;
+            }
+            println(`the header ${scrollsDown ? "folds up" : "unfolds"}`);
+            println(`    in several frames: ${framesOnTheWay > 1}`);
+            println(`    the page moves on the screen by a pixel at most: ${moved <= 1}`);
+            println(`    and in the end by: ${top() - topBefore}`);
+            println(`    the page is scrolled by: ${document.scrollingElement.scrollTop - scrollTopBefore}`);
+        }
+    });
+</script>

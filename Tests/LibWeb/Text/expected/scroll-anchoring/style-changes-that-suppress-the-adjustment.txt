@@ -1,0 +1,22 @@
+nothing else: scrolls by 100
+color of the section: scrolls by 100
+border of the section: scrolls by 110
+margin of the section: scrolls by 0
+padding of the section: scrolls by 0
+width of the section: scrolls by 0
+height of the section: scrolls by 0
+least height of the section: scrolls by 0
+greatest height of the section: scrolls by 0
+transform of the section: scrolls by 0
+translation of the section: scrolls by 0
+inset of the section, which has no use for it: scrolls by 0
+position of the section, to relative: scrolls by 0
+margin of the box that shows: scrolls by 0
+margin of a box below: scrolls by 100
+margin of the box above: scrolls by 110
+position of the box above, to relative: scrolls by 100
+position of a box below, to absolute: scrolls by 0
+position of a box below, to fixed: scrolls by 0
+position of a box below, from absolute: scrolls by 0
+a box below that is no longer displayed: scrolls by 100
+margin of the section, in the layout before: scrolls by 100

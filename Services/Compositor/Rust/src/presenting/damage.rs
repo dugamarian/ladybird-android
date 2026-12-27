@@ -32,6 +32,13 @@ impl PaintedFrame {
         self.allows_lcd_text
     }
 
+    /// Whether scroll anchoring moved the viewport along with the content since the layout that the frame shows, where it
+    /// moved it by `viewport_anchoring_total` in all.
+    pub(super) fn is_of_layout_before_anchoring_to(&self, viewport_anchoring_total: f64) -> bool {
+        let scroll_state = &self.frame_inputs.presented_scroll_state_snapshot;
+        scroll_state.viewport_anchoring_total() != viewport_anchoring_total
+    }
+
     pub fn draws_canvas(&self, canvas_id: u64) -> bool {
         self.display_list
             .storage()

@@ -1721,15 +1721,18 @@ impl DocumentHost {
         self.vector_images.borrow_mut()
     }
 
-    /// Takes `device_offsets`, the offsets the render state refreshed, as the document's scroll state.
-    pub(crate) fn refresh_scroll_state(&self, device_offsets: Vec<FloatPoint>) {
-        self.scroll_state
-            .replace(Rc::new(ScrollStateSnapshot::from_device_offsets(device_offsets)));
+    /// Takes `scroll_state`, which the render state refreshed, as the document's scroll state.
+    pub(crate) fn refresh_scroll_state(&self, scroll_state: ScrollStateSnapshot) {
+        self.scroll_state.replace(Rc::new(scroll_state));
     }
 
     /// Forgets where the document's boxes were scrolled to: nothing is scrolled until the next refresh.
     pub(crate) fn forget_scroll_state(&self) {
-        self.scroll_state.take();
+        // NB: The compositor scrolls the viewport by what the anchoring total changes, which nothing did here.
+        let viewport_anchoring_total = self.scroll_state.borrow().viewport_anchoring_total();
+        self.refresh_scroll_state(
+            ScrollStateSnapshot::default().with_viewport_anchoring_total(viewport_anchoring_total),
+        );
     }
 
     /// Whether the paint and hit testing properties of the document were prepared from its render state as it is, so

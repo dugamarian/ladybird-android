@@ -4471,6 +4471,17 @@
       "overlay>auto"
     ]
   },
+  "overflow-anchor": {
+    "style-group": "MiscInteractionValues",
+    "affects-layout": false,
+    "animation-type": "discrete",
+    "inherited": false,
+    "initial": "auto",
+    "requires-computation": "never",
+    "valid-types": [
+      "overflow-anchor"
+    ]
+  },
   "overflow-block": {
     "logical-alias-for": {
       "group": "overflow",

@@ -627,7 +627,8 @@ mod tests {
         let host = DocumentHost::for_test();
         let (tree, scroller) = tree_with_scroller();
         let (other_tree, _) = tree_with_scroller();
-        let scrolled_to = |y: f32| vec![FloatPoint::default(), FloatPoint { x: 0.0, y }];
+        let scrolled_to =
+            |y: f32| ScrollStateSnapshot::from_device_offsets(vec![FloatPoint::default(), FloatPoint { x: 0.0, y }]);
         let mapping_over = |tree: &Arc<VisualContextTree>| viewport_mapping_through(&host, tree.clone(), None, 1.0);
         let ten = CssPixels::from_integer(10);
         let rect = CssPixelRect::new(CssPixels::default(), CssPixels::default(), ten, ten);

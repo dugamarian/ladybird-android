@@ -540,8 +540,8 @@ pub struct MiscLayoutValues {
 }
 
 /// The non-inherited values of how a box scrolls and responds to the user that no more specific
-/// group holds: scrolling, scroll snapping, scrollbars, overscroll, user selection, view
-/// transitions and will-change.
+/// group holds: scrolling, scroll snapping, scroll anchoring, scrollbars, overscroll, user
+/// selection, view transitions and will-change.
 #[repr(C)]
 pub struct MiscInteractionValues {
     pub scroll_margin: ComputedLengthBox,
@@ -560,6 +560,7 @@ pub struct MiscInteractionValues {
     pub scrollbar_width: u8,
     pub overscroll_behavior_x: u8,
     pub overscroll_behavior_y: u8,
+    pub overflow_anchor: u8,
 }
 
 /// A computed text-indent value, mirroring the C++ TextIndentData layout:

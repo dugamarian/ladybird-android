@@ -1265,6 +1265,7 @@ impl<'a> TreeBuilderHost<'a> {
             self.mark_rendered_legend(slot);
         }
         self.arena_mut().stamp_published_style(slot, record);
+        self.arena_mut().heed_rebuild_in_scroll_anchoring(slot);
         if kind == NodeKind::ImageBox {
             self.arena_mut()
                 .paint_state_mut()
