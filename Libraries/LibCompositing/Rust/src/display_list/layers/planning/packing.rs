@@ -73,6 +73,23 @@ impl SpaceGraph<'_> {
             .fold(reach, |reach, clip| reach.limited_to(clip.rect))
     }
 
+    /// Where what reaches `reach` at `placement` reaches in `space`, which is around the space it is in, and its
+    /// placement once the rasters of that space hold it.
+    pub(super) fn lifted_into(
+        &self,
+        space: RasterSpaceIndex,
+        mut reach: Reach<IntRect>,
+        placement: &LayerPlacement,
+    ) -> (Reach<IntRect>, LayerPlacement) {
+        let mut placement = placement.clone();
+        while placement.raster_space_index != space {
+            let mut lifted_into = placement.raster_space_index;
+            reach = self.lift(&mut lifted_into, reach, &placement);
+            placement = placement.in_parent_space(lifted_into);
+        }
+        (reach, placement)
+    }
+
     pub(super) fn swept_overlap(
         &self,
         first: &LayerPlacement,

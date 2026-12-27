@@ -10,8 +10,8 @@
 //! because they hold whole group effects.
 
 use crate::display_list::animated_transform_spaces::{
-    MAXIMUM_ANIMATED_TRANSFORM_SPACE_COUNT, RasterOfTransform, animated_transform_anchors, raster_scale_of,
-    roots_of_transform_animations,
+    MAXIMUM_ANIMATED_TRANSFORM_SPACE_COUNT, RasterOfTransform, SpaceOfTransform, animated_transform_anchors,
+    raster_scale_of, roots_of_transform_animations,
 };
 use crate::display_list::commands::{
     ClipMode, ClipNodeIndex, ContextRef, DisplayListCommandRun, EffectNodeIndex, SpatialNodeIndex,
@@ -163,6 +163,24 @@ impl RasterSpace {
             }),
             _ => None,
         }
+    }
+
+    /// The transform that this is the space of, where the compositor animates its anchor or the page changes it.
+    pub(crate) fn space_of_transform(&self) -> Option<SpaceOfTransform> {
+        let RasterSpaceAnchorKind::AnimatedTransform {
+            raster_scale,
+            raster_translation,
+        } = self.anchor_kind
+        else {
+            return None;
+        };
+        Some(SpaceOfTransform {
+            anchor: self.anchor,
+            raster: RasterOfTransform {
+                scale: raster_scale,
+                translation: raster_translation,
+            },
+        })
     }
 
     pub fn is_of_a_plane(&self) -> bool {
@@ -916,7 +934,7 @@ pub struct RasterSpaces {
 impl RasterSpaces {
     /// The spaces at `anchors`, without what `of_spaces` works out of every node of the tree for them, where
     /// `raster_of_plane` gives how each anchor that is a plane is rastered, and `raster_of_transform_the_page_changes`
-    /// how each anchor is whose transform only the page changes.
+    /// how each anchor is whose transform only the page changes, or that is in a box that the page moves.
     pub fn spaces_at_anchors(
         tree: &VisualContextTree,
         anchors: &[SpatialNodeIndex],

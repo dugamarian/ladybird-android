@@ -4247,6 +4247,273 @@ fn boxes_whose_transform_will_change_take_no_space_from_a_box_the_page_keeps_mov
     assert_eq!(anchors[0], moved.spatial);
 }
 
+// A stage that a script moves with a card in it that it moves too, and a badge on the card that the compositor animates.
+#[test]
+fn a_box_the_page_keeps_moving_gets_a_space_inside_another_and_around_one_the_compositor_animates() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let bounds = FloatRect::new(100.0, 100.0, 300.0, 300.0);
+    let stage = transformed_context(&mut tree, document, bounds);
+    let card = transformed_context(&mut tree, stage, bounds);
+    let badge = transformed_context(&mut tree, card, bounds);
+    let in_badge = transformed_context(&mut tree, badge, bounds);
+    // A hint gives no box in what moves a space.
+    moved_by_transform_that_will_change(&mut tree, card, bounds, FloatMatrix4x4::identity());
+    tree.set_visual_animations(vec![spinning(badge.spatial)]);
+    let anchors = |transforms: &[SpatialNodeIndex]| animated_transform_anchors(&tree, transforms);
+    assert_eq!(
+        anchors(&[stage.spatial, card.spatial, in_badge.spatial]),
+        [stage.spatial, card.spatial, badge.spatial]
+    );
+    assert_eq!(anchors(&[card.spatial]), [card.spatial, badge.spatial]);
+    assert_eq!(anchors(&[stage.spatial]), [stage.spatial, badge.spatial]);
+}
+
+// Boxes that the compositor animates take their spaces first, and yet each space comes after the one it is in.
+#[test]
+fn boxes_the_compositor_animates_take_their_spaces_before_the_boxes_around_them_do() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let bounds = FloatRect::new(0.0, 0.0, 400.0, 300.0);
+    let stages: Vec<ContextRef> = (0..MAXIMUM_ANIMATED_TRANSFORM_SPACE_COUNT)
+        .map(|_| transformed_context(&mut tree, document, bounds))
+        .collect();
+    let spinners: Vec<ContextRef> = stages
+        .iter()
+        .map(|&stage| transformed_context(&mut tree, stage, bounds))
+        .collect();
+    let anchors_with_spinners_running_in = |stage_count: usize| {
+        let mut tree = tree.clone();
+        let spinning = spinners[..stage_count].iter().map(|spinner| spinning(spinner.spatial));
+        tree.set_visual_animations(spinning.collect());
+        let moving: Vec<SpatialNodeIndex> = stages[..stage_count].iter().map(|stage| stage.spatial).collect();
+        animated_transform_anchors(&tree, &moving)
+    };
+    assert_eq!(
+        anchors_with_spinners_running_in(2),
+        [
+            stages[0].spatial,
+            spinners[0].spatial,
+            stages[1].spatial,
+            spinners[1].spatial
+        ]
+    );
+    let of_all = anchors_with_spinners_running_in(MAXIMUM_ANIMATED_TRANSFORM_SPACE_COUNT);
+    let of_spinners: Vec<SpatialNodeIndex> = spinners.iter().map(|spinner| spinner.spatial).collect();
+    assert_eq!(of_all, of_spinners);
+}
+
+// A stage that a script moves around a card that it moves too, with a caption that the stage paints after the card, and
+// a footer that the page paints after the stage.
+#[test]
+fn boxes_the_page_keeps_moving_inside_others_are_rastered_in_spaces_inside_theirs() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let bounds_of_page = IntRect::new(0, 0, 800, 2600);
+    let bounds_of_stage = IntRect::new(100, 100, 400, 400);
+    let bounds_of_card = IntRect::new(150, 150, 100, 100);
+    let stage = transformed_context(&mut tree, document, bounds_of_stage.to_float());
+    let card = transformed_context(&mut tree, stage, bounds_of_card.to_float());
+    let list = ListOfOneChunk::default()
+        .with(fill(bounds_of_page, GREEN), document)
+        .with(fill(bounds_of_stage, GREEN), stage)
+        .with(fill(bounds_of_card, GREEN), card)
+        .with(fill(IntRect::new(150, 260, 100, 20), GREEN), stage)
+        .with(fill(IntRect::new(100, 510, 400, 50), GREEN), document);
+    let nodes = while_the_page_keeps_changing(&[stage.spatial, card.spatial], &[]);
+    let planned = list.planned_while_the_page_keeps_changing(&nodes, &tree, &[]);
+    let (of_stage, of_card) = (
+        format!("animated@s{} in document", stage.spatial.0),
+        format!(
+            "animated@s{} in animated@s{} in document",
+            card.spatial.0, stage.spatial.0
+        ),
+    );
+    assert_eq!(
+        layer_kinds(&planned.stack),
+        [
+            "base document".to_string(),
+            format!("painted {of_stage}"),
+            format!("painted {of_card}"),
+            format!("painted {of_stage}"),
+            "painted document".to_string(),
+        ]
+    );
+    // The script can take the card as far as the leeway from where it is in the stage, and the stage with it, as far as
+    // the page goes.
+    let leeway = LEEWAY_OF_BOXES_THE_PAGE_MOVES_IN_DEVICE_PIXELS;
+    let swept = |space: usize| planned.stack.swept_reach_in_parent_space_by_space_index[space].unwrap();
+    let swept_by_card = bounds_of_card.inflated_edges(leeway, leeway, leeway, leeway);
+    let swept_by_stage = bounds_of_stage
+        .united(swept_by_card)
+        .inflated_edges(leeway, leeway, leeway, leeway)
+        .intersected(bounds_of_page);
+    assert!(swept(3).contains_rect(swept_by_card), "{:?}", swept(3));
+    assert!(swept(2).contains_rect(swept_by_stage), "{:?}", swept(2));
+
+    // No step that the script takes the two by changes the spaces or the layers.
+    set_matrix(
+        &mut tree,
+        stage.spatial,
+        libgfx_rust::translation_matrix(0.0, 40.0, 0.0),
+    );
+    set_matrix(
+        &mut tree,
+        card.spatial,
+        libgfx_rust::translation_matrix(30.0, -10.0, 0.0),
+    );
+    let planned_after_a_step = list.planned_while_the_page_keeps_changing(&nodes, &tree, &[]);
+    assert_eq!(planned_after_a_step.stack.spaces, planned.stack.spaces);
+    assert_eq!(layer_kinds(&planned_after_a_step.stack), layer_kinds(&planned.stack));
+}
+
+// A frame composites a raster within rects that it scrolls or holds, and a clip of a box that moves is none of them.
+#[test]
+fn a_clip_of_a_box_the_page_keeps_moving_keeps_what_moves_inside_it_in_the_tiles_of_the_box() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let bounds_of_stage = IntRect::new(100, 100, 400, 400);
+    let bounds_of_card = IntRect::new(150, 150, 100, 100);
+    let stage = transformed_context(&mut tree, document, bounds_of_stage.to_float());
+    let clipped = clipped_context(&mut tree, stage, bounds_of_stage, Default::default());
+    let card = transformed_context(&mut tree, clipped, bounds_of_card.to_float());
+    let planned = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(bounds_of_stage, GREEN), stage)
+        .with(fill(bounds_of_card, GREEN), card)
+        .planned_while_the_page_keeps_changing(
+            &while_the_page_keeps_changing(&[stage.spatial, card.spatial], &[]),
+            &tree,
+            &[],
+        );
+    assert_eq!(
+        layer_kinds(&planned.stack),
+        [
+            "base document".to_string(),
+            format!("painted animated@s{} in document", stage.spatial.0),
+        ]
+    );
+}
+
+// A scroll area that nobody scrolls is painted with what is around it, in the box that the page moves.
+#[test]
+fn a_box_the_page_keeps_moving_around_another_with_a_scroll_area_has_layers_for_both() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let bounds_of_card = IntRect::new(150, 150, 100, 100);
+    let stage = transformed_context(&mut tree, document, FloatRect::new(100.0, 100.0, 400.0, 400.0));
+    let card = transformed_context(&mut tree, stage, bounds_of_card.to_float());
+    let scrollport = clipped_context(&mut tree, card, bounds_of_card, Default::default());
+    let in_scroll_area = ContextRef {
+        spatial: scroll_node(&mut tree, scrollport.spatial),
+        ..scrollport
+    };
+    let planned = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(IntRect::new(100, 100, 400, 400), GREEN), stage)
+        .with(fill(bounds_of_card, GREEN), card)
+        .with(fill(IntRect::new(150, 150, 100, 900), GREEN), in_scroll_area)
+        .planned_while_the_page_keeps_changing(
+            &while_the_page_keeps_changing(&[stage.spatial, card.spatial], &[]),
+            &tree,
+            &[],
+        );
+    let of_stage = format!("animated@s{} in document", stage.spatial.0);
+    assert_eq!(
+        layer_kinds(&planned.stack),
+        [
+            "base document".to_string(),
+            format!("painted {of_stage}"),
+            format!("painted animated@s{} in {of_stage}", card.spatial.0),
+        ]
+    );
+    assert_eq!(planned.placement.animations_without_layers, []);
+}
+
+// An element in a card in a stage, both moved by a script, blends with a group, which is either in the stage or around it.
+#[test]
+fn what_blends_with_a_group_is_drawn_in_the_space_that_the_group_is_in() {
+    for group_is_in_stage in [true, false] {
+        let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
+        let translucent = || effects(0.9, CompositingAndBlendingOperator::Normal);
+        let around_stage = if group_is_in_stage {
+            viewport
+        } else {
+            tree.append_effect_node_under(viewport, translucent())
+        };
+        let stage = transformed_context(&mut tree, around_stage, FloatRect::new(0.0, 0.0, 200.0, 200.0));
+        let around_card = if group_is_in_stage {
+            tree.append_effect_node_under(stage, translucent())
+        } else {
+            stage
+        };
+        let card = transformed_context(&mut tree, around_card, ELEMENT.to_float());
+        let blending = tree.append_effect_node_under(card, effects(1.0, CompositingAndBlendingOperator::Multiply));
+        let planned = ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 200, 200), GREEN), around_stage)
+            .with(fill(IntRect::new(0, 0, 200, 200), GREEN), around_card)
+            .with(fill(ELEMENT, GREEN), blending)
+            .planned_while_the_page_keeps_changing(
+                &while_the_page_keeps_changing(&[stage.spatial, card.spatial], &[]),
+                &tree,
+                &[],
+            );
+        let holding_reader: &[ContextRef] = if group_is_in_stage { &[card] } else { &[card, stage] };
+        let without_layers: Vec<_> = holding_reader
+            .iter()
+            .map(|holding| {
+                (
+                    AnimatedNode::Transform(holding.spatial),
+                    WhyAnimationHasNoLayer::ItHoldsAnEffectThatReadsWhatIsBelowIt,
+                )
+            })
+            .collect();
+        assert_eq!(planned.placement.animations_without_layers, without_layers);
+        let space_of_reader = if group_is_in_stage {
+            RasterSpaceIndex(1)
+        } else {
+            RasterSpaceIndex::VIEWPORT
+        };
+        assert_eq!(planned.placement.runs[2].location.raster_space_index, space_of_reader);
+    }
+}
+
+// A stage that a script moves around a badge that the compositor slides.
+#[test]
+fn what_the_compositor_animates_in_a_box_the_page_keeps_moving_reaches_wherever_the_two_take_it() {
+    let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
+    let stage = transformed_context(&mut tree, viewport, FloatRect::new(100.0, 100.0, 400.0, 400.0));
+    let bounds_of_badge = IntRect::new(150, 150, 20, 20);
+    let badge = transformed_context(&mut tree, stage, bounds_of_badge.to_float());
+    tree.set_visual_animations(vec![sliding(badge.spatial)]);
+    let planned = ListOfOneChunk::default()
+        .with(fill(IntRect::new(100, 100, 400, 400), GREEN), stage)
+        .with(fill(bounds_of_badge, GREEN), badge)
+        .planned_while_the_page_keeps_changing(&while_the_page_keeps_changing(&[stage.spatial], &[]), &tree, &[]);
+    let stack = &planned.stack;
+    assert_eq!(space_names(stack).len(), 3);
+    let [animated] = stack.reach_of_animated_content.as_deref().expect("the reach is known") else {
+        panic!("{:?}", stack.reach_of_animated_content);
+    };
+    assert_eq!(animated.raster_space_index, RasterSpaceIndex::VIEWPORT);
+    let leeway = LEEWAY_OF_BOXES_THE_PAGE_MOVES_IN_DEVICE_PIXELS;
+    let slid_by_compositor = bounds_of_badge.united(bounds_of_badge.translated(300, 0));
+    let taken_by_both = slid_by_compositor.inflated_edges(leeway, leeway, leeway, leeway);
+    assert!(
+        animated.reach.contains_rect(taken_by_both.intersected(VIEWPORT)),
+        "{:?}",
+        animated.reach
+    );
+
+    // So does the window server take the layer of the badge to be anywhere there.
+    let offsets = vec![FloatPoint::default(); tree.spatial_nodes.len()];
+    let layer_of_badge = stack.layer_of_run(1).expect("the badge has a layer");
+    let reach_of_layer = stack.reach_of_layer_in_viewport(
+        layer_of_badge,
+        &stack.composite_offsets(&offsets),
+        &spaces_to_frame(stack, &tree, &offsets),
+    );
+    assert!(
+        reach_of_layer.contains_rect(taken_by_both.intersected(VIEWPORT)),
+        "{reach_of_layer:?}"
+    );
+}
+
 // A section of the page within a clip of its own that is blurred, with a stage in it that reaches below the section and
 // clips a box that sticks to the top of the viewport, whose raster the frame clips.
 #[test]
@@ -4437,14 +4704,15 @@ fn an_effect_the_page_keeps_changing_tells_why_it_gets_no_layers() {
     );
 }
 
-// A card that a script moves inside a panel that it moves too, over glass.
+// A card that a script moves inside a panel that the compositor animates, over glass.
 #[test]
 fn the_notes_of_a_plan_start_with_what_moves_without_a_layer() {
     let (mut tree, _, document) = tree_with_document_scroll();
     let glass = frosted_glass(&mut tree, document, IntRect::new(0, 0, 300, 100));
     let panel = transformed_context(&mut tree, document, FloatRect::new(100.0, 100.0, 400.0, 400.0));
     let card = transformed_context(&mut tree, panel, FloatRect::new(150.0, 150.0, 100.0, 100.0));
-    let nodes = while_the_page_keeps_changing(&[panel.spatial, card.spatial], &[]);
+    tree.set_visual_animations(vec![sliding(panel.spatial)]);
+    let nodes = while_the_page_keeps_changing(&[card.spatial], &[]);
     let notes = ListOfOneChunk::default()
         .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
         .with(fill(IntRect::new(0, 0, 300, 100), GREEN), glass)
@@ -4505,27 +4773,34 @@ fn as_many_boxes_the_page_keeps_fading_are_groups_as_effects_get_layers_for_chan
     );
 }
 
-// How the frame composites the only space of an animated transform, with the document scrolled by `scroll_y`.
-fn animated_space_to_frame(planned: &PlannedLayers, tree: &VisualContextTree, scroll_y: f32) -> AffineTransform {
-    let scroll_offsets = vec![FloatPoint { x: 0.0, y: -scroll_y }; tree.spatial_nodes.len()];
+// How the frame composites the spaces of transforms that something moves, with the document scrolled by `scroll_y`.
+fn spaces_to_frame(stack: &LayerStack, tree: &VisualContextTree, scroll_offsets: &[FloatPoint]) -> Vec<SpaceToFrame> {
     let world = WorldTransformsWorkedOutAsRead::new(
         tree,
-        &scroll_offsets[..],
+        scroll_offsets,
         Some(FloatMatrix4x4::identity()),
         None,
         Default::default(),
     );
-    let stack = &planned.stack;
-    let spaces_to_frame = stack.spaces_to_frame(&stack.composite_offsets(&scroll_offsets), |anchor| {
+    stack.spaces_to_frame(&stack.composite_offsets(scroll_offsets), |anchor| {
         world.draw_matrix(anchor)
-    });
-    let animated: Vec<AffineTransform> = spaces_to_frame
+    })
+}
+
+fn spaces_to_frame_of_transforms(stack: &LayerStack, tree: &VisualContextTree, scroll_y: f32) -> Vec<AffineTransform> {
+    let scroll_offsets = vec![FloatPoint { x: 0.0, y: -scroll_y }; tree.spatial_nodes.len()];
+    spaces_to_frame(stack, tree, &scroll_offsets)
         .into_iter()
         .filter_map(|space_to_frame| match space_to_frame {
             SpaceToFrame::Transform(transform) => Some(transform),
             _ => None,
         })
-        .collect();
+        .collect()
+}
+
+// How the frame composites the only space of an animated transform, with the document scrolled by `scroll_y`.
+fn animated_space_to_frame(planned: &PlannedLayers, tree: &VisualContextTree, scroll_y: f32) -> AffineTransform {
+    let animated = spaces_to_frame_of_transforms(&planned.stack, tree, scroll_y);
     let [transform] = animated[..] else {
         panic!("one space is composited through a transform: {animated:?}");
     };
@@ -4658,6 +4933,136 @@ fn a_box_the_page_keeps_growing_moves_what_its_filters_read_farther_than_its_con
     assert!((of_content + 0.2..of_content + 1.0).contains(&farthest_move_as_box_grows_around(blurred)));
 }
 
+// A card that a script moves in a stage that it scales too, far from all that the stage holds itself.
+#[test]
+fn a_box_the_page_keeps_growing_moves_the_boxes_in_it_as_far_as_they_are_from_its_center() {
+    let farthest_move_as_stage_grows_around_card_at = |x: i32| {
+        let (mut tree, _, document) = tree_with_document_scroll();
+        let bounds_of_stage = IntRect::new(100, 100, 200, 200);
+        let bounds_of_card = IntRect::new(x, 100, 100, 100);
+        let stage = transformed_context(&mut tree, document, bounds_of_stage.to_float());
+        let card = transformed_context(&mut tree, stage, bounds_of_card.to_float());
+        let nodes = while_the_page_keeps_changing(&[stage.spatial, card.spatial], &[]);
+        let stack = ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+            .with(fill(bounds_of_stage, GREEN), stage)
+            .with(fill(bounds_of_card, GREEN), card)
+            .planned_while_the_page_keeps_changing(&nodes, &tree, &[])
+            .stack;
+        let grown = with_matrix(&tree, stage.spatial, libgfx_rust::scale_matrix(1.01, 1.01, 1.0));
+        stack
+            .change_within_plan(&tree, &grown)
+            .expect("the rasters suit the scale")
+            .farthest_move_in_device_pixels
+    };
+    let moves_farther_by =
+        farthest_move_as_stage_grows_around_card_at(3200) - farthest_move_as_stage_grows_around_card_at(200);
+    assert!((29.0..31.0).contains(&moves_farther_by), "{moves_farther_by}");
+}
+
+// A card that a script moves in a stage that it moves too has the leeway of a plan twice, in the stage and on the page.
+#[test]
+fn a_plan_holds_for_the_places_of_boxes_the_page_keeps_moving_inside_others_on_the_page_and_in_those() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let stage = transformed_context(&mut tree, document, FloatRect::new(100.0, 100.0, 400.0, 400.0));
+    let card = transformed_context(&mut tree, stage, FloatRect::new(150.0, 150.0, 100.0, 100.0));
+    let nodes = while_the_page_keeps_changing(&[stage.spatial, card.spatial], &[]);
+    let stack = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(IntRect::new(100, 100, 400, 400), GREEN), stage)
+        .with(fill(IntRect::new(150, 150, 100, 100), GREEN), card)
+        .planned_while_the_page_keeps_changing(&nodes, &tree, &[])
+        .stack;
+    let farthest_move_with = |matrix_of_stage: FloatMatrix4x4, matrix_of_card: FloatMatrix4x4| {
+        let changed = with_matrix(&tree, stage.spatial, matrix_of_stage);
+        let changed = with_matrix(&changed, card.spatial, matrix_of_card);
+        Some(
+            stack
+                .change_within_plan(&tree, &changed)?
+                .farthest_move_in_device_pixels,
+        )
+    };
+    let down_by = |y: f32| libgfx_rust::translation_matrix(0.0, y, 0.0);
+    let scaled_by = |scale: f32| libgfx_rust::scale_matrix(scale, scale, 1.0);
+    assert_eq!(farthest_move_with(down_by(20.0), down_by(0.0)), Some(20.0));
+    assert_eq!(farthest_move_with(down_by(0.0), down_by(20.0)), Some(20.0));
+    // The card moves farther in the stage than either of them does on the page, or as far on it as both together.
+    assert_eq!(farthest_move_with(down_by(-30.0), down_by(60.0)), Some(60.0));
+    assert_eq!(farthest_move_with(down_by(200.0), down_by(200.0)), Some(400.0));
+    // The raster of the card does not suit it where the stage is twice as large, nor does that of the stage.
+    assert!(farthest_move_with(scaled_by(1.01), down_by(0.0)).is_some());
+    assert_eq!(farthest_move_with(scaled_by(2.0), down_by(0.0)), None);
+    assert_eq!(farthest_move_with(scaled_by(2.0), scaled_by(0.5)), None);
+}
+
+// A badge that the compositor animates on a card that a script moves is rastered in a space inside that of the card.
+#[test]
+fn a_plan_holds_for_other_places_of_a_box_the_page_keeps_moving_around_an_animation() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let card = transformed_context(&mut tree, document, FloatRect::new(100.0, 100.0, 200.0, 200.0));
+    let badge = spinner_in(&mut tree, card, FloatRect::new(120.0, 120.0, 40.0, 40.0));
+    let nodes = while_the_page_keeps_changing(&[card.spatial], &[]);
+    let stack = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(IntRect::new(100, 100, 200, 200), GREEN), card)
+        .with(fill(IntRect::new(120, 120, 40, 40), GREEN), badge)
+        .planned_while_the_page_keeps_changing(&nodes, &tree, &[])
+        .stack;
+    assert_eq!(
+        layer_kinds(&stack),
+        [
+            "base document".to_string(),
+            format!("painted animated@s{} in document", card.spatial.0),
+            format!(
+                "painted animated@s{} in animated@s{} in document",
+                badge.spatial.0, card.spatial.0
+            ),
+        ]
+    );
+    let change_to = |matrix: FloatMatrix4x4| stack.change_within_plan(&tree, &with_matrix(&tree, card.spatial, matrix));
+    assert_eq!(
+        change_to(libgfx_rust::translation_matrix(0.0, 60.0, 0.0)),
+        Some(change_that_moves_boxes_by(60.0))
+    );
+    assert_eq!(change_to(libgfx_rust::scale_matrix(2.0, 2.0, 1.0)), None);
+}
+
+// A badge that the compositor animates on a card that a script scales from frame to frame.
+#[test]
+fn what_the_compositor_animates_in_a_box_the_page_keeps_scaling_keeps_the_scale_it_was_rastered_at() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let card = transformed_context(&mut tree, document, FloatRect::new(100.0, 100.0, 200.0, 200.0));
+    let badge = spinner_in(&mut tree, card, FloatRect::new(120.0, 120.0, 40.0, 40.0));
+    let storage = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(IntRect::new(100, 100, 200, 200), GREEN), card)
+        .with(fill(IntRect::new(120, 120, 40, 40), GREEN), badge)
+        .storage();
+    let nodes = Arc::new(while_the_page_keeps_changing(&[card.spatial], &[]));
+    let inputs_at = |earlier: Option<&InputsOfLayerPlan>, scale: f32| {
+        InputsOfLayerPlan::new_after(
+            earlier,
+            storage.clone(),
+            Arc::new(with_matrix(
+                &tree,
+                card.spatial,
+                libgfx_rust::scale_matrix(scale, scale, 1.0),
+            )),
+            Arc::default(),
+            nodes.clone(),
+            &[],
+            VIEWPORT,
+        )
+    };
+    let raster_scales = |inputs: &InputsOfLayerPlan| raster_scales_of_animated_spaces(&inputs.plan().stack);
+    let first = inputs_at(None, 1.3);
+    assert_eq!(raster_scales(&first), [std::f32::consts::SQRT_2; 2]);
+    assert_eq!(
+        raster_scales(&inputs_at(Some(&first), 1.1)),
+        [std::f32::consts::SQRT_2; 2]
+    );
+}
+
 // The space of the scroller is around where its box is now, not inside the space of the box.
 #[test]
 fn a_plan_holds_for_no_other_place_of_a_box_the_page_keeps_moving_around_a_scroller() {
@@ -4784,6 +5189,42 @@ fn assert_box_is_shown_pixel_for_pixel_where_it_comes_to_rest_at_scale(scale: f3
     let moves_again = inputs_at(Some(&rests), moving, 10.25, 21.0);
     assert_eq!(moves_again.plan().stack.spaces, rests.plan().stack.spaces);
     assert_eq!(to_frame(&moves_again).f() - to_frame(&rests).f(), 0.25);
+}
+
+// A card at rest in a stage: between two pixels where the stage rests as well, and wherever the stage takes it otherwise.
+#[test]
+fn a_box_at_rest_in_another_is_shown_pixel_for_pixel_once_that_one_rests_too() {
+    let (mut tree, _, document) = tree_with_document_scroll();
+    let stage = transformed_context(&mut tree, document, FloatRect::new(100.0, 100.0, 400.0, 400.0));
+    let card = transformed_context(&mut tree, stage, FloatRect::new(150.0, 150.0, 100.0, 100.0));
+    set_matrix(
+        &mut tree,
+        stage.spatial,
+        libgfx_rust::translation_matrix(0.0, 10.25, 0.0),
+    );
+    set_matrix(&mut tree, card.spatial, libgfx_rust::translation_matrix(20.5, 0.0, 0.0));
+    let list = ListOfOneChunk::default()
+        .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+        .with(fill(IntRect::new(100, 100, 400, 400), GREEN), stage)
+        .with(fill(IntRect::new(150, 150, 100, 100), GREEN), card);
+    let spaces_shown_pixel_for_pixel = |transforms_at_rest: &[SpatialNodeIndex]| {
+        let nodes = NodesThePageKeepsChanging {
+            transforms_at_rest: transforms_at_rest.to_vec(),
+            ..while_the_page_keeps_changing(&[stage.spatial, card.spatial], &[])
+        };
+        let stack = list.planned_while_the_page_keeps_changing(&nodes, &tree, &[]).stack;
+        spaces_to_frame_of_transforms(&stack, &tree, 0.0)
+            .iter()
+            .map(|space_to_frame| space_to_frame.is_whole_pixel_translation())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(spaces_shown_pixel_for_pixel(&[]), [false, false]);
+    assert_eq!(spaces_shown_pixel_for_pixel(&[card.spatial]), [false, false]);
+    assert_eq!(spaces_shown_pixel_for_pixel(&[stage.spatial]), [true, false]);
+    assert_eq!(
+        spaces_shown_pixel_for_pixel(&[stage.spatial, card.spatial]),
+        [true, true]
+    );
 }
 
 #[test]

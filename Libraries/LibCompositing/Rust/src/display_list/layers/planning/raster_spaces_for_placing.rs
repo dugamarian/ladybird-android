@@ -149,21 +149,29 @@ pub(super) struct RasterSpaceAnchorsOfTree {
 
 impl RasterSpaceAnchorsOfTree {
     /// The anchors of `tree`, where a plane or a transform the page changes that `earlier` anchors of a tree with the
-    /// same nodes rastered at a scale keeps that scale while it suits it. A plane is rastered in its own coordinates
-    /// where the tree shows it in perspective, where the plane around it is rastered so, and where the compositor
-    /// animates a plane; any other plane is rastered as content of the space around the planes. A transform the page
-    /// kept changing that is at rest has its content rastered as a frame shows it pixel for pixel, or has no space
-    /// where no raster of its own does, so that what comes to rest is as sharp as if it had never moved.
+    /// same nodes rastered at a scale keeps that scale while it suits it, and so does what the compositor animates in a
+    /// box that the page moves. A plane is rastered in its own coordinates where the tree shows it in perspective, where
+    /// the plane around it is rastered so, and where the compositor animates a plane; any other plane is rastered as
+    /// content of the space around the planes. A transform the page kept changing that is at rest has its content
+    /// rastered as a frame shows it pixel for pixel, or has no space where no raster of its own does, so that what comes
+    /// to rest is as sharp as if it had never moved. One in a box that the page goes on moving is not at rest.
     pub(super) fn of(
         tree: &VisualContextTree,
         scrollers_in_use: Arc<[SpatialNodeIndex]>,
         nodes_the_page_keeps_changing: &NodesThePageKeepsChanging,
         earlier: Option<&RasterSpaceAnchorsOfTree>,
     ) -> Self {
+        let page_moves_a_box_around = |node: SpatialNodeIndex| {
+            let nodes = nodes_the_page_keeps_changing;
+            std::iter::successors(Some(node), |node| Some(tree.spatial_nodes[node.0 as usize].parent))
+                .skip(1)
+                .take_while(|&around| around != VISUAL_VIEWPORT_NODE_INDEX)
+                .any(|around| nodes.transforms.contains(&around) && !nodes.transforms_at_rest.contains(&around))
+        };
         let raster_of_transforms_at_rest: HashMap<u32, Option<RasterOfTransform>> = nodes_the_page_keeps_changing
             .transforms_at_rest
             .iter()
-            .filter(|node| tree.is_css_transform(**node))
+            .filter(|node| tree.is_css_transform(**node) && !page_moves_a_box_around(**node))
             .map(|&node| (node.0, raster_shown_pixel_for_pixel(tree, node)))
             .collect();
         let transforms_that_move_or_show_pixel_for_pixel: Vec<SpatialNodeIndex> = nodes_the_page_keeps_changing
@@ -208,7 +216,9 @@ impl RasterSpaceAnchorsOfTree {
         let raster_by_transform_the_page_changes = anchors
             .iter()
             .filter(|&&anchor| {
-                !raster_by_plane.contains_key(&anchor.0) && anchors_space_of_transform_the_page_changes(tree, anchor)
+                !raster_by_plane.contains_key(&anchor.0)
+                    && (anchors_space_of_transform_the_page_changes(tree, anchor)
+                        || (tree.is_css_transform(anchor) && page_moves_a_box_around(anchor)))
             })
             .map(|&anchor| {
                 let raster = raster_of_transforms_at_rest

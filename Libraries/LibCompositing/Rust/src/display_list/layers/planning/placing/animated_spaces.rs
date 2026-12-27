@@ -17,6 +17,7 @@ use crate::visual_context::world_transforms::bounds_of_projected_rect_if_corners
 pub(super) struct AnimatedSpaces {
     /// Where the content of each space can show in the space it is in, or none for a space that gets no content.
     pub swept: Vec<Option<IntRect>>,
+    /// The runs that move with the anchor of each space, those of the spaces inside it among them.
     pub runs: Vec<Vec<usize>>,
     /// As `WhatThePageChangesOfPlan::rect_moved_with_anchor_by_space_index` has them.
     pub rects_the_page_moves: Vec<Option<IntRect>>,
@@ -37,14 +38,18 @@ impl ListBeingPlaced<'_> {
             return animated_spaces;
         }
         for (index, run) in self.list.runs().enumerate() {
-            let space = self.tables.deepest_space_of(run.context.spatial);
-            if is_animated_space(&spaces[space.0]) {
-                animated_spaces.runs[space.0].push(index);
+            let deepest_space = self.tables.deepest_space_of(run.context.spatial);
+            for space in space_and_ancestors_below_viewport(spaces, deepest_space) {
+                if is_animated_space(&spaces[space.0]) {
+                    animated_spaces.runs[space.0].push(index);
+                }
             }
         }
-        for (index, runs) in animated_spaces.runs.iter().enumerate() {
+        let mut why_space_gets_no_content = vec![None; spaces.len()];
+        // Spaces come after those around them, and how far one reaches is known once that of those inside it is.
+        for (index, runs) in animated_spaces.runs.iter().enumerate().rev() {
             let space = RasterSpaceIndex(index);
-            let content_reach = self.reach_of_runs_in_animated_space(space, runs);
+            let content_reach = self.reach_of_runs_in_animated_space(space, runs, &animated_spaces.swept);
             if self.page_moves_anchor_of_space[index] && !self.some_space_moves_past_its_anchor(space) {
                 animated_spaces.rects_the_page_moves[index] = match content_reach {
                     Reach::Nothing => Some(IntRect::default()),
@@ -57,9 +62,15 @@ impl ListBeingPlaced<'_> {
             }
             match self.swept_reach_of_animated_space_in_parent_space(space, runs, content_reach) {
                 Ok(reach) => animated_spaces.swept[index] = Some(reach),
-                Err(why) => without_layers.push((AnimatedNode::Transform(spaces[index].anchor), why)),
+                Err(why) => why_space_gets_no_content[index] = Some(why),
             }
         }
+        without_layers.extend(
+            spaces
+                .iter()
+                .zip(why_space_gets_no_content)
+                .filter_map(|(space, why)| Some((AnimatedNode::Transform(space.anchor), why?))),
+        );
         animated_spaces
     }
 
@@ -79,11 +90,31 @@ impl ListBeingPlaced<'_> {
         })
     }
 
-    // Where the runs, whose deepest space is `space`, show in the raster coordinates of the space.
-    fn reach_of_runs_in_animated_space(&self, space: RasterSpaceIndex, run_indices: &[usize]) -> Reach<IntRect> {
-        run_indices.iter().fold(Reach::Nothing, |reach, &run_index| {
+    // Where the runs, which move with `space`, show in the raster coordinates of the space. Those of a space inside it
+    // show where `swept` has all of that space, or each by itself where that space gets no content.
+    fn reach_of_runs_in_animated_space(
+        &self,
+        space: RasterSpaceIndex,
+        run_indices: &[usize],
+        swept: &[Option<IntRect>],
+    ) -> Reach<IntRect> {
+        let spaces = self.tables.spaces();
+        let reach_of_spaces_inside = spaces
+            .iter()
+            .zip(swept)
+            .filter(|(inside, _)| inside.parent_index == space)
+            .filter_map(|(_, swept)| swept.filter(|swept| !swept.is_empty()))
+            .fold(Reach::Nothing, |reach, swept| reach.united(Reach::Within(swept)));
+        run_indices.iter().fold(reach_of_spaces_inside, |reach, &run_index| {
             let run = self.list.run(run_index);
             if run.ink_bounds.is_empty() || self.run_is_transparent(run) {
+                return reach;
+            }
+            let space_directly_inside =
+                space_and_ancestors_below_viewport(spaces, self.tables.deepest_space_of(run.context.spatial))
+                    .take_while(|&inside| inside != space)
+                    .last();
+            if space_directly_inside.is_some_and(|inside| swept[inside.0].is_some()) {
                 return reach;
             }
             reach.united(self.reach_of_content_in_space(
@@ -95,8 +126,8 @@ impl ListBeingPlaced<'_> {
         })
     }
 
-    // `content_rect` of the raster coordinates of `space`, which the runs whose deepest space it is show within, with
-    // what the filters that move with the space read around them.
+    // `content_rect` of the raster coordinates of `space`, which the runs that move with the space show within, with what
+    // the filters that move with it read around them.
     fn rect_with_what_is_read_in_animated_space(
         &self,
         space: RasterSpaceIndex,

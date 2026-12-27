@@ -347,10 +347,12 @@ impl PlacementTables {
                 continue;
             }
             let composite_clip = self.composite_form_of_clip(&tree.clip_nodes[clip.0 as usize], geometries)?;
-            if composite_clip.raster_space_index == space
-                || !space_is_ancestor_or_self(self.spaces(), composite_clip.raster_space_index, space)
-                || self.spaces()[composite_clip.raster_space_index.0].is_of_a_plane()
-            {
+            let space_of_clip = composite_clip.raster_space_index;
+            if space_of_clip == space || !space_is_ancestor_or_self(self.spaces(), space_of_clip, space) {
+                return None;
+            }
+            // A frame composites within clips that it scrolls or holds alone, which stay rects along its axes.
+            if self.spaces()[space_of_clip.0].is_of_a_plane() || is_animated_space(&self.spaces()[space_of_clip.0]) {
                 return None;
             }
             if composite_clips.contains(&composite_clip) {

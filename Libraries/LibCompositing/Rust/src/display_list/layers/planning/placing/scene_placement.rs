@@ -101,15 +101,27 @@ struct ScenePlacement<'a, 'tree> {
 }
 
 impl ListBeingPlaced<'_> {
+    // The nearest space at or around `space` that takes content, as one of an animated transform does where `swept` has
+    // where its content can show.
+    fn nearest_space_taking_content(&self, mut space: RasterSpaceIndex, swept: &[Option<IntRect>]) -> RasterSpaceIndex {
+        let spaces = self.tables.spaces();
+        while is_animated_space(&spaces[space.0]) && swept[space.0].is_none() {
+            space = spaces[space.0].parent_index;
+        }
+        space
+    }
+
     fn common_location(
         &self,
         runs: Range<usize>,
         space: RasterSpaceIndex,
+        swept: &[Option<IntRect>],
         filters_drawn_in_tiles: BackdropFiltersDrawnInTiles,
     ) -> LayerPlacement {
         self.location_for_contexts(
             runs.map(|i| (i, self.list.run(i).context)),
             space,
+            swept,
             filters_drawn_in_tiles,
         )
     }
@@ -117,9 +129,11 @@ impl ListBeingPlaced<'_> {
     fn location_for_contexts(
         &self,
         runs: impl Iterator<Item = (usize, ContextRef)> + Clone,
-        mut space: RasterSpaceIndex,
+        space: RasterSpaceIndex,
+        swept: &[Option<IntRect>],
         filters_drawn_in_tiles: BackdropFiltersDrawnInTiles,
     ) -> LayerPlacement {
+        let mut space = self.nearest_space_taking_content(space, swept);
         loop {
             let mut clips = runs
                 .clone()
@@ -138,14 +152,21 @@ impl ListBeingPlaced<'_> {
                     composite_clips: Default::default(),
                 };
             }
-            space = self.tables.spaces()[space.0].parent_index;
+            space = self.nearest_space_taking_content(self.tables.spaces()[space.0].parent_index, swept);
         }
     }
 
-    fn place_run_at_or_above(&self, index: usize, run: &DisplayListCommandRun, space: RasterSpaceIndex) -> PlacedRun {
+    fn place_run_at_or_above(
+        &self,
+        index: usize,
+        run: &DisplayListCommandRun,
+        space: RasterSpaceIndex,
+        swept: &[Option<IntRect>],
+    ) -> PlacedRun {
         let location = self.location_for_contexts(
             std::iter::once((index, run.context)),
             space,
+            swept,
             BackdropFiltersDrawnInTiles::LeftToTilesByFrame,
         );
         self.placed_run(run, location)
@@ -221,11 +242,8 @@ impl ListBeingPlaced<'_> {
             rects_the_page_moves,
         } = self.animated_spaces(&mut placement.animations_without_layers);
         for (i, run) in self.list.runs().enumerate() {
-            let mut space = self.tables.deepest_space_of(run.context.spatial);
-            if is_animated_space(&spaces[space.0]) && swept[space.0].is_none() {
-                space = spaces[space.0].parent_index;
-            }
-            placement.runs.push(self.place_run_at_or_above(i, run, space));
+            let space = self.tables.deepest_space_of(run.context.spatial);
+            placement.runs.push(self.place_run_at_or_above(i, run, space, &swept));
         }
         (placement.placed_media, placement.media_without_layers) = self.place_media(&placement.runs);
         let why_effect_gets_layers_for_changing =
@@ -543,8 +561,12 @@ impl ScenePlacement<'_, '_> {
                 for i in runs.clone() {
                     space = self.lca(space, self.result.placement.runs[i].location.raster_space_index);
                 }
-                result.location =
-                    p.common_location(runs.clone(), space, BackdropFiltersDrawnInTiles::LeftToTilesByFrame);
+                result.location = p.common_location(
+                    runs.clone(),
+                    space,
+                    &self.result.swept,
+                    BackdropFiltersDrawnInTiles::LeftToTilesByFrame,
+                );
                 let space = result.location.raster_space_index;
                 result.reach = self.rasterize(runs.clone(), &result.location);
                 // Only a reader of the enclosing scope needs pixels from before this atomic interval.
@@ -653,8 +675,12 @@ impl ScenePlacement<'_, '_> {
                     space = result.location.raster_space_index;
                 }
                 if !root && result.group.is_none() && (!all_in_own_space || !same_clips) {
-                    result.location =
-                        p.common_location(runs.clone(), space, BackdropFiltersDrawnInTiles::LeftToTilesByFrame);
+                    result.location = p.common_location(
+                        runs.clone(),
+                        space,
+                        &self.result.swept,
+                        BackdropFiltersDrawnInTiles::LeftToTilesByFrame,
+                    );
                     result.reach = self.rasterize(runs.clone(), &result.location);
                 } else {
                     result.reach = IntRect::default();
@@ -727,7 +753,8 @@ impl ScenePlacement<'_, '_> {
 
     // A reader sees only the earlier children of its nearest isolation scope. Resolve it while those
     // siblings are available. An animated reader that needs a composited backdrop must draw in its
-    // parent space, where the compositor can sample the backdrop at the current animation position.
+    // parent space, where the compositor can sample the backdrop at the current animation position,
+    // and where that space is animated as well and holds no more of the backdrop, in the next one.
     // One that filters the page can stay in its own space, as the frame filters the page where the
     // reader is in the frame.
     fn pack_children(&mut self, children: &[usize], enclosing: Option<EffectNodeIndex>) -> Option<PaintedPrefix> {
@@ -789,11 +816,11 @@ impl ScenePlacement<'_, '_> {
                 && !self.placing.tables.frame_draws_backdrop_filter_of(effect)
             {
                 let p = self.placing;
-                let native = p
+                let deepest_space = p
                     .tables
                     .deepest_space_of(p.tree.effect_nodes[effect.0 as usize].spatial);
-                if is_animated_space(&self.graph.spaces[native.0])
-                    && self.result.swept[native.0].is_some()
+                let mut native = p.nearest_space_taking_content(deepest_space, &self.result.swept);
+                while is_animated_space(&self.graph.spaces[native.0])
                     && (enclosing.is_none()
                         || enclosing == p.tree.root_isolation_effect
                         || needs_backdrop_layer
@@ -801,15 +828,12 @@ impl ScenePlacement<'_, '_> {
                         || child.location.raster_space_index != native)
                 {
                     self.demote_animated_space(native, &mut siblings);
-                    if let Some(prefix) = &mut prefix
-                        && prefix.location.raster_space_index == native
-                    {
-                        prefix.location = prefix
-                            .location
-                            .in_parent_space(self.graph.spaces[native.0].parent_index);
+                    if let Some(prefix) = &mut prefix {
+                        prefix.location = self.location_where_content_is_taken(&prefix.location);
                     }
                     child = &self.resolved[i];
                     (target, needs_backdrop_layer) = self.destination(child, &siblings);
+                    native = p.nearest_space_taking_content(native, &self.result.swept);
                 }
             }
             if child.needs_backdrop_in_tiles && needs_backdrop_layer {
@@ -820,9 +844,12 @@ impl ScenePlacement<'_, '_> {
                     .fold(child.location.raster_space_index, |space, sibling| {
                         self.lca(space, sibling.location.raster_space_index)
                     });
-                let location = self
-                    .placing
-                    .common_location(runs.clone(), space, BackdropFiltersDrawnInTiles::All);
+                let location = self.placing.common_location(
+                    runs.clone(),
+                    space,
+                    &self.result.swept,
+                    BackdropFiltersDrawnInTiles::All,
+                );
                 self.rasterize(runs.clone(), &location);
                 // The raster-only reader and everything it can sample are one indivisible painted prefix.
                 siblings.truncate(usize::from(enclosing.is_none()));
@@ -874,43 +901,55 @@ impl ScenePlacement<'_, '_> {
         prefix
     }
 
+    // Where content at `location` is placed once the space it is in takes none: in the nearest space around it that does.
+    fn location_where_content_is_taken(&self, location: &LayerPlacement) -> LayerPlacement {
+        let space = self
+            .placing
+            .nearest_space_taking_content(location.raster_space_index, &self.result.swept);
+        self.graph.lifted_into(space, Reach::Nothing, location).1
+    }
+
     fn demote_animated_space(&mut self, native: RasterSpaceIndex, siblings: &mut [SiblingBounds]) {
         let p = self.placing;
-        let space = &self.graph.spaces[native.0];
         self.result.swept[native.0] = None;
         self.result.placement.animations_without_layers.push((
-            AnimatedNode::Transform(space.anchor),
+            AnimatedNode::Transform(self.graph.spaces[native.0].anchor),
             WhyAnimationHasNoLayer::ItHoldsAnEffectThatReadsWhatIsBelowIt,
         ));
+        let space = p.nearest_space_taking_content(native, &self.result.swept);
         for i in std::mem::take(&mut self.runs_in_space[native.0]) {
             if self.result.placement.runs[i].location.raster_space_index == native {
-                self.result.placement.runs[i] = p.place_run_at_or_above(i, p.list.run(i), space.parent_index);
+                self.result.placement.runs[i] = p.place_run_at_or_above(i, p.list.run(i), space, &self.result.swept);
             }
         }
         // Keep each already packed layer's records and paint order while lifting its coordinates.
         // Subsequent leaves start in the parent and cannot re-enter the rejected space.
-        for i in std::mem::take(&mut self.items_in_space[native.0]) {
+        let items = std::mem::take(&mut self.items_in_space[native.0]);
+        for &i in &items {
             let item = &self.scene.items[i];
             let child = &mut self.resolved[i];
-            let mut from = native;
-            let reach = self.graph.lift(&mut from, Reach::Within(child.reach), &child.location);
-            child.reach = p.geometries[from.0].part_of_extent_reached_by(reach);
-            child.location = child.location.in_parent_space(from);
+            let (reach, location) = self
+                .graph
+                .lifted_into(space, Reach::Within(child.reach), &child.location);
+            child.reach = p.geometries[space.0].part_of_extent_reached_by(reach);
+            child.location = location;
             if let SceneItem::EffectScope { effect, .. } = item.kind
                 && let Some(reader) = p.facts_of(effect).backdrop_reader
             {
-                (child.read, _) = p.backdrop_read_reach(item.runs.clone(), from, child.reach, reader);
+                (child.read, _) = p.backdrop_read_reach(item.runs.clone(), space, child.reach, reader);
             }
+        }
+        if is_animated_space(&self.graph.spaces[space.0]) {
+            self.items_in_space[space.0].extend(items);
         }
         for sibling in siblings
             .iter_mut()
             .filter(|sibling| sibling.location.raster_space_index == native)
         {
-            let mut from = native;
-            sibling.ordering = self.graph.lift(&mut from, sibling.ordering, &sibling.location);
-            let mut from = native;
-            sibling.backdrop = self.graph.lift(&mut from, sibling.backdrop, &sibling.location);
-            sibling.location = sibling.location.in_parent_space(from);
+            let (ordering, location) = self.graph.lifted_into(space, sibling.ordering, &sibling.location);
+            (sibling.backdrop, _) = self.graph.lifted_into(space, sibling.backdrop, &sibling.location);
+            sibling.ordering = ordering;
+            sibling.location = location;
         }
     }
 }

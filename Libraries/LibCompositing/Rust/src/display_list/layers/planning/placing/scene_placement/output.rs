@@ -69,16 +69,13 @@ impl ScenePlacement<'_, '_> {
         let mut ordinals = HashMap::new();
         let mut deepest = 0;
         while let Some(parent) = open.last_mut() {
-            let (slot, runs, location, media) = if let Some(mut prefix) = prefix.take() {
+            let (slot, runs, location, media) = if let Some(prefix) = prefix.take() {
                 let covered = parent
                     .children
                     .partition_point(|&i| self.scene.items[i].runs.start < prefix.runs.end);
                 parent.children = &parent.children[covered..];
-                let space = prefix.location.raster_space_index;
-                if is_animated_space(&self.graph.spaces[space.0]) && self.result.swept[space.0].is_none() {
-                    prefix.location = prefix.location.in_parent_space(self.graph.spaces[space.0].parent_index);
-                }
-                (prefix.slot, prefix.runs, prefix.location, None)
+                let location = self.location_where_content_is_taken(&prefix.location);
+                (prefix.slot, prefix.runs, location, None)
             } else if let Some((&index, rest)) = parent.children.split_first() {
                 parent.children = rest;
                 let child = &mut self.resolved[index];

@@ -6,7 +6,7 @@
 
 //! A display list packed into painted and foreign layers, nested inside composited effect groups.
 
-use crate::display_list::animated_transform_spaces::{RasterOfTransform, distance_page_moves_content};
+use crate::display_list::animated_transform_spaces::distance_page_moves_content;
 use crate::display_list::commands::{EffectNodeIndex, SpatialNodeIndex};
 use crate::display_list::effect_geometry::{
     LARGEST_FILTER_READ_REACH_IN_DEVICE_PIXELS, filter_may_spread_at_some_sample,
@@ -1050,24 +1050,36 @@ impl LayerStack {
         debug_assert_eq!(self.raster_scale, 1);
         let differing = tree.transforms_and_opacities_that_alone_differ_from(earlier)?;
         let what_the_page_changes = &self.what_the_page_changes;
+        let space_or_one_around_it_moved = |space: RasterSpaceIndex| {
+            space_and_ancestors_below_viewport(&self.spaces, space)
+                .any(|space| differing.transforms.contains(&self.spaces[space.0].anchor))
+        };
+        let every_raster_suits = self.spaces.iter().enumerate().all(|(index, space)| {
+            space.space_of_transform().is_none_or(|space_of_transform| {
+                !space_or_one_around_it_moved(RasterSpaceIndex(index)) || space_of_transform.raster_suits(tree)
+            })
+        });
+        if !every_raster_suits {
+            return None;
+        }
         let farthest_move = differing.transforms.iter().try_fold(0.0f32, |farthest, &anchor| {
             let space_index = self.spaces.iter().position(|space| space.anchor == anchor)?;
             let rect = (*what_the_page_changes
                 .rect_moved_with_anchor_by_space_index
                 .get(space_index)?)?;
-            let RasterSpaceAnchorKind::AnimatedTransform {
-                raster_scale,
-                raster_translation,
-            } = self.spaces[space_index].anchor_kind
-            else {
-                return None;
-            };
-            let raster = RasterOfTransform {
-                scale: raster_scale,
-                translation: raster_translation,
-            };
-            let distance = distance_page_moves_content(earlier, tree, anchor, raster, rect.to_float())?;
-            Some(farthest.max(distance))
+            let space = &self.spaces[space_index];
+            let space_of_transform = space.space_of_transform()?;
+            // A box in a box that moves as well has the leeway within that box, whose tiles may hold what is in it, and
+            // on the page, where the moves of both add up.
+            let spaces_of_transforms_around = space_and_ancestors_below_viewport(&self.spaces, space.parent_index)
+                .filter_map(|around| self.spaces[around.0].space_of_transform());
+            std::iter::once(None)
+                .chain(spaces_of_transforms_around.map(Some))
+                .try_fold(farthest, |farthest, around| {
+                    let distance =
+                        distance_page_moves_content(earlier, tree, space_of_transform, around, rect.to_float())?;
+                    Some(farthest.max(distance))
+                })
         })?;
         Some(ChangeWithinPlan {
             farthest_move_in_device_pixels: farthest_move,
@@ -1325,8 +1337,9 @@ impl LayerStack {
     }
 
     // A layer of a space whose anchor the compositor animates is taken to be anywhere the animation can take it, so
-    // that which media the window server shows stays put from one sample to the next. One of the space of a plane is
-    // where the frame composites it.
+    // that which media the window server shows stays put from one sample to the next. Where the space is inside others
+    // of the kind, that is anywhere the outermost can take what it holds. One of the space of a plane is where the frame
+    // composites it.
     fn reach_of_layer_in_viewport(
         &self,
         layer_index: LayerIndex,
@@ -1334,15 +1347,14 @@ impl LayerStack {
         spaces_to_frame: &[SpaceToFrame],
     ) -> IntRect {
         let node = &self.layer(layer_index).placement;
-        let swept_reach_of_animated_space = self
-            .swept_reach_in_parent_space_by_space_index
-            .get(node.raster_space_index.0)
-            .copied()
-            .flatten();
+        let swept_reaches = &self.swept_reach_in_parent_space_by_space_index;
+        let outermost_animated_space = space_and_ancestors_below_viewport(&self.spaces, node.raster_space_index)
+            .map_while(|space| Some((space, swept_reaches.get(space.0).copied().flatten()?)))
+            .last();
         let mut raster_space_index_of_reach = node.raster_space_index;
         let reach_in_raster_space = match self.groups_around_layer(layer_index).last() {
-            _ if let Some(swept_reach) = swept_reach_of_animated_space => {
-                raster_space_index_of_reach = self.spaces[node.raster_space_index.0].parent_index;
+            _ if let Some((animated_space, swept_reach)) = outermost_animated_space => {
+                raster_space_index_of_reach = self.spaces[animated_space.0].parent_index;
                 swept_reach
             }
             Some(outermost_group) => {

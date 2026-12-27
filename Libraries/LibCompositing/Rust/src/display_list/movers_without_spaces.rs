@@ -37,7 +37,6 @@ pub enum WhyMoverHasNoSpace {
     ItFollowsWhatItIsAnchoredTo,
     ItLeavesThePlane,
     WhatIsAroundItLeavesThePlane(SpatialNodeIndex),
-    ItHoldsOneTheCompositorAnimates(SpatialNodeIndex),
     SortedByDepthInA3DSortingContext,
     ItHoldsAnEffectThatReadsWhatIsBelowIt,
     MoreMoversThanSpacesFor,
@@ -71,9 +70,6 @@ impl MoverWithoutSpace {
             WhyMoverHasNoSpace::ItLeavesThePlane => "it leaves the plane".into(),
             WhyMoverHasNoSpace::WhatIsAroundItLeavesThePlane(node) => {
                 format!("{} around it leaves the plane", name(node))
-            }
-            WhyMoverHasNoSpace::ItHoldsOneTheCompositorAnimates(node) => {
-                format!("it holds {}, which the compositor animates", name(node))
             }
             WhyMoverHasNoSpace::SortedByDepthInA3DSortingContext => "sorted by depth in a 3D sorting context".into(),
             WhyMoverHasNoSpace::ItHoldsAnEffectThatReadsWhatIsBelowIt => {
@@ -135,8 +131,6 @@ pub fn movers_without_spaces(
             .skip(1)
             .take_while(|&node| node != VISUAL_VIEWPORT_NODE_INDEX)
     };
-    let is_moving_transform =
-        |node: SpatialNodeIndex| compositor_animates(node) || transforms_the_page_keeps_changing.contains(&node);
     let subtrees_that_keep_nodes_from_anchoring_spaces =
         LazyCell::new(|| SubtreesThatKeepNodesFromAnchoringSpaces::of(tree));
     let why_transform_has_no_space = |node: SpatialNodeIndex| {
@@ -144,16 +138,12 @@ pub fn movers_without_spaces(
             return WhyMoverHasNoSpace::ItLeavesThePlane;
         }
         for around in ancestors_of(node) {
-            if is_moving_transform(around) {
+            if compositor_animates(around) {
                 return WhyMoverHasNoSpace::ItMovesWithin(around);
             }
             if !tree.local_transform(around, &[]).matrix.is_2d_affine() {
                 return WhyMoverHasNoSpace::WhatIsAroundItLeavesThePlane(around);
             }
-        }
-        let is_around = |inside: SpatialNodeIndex| ancestors_of(inside).any(|around| around == node);
-        if let Some(inside) = roots_of_transform_animations(tree, is_around).next() {
-            return WhyMoverHasNoSpace::ItHoldsOneTheCompositorAnimates(inside);
         }
         let subtrees = &*subtrees_that_keep_nodes_from_anchoring_spaces;
         if subtrees.touch_sorting_context_by_spatial_index[node.0 as usize] {
@@ -248,10 +238,12 @@ mod tests {
         sticky_box(&mut tree, document, document.spatial);
         let animated = moved_by(&mut tree, document.spatial, 10.0);
         let moved_by_page = moved_by(&mut tree, document.spatial, 20.0);
+        let moved_by_page_inside_it = moved_by(&mut tree, moved_by_page, 20.0);
+        let animated_inside_that = moved_by(&mut tree, moved_by_page_inside_it, 10.0);
         // The page moved this one long ago.
         moved_by(&mut tree, document.spatial, 30.0);
-        tree.set_visual_animations(vec![spinning(animated)]);
-        assert!(lines_of(&tree, &[], &[moved_by_page]).is_empty());
+        tree.set_visual_animations(vec![spinning(animated), spinning(animated_inside_that)]);
+        assert!(lines_of(&tree, &[], &[moved_by_page, moved_by_page_inside_it]).is_empty());
     }
 
     #[test]
@@ -315,8 +307,6 @@ mod tests {
     #[test]
     fn a_transform_the_page_keeps_changing_tells_why_it_has_no_space() {
         let (mut tree, _, document) = tree_with_document_scroll();
-        let stage = moved_by(&mut tree, document.spatial, 10.0);
-        let in_stage = moved_by(&mut tree, stage, 20.0);
         let turned = transformed(&mut tree, document.spatial, rotation_matrix([0.0, 1.0, 0.0], 1.0));
         let perspective = tree.append_spatial(
             SpatialData::Perspective(PerspectiveData {
@@ -326,8 +316,8 @@ mod tests {
             document.spatial,
         );
         let in_perspective = moved_by(&mut tree, perspective, 30.0);
-        let holds_animated = moved_by(&mut tree, document.spatial, 40.0);
-        let animated = moved_by(&mut tree, holds_animated, 50.0);
+        let animated = moved_by(&mut tree, document.spatial, 40.0);
+        let in_animated = moved_by(&mut tree, animated, 50.0);
         let holds_blending = moved_by(&mut tree, document.spatial, 60.0);
         tree.append_effect_node_under(
             ContextRef {
@@ -337,20 +327,16 @@ mod tests {
             effects(1.0, CompositingAndBlendingOperator::Multiply),
         );
         tree.set_visual_animations(vec![spinning(animated)]);
-        let moving = [stage, in_stage, turned, in_perspective, holds_animated, holds_blending];
+        let moving = [turned, in_perspective, in_animated, holds_blending];
         let line = |node: SpatialNodeIndex, why: String| {
             format!("no layer for s{}, which the page keeps moving: {why}", node.0)
         };
         assert_eq!(
             lines_of(&tree, &[], &moving),
             [
-                line(in_stage, format!("it moves within s{}, which moves too", stage.0)),
                 line(turned, "it leaves the plane".into()),
                 line(in_perspective, format!("s{} around it leaves the plane", perspective.0)),
-                line(
-                    holds_animated,
-                    format!("it holds s{}, which the compositor animates", animated.0)
-                ),
+                line(in_animated, format!("it moves within s{}, which moves too", animated.0)),
                 line(holds_blending, "it holds an effect that reads what is below it".into()),
             ]
         );

@@ -17,7 +17,7 @@ use crate::visual_animation::{
     interpolate_f32,
 };
 use crate::visual_context::{EffectNodeData, SpatialData, TransformData, TransformDataRole, VisualContextTree};
-use libgfx_rust::{FloatMatrix4x4, FloatPoint, FloatRect, IntRect};
+use libgfx_rust::{FloatMatrix4x4, FloatPoint, FloatRect, IntRect, scale_matrix};
 use std::collections::HashMap;
 
 pub const MAXIMUM_ANIMATED_TRANSFORM_SPACE_COUNT: usize = 32;
@@ -207,50 +207,67 @@ pub fn largest_scales_under_transform_animations(
     largest_scales
 }
 
-pub(crate) fn matrix_from_root_to_node_space(tree: &VisualContextTree, node: SpatialNodeIndex) -> FloatMatrix4x4 {
+// `matrix_to_top` with the transforms of the nodes below `top`, or of all nodes where that is none, down to `node`.
+fn matrix_down_to_node_space(
+    tree: &VisualContextTree,
+    top: Option<SpatialNodeIndex>,
+    matrix_to_top: FloatMatrix4x4,
+    node: SpatialNodeIndex,
+) -> FloatMatrix4x4 {
     let mut chain = Vec::new();
     let mut index = node;
-    loop {
+    while Some(index) != top {
         chain.push(index);
         if index == VISUAL_VIEWPORT_NODE_INDEX {
             break;
         }
         index = tree.spatial_nodes[index.0 as usize].parent;
     }
-    chain.iter().rev().fold(FloatMatrix4x4::identity(), |matrix, &index| {
+    chain.iter().rev().fold(matrix_to_top, |matrix, &index| {
         tree.local_transform(index, &[]).applied_to(matrix)
     })
+}
+
+pub(crate) fn matrix_from_root_to_node_space(tree: &VisualContextTree, node: SpatialNodeIndex) -> FloatMatrix4x4 {
+    matrix_down_to_node_space(tree, None, FloatMatrix4x4::identity(), node)
+}
+
+// The largest factor the transforms from the root down to `anchor` scale lengths by, or none where that is not finite.
+// An animation of the anchor counts at the largest scale any of its keyframes reach, up to a few times that of what is
+// around the anchor.
+fn largest_scale_under(tree: &VisualContextTree, anchor: SpatialNodeIndex) -> Option<f32> {
+    let mut keyframe_matrices = transform_animations_of(tree)
+        .filter(|animation| animation.node_indices.contains(&anchor.0))
+        .flat_map(transform_keyframe_matrices)
+        .peekable();
+    let scale = if keyframe_matrices.peek().is_none() {
+        largest_axis_scale(matrix_from_root_to_node_space(tree, anchor))
+    } else {
+        let parent_scale = largest_axis_scale(matrix_from_root_to_node_space(
+            tree,
+            tree.spatial_nodes[anchor.0 as usize].parent,
+        ));
+        let largest_keyframe_scale = keyframe_matrices.map(largest_axis_scale).fold(0.0f32, f32::max);
+        let scale_at_largest_keyframe = parent_scale * largest_keyframe_scale;
+        if scale_at_largest_keyframe.is_nan() {
+            return None;
+        }
+        scale_at_largest_keyframe.min(parent_scale * LARGEST_RASTER_SCALE_PAST_PARENT_SCALE)
+    };
+    scale.is_finite().then_some(scale)
 }
 
 /// The scale content under `anchor` is rastered at: as far as its parent scales it times the largest scale any of its
 /// keyframes reach, so that the content stays as sharp as a direct raster at the largest, rounded so that samples
 /// of one animation share it. An anchor without keyframes is rastered as a transform that the page changes is.
 pub(crate) fn raster_scale_of(tree: &VisualContextTree, anchor: SpatialNodeIndex) -> f32 {
-    let mut keyframe_matrices = transform_animations_of(tree)
-        .filter(|animation| animation.node_indices.contains(&anchor.0))
-        .flat_map(transform_keyframe_matrices)
-        .peekable();
-    if keyframe_matrices.peek().is_none() {
+    if anchors_space_of_transform_the_page_changes(tree, anchor) {
         return raster_of_transform_the_page_changes(tree, anchor, None).scale;
     }
-    let parent_scale = largest_axis_scale(matrix_from_root_to_node_space(
-        tree,
-        tree.spatial_nodes[anchor.0 as usize].parent,
-    ));
-    let largest_keyframe_scale = keyframe_matrices.map(largest_axis_scale).fold(0.0f32, f32::max);
-    let scale_at_largest_keyframe = parent_scale * largest_keyframe_scale;
-    if !parent_scale.is_finite() || scale_at_largest_keyframe.is_nan() {
+    let Some(scale) = largest_scale_under(tree, anchor) else {
         return 1.0;
-    }
-    // A parent that scales content down far enough puts the largest scale below the smallest one, which then wins.
-    let largest_raster_scale = (parent_scale * LARGEST_RASTER_SCALE_PAST_PARENT_SCALE).max(SMALLEST_RASTER_SCALE);
-    let raster_scale = scale_at_largest_keyframe
-        .max(SMALLEST_RASTER_SCALE)
-        .min(largest_raster_scale);
-    if !raster_scale.is_finite() {
-        return 1.0;
-    }
-    ((raster_scale * RASTER_SCALE_STEPS_PER_UNIT).round() / RASTER_SCALE_STEPS_PER_UNIT).max(SMALLEST_RASTER_SCALE)
+    };
+    ((scale * RASTER_SCALE_STEPS_PER_UNIT).round() / RASTER_SCALE_STEPS_PER_UNIT).max(SMALLEST_RASTER_SCALE)
 }
 
 /// Whether `anchor` gets its raster space as a transform that only the page changes, as the page says that it will or
@@ -264,25 +281,21 @@ pub(crate) fn anchors_space_of_transform_the_page_changes(tree: &VisualContextTr
         .is_none()
 }
 
-/// How content under `anchor`, whose transform the page changes, is rastered: at the scale the tree shows it at now, in
-/// steps of a half octave, or as in `earlier`, the raster it had before, while the scale of that suits it, so that a
-/// page that changes the transform from frame to frame does not have the content rastered again at each of them. A
-/// transform that scales the content to nothing has it rastered at the smallest step.
+/// How content under `anchor` is rastered where the page changes its transform, or one around it: at the scale the tree
+/// shows it at now, or at most where the compositor animates it, in steps of a half octave, or as in `earlier`, the
+/// raster it had before, while the scale of that suits it, so that a page that changes the transform from frame to
+/// frame does not have the content rastered again at each of them. A transform that scales the content to nothing has
+/// it rastered at the smallest step.
 pub(crate) fn raster_of_transform_the_page_changes(
     tree: &VisualContextTree,
     anchor: SpatialNodeIndex,
     earlier: Option<RasterOfTransform>,
 ) -> RasterOfTransform {
-    let scale = largest_axis_scale(matrix_from_root_to_node_space(tree, anchor));
-    let raster_scale = if scale.is_finite() {
-        raster_scale_in_steps(
-            scale,
-            LARGEST_RASTER_SCALE_OF_TRANSFORM_THE_PAGE_CHANGES,
-            earlier.map(|earlier| earlier.scale),
-        )
-    } else {
-        earlier.map_or(1.0, |earlier| earlier.scale)
-    };
+    let earlier_scale = earlier.map(|earlier| earlier.scale);
+    let raster_scale = largest_scale_under(tree, anchor).map_or_else(
+        || earlier_scale.unwrap_or(1.0),
+        |scale| raster_scale_in_steps(scale, LARGEST_RASTER_SCALE_OF_TRANSFORM_THE_PAGE_CHANGES, earlier_scale),
+    );
     earlier
         .filter(|earlier| earlier.scale == raster_scale)
         .unwrap_or_else(|| RasterOfTransform::at_scale(raster_scale))
@@ -319,25 +332,46 @@ pub(crate) fn raster_shown_pixel_for_pixel(
     })
 }
 
-/// How far the page moves what the raster of a space at `anchor` holds within `rect_in_raster` from where `earlier`
-/// shows it to where `tree` does, in device pixels along either axis, where the trees differ above the space in the
-/// transform of `anchor` alone. None where `tree` has the content rastered otherwise than as `raster` says, or takes it
-/// out of the plane.
+/// The raster space of a transform: the node the transform is of, and how what is under it is rastered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SpaceOfTransform {
+    pub anchor: SpatialNodeIndex,
+    pub raster: RasterOfTransform,
+}
+
+impl SpaceOfTransform {
+    // What takes content under the anchor to the raster of the space `around` it, or to device pixels where that is
+    // none, but for the translation of that raster, which is the same under every tree.
+    fn matrix_of_content_in(self, around: Option<SpaceOfTransform>, tree: &VisualContextTree) -> FloatMatrix4x4 {
+        let Some(around) = around else {
+            return matrix_from_root_to_node_space(tree, self.anchor);
+        };
+        let scale = around.raster.scale;
+        matrix_down_to_node_space(tree, Some(around.anchor), scale_matrix(scale, scale, 1.0), self.anchor)
+    }
+
+    /// Whether the raster suits `tree` still, where the page changed the transform or one around it: a plan for `tree`
+    /// that comes after the one that chose the raster keeps it.
+    pub(crate) fn raster_suits(self, tree: &VisualContextTree) -> bool {
+        raster_of_transform_the_page_changes(tree, self.anchor, Some(self.raster)) == self.raster
+    }
+}
+
+/// How far the page moves what the raster of `space` holds within `rect_in_raster` from where `earlier` shows it to
+/// where `tree` does, along either axis, in the pixels of the raster of the space `around` it, or in device pixels
+/// where that is none. The trees differ above the space in nothing but transforms the page changes. None where one of
+/// them takes the content out of the plane.
 pub(crate) fn distance_page_moves_content(
     earlier: &VisualContextTree,
     tree: &VisualContextTree,
-    anchor: SpatialNodeIndex,
-    raster: RasterOfTransform,
+    space: SpaceOfTransform,
+    around: Option<SpaceOfTransform>,
     rect_in_raster: FloatRect,
 ) -> Option<f32> {
-    if !transform_stays_in_plane(&tree.spatial_nodes[anchor.0 as usize].data)
-        || raster_of_transform_the_page_changes(tree, anchor, Some(raster)) != raster
-    {
-        return None;
-    }
+    let raster = space.raster;
     let (matrix_before, matrix) = (
-        matrix_from_root_to_node_space(earlier, anchor),
-        matrix_from_root_to_node_space(tree, anchor),
+        space.matrix_of_content_in(around, earlier),
+        space.matrix_of_content_in(around, tree),
     );
     if !matrix_before.is_2d_affine() || !matrix.is_2d_affine() {
         return None;
@@ -433,12 +467,13 @@ pub(super) fn transform_of_node_stays_in_plane(tree: &VisualContextTree, node: S
 
 /// The spatial nodes whose transform the compositor animates or the page changes that get raster spaces of their own,
 /// as the tree and `transforms_the_page_keeps_changing` decide, in tree order up to as many as get one: first the
-/// outermost of the nodes the compositor animates whose animations stay in the plane, then the outermost of the nodes
-/// whose transform the page keeps changing, and last the outermost of the nodes whose transform the page says will
-/// change, where the transform stays in the plane. None of the latter two is under a node that takes a space before it
-/// or holds one, so that a hint never takes a space from what does move. Each is under 2D affine transforms and holds
-/// no part of a 3D sorting context, and no effect that reads the root group but for those that filter the page as the
-/// frame draws it.
+/// outermost of the nodes the compositor animates whose animations stay in the plane, then the nodes whose transform
+/// the page keeps changing that are under none the compositor animates, and last the outermost of the nodes whose
+/// transform the page says will change, where the transform stays in the plane. A node that the page keeps moving can
+/// be inside another, as a card that moves in a stage that moves too, and around one that the compositor animates, and
+/// comes before those inside it. None of the last is under a node that takes a space before it or holds one, so that a
+/// hint never takes a space from what does move. Each is under 2D affine transforms and holds no part of a 3D sorting
+/// context, and no effect that reads the root group but for those that filter the page as the frame draws it.
 pub fn animated_transform_anchors(
     tree: &VisualContextTree,
     transforms_the_page_keeps_changing: &[SpatialNodeIndex],
@@ -511,8 +546,13 @@ pub fn animated_transform_anchors(
             .filter(|(_, why_of_node)| **why_of_node == Some(why))
             .map(|(node, _)| node)
             .collect();
+        // Only what the page moves is shown wherever it is now, so that how sharp what is inside it has to be is known.
+        let why_node_around_keeps_node_from_space = match why {
+            WhyTransformMoves::PageKeepsChangingIt => WhyTransformMoves::CompositorAnimatesIt,
+            why => why,
+        };
         let anchor_count_before = anchors.len();
-        let mut chain_below_viewport_holds_node_that_moves = ValuesFoldedDownSpatialChains::<bool>::new();
+        let mut chain_below_viewport_holds_such_a_node = ValuesFoldedDownSpatialChains::<bool>::new();
         for &node in &nodes_that_move {
             if anchors.len() == MAXIMUM_ANIMATED_TRANSFORM_SPACE_COUNT {
                 break;
@@ -520,18 +560,16 @@ pub fn animated_transform_anchors(
             let (index, parent) = (node.0 as usize, tree.spatial_nodes[node.0 as usize].parent);
             if !matches!(tree.spatial_nodes[index].data, SpatialData::Transform(_))
                 || !stays_in_plane_by_spatial_index[index]
-                || holds_node_that_takes_space_before[index]
+                || (why == WhyTransformMoves::PageSaysItWillChange && holds_node_that_takes_space_before[index])
             {
                 continue;
             }
-            let is_outermost = parent == VISUAL_VIEWPORT_NODE_INDEX
-                || chain_below_viewport_holds_node_that_moves.value_of(
-                    tree,
-                    parent,
-                    false,
-                    |node, chain_above_holds| chain_above_holds || why_by_spatial_index[node.0 as usize] >= Some(why),
-                ) == Some(false);
-            if is_outermost && may_anchor_space(index, parent) {
+            let no_node_around_keeps_it_from_space = parent == VISUAL_VIEWPORT_NODE_INDEX
+                || chain_below_viewport_holds_such_a_node.value_of(tree, parent, false, |node, chain_above_holds| {
+                    chain_above_holds
+                        || why_by_spatial_index[node.0 as usize] >= Some(why_node_around_keeps_node_from_space)
+                }) == Some(false);
+            if no_node_around_keeps_it_from_space && may_anchor_space(index, parent) {
                 anchors.push(node);
             }
         }
@@ -558,7 +596,38 @@ pub fn animated_transform_anchors(
             }
         }
     }
-    anchors
+    with_anchors_around_others_first(tree, &anchors)
+}
+
+// `anchors` in their order, but for those that are around one before them, which come right before it.
+fn with_anchors_around_others_first(tree: &VisualContextTree, anchors: &[SpatialNodeIndex]) -> Vec<SpatialNodeIndex> {
+    let mut nearest_anchor_at_or_above = ValuesFoldedDownSpatialChains::<Option<SpatialNodeIndex>>::new();
+    let mut anchors_around_others_first: Vec<SpatialNodeIndex> = Vec::with_capacity(anchors.len());
+    let mut chain_innermost_first = Vec::new();
+    for &anchor in anchors {
+        let mut next = Some(anchor);
+        while let Some(node) = next
+            && !anchors_around_others_first.contains(&node)
+        {
+            chain_innermost_first.push(node);
+            next = nearest_anchor_at_or_above
+                .value_of(
+                    tree,
+                    tree.spatial_nodes[node.0 as usize].parent,
+                    None,
+                    |node, nearest_anchor_above| {
+                        if anchors.contains(&node) {
+                            Some(node)
+                        } else {
+                            nearest_anchor_above
+                        }
+                    },
+                )
+                .flatten();
+        }
+        anchors_around_others_first.extend(chain_innermost_first.drain(..).rev());
+    }
+    anchors_around_others_first
 }
 
 // Per spatial node, whether its subtree holds part of a 3D sorting context, and whether it holds an effect that reads

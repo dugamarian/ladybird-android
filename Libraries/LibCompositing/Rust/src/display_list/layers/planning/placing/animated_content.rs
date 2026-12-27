@@ -229,8 +229,9 @@ impl ListBeingPlaced<'_> {
 
     /// Where content of a run can show, in the raster coordinates of a space, or none where it draws nothing: where the
     /// run reaches within its clips, and where the backdrop filters around it read, or for a run of a space whose anchor
-    /// the compositor animates, wherever the animation takes the space's content, which holds what the effects around
-    /// the run that only blend draw, and what those filters read. Where that is not known, it is the whole viewport.
+    /// the compositor animates or the page moves, wherever those take the space's content, which holds what the effects
+    /// around the run that only blend draw, and what those filters read, in the nearest space around it whose anchor
+    /// neither does. Where that is not known, it is the whole viewport.
     fn where_content_of_run_can_show(
         &self,
         placed: &PlacedScene,
@@ -294,10 +295,29 @@ impl ListBeingPlaced<'_> {
         } else {
             self.sweep_animated_rect(&spaces[space.0], read_by_filters_in_animated_space)
         };
-        match placed.swept[space.0].zip(swept_read) {
-            Some((swept_reach, swept_read)) => Some((spaces[space.0].parent_index, swept_reach.united(swept_read))),
-            None => anywhere_in_viewport,
+        let Some((mut swept_reach, mut swept_read)) = placed.swept[space.0].zip(swept_read) else {
+            return anywhere_in_viewport;
+        };
+        let mut space = spaces[space.0].parent_index;
+        while is_animated_space(&spaces[space.0]) {
+            let swept_through_space = |rect: IntRect| {
+                if rect.is_empty() {
+                    Some(rect)
+                } else {
+                    self.sweep_animated_rect(&spaces[space.0], rect)
+                }
+            };
+            let Some((reach, read)) = swept_through_space(swept_reach).zip(swept_through_space(swept_read)) else {
+                return anywhere_in_viewport;
+            };
+            space = spaces[space.0].parent_index;
+            let reach_within_clips = self
+                .reach_within_fixed_clips(space, self.list.run(run_index).context)
+                .limited_to(reach);
+            swept_reach = self.geometries[space.0].part_of_extent_reached_by(reach_within_clips);
+            swept_read = read;
         }
+        Some((space, swept_reach.united(swept_read)))
     }
 
     // How far a backdrop reader reads past each pixel it draws, in device pixels, or none where that is not known, as
