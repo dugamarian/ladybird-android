@@ -142,6 +142,9 @@ class WebViewImplementation(private val view: WebView) {
     fun mouseEvent(type: Int, x: Float, y: Float, rawX: Float, rawY: Float, button: Int, wheelX: Int = 0, wheelY: Int = 0) =
         nativeMouseEvent(nativeInstance, type, x, y, rawX, rawY, button, wheelX, wheelY)
 
+    fun touchDrag(type: Int, x: Float, y: Float, rawX: Float, rawY: Float) =
+        nativeTouchDrag(nativeInstance, type, x, y, rawX, rawY)
+
     fun keyEvent(down: Boolean, key: Int, modifiers: Int, codePoint: Int) =
         nativeKeyEvent(nativeInstance, down, key, modifiers, codePoint)
 
@@ -247,6 +250,10 @@ class WebViewImplementation(private val view: WebView) {
 
     fun onScrolledToTopChange(scrolledToTop: Boolean) {
         view.isScrolledToTop = scrolledToTop
+    }
+
+    fun onTouchDragHandled(inputId: Long, keepTouch: Boolean) {
+        view.onTouchDragHandled(inputId, keepTouch)
     }
 
     /** Whether the touch scroll gesture goes to the page itself, rather than to a frame or a box in it, as the Compositor routed it. */
@@ -411,6 +418,7 @@ class WebViewImplementation(private val view: WebView) {
     private external fun nativeEndScrollGesture(instance: Long, x: Float, y: Float, rawX: Float, rawY: Float, velocityX: Float, velocityY: Float, deceleration: Float, liftFrameTimeNanos: Long)
     private external fun nativeZoomLevel(instance: Long): Float
     private external fun nativeMouseEvent(instance: Long, type: Int, x: Float, y: Float, rawX: Float, rawY: Float, button: Int, wheelX: Int, wheelY: Int)
+    private external fun nativeTouchDrag(instance: Long, type: Int, x: Float, y: Float, rawX: Float, rawY: Float): Long
     private external fun nativeKeyEvent(instance: Long, down: Boolean, key: Int, modifiers: Int, codePoint: Int)
     private external fun nativeAlertClosed(instance: Long)
     private external fun nativeConfirmClosed(instance: Long, accepted: Boolean)
@@ -456,6 +464,11 @@ class WebViewImplementation(private val view: WebView) {
         const val MOUSE_SELECT_DOWN = 5
         const val MOUSE_SELECT_MOVE = 6
         const val MOUSE_SELECT_UP = 7
+
+        const val TOUCH_DOWN = 0
+        const val TOUCH_MOVE = 1
+        const val TOUCH_UP = 2
+        const val TOUCH_CANCEL = 3
 
         const val BUTTON_NONE = 0
         const val BUTTON_PRIMARY = 1

@@ -21,6 +21,8 @@ internal class TouchScroll {
 
     var active = false
         private set
+    var startedHorizontally = false
+        private set
     var dx = 0f
         private set
     var dy = 0f
@@ -28,6 +30,7 @@ internal class TouchScroll {
 
     fun reset() {
         active = false
+        startedHorizontally = false
         axis = Axis.FREE
         dx = 0f
         dy = 0f
@@ -45,6 +48,7 @@ internal class TouchScroll {
         lastY = y
         lastMovementAt = time
         // Choose the axis before subtracting touch slop, even if the first step rounds down to zero.
+        startedHorizontally = abs(distanceX) > abs(distanceY)
         axis = when {
             abs(distanceX) <= abs(distanceY) * AXIS_LOCK_SLOPE -> Axis.VERTICAL
             abs(distanceY) <= abs(distanceX) * AXIS_LOCK_SLOPE -> Axis.HORIZONTAL
@@ -56,7 +60,7 @@ internal class TouchScroll {
         dy = alongY(distanceY * share)
         // Route by the dominant axis so a carousel cannot capture a vertical drag.
         if (axis == Axis.FREE) {
-            if (abs(dy) >= abs(dx)) {
+            if (!startedHorizontally) {
                 remainderX = dx
                 dx = 0f
             } else {

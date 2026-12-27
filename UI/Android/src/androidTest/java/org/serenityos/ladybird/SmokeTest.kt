@@ -206,14 +206,33 @@ class SmokeTest {
     }
 
     @Test
-    fun slowVerticalDragOverHorizontalCarouselScrollsThePage() {
+    fun slowVerticalDragOverHorizontalCarouselScrollsThePage() = checkCarousel("carousel")
+
+    @Test
+    fun swipeOverPassiveGalleryChangesSlideAndVerticalDragStillScrolls() = checkCarousel("gallery")
+
+    @Test
+    fun swipeClaimedByGalleryDoesNotAlsoScrollItsContainer() = checkCarousel("claimed")
+
+    private fun checkCarousel(path: String) {
         PageServer().use { server ->
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(server.url + "carousel"))
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(server.url + path))
                 .setClass(instrumentation.targetContext, LadybirdActivity::class.java)
             ActivityScenario.launch<LadybirdActivity>(intent).use { scenario ->
                 dismissDefaultBrowserPrompt()
                 val area = visiblePageArea(scenario)
                 assertTrue("Carousel never painted", waitUntil(LOAD_TIMEOUT_SECONDS) { pageColorCovers(area) })
+                val sideways = GeneralSwipeAction(Swipe.SLOW, GeneralLocation.CENTER, { view ->
+                    val start = GeneralLocation.CENTER.calculateCoordinates(view)
+                    floatArrayOf(start[0] - view.width * 0.35f, start[1] - view.width * 0.02f)
+                }, Press.FINGER)
+                onView(withId(R.id.web_container)).perform(sideways)
+                assertTrue("The horizontal swipe did not advance $path", server.advanced.await(PAINT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                scenario.onActivity {
+                    val page = it.findViewById<ViewGroup>(R.id.web_container).getChildAt(0) as WebView
+                    assertTrue("The horizontal swipe scrolled the page", page.isScrolledToTop)
+                }
+
                 val drag = GeneralSwipeAction(Swipe.SLOW, GeneralLocation.CENTER, { view ->
                     val start = GeneralLocation.CENTER.calculateCoordinates(view)
                     floatArrayOf(start[0] + view.width * 0.02f, start[1] - view.height * 0.3f)
@@ -447,31 +466,31 @@ class SmokeTest {
                 onView(withId(R.id.web_container)).perform(click())
                 expectBar(Color.TRANSPARENT)
 
-                // A transparent fill alone cannot tell whether the hidden menu leaked behind the clock.
-                // Sample the lower part of the strip, allowing for the system icons and camera cutout.
-                fun expectArticleUnderClock() {
-                    expectBar(Color.TRANSPARENT)
+                // Check the pixels too, allowing for the system icons and camera cutout.
+                fun expectUnderClock(fill: Int) {
+                    expectBar(fill)
+                    val expected = if (fill == Color.TRANSPARENT) Color.rgb(PAGE_RED, PAGE_GREEN, PAGE_BLUE) else fill
                     val strip = Rect()
                     scenario.onActivity { it.findViewById<View>(R.id.status_bar_background).getGlobalVisibleRect(strip) }
                     if (strip.isEmpty) return
                     strip.top += strip.height() / 2
-                    assertTrue("The hidden menu covered the article under the clock", waitUntil(PAINT_TIMEOUT_SECONDS) {
-                        pageColorCovers(strip, minimumPercent = 60)
+                    assertTrue("Expected 0x${expected.toUInt().toString(16)} under the clock", waitUntil(PAINT_TIMEOUT_SECONDS) {
+                        colorCovers(strip, expected, minimumPercent = 60)
                     })
                 }
 
                 // Hide a sticky menu with a negative top inset and slide it back on screen.
                 onView(withId(R.id.web_container)).perform(click())
-                expectArticleUnderClock()
+                expectUnderClock(Color.TRANSPARENT)
                 onView(withId(R.id.web_container)).perform(click())
                 expectBar(Color.rgb(0x54, 0x25, 0x41))
                 onView(withId(R.id.web_container)).perform(click())
-                expectArticleUnderClock()
+                expectUnderClock(Color.TRANSPARENT)
                 // A fixed menu translated above the viewport must disappear too.
                 onView(withId(R.id.web_container)).perform(click())
                 expectBar(Color.rgb(0x17, 0x39, 0x69))
                 onView(withId(R.id.web_container)).perform(click())
-                expectArticleUnderClock()
+                expectUnderClock(Color.TRANSPARENT)
 
                 // A reading progress track can pin above a poll. Once the poll leaves, use the
                 // track's background even when its moving fill covers the center of the screen.
@@ -482,7 +501,18 @@ class SmokeTest {
                 onView(withId(R.id.web_container)).perform(click())
                 expectBar(Color.rgb(0x42, 0x26, 0x78))
                 onView(withId(R.id.web_container)).perform(click())
-                expectArticleUnderClock()
+                expectUnderClock(Color.TRANSPARENT)
+
+                // Two rows in a collapsed fixed wrapper, then just the bottom row of a tall sticky header.
+                onView(withId(R.id.web_container)).perform(click())
+                expectUnderClock(Color.rgb(0x17, 0x39, 0x69))
+                onView(withId(R.id.web_container)).perform(click())
+                expectUnderClock(Color.rgb(0x54, 0x25, 0x41))
+                // A floating button covers the middle of the toolbar, then remains on its own.
+                onView(withId(R.id.web_container)).perform(click())
+                expectUnderClock(Color.rgb(0x18, 0x63, 0x36))
+                onView(withId(R.id.web_container)).perform(click())
+                expectUnderClock(Color.TRANSPARENT)
             }
         }
     }
@@ -608,6 +638,7 @@ class SmokeTest {
         private val socket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
         val url = "http://127.0.0.1:${socket.localPort}/"
         val scriptRan = CountDownLatch(1)
+        val advanced = CountDownLatch(1)
         val hidden = CountDownLatch(1)
         val visible = CountDownLatch(1)
         @Volatile
@@ -664,6 +695,40 @@ class SmokeTest {
                 div { width: 300vw; height: 100vh; }
             </style>
             <section><div></div></section>
+            <script>
+                const gallery = document.querySelector("section");
+                const track = gallery.firstElementChild;
+                let clicked = false;
+                gallery.onclick = () => clicked = true;
+                if (location.pathname === "/carousel") {
+                    gallery.onscroll = () => {
+                        if (gallery.scrollLeft > 20) {
+                            gallery.onscroll = null;
+                            fetch("/advanced");
+                        }
+                    };
+                } else if ("ontouchstart" in window) {
+                    const claim = location.pathname === "/claimed";
+                    if (!claim) {
+                        gallery.style.overflowX = "hidden";
+                        gallery.style.touchAction = "pan-y";
+                    }
+                    let start, moved = false, pointerMoved = false;
+                    gallery.onpointermove = e => pointerMoved = e.pointerType === "touch" && e.buttons === 1;
+                    gallery.ontouchstart = e => start = e.touches[0];
+                    gallery.addEventListener("touchmove", e => {
+                        const distance = start.clientX - e.touches[0].clientX;
+                        if (Math.abs(distance) <= Math.abs(start.clientY - e.touches[0].clientY)) return;
+                        if (claim) e.preventDefault();
+                        moved = distance > 20;
+                        track.style.transform = "translateX(" + -distance + "px)";
+                    }, { passive: !claim });
+                    gallery.ontouchend = () => requestAnimationFrame(() => {
+                        if (moved && pointerMoved && !clicked && !gallery.scrollLeft)
+                            fetch("/advanced");
+                    });
+                }
+            </script>
         """.trimIndent().toByteArray()
 
         private val pulse = """
@@ -763,6 +828,21 @@ class SmokeTest {
                             menu.remove();
                             track.remove();
                             break;
+                        case 14:
+                            menu.style.cssText = "position:fixed; inset:0 0 auto; height:0; background:transparent";
+                            menu.innerHTML = '<div style="position:absolute; inset:0 0 auto; height:56px; background:#173969"></div>' +
+                                '<div style="position:absolute; inset:56px 0 auto; height:40px; background:#422678"></div>';
+                            document.querySelector("article").before(menu);
+                            break;
+                        case 15:
+                            menu.replaceChildren();
+                            menu.style.cssText = "top:-144px; height:200px; background:#542541";
+                            break;
+                        case 16:
+                            menu.style.cssText = "margin:0 16px";
+                            document.body.appendChild(document.createElement("button"));
+                            break;
+                        case 17: menu.remove(); break;
                     }
                 });
             </script>
@@ -806,7 +886,11 @@ class SmokeTest {
                     }
                     Triple("204 No Content", "text/plain", ByteArray(0))
                 }
-                path == "/carousel" -> Triple("200 OK", "text/html; charset=utf-8", carousel)
+                path == "/carousel" || path == "/gallery" || path == "/claimed" -> Triple("200 OK", "text/html; charset=utf-8", carousel)
+                path == "/advanced" -> {
+                    advanced.countDown()
+                    Triple("204 No Content", "text/plain", ByteArray(0))
+                }
                 path == "/pulse" -> Triple("200 OK", "text/html; charset=utf-8", pulse)
                 path == "/toolbar" -> Triple("200 OK", "text/html; charset=utf-8", toolbar)
                 path == "/headers" -> Triple("200 OK", "text/html; charset=utf-8", headers)

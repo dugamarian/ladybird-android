@@ -771,6 +771,14 @@ fn event_name_of_event_handler_content_attribute(
         fly_string_raw!("onsuspend") => fly_string_raw!("suspend"),
         fly_string_raw!("ontimeupdate") => fly_string_raw!("timeupdate"),
         fly_string_raw!("ontoggle") => fly_string_raw!("toggle"),
+        #[cfg(target_os = "android")]
+        fly_string_raw!("ontouchcancel") => fly_string_raw!("touchcancel"),
+        #[cfg(target_os = "android")]
+        fly_string_raw!("ontouchend") => fly_string_raw!("touchend"),
+        #[cfg(target_os = "android")]
+        fly_string_raw!("ontouchmove") => fly_string_raw!("touchmove"),
+        #[cfg(target_os = "android")]
+        fly_string_raw!("ontouchstart") => fly_string_raw!("touchstart"),
         fly_string_raw!("ontransitioncancel") => fly_string_raw!("transitioncancel"),
         fly_string_raw!("ontransitionend") => fly_string_raw!("transitionend"),
         fly_string_raw!("ontransitionrun") => fly_string_raw!("transitionrun"),

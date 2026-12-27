@@ -53,10 +53,37 @@ class TouchScrollTest {
     @Test
     fun zeroFirstStepDoesNotLockAHorizontalDragToTheVerticalAxis() {
         scroll.start(100f, 100f, 8f, 0f, 8, 100L, maxFirstStep = 5f)
+        assertTrue(scroll.startedHorizontally)
         expectStep(0f, 0f)
         scroll.moveTo(95f, 99f, 108L)
         expectStep(5f, 0f)
         assertEquals(0f, scroll.alongY(500f), 0f)
+    }
+
+    @Test
+    fun routesBothDirectionsByTheInitialDragEvenWhenTheFingerTurns() {
+        for (sign in listOf(-1f, 1f)) {
+            scroll.start(100f, 100f, sign * 8f, 6f, 5, 100L, maxFirstStep = 5f)
+            assertTrue(scroll.startedHorizontally)
+            expectStep(sign * 4f, 0f)
+            scroll.moveTo(100f, 60f, 108L)
+            assertTrue(scroll.startedHorizontally)
+            scroll.reset()
+            assertFalse(scroll.startedHorizontally)
+        }
+    }
+
+    @Test
+    fun aVerticalOrTiedStartNeverAsksTheCarouselEvenAfterSidewaysDrift() {
+        for (x in listOf(-8f, -6f, 0f, 6f, 8f)) {
+            for (y in listOf(-8f, 8f)) {
+                scroll.start(100f, 100f, x, y, 5, 100L, maxFirstStep = 5f)
+                assertFalse(scroll.startedHorizontally)
+                assertEquals(0f, scroll.dx, 0f)
+                scroll.moveTo(60f, 100f, 108L)
+                assertFalse(scroll.startedHorizontally)
+            }
+        }
     }
 
     @Test

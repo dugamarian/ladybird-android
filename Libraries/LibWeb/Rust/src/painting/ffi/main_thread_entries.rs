@@ -427,6 +427,15 @@ pub extern "C" fn render_state_first_wheel_scrollable_box_in_containing_block_ch
     })
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn render_state_can_scroll_horizontally(
+    host: &crate::render_state::DocumentHost,
+    start: NodeSlotId,
+) -> bool {
+    let (scroller, _) = first_wheel_scrollable_box_along_axis_in_containing_block_chain(host, start, false);
+    !scroller.is_invalid()
+}
+
 /// The nearest box in the containing block chain from `start`, the box included, that the wheel can scroll along the
 /// axis, and where there is none, whether the chain passes those scrolls on past its end.
 pub(crate) fn first_wheel_scrollable_box_along_axis_in_containing_block_chain(

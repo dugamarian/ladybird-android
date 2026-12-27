@@ -24,8 +24,8 @@ enum class EventResult {
     // The event was cancelled by the page (e.g. by way of e.preventDefault()).
     Cancelled,
 
-    // The event was the first step of a touchpad gesture that the page did not cancel and that no scroller can take.
-    // The UI process may use the gesture for itself.
+    // No scroller can take the first step of a touchpad gesture or horizontal touch drag that the page didn't
+    // cancel. The UI can use the gesture itself or keep delivering the touch to the page.
     NothingToScroll,
 };
 

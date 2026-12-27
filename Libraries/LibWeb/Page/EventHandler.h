@@ -254,6 +254,7 @@ private:
         bool suppress_click { false };
         // NB: Touch delivery can continue after its PointerEvent stream has been suppressed.
         bool pointer_event_stream_suppressed { false };
+        bool received_touch_move { false };
         unsigned buttons { 0 };
         unsigned modifiers { 0 };
         Optional<CSSPixelPoint> previous_screen_position_for_movement;

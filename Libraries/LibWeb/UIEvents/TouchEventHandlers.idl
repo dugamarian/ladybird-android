@@ -1,0 +1,8 @@
+// https://w3c.github.io/touch-events/#extensions-to-the-globaleventhandlers-mixin
+// Sites use the presence of these attributes to decide whether to listen for swipes.
+partial interface mixin GlobalEventHandlers {
+    attribute EventHandler ontouchstart;
+    attribute EventHandler ontouchmove;
+    attribute EventHandler ontouchend;
+    attribute EventHandler ontouchcancel;
+};

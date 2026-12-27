@@ -85,7 +85,7 @@ public:
     void set_has_focus(bool);
     void set_visible(bool);
 
-    void mouse_event(Web::MouseEvent::Type, float x, float y, float screen_x, float screen_y, Web::UIEvents::MouseButton, int wheel_delta_x, int wheel_delta_y, bool is_touch, int click_count);
+    u64 mouse_event(Web::MouseEvent::Type, float x, float y, float screen_x, float screen_y, Web::UIEvents::MouseButton, int wheel_delta_x, int wheel_delta_y, bool is_touch, int click_count);
     void scroll_gesture_step(float x, float y, float screen_x, float screen_y, double delta_x, double delta_y);
     void end_scroll_gesture(float x, float y, float screen_x, float screen_y, Web::ScrollFlick);
     void key_event(Web::KeyEvent::Type, Web::UIEvents::KeyCode, Web::UIEvents::KeyModifier, u32 code_point);
@@ -112,6 +112,7 @@ public:
     void did_change_favicon(Optional<Gfx::ShareableBitmap> const&);
     void did_change_theme_color(Gfx::Color);
     void did_change_scrolled_to_top(bool);
+    void did_handle_touch_drag(u64 input_id, bool keep_touch);
     // Whether the touch scroll gesture that the input is part of goes to the page itself, rather than to a frame or a box
     // in it.
     void did_route_scroll_gesture(u64 input_id, bool goes_to_the_page);

@@ -1210,8 +1210,8 @@ EventResult EventHandler::handle_mousewheel(CSSPixelPoint visual_viewport_positi
     // and handle the pinch that follows it as if it were part of that scroll.
     bool moves_along_an_axis = wheel_delta_x != 0 || wheel_delta_y != 0;
     // INTEROP: No browser sends a page wheel events for what a finger scrolls. A page that scrolls by itself for wheel
-    //          events, smoothing a mouse's, would scroll a second time by them. There are no touch events for the drag of
-    //          a finger yet, though, so a page where nothing scrolls, such as a map, still gets these wheel events.
+    //          events, smoothing a mouse's, would scroll a second time by them. Gestures routed to scrolling where
+    //          nothing scrolls, such as over a map, still get these wheel events.
     bool scrolled_with_the_finger = is_touch_scroll && async_scroll_performed_default_action;
     if (wheel_event_target_node && moves_along_an_axis && !scrolled_with_the_finger) {
         dispatch_result = dispatch_wheel_event(read, *wheel_event_target_layout_node, visual_viewport_position, screen_position, button, buttons, modifiers, wheel_delta_x, wheel_delta_y, wheel_tick_120ths_x, wheel_tick_120ths_y, !async_scroll_performed_default_action);
@@ -3719,6 +3719,20 @@ EventResult EventHandler::dispatch_pointer_input(Web::MouseEvent const& input, C
     CSSPixelPoint movement;
     if (name == UIEvents::EventNames::pointermove && pointer.previous_screen_position_for_movement.has_value())
         movement = screen_position - *pointer.previous_screen_position_for_movement;
+    // A gallery can follow the finger with a transform and passive listeners. Keep delivering the touch if
+    // neither the original target's scroll chain nor a zoomed viewport can pan sideways.
+    bool nothing_to_scroll = false;
+    if (is_touch && name == UIEvents::EventNames::pointermove && !pointer.received_touch_move) {
+        pointer.received_touch_move = true;
+        if (movement.x().abs() > movement.y().abs() && original_touch_target && document->visual_viewport()->scale() <= 1) {
+            if (auto* start = original_touch_target->layout_node(read))
+                nothing_to_scroll = !Layout::RustFFI::render_state_can_scroll_horizontally(start->document_host(), Painting::committed_row_slot(*start));
+        }
+    }
+    // A platform that recognized a drag still sends touchend, but reports no tap. Do not synthesize a click
+    // (or the compatibility mouse events that would focus a control under the finger).
+    if (is_touch && name == UIEvents::EventNames::pointerup && input.click_count == 0)
+        pointer.suppress_click = true;
     pointer.previous_screen_position_for_movement = screen_position;
     pointer.last_position = PointerEventPosition { coordinates, screen_position };
     if (name == UIEvents::EventNames::pointerdown) {
@@ -3974,7 +3988,7 @@ EventResult EventHandler::dispatch_pointer_input(Web::MouseEvent const& input, C
             m_additional_pointers.remove(properties->pointer_id);
         }
     }
-    return EventResult::Handled;
+    return nothing_to_scroll && !m_touch_event_cancelled ? EventResult::NothingToScroll : EventResult::Handled;
 }
 
 // NB: The primary button was released during a chorded press, maybe where its mouseup could not reach this document.

@@ -101,6 +101,10 @@
     E(onsuspend, HTML::EventNames::suspend)                                   \
     E(ontimeupdate, HTML::EventNames::timeupdate)                             \
     E(ontoggle, HTML::EventNames::toggle)                                     \
+    E(ontouchcancel, UIEvents::EventNames::touchcancel)                       \
+    E(ontouchend, UIEvents::EventNames::touchend)                             \
+    E(ontouchmove, UIEvents::EventNames::touchmove)                           \
+    E(ontouchstart, UIEvents::EventNames::touchstart)                         \
     E(ontransitioncancel, HTML::EventNames::transitioncancel)                 \
     E(ontransitionend, HTML::EventNames::transitionend)                       \
     E(ontransitionrun, HTML::EventNames::transitionrun)                       \

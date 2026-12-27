@@ -15,6 +15,7 @@
 #include <LibCore/System.h>
 #include <LibIPC/Encoder.h>
 #include <LibIPC/Transport.h>
+#include <LibWebCommon/Page/EventResult.h>
 #include <sys/socket.h>
 
 namespace Ladybird {
@@ -434,6 +435,16 @@ void HubConnection::view_theme_color_change(u64 view_id, Gfx::Color color)
 void HubConnection::view_scrolled_to_top_change(u64 view_id, bool scrolled_to_top)
 {
     FOR_VIEW(view_id, did_change_scrolled_to_top(scrolled_to_top));
+}
+
+void HubConnection::view_finish_handling_mouse_event(u64 view_id, u64 input_id, Web::MouseEvent event, Web::EventResult result)
+{
+    // A coalesced move is dropped. The move that replaced it carries the page's answer.
+    auto const* pointer = event.pointer_data.ptr();
+    if (!pointer || pointer->pointer_type != Web::PointerType::Touch || result == Web::EventResult::Dropped)
+        return;
+    if (event.type == Web::MouseEvent::Type::MouseMove || (event.type == Web::MouseEvent::Type::MouseDown && result == Web::EventResult::Cancelled))
+        FOR_VIEW(view_id, did_handle_touch_drag(input_id, result == Web::EventResult::Cancelled || result == Web::EventResult::NothingToScroll));
 }
 
 void HubConnection::view_scroll_gesture_route(u64 view_id, u64 input_id, bool goes_to_the_page)
