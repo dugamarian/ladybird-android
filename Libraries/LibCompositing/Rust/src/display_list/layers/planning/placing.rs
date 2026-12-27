@@ -131,6 +131,9 @@ struct EffectFacts {
     why_compositor_cannot_composite: Option<WhyCompositorCannotCompositeEffect>,
     /// The root isolation effect has no reason, and no reason passes through it to the effects inside it.
     why_compositor_cannot_composite_it_or_effect_around: Option<WhyCompositorCannotCompositeEffect>,
+    /// How far past each pixel the filter of the effect reads at any sample where it may spread what it filters, in the
+    /// pixels of the deepest space of the effect.
+    read_reach_of_spreading_filter: Option<i32>,
     backdrop_reader: Option<BackdropReader>,
 }
 
@@ -159,32 +162,33 @@ struct ListBeingPlaced<'a> {
     content_shows_nowhere_by_effect_index: Vec<bool>,
 }
 
-// An animated-transform space rasters at its own scale, so a filter's read reach in tile pixels depends on the
-// filter's deepest space. If another animated transform inside that space can scale the filter, the reach is unknown.
-fn why_compositor_cannot_composite_effect(
+// How far past each pixel the filter of an effect reads where it may spread what it filters, or why the compositor cannot
+// composite the effect. An animated-transform space rasters at its own scale, so a filter's read reach in tile pixels
+// depends on the filter's deepest space. If another animated transform inside that space can scale the filter, the reach
+// is unknown.
+fn read_reach_of_spreading_filter_of(
     tree: &VisualContextTree,
     tables: &PlacementTables,
     geometries: &[RasterSpaceGeometryForPlacing],
     keyframe_filters: &KeyframeFiltersOfEffects,
     effect: EffectNodeIndex,
-) -> Option<WhyCompositorCannotCompositeEffect> {
+) -> Result<Option<i32>, WhyCompositorCannotCompositeEffect> {
     if keyframe_filters.filter_may_move_what_it_filters(tree, effect) {
-        return Some(WhyCompositorCannotCompositeEffect::FilterMovesWhatItFilters);
+        return Err(WhyCompositorCannotCompositeEffect::FilterMovesWhatItFilters);
     }
     if !filter_may_spread_at_some_sample(tree, effect) {
-        return None;
+        return Ok(None);
     }
     let spatial = tree.effect_nodes[effect.0 as usize].spatial;
     let deepest_space = tables.deepest_space_of(spatial);
-    let read_reach_in_device_pixels = (!tables.animation_samples_move_spatial_within_space(spatial, deepest_space))
+    (!tables.animation_samples_move_spatial_within_space(spatial, deepest_space))
         .then(|| {
             let effect_to_device = geometries[deepest_space.0].raster.world.draw_matrix(spatial);
             keyframe_filters.filter_read_reach_in_device_pixels(tree, effect, &effect_to_device)
         })
-        .flatten();
-    read_reach_in_device_pixels
-        .is_none()
-        .then_some(WhyCompositorCannotCompositeEffect::FilterReadsFartherThanTilesAreFollowed)
+        .flatten()
+        .map(Some)
+        .ok_or(WhyCompositorCannotCompositeEffect::FilterReadsFartherThanTilesAreFollowed)
 }
 
 // Lists effects that hold at least one run in paint order, with outer effects before inner ones.
@@ -198,16 +202,15 @@ fn effect_facts_and_effects_in_paint_order(
     let mut effect_facts: Vec<EffectFacts> = backdrop_reader_by_reading_effect_index(tree)
         .into_iter()
         .enumerate()
-        .map(|(index, backdrop_reader)| EffectFacts {
-            why_compositor_cannot_composite: why_compositor_cannot_composite_effect(
-                tree,
-                tables,
-                geometries,
-                &keyframe_filters,
-                EffectNodeIndex(index as u32),
-            ),
-            why_compositor_cannot_composite_it_or_effect_around: None,
-            backdrop_reader,
+        .map(|(index, backdrop_reader)| {
+            let effect = EffectNodeIndex(index as u32);
+            let read_reach = read_reach_of_spreading_filter_of(tree, tables, geometries, &keyframe_filters, effect);
+            EffectFacts {
+                why_compositor_cannot_composite: read_reach.err(),
+                why_compositor_cannot_composite_it_or_effect_around: None,
+                read_reach_of_spreading_filter: read_reach.ok().flatten(),
+                backdrop_reader,
+            }
         })
         .collect();
     tree.visit_effect_nodes_parents_first(|index| {

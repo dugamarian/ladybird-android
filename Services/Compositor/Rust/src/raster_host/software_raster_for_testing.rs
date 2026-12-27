@@ -6,8 +6,9 @@
 
 //! A raster host that paints into memory, so that tests can present whole frames of a context and look at their pixels
 //! without Skia or a GPU. It paints what those tests record, without antialiasing: rects and rounded rects of one
-//! color, clips, groups with an opacity, and backdrop filters. It aborts at anything else. It also counts what a frame
-//! asked of it, such as the pixels of the layers it opened, which on a GPU cost memory and fill.
+//! color, clips, groups that have an opacity, multiply or blur, and backdrop filters. It aborts at anything else. It
+//! also counts what a frame asked of it, such as the pixels of the layers it opened, which on a GPU cost memory and
+//! fill.
 //!
 //! Each pixel is painted from what its center lies in. Content at whole device pixels so comes out the same whether it
 //! is painted straight into a frame or into a tile that the frame then shows.
@@ -119,6 +120,12 @@ fn premultiplied(color: Color, opacity: f32) -> Pixel {
 
 fn source_over(source: Pixel, below: Pixel) -> Pixel {
     std::array::from_fn(|channel| source[channel] + below[channel] * (1.0 - source[3]))
+}
+
+fn multiplied_with(source: Pixel, below: Pixel) -> Pixel {
+    std::array::from_fn(|channel| {
+        source[channel] * below[channel] + source[channel] * (1.0 - below[3]) + below[channel] * (1.0 - source[3])
+    })
 }
 
 /// The pixels of a surface, or of a layer a painter opened, at the rect of the surface they are of.
@@ -272,6 +279,9 @@ struct SavedState {
 struct OpenLayer {
     bitmap: Bitmap,
     opacity: f32,
+    blend_mode: CompositingAndBlendingOperator,
+    /// How far the blur of the layer reads around each pixel, where it has one.
+    reach_of_blur: Option<IntSize>,
 }
 
 /// What one painting draws through, which `begin_painting` makes.
@@ -428,12 +438,26 @@ impl Canvas {
 
     fn push_layer(&mut self, layer: &ReplayLayer) {
         assert!(
-            layer.blend_mode == CompositingAndBlendingOperator::Normal
-                && layer.filter_bytes_size == 0
-                && !layer.shadow_color.has_value
+            matches!(
+                layer.blend_mode,
+                CompositingAndBlendingOperator::Normal | CompositingAndBlendingOperator::Multiply
+            ) && !layer.shadow_color.has_value
                 && !layer.is_masked,
-            "tests open layers that only have an opacity and filter their backdrop"
+            "tests open layers that have an opacity, multiply, blur and filter their backdrop"
         );
+        let reach_of_blur = (layer.filter_bytes_size != 0).then(|| {
+            // SAFETY: The replay lends the bytes for the call.
+            let bytes = unsafe { ak::slice_from_raw_parts(layer.filter_bytes, layer.filter_bytes_size) };
+            match Filter::deserialize(bytes) {
+                Some(Filter::Blur {
+                    radius_x,
+                    radius_y,
+                    input: None,
+                    ..
+                }) => reach_of_blur(radius_x, radius_y, self.matrix.a().abs()),
+                _ => panic!("tests filter layers with blurs alone"),
+            }
+        });
         let backdrop = (layer.backdrop_filter_bytes_size != 0).then(|| self.filtered_backdrop_of(layer));
         if layer.draws_content_onto_canvas_below {
             if let Some((region, filtered)) = &backdrop {
@@ -448,6 +472,9 @@ impl Canvas {
         }
 
         let mut bounds = self.clip.bounds;
+        if let Some(reach) = reach_of_blur {
+            bounds = bounds.inflated_edges(reach.height, reach.width, reach.height, reach.width);
+        }
         // SkiaPainter gives a layer that filters its backdrop no bounds.
         if backdrop.is_none()
             && let Some(content_bounds) = layer.content_bounds.get()
@@ -477,6 +504,8 @@ impl Canvas {
         self.layers.push(OpenLayer {
             bitmap,
             opacity: layer.opacity,
+            blend_mode: layer.blend_mode,
+            reach_of_blur,
         });
     }
 
@@ -524,19 +553,47 @@ impl Canvas {
             .then(|| self.layers.pop().expect("the layer that the push opened"));
         self.matrix = saved.matrix;
         self.clip = saved.clip;
-        if let Some(OpenLayer { bitmap, opacity }) = layer {
-            self.paint_pixels(bitmap.rect, |x, y, below| {
-                Some(source_over(
-                    bitmap.pixel_at(x, y).map(|channel| channel * opacity),
-                    below,
-                ))
+        let Some(OpenLayer {
+            mut bitmap,
+            opacity,
+            blend_mode,
+            reach_of_blur,
+        }) = layer
+        else {
+            return;
+        };
+        if let Some(reach) = reach_of_blur.filter(|_| PAINTS_PIXELS.get()) {
+            let shown = bitmap
+                .rect
+                .inflated_edges(reach.height, reach.width, reach.height, reach.width)
+                .intersected(self.clip.bounds);
+            bitmap = blurred_within(shown, reach, None, &|x, y| {
+                if bitmap.rect.contains_point(IntPoint { x, y }) {
+                    bitmap.pixel_at(x, y)
+                } else {
+                    TRANSPARENT_PIXEL
+                }
             });
         }
+        let blend = match blend_mode {
+            CompositingAndBlendingOperator::Multiply => multiplied_with,
+            _ => source_over,
+        };
+        self.paint_pixels(bitmap.rect, |x, y, below| {
+            Some(blend(bitmap.pixel_at(x, y).map(|channel| channel * opacity), below))
+        });
     }
 }
 
-/// The filter's output over the pixels of `shown`, whose blurs mirror at the edges of `edge` where it has one. A blur
-/// here averages the pixels within three of its deviations, which is as far as one reads.
+/// How far a blur reads around each pixel, which it averages the pixels within here: three of its deviations.
+fn reach_of_blur(radius_x: f32, radius_y: f32, scale: f32) -> IntSize {
+    IntSize {
+        width: (3.0 * radius_x * scale).ceil() as i32,
+        height: (3.0 * radius_y * scale).ceil() as i32,
+    }
+}
+
+/// The filter's output over the pixels of `shown`, whose blurs mirror at the edges of `edge` where it has one.
 fn filtered_within(
     filter: &Filter,
     scale: f32,
@@ -560,18 +617,8 @@ fn filtered_within(
             mirrors_at_backdrop_edge,
             input: None,
         } => {
-            let reach_x = (3.0 * radius_x * scale).ceil() as i32;
-            let reach_y = (3.0 * radius_y * scale).ceil() as i32;
             let edge = mirrors_at_backdrop_edge.then(|| edge.expect("a blur() mirrors at an edge"));
-            return blurred_within(
-                shown,
-                IntSize {
-                    width: reach_x,
-                    height: reach_y,
-                },
-                edge,
-                read,
-            );
+            return blurred_within(shown, reach_of_blur(*radius_x, *radius_y, scale), edge, read);
         }
         Filter::Saturate { value, input: None } => set_each(&|x, y| {
             let [red, green, blue, alpha] = read(x, y);
@@ -1272,8 +1319,12 @@ const LARGEST_ROUNDING_OF_A_CHANNEL: f32 = 1.0 / 512.0;
 
 /// The bounds of the pixels that differ between two surfaces of one size.
 pub(crate) fn bounds_of_differing_pixels(surface: &Bitmap, other: &Bitmap) -> IntRect {
+    bounds_of_pixels_differing_within(surface.rect(), surface, other)
+}
+
+/// The bounds of the pixels of `rect` that differ between two surfaces of one size.
+pub(crate) fn bounds_of_pixels_differing_within(rect: IntRect, surface: &Bitmap, other: &Bitmap) -> IntRect {
     assert_eq!(surface.rect(), other.rect());
-    let rect = surface.rect();
     let mut bounds = IntRect::default();
     for y in rect.y..rect.bottom() {
         for x in rect.x..rect.right() {

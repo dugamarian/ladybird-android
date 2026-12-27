@@ -280,7 +280,8 @@ impl PageBuilder {
                 .unwrap(),
             ]),
         };
-        self.tree.set_visual_animations(vec![VisualAnimation {
+        let mut animations = self.tree.visual_animations().to_vec();
+        animations.push(VisualAnimation {
             target_kind: FfiVisualAnimationTargetKind::Transform,
             node_indices: vec![moved_box.spatial.0],
             timing: AnimationEffectTiming {
@@ -289,7 +290,8 @@ impl PageBuilder {
             },
             keyframes: vec![keyframe(0.0, 0.0), keyframe(1.0, by)],
             ..VisualAnimation::default()
-        }]);
+        });
+        self.tree.set_visual_animations(animations);
     }
 
     /// Has the compositor fade a group out and back in over a second, over and over.
@@ -315,6 +317,20 @@ impl PageBuilder {
 
     pub(crate) fn group(&mut self, parent: ContextRef, opacity: f32) -> ContextRef {
         self.tree.append_effect_node_under(parent, group_of_opacity(opacity))
+    }
+
+    pub(crate) fn blurred(&mut self, parent: ContextRef, blur: f32) -> ContextRef {
+        self.group_with(parent, |effects| {
+            effects.filter = Some(Arc::new(Filter::blur(blur, blur, None).serialize()));
+        })
+    }
+
+    fn group_with(&mut self, parent: ContextRef, change: impl FnOnce(&mut EffectsData)) -> ContextRef {
+        let mut group = group_of_opacity(1.0);
+        if let EffectNodeData::Effects(effects) = &mut group {
+            change(effects);
+        }
+        self.tree.append_effect_node_under(parent, group)
     }
 
     pub(crate) fn frosted(&mut self, parent: ContextRef, region: IntRect, radius: i32, blur: f32) -> ContextRef {

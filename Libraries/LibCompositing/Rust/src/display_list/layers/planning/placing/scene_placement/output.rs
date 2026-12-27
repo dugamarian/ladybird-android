@@ -18,6 +18,7 @@ struct OpenGroup<'a> {
 fn empty_painted_layer(placement: LayerPlacement) -> CompositingNode {
     CompositingNode::Painted(PaintedLayer {
         placement,
+        composite_clips_inside_effect: None,
         reach: IntRect::default(),
         runs: Vec::new(),
     })
@@ -164,7 +165,60 @@ impl ScenePlacement<'_, '_> {
         if deepest > MAXIMUM_NESTING_OF_COMPOSITED_EFFECTS {
             return Err(WhyListIsOneLayer::CompositedEffectsNestTooDeep);
         }
+        self.leave_clips_around_effects_to_them(&mut groups);
         Ok(groups)
+    }
+
+    // A frame applies the clips that an effect is entered within to what it composites of the effect. Were the layers
+    // inside the effect composited within them too, a blur would spread the edge the clips cut into view, and pixels
+    // that a rounded corner covers in part would be covered less.
+    fn leave_clips_around_effects_to_them(&self, groups: &mut [GroupChildren]) {
+        let effect_of_groups: Vec<_> = groups
+            .iter()
+            .flat_map(|group| &group.0)
+            .filter_map(|node| match node {
+                CompositingNode::EffectGroup { effect, children, .. } => Some((*children, *effect)),
+                _ => None,
+            })
+            .collect();
+        for (group, effect) in effect_of_groups {
+            let clip_around_effect = self.placing.tree.effect_output_clip(effect);
+            if clip_around_effect.is_none() {
+                continue;
+            }
+            for node in &mut groups[group.0].0 {
+                if let CompositingNode::Painted(layer) = node {
+                    layer.composite_clips_inside_effect =
+                        self.composite_clips_of_layer_inside(clip_around_effect, layer);
+                }
+            }
+        }
+    }
+
+    // None where all the clips the layer is composited within are inside `clip`.
+    fn composite_clips_of_layer_inside(
+        &self,
+        clip: ClipNodeIndex,
+        layer: &PaintedLayer,
+    ) -> Option<Arc<[CompositeClip]>> {
+        if layer.placement.composite_clips.is_empty() {
+            return None;
+        }
+        let p = self.placing;
+        let clips_of_content = layer
+            .runs
+            .iter()
+            .cloned()
+            .flatten()
+            .map(|run_index| p.list.run(run_index).context.clip);
+        let clips = p.tables.composite_clips_up_to(
+            p.tree,
+            p.geometries,
+            clips_of_content,
+            clip,
+            layer.placement.raster_space_index,
+        )?;
+        (clips[..] != layer.placement.composite_clips[..]).then(|| clips.into())
     }
 
     // Emits the layers of the planes of a 3D rendering context into `container`, inside groups for the effects composited

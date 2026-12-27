@@ -40,6 +40,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+mod blurred_groups;
+
 const FRAME_INTERVAL: Duration = Duration::from_microseconds(8333);
 
 unsafe extern "C" fn post_message(_: *mut c_void, _: u64, _: ak::Span<'_, u8>, _: ak::Span<'_, RawAttachment>) {}

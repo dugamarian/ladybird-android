@@ -13,7 +13,7 @@
 use super::frame_statistics::TileTotals;
 use super::layer_overlay::{ModelTile, RasterCause};
 use super::layers::LayerCompositingInFrame;
-use super::{PresentingEnvironment, inflated, size_of};
+use super::{PresentingEnvironment, size_of};
 use crate::host::ContextTimer;
 use crate::raster_host::{RasterHost, SurfaceBlend, SurfaceSampling};
 use crate::surfaces::painting_surface::{PaintingSurface, PixelRange};
@@ -496,9 +496,10 @@ impl LayerTiles {
         let rect_shown_in_layer_space =
             compositing.rect_shown_in_layer_space(viewport_rect, composited_filter_read_reach);
         let in_frame_as_far_as_filters_around_layer_read = |rect_in_layer_space: IntRect| {
-            compositing.rect_in_frame(
-                inflated(rect_in_layer_space, composited_filter_read_reach),
+            compositing.rect_in_frame_as_filters_spread_it(
+                rect_in_layer_space,
                 viewport_rect,
+                composited_filter_read_reach,
             )
         };
         let mut stale_rect = IntRect::default();

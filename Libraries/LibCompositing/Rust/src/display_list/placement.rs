@@ -201,6 +201,12 @@ impl CompositeClip {
     pub fn is_plain_rect(&self) -> bool {
         !self.is_rounded() && self.path.is_none()
     }
+
+    /// The rect of the clip in the viewport, where a frame composites each raster space at `composite_offsets`.
+    pub fn rect_in_viewport(&self, composite_offsets: &[IntPoint]) -> IntRect {
+        let offset = composite_offsets[self.raster_space_index.0];
+        self.rect.translated(offset.x, offset.y)
+    }
 }
 
 /// A path that rasters of content are clipped to as they are composited. The path stays in the coordinates of its clip

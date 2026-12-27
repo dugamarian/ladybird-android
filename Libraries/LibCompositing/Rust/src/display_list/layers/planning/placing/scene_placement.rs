@@ -334,6 +334,52 @@ impl ScenePlacement<'_, '_> {
         self.placing.geometries[space.0].part_of_extent_reached_by(reach)
     }
 
+    // Where the group of an effect in `space` shows its runs, which its layers show within `reach`. That holds what the
+    // filter of the effect spreads, but for what the clips inside the effect cut of it that the layers are composited
+    // within, past which the filter spreads what they leave.
+    fn reach_past_clips_inside_group(
+        &self,
+        effect_context: ContextRef,
+        mut runs: Range<usize>,
+        space: RasterSpaceIndex,
+        reach: IntRect,
+    ) -> IntRect {
+        let p = self.placing;
+        let Some(read_reach) = p.facts_of(effect_context.effect).read_reach_of_spreading_filter else {
+            return reach;
+        };
+        let spaces = self.graph.spaces;
+        let clips_of_run_between_its_raster_and_group = |run_index: usize| {
+            let composite_clips = &self.result.placement.runs[run_index].location.composite_clips;
+            (composite_clips.iter()).filter(|clip| space_is_ancestor_or_self(spaces, space, clip.raster_space_index))
+        };
+        if runs
+            .clone()
+            .all(|run_index| clips_of_run_between_its_raster_and_group(run_index).next().is_none())
+        {
+            return reach;
+        }
+        let space_of_effect = p.tables.deepest_space_of(effect_context.spatial);
+        let effect_is_as_large_in_space = space_and_ancestors_below_viewport(spaces, space_of_effect)
+            .take_while(|&space_of_effect| space_of_effect != space)
+            .all(|space_of_effect| {
+                let space = &spaces[space_of_effect.0];
+                space.raster_root().is_none() && !space.is_of_a_plane()
+            });
+        // A clip inside the effect and one around it that share nothing leave an empty rect together, which does not
+        // tell how far they are apart.
+        let some_clips_share_nothing =
+            runs.any(|run_index| clips_of_run_between_its_raster_and_group(run_index).any(|clip| clip.rect.is_empty()));
+        let reach_within_clips_around_effect = p.reach_within_fixed_clips(space, effect_context);
+        let spread = if effect_is_as_large_in_space && !some_clips_share_nothing && !reach.is_empty() {
+            let spread_past_clips = reach.inflated_edges(read_reach, read_reach, read_reach, read_reach);
+            reach_within_clips_around_effect.limited_to(spread_past_clips)
+        } else {
+            reach_within_clips_around_effect
+        };
+        p.geometries[space.0].part_of_extent_reached_by(spread)
+    }
+
     fn nearest_space_outside_planes(&self, mut space: RasterSpaceIndex) -> RasterSpaceIndex {
         while self.graph.spaces[space.0].is_of_a_plane() {
             space = self.graph.spaces[space.0].parent_index;
@@ -628,6 +674,10 @@ impl ScenePlacement<'_, '_> {
                         result.reach = result
                             .reach
                             .united(p.geometries[space.0].part_of_extent_reached_by(reach));
+                    }
+                    if result.group.is_some() {
+                        result.reach =
+                            self.reach_past_clips_inside_group(effect_context, runs.clone(), space, result.reach);
                     }
                 }
                 if let Some(reader) = p.facts_of(*effect).backdrop_reader {

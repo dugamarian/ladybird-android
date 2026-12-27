@@ -308,6 +308,9 @@ pub struct LayerPlacement {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaintedLayer {
     pub placement: LayerPlacement,
+    /// Of the clips of the placement, those inside the innermost effect that a frame composites around the layer. The
+    /// frame applies the others as it composites that effect. None where all of them are inside it.
+    pub composite_clips_inside_effect: Option<Arc<[CompositeClip]>>,
     pub reach: IntRect,
     /// Disjoint ranges of runs in list order.
     pub runs: Vec<Range<usize>>,
@@ -383,6 +386,14 @@ pub struct EffectGroup<'a> {
     pub filter_spreads_what_it_composites: bool,
 }
 
+/// How far past each pixel the filters that a frame composites around a group or a layer read, added up.
+pub struct SummedReadReachesOfFilters {
+    /// By the index of the group.
+    pub around_groups: Vec<i32>,
+    /// By the index of the layer.
+    pub around_layers: Vec<i32>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LayerContent<'a> {
     Painted(&'a [Range<usize>]),
@@ -403,6 +414,8 @@ impl<'a> LayerContent<'a> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layer<'a> {
     pub placement: &'a LayerPlacement,
+    /// Of the clips of the placement, those inside the innermost effect that a frame composites around the layer.
+    pub composite_clips_inside_effect: &'a [CompositeClip],
     pub identity: LayerIdentity,
     pub group: Option<GroupIndex>,
     pub reach: IntRect,
@@ -743,6 +756,7 @@ impl LayerStack {
         Self {
             tree: vec![GroupChildren(vec![CompositingNode::Painted(PaintedLayer {
                 placement,
+                composite_clips_inside_effect: None,
                 reach: viewport_rect,
                 runs: std::iter::once(0..run_count).collect(),
             })])],
@@ -915,8 +929,14 @@ impl LayerStack {
             }
             CompositingNode::EffectGroup { .. } => unreachable!("a leaf index refers to a layer"),
         };
+        let placement = node.placement();
+        let composite_clips_inside_effect = match node {
+            CompositingNode::Painted(layer) => layer.composite_clips_inside_effect.as_deref(),
+            _ => None,
+        };
         Layer {
-            placement: node.placement(),
+            placement,
+            composite_clips_inside_effect: composite_clips_inside_effect.unwrap_or(&placement.composite_clips),
             identity,
             group: (address.group.0 != 0).then_some(address.group),
             reach,
@@ -972,11 +992,11 @@ impl LayerStack {
                 _ => {}
             }
         }
-        let scale_clips = |placement: &mut LayerPlacement| {
-            if placement.composite_clips.is_empty() {
+        let scale_clips = |clips: &mut Arc<[CompositeClip]>| {
+            if clips.is_empty() {
                 return;
             }
-            for clip in Arc::make_mut(&mut placement.composite_clips) {
+            for clip in Arc::make_mut(clips) {
                 clip.rect = scaled(clip.rect);
                 clip.corner_radii = corner_radii_at_raster_scale(clip.corner_radii, factor);
                 clip.path = clip.path.as_ref().map(|path| path.scaled(factor as f32));
@@ -986,6 +1006,9 @@ impl LayerStack {
             let placement = match node {
                 CompositingNode::Painted(layer) => {
                     layer.reach = scaled(layer.reach);
+                    if let Some(clips) = &mut layer.composite_clips_inside_effect {
+                        scale_clips(clips);
+                    }
                     &mut layer.placement
                 }
                 CompositingNode::Foreign { placement, media } => {
@@ -997,7 +1020,7 @@ impl LayerStack {
                     placement
                 }
             };
-            scale_clips(placement);
+            scale_clips(&mut placement.composite_clips);
         }
         for swept_reach in stack.swept_reach_in_parent_space_by_space_index.iter_mut().flatten() {
             *swept_reach = scaled(*swept_reach);
@@ -1194,13 +1217,32 @@ impl LayerStack {
             .collect()
     }
 
-    /// The clip a layer's raster is composited within, in the viewport, or none for no clip.
+    /// The clip a layer's raster is composited within, in the viewport, inside the innermost effect that a frame
+    /// composites around the layer, or none for no clip. The frame applies the clips around that effect to what the
+    /// effect makes of the layer, so of what they leave out, the raster shows as much as the filters around the layer
+    /// read, which read as far as `read_reach_of_filters_around_layer` together.
     pub fn composite_clip_of_layer_in_viewport(
         &self,
         layer_index: LayerIndex,
         composite_offsets: &[IntPoint],
+        read_reach_of_filters_around_layer: i32,
     ) -> Option<IntRect> {
-        self.composite_clip_of_node_in_viewport(self.layer(layer_index).placement, composite_offsets)
+        let layer = self.layer(layer_index);
+        let read_reach = read_reach_of_filters_around_layer;
+        // A clip inside the effect and one around it that share nothing leave an empty rect together, which does not
+        // tell how far they are apart.
+        let clips_as_far_as_filters_read = (layer.placement.composite_clips.iter())
+            .filter(|clip| read_reach == 0 || !clip.rect.is_empty())
+            .map(|clip| {
+                clip.rect_in_viewport(composite_offsets)
+                    .inflated_edges(read_reach, read_reach, read_reach, read_reach)
+            });
+        layer
+            .composite_clips_inside_effect
+            .iter()
+            .map(|clip| clip.rect_in_viewport(composite_offsets))
+            .chain(clips_as_far_as_filters_read)
+            .reduce(IntRect::intersected)
     }
 
     /// The clip the rasters of a node are composited within, in the viewport, or none for no clip.
@@ -1212,28 +1254,19 @@ impl LayerStack {
         placement
             .composite_clips
             .iter()
-            .fold(None, |intersection_so_far, clip| {
-                let clip_rect_in_viewport = clip.rect.translated(
-                    composite_offsets[clip.raster_space_index.0].x,
-                    composite_offsets[clip.raster_space_index.0].y,
-                );
-                Some(
-                    intersection_so_far.map_or(clip_rect_in_viewport, |intersection_so_far: IntRect| {
-                        intersection_so_far.intersected(clip_rect_in_viewport)
-                    }),
-                )
-            })
+            .map(|clip| clip.rect_in_viewport(composite_offsets))
+            .reduce(IntRect::intersected)
     }
 
-    /// The paths of the composite clips of a node, in the viewport, which the clip of
-    /// `composite_clip_of_node_in_viewport` bounds.
-    pub fn paths_of_composite_clips_of_node_in_viewport(
+    /// The paths of the composite clips that the raster of a layer is composited within inside the innermost effect
+    /// around it, in the viewport, which the clip of `composite_clip_of_layer_in_viewport` bounds.
+    pub fn paths_of_composite_clips_of_layer_in_viewport(
         &self,
-        placement: &LayerPlacement,
+        layer_index: LayerIndex,
         composite_offsets: &[IntPoint],
     ) -> Vec<CompositeClipPath> {
-        placement
-            .composite_clips
+        self.layer(layer_index)
+            .composite_clips_inside_effect
             .iter()
             .filter_map(|clip| {
                 let offset = composite_offsets[clip.raster_space_index.0];
@@ -1242,21 +1275,18 @@ impl LayerStack {
             .collect()
     }
 
-    /// The rounded composite clips of a node, in the viewport, which the clip of `composite_clip_of_node_in_viewport`
-    /// bounds.
-    pub fn rounded_composite_clips_of_node_in_viewport(
+    /// The rounded composite clips that the raster of a layer is composited within inside the innermost effect around
+    /// it, in the viewport, which the clip of `composite_clip_of_layer_in_viewport` bounds.
+    pub fn rounded_composite_clips_of_layer_in_viewport(
         &self,
-        placement: &LayerPlacement,
+        layer_index: LayerIndex,
         composite_offsets: &[IntPoint],
     ) -> Vec<(IntRect, CornerRadii)> {
-        placement
-            .composite_clips
+        self.layer(layer_index)
+            .composite_clips_inside_effect
             .iter()
             .filter(|clip| clip.is_rounded())
-            .map(|clip| {
-                let offset = composite_offsets[clip.raster_space_index.0];
-                (clip.rect.translated(offset.x, offset.y), clip.corner_radii)
-            })
+            .map(|clip| (clip.rect_in_viewport(composite_offsets), clip.corner_radii))
             .collect()
     }
 
@@ -1272,18 +1302,26 @@ impl LayerStack {
         self.layer(layer).group.map(|index| self.group(index).effect)
     }
 
-    pub fn summed_read_reach_of_composited_filters_by_layer(
+    /// Sums up what `read` gives of each effect that a frame composites, which is how far its filter reads past each
+    /// pixel.
+    pub fn summed_read_reaches_of_composited_filters(
         &self,
-        mut read: impl FnMut(GroupIndex, EffectNodeIndex) -> i32,
-    ) -> Vec<i32> {
-        let mut sums = vec![0i32; self.tree.len()];
+        mut read: impl FnMut(EffectNodeIndex) -> i32,
+    ) -> SummedReadReachesOfFilters {
+        let mut around_groups = vec![0i32; self.tree.len()];
+        let mut at_and_around_groups = vec![0i32; self.tree.len()];
         let limit = LARGEST_SUMMED_READ_REACH_OF_COMPOSITED_FILTERS_IN_DEVICE_PIXELS.saturating_mul(self.raster_scale);
         for group in self.groups() {
-            sums[group.group_index.0] = sums[group.parent.unwrap_or_default().0]
-                .saturating_add(read(group.group_index, group.effect))
-                .min(limit);
+            let around = at_and_around_groups[group.parent.unwrap_or_default().0];
+            around_groups[group.group_index.0] = around;
+            at_and_around_groups[group.group_index.0] = around.saturating_add(read(group.effect)).min(limit);
         }
-        self.leaves.iter().map(|leaf| sums[leaf.address.group.0]).collect()
+        SummedReadReachesOfFilters {
+            around_groups,
+            around_layers: (self.leaves.iter())
+                .map(|leaf| at_and_around_groups[leaf.address.group.0])
+                .collect(),
+        }
     }
 
     // A layer of a space whose anchor the compositor animates is taken to be anywhere the animation can take it, so
@@ -1326,7 +1364,7 @@ impl LayerStack {
             let composite_offset = composite_offsets[raster_space_index_of_reach.0];
             reach_in_raster_space.translated(composite_offset.x, composite_offset.y)
         };
-        match self.composite_clip_of_layer_in_viewport(layer_index, composite_offsets) {
+        match self.composite_clip_of_node_in_viewport(node, composite_offsets) {
             Some(clip) => reach_in_viewport.intersected(clip),
             None => reach_in_viewport,
         }

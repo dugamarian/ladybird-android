@@ -22,7 +22,7 @@ use crate::display_list::placement::{
     enclosing_int_rect_within_extent_limit, space_is_ancestor_or_self, translation_if_only_translates,
 };
 use crate::display_list::reach::Reach;
-use crate::fast_hash::FastMap;
+use crate::fast_hash::{FastMap, FastSet};
 use crate::visual_context::{ClipNode, ClipNodeData, EffectNodeData, SpatialNodeTransforms, VisualContextTree};
 use libgfx_rust::{AffineTransform, IntRect};
 use std::cell::RefCell;
@@ -112,6 +112,10 @@ pub(super) fn composite_clips_as_a_node_keeps_them(clips: &[CompositeClip]) -> V
         clips_of_node.extend(rounded_or_path_clips_cutting_into_bounds().cloned());
     }
     clips_of_node
+}
+
+fn holds_more_rounded_clips_and_paths_than_a_node_may(clips: &[CompositeClip]) -> bool {
+    clips.iter().filter(|clip| !clip.is_plain_rect()).count() > MAXIMUM_ROUNDED_OR_PATH_COMPOSITE_CLIP_COUNT_OF_NODE
 }
 
 pub(super) fn lowest_common_ancestor_space(
@@ -357,11 +361,7 @@ impl PlacementTables {
         if composite_clips.is_empty() {
             return Some(Arc::default());
         }
-        let rounded_or_path_clip_count = composite_clips
-            .iter()
-            .filter(|clip: &&CompositeClip| !clip.is_plain_rect())
-            .count();
-        if rounded_or_path_clip_count > MAXIMUM_ROUNDED_OR_PATH_COMPOSITE_CLIP_COUNT_OF_NODE {
+        if holds_more_rounded_clips_and_paths_than_a_node_may(&composite_clips) {
             return None;
         }
         while !backdrop.is_none() {
@@ -383,6 +383,37 @@ impl PlacementTables {
             kept_clips: kept_clips.clone(),
         });
         Some(kept_clips)
+    }
+
+    /// Of the clips that a raster of `space` is composited within where it holds content clipped to each of
+    /// `clips_of_content`, those up to `end_clip`, which every one of these is in, as a node keeps them. None where a
+    /// frame would not composite within so many.
+    pub fn composite_clips_up_to(
+        &self,
+        tree: &VisualContextTree,
+        geometries: &[RasterSpaceGeometryForPlacing],
+        clips_of_content: impl Iterator<Item = ClipNodeIndex>,
+        end_clip: ClipNodeIndex,
+        space: RasterSpaceIndex,
+    ) -> Option<Vec<CompositeClip>> {
+        let mut clips_followed = FastSet::default();
+        let mut composite_clips = Vec::new();
+        for clip_of_content in clips_of_content {
+            for clip in tree
+                .clip_chain_from(clip_of_content)
+                .take_while(|&clip| clip != end_clip && clips_followed.insert(clip))
+            {
+                if !geometries[space.0].raster.clip_is_left_to_composite(clip) {
+                    continue;
+                }
+                let composite_clip = self.composite_form_of_clip(&tree.clip_nodes[clip.0 as usize], geometries)?;
+                if !composite_clips.contains(&composite_clip) {
+                    composite_clips.push(composite_clip);
+                }
+            }
+        }
+        let composite_clips = composite_clips_as_a_node_keeps_them(&composite_clips);
+        (!holds_more_rounded_clips_and_paths_than_a_node_may(&composite_clips)).then_some(composite_clips)
     }
 
     fn composite_clips_cut_nothing_backdrop_filter_reads(
