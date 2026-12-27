@@ -8,8 +8,9 @@
 //! layer of their own, and those that the page keeps changing and that can be composited as groups.
 //! Children precede their parent in the arena, including for arbitrarily deep effect chains.
 //!
-//! WebContent paints what an effect that replays into a layer of its own applies to as one stretch of the list. A list
-//! that enters such an effect twice, or whose depth sort replays some of what such an effect applies to, has no scene.
+//! WebContent paints what either kind of effect applies to as one stretch of the list, as the box that has the effect is
+//! a stacking context, also while its opacity or filter leaves its content as it is. A list that enters such an effect
+//! twice, or whose depth sort replays some of what such an effect applies to, has no scene.
 
 use super::*;
 use std::ops::Range;
