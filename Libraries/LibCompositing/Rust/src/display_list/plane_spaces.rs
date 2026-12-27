@@ -18,9 +18,10 @@ use std::collections::HashMap;
 /// The most planes that get spaces of their own. A context whose planes do not all fit within it gets none, and is
 /// placed in the space around it and sorted by depth in each raster of that space.
 pub const MAXIMUM_PLANE_SPACE_COUNT: usize = 512;
-// A half octave per step, from 1/16 to 4.
-const SMALLEST_RASTER_SCALE_STEP: i32 = -8;
-const LARGEST_RASTER_SCALE_STEP: i32 = 4;
+// A half octave per step, the first of which is 1/16.
+const FIRST_RASTER_SCALE_STEP: i32 = -8;
+// A perspective can magnify the near side of a plane far more than the rest of it.
+const LARGEST_RASTER_SCALE_OF_PLANE: f32 = 4.0;
 // A plane magnified this little past a step is rastered at that step, as a perspective far from the plane magnifies its
 // near side a little past the scale of its box.
 const MAGNIFICATION_A_STEP_TAKES_PAST_ITS_SCALE: f32 = 1.0 + 1.0 / 64.0;
@@ -89,10 +90,11 @@ fn scale_of_step(step: i32) -> f32 {
     }
 }
 
-fn step_at_or_above(scale: f32) -> i32 {
-    (SMALLEST_RASTER_SCALE_STEP..=LARGEST_RASTER_SCALE_STEP)
-        .find(|&step| scale_of_step(step) >= scale)
-        .unwrap_or(LARGEST_RASTER_SCALE_STEP)
+fn first_step_at_or_above(scale: f32, largest_step: f32) -> f32 {
+    (FIRST_RASTER_SCALE_STEP..)
+        .map(scale_of_step)
+        .find(|&step| step >= scale || step >= largest_step)
+        .unwrap_or(largest_step)
 }
 
 /// How many times at most `matrix` magnifies lengths along either axis of the plane at the corners of `rect`, which is
@@ -147,15 +149,20 @@ pub(crate) fn raster_scale_of_plane(
     else {
         return earlier_raster_scale.unwrap_or(1.0);
     };
-    raster_scale_in_steps(magnification, earlier_raster_scale)
+    raster_scale_in_steps(magnification, LARGEST_RASTER_SCALE_OF_PLANE, earlier_raster_scale)
 }
 
 /// The scale content magnified `magnification` times is rastered at in a space of its own: the magnification rounded up
-/// to a step of a half octave unless it is just past one, or `earlier_raster_scale`, the scale the content was rastered
-/// at, while the magnification is at most just past that and it is at most twice the step.
-pub(crate) fn raster_scale_in_steps(magnification: f32, earlier_raster_scale: Option<f32>) -> f32 {
+/// to a step of a half octave, at most the step `largest_raster_scale`, unless it is just past one, or
+/// `earlier_raster_scale`, the scale the content was rastered at, while the magnification is at most just past that and
+/// it is at most twice the step.
+pub(crate) fn raster_scale_in_steps(
+    magnification: f32,
+    largest_raster_scale: f32,
+    earlier_raster_scale: Option<f32>,
+) -> f32 {
     let smallest_scale_taking_magnification = magnification / MAGNIFICATION_A_STEP_TAKES_PAST_ITS_SCALE;
-    let step = scale_of_step(step_at_or_above(smallest_scale_taking_magnification));
+    let step = first_step_at_or_above(smallest_scale_taking_magnification, largest_raster_scale);
     match earlier_raster_scale {
         Some(earlier) if smallest_scale_taking_magnification <= earlier && earlier <= 2.0 * step => earlier,
         _ => step,
@@ -188,7 +195,7 @@ mod tests {
     use super::*;
     use crate::visual_context::TransformData;
     use crate::visual_context::test_nodes::transform;
-    use libgfx_rust::translation_matrix;
+    use libgfx_rust::{scale_matrix, translation_matrix};
 
     fn plane(matrix: FloatMatrix4x4, root: SpatialNodeIndex) -> SpatialData {
         SpatialData::Transform(TransformData {
@@ -258,6 +265,12 @@ mod tests {
             std::f32::consts::SQRT_2
         );
         assert_eq!(raster_scale_of_plane(&tree, at_rest, Some(4.0)), 1.0);
+        let magnified_more_than_planes_are_rastered_for =
+            tree.append_spatial(plane(scale_matrix(8.0, 8.0, 1.0), root), root);
+        assert_eq!(
+            raster_scale_of_plane(&tree, magnified_more_than_planes_are_rastered_for, None),
+            LARGEST_RASTER_SCALE_OF_PLANE
+        );
         assert_eq!(
             raster_scale_of_plane(&tree, magnified, Some(1.0)),
             std::f32::consts::SQRT_2

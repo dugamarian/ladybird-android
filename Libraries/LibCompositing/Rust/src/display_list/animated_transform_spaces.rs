@@ -24,7 +24,9 @@ pub const MAXIMUM_ANIMATED_TRANSFORM_SPACE_COUNT: usize = 32;
 const LARGEST_RASTER_SCALE_PAST_PARENT_SCALE: f32 = 4.0;
 pub(crate) const SMALLEST_RASTER_SCALE: f32 = 1.0 / 64.0;
 const RASTER_SCALE_STEPS_PER_UNIT: f32 = 64.0;
-const LARGEST_RASTER_SCALE_SHOWN_PIXEL_FOR_PIXEL: f32 = 4.0;
+// A step of the scales in steps. Content that its transforms keep in the plane shows about as many pixels of a raster at
+// the scale they show it at as the frame has, however large that is.
+const LARGEST_RASTER_SCALE_OF_TRANSFORM_THE_PAGE_CHANGES: f32 = 64.0;
 
 /// How far the page can move a box that it keeps moving from where a plan of layers was made for it while the plan still
 /// holds, in device pixels along either axis. A plan takes such a box to show anywhere within as far, so that a page
@@ -273,7 +275,11 @@ pub(crate) fn raster_of_transform_the_page_changes(
 ) -> RasterOfTransform {
     let scale = largest_axis_scale(matrix_from_root_to_node_space(tree, anchor));
     let raster_scale = if scale.is_finite() {
-        raster_scale_in_steps(scale, earlier.map(|earlier| earlier.scale))
+        raster_scale_in_steps(
+            scale,
+            LARGEST_RASTER_SCALE_OF_TRANSFORM_THE_PAGE_CHANGES,
+            earlier.map(|earlier| earlier.scale),
+        )
     } else {
         earlier.map_or(1.0, |earlier| earlier.scale)
     };
@@ -297,7 +303,7 @@ pub(crate) fn raster_shown_pixel_for_pixel(
     let scale = matrix.a();
     let scales_alike_along_both_axes = matrix.d() == scale && matrix.b() == 0.0 && matrix.c() == 0.0;
     if !scales_alike_along_both_axes
-        || !(SMALLEST_RASTER_SCALE..=LARGEST_RASTER_SCALE_SHOWN_PIXEL_FOR_PIXEL).contains(&scale)
+        || !(SMALLEST_RASTER_SCALE..=LARGEST_RASTER_SCALE_OF_TRANSFORM_THE_PAGE_CHANGES).contains(&scale)
         || !matrix.e().is_finite()
         || !matrix.f().is_finite()
     {

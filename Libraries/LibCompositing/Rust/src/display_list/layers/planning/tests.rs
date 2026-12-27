@@ -4043,6 +4043,9 @@ fn a_transform_that_will_change_keeps_the_step_of_its_scale_it_was_rastered_at_w
     assert_eq!(raster_scales(&settled), [std::f32::consts::SQRT_2]);
     let shrunk = inputs_at(Some(&settled), 0.4);
     assert_eq!(raster_scales(&shrunk), [0.5]);
+    // A box that is shown several times its size is as sharp as one that never moved.
+    assert_eq!(raster_scales(&inputs_at(None, 8.0)), [8.0]);
+    assert_eq!(raster_scales(&inputs_at(None, 1000.0)), [64.0]);
 }
 
 // A panel whose transform will change, holding a spinner, and a card whose transform will change below it.
@@ -4644,6 +4647,12 @@ fn at_rest(transforms: &[SpatialNodeIndex]) -> NodesThePageKeepsChanging {
 // content is rastered once as a frame shows it there pixel for pixel, and as it is while the card moves on.
 #[test]
 fn a_box_the_page_kept_moving_is_shown_pixel_for_pixel_where_it_comes_to_rest() {
+    for scale in [1.1, 8.0] {
+        assert_box_is_shown_pixel_for_pixel_where_it_comes_to_rest_at_scale(scale);
+    }
+}
+
+fn assert_box_is_shown_pixel_for_pixel_where_it_comes_to_rest_at_scale(scale: f32) {
     let (mut tree, _, document) = tree_with_document_scroll();
     let card = transformed_context(&mut tree, document, FloatRect::new(100.0, 100.0, 200.0, 200.0));
     let storage = ListOfOneChunk::default()
@@ -4652,7 +4661,8 @@ fn a_box_the_page_kept_moving_is_shown_pixel_for_pixel_where_it_comes_to_rest() 
         .storage();
     let inputs_at = |earlier: Option<&InputsOfLayerPlan>, nodes: NodesThePageKeepsChanging, x: f32, y: f32| {
         let mut tree = tree.clone();
-        let matrix = libgfx_rust::translation_matrix(x, y, 0.0).multiplied(libgfx_rust::scale_matrix(1.1, 1.1, 1.0));
+        let matrix =
+            libgfx_rust::translation_matrix(x, y, 0.0).multiplied(libgfx_rust::scale_matrix(scale, scale, 1.0));
         set_matrix(&mut tree, card.spatial, matrix);
         InputsOfLayerPlan::new_after(
             earlier,
