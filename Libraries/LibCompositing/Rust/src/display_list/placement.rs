@@ -1110,7 +1110,9 @@ impl<T: Copy> CachedNodeValues<T> {
 }
 
 /// A missing entry has not been visited yet. A cached entry with no rect means that the
-/// clip chain imposes no finite bound.
+/// clip chain imposes no finite bound. Clips that have nothing in common have bounds of a
+/// negative size, as far as the gap between them, so that a rect widened by what filters read
+/// tells whether they read across it.
 #[derive(Default)]
 pub(crate) struct ClipChainBounds {
     by_clip: CachedNodeValues<Option<FloatRect>>,
@@ -1138,11 +1140,20 @@ impl ClipChainBounds {
             self.pending.push(ancestor);
         }
         while let Some(ancestor) = self.pending.pop() {
-            bounds = intersect_bounds(own_bounds(ancestor), bounds);
+            bounds = match (own_bounds(ancestor), bounds) {
+                (Some(own_bounds), Some(bounds)) => Some(part_in_common_or_gap_between(own_bounds, bounds)),
+                (own_bounds, bounds) => own_bounds.or(bounds),
+            };
             self.by_clip.cache(ancestor.0, bounds, tree.clip_nodes.len());
         }
         bounds
     }
+}
+
+fn part_in_common_or_gap_between(rect: FloatRect, other: FloatRect) -> FloatRect {
+    let (left, top) = (rect.x.max(other.x), rect.y.max(other.y));
+    let (right, bottom) = (rect.right().min(other.right()), rect.bottom().min(other.bottom()));
+    FloatRect::new(left, top, right - left, bottom - top)
 }
 
 fn reach_within_extent_limit(bounds: Option<FloatRect>) -> Reach<FloatRect> {

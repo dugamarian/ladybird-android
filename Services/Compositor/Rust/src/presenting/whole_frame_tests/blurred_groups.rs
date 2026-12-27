@@ -133,6 +133,17 @@ fn a_blur_reads_past_the_clip_around_it_through_a_blur_inside_it() {
     assert_frames_show_page_scrolled_by_single_pixels(page, 10, "a blur right below the clip around another");
 }
 
+// The two clips have nothing in common, and the box of the page's own space draws what is read as well as the held box.
+#[test]
+fn a_blur_reads_a_group_blurred_in_a_clip_beside_the_clip_around_it() {
+    let (mut page, blurred) = page_with_group_blurred_in_clip();
+    let clipped = page.clipped(blurred, RIGHT_BELOW_CLIP_AROUND_BLUR, 0);
+    let blurred_twice = page.blurred(clipped, BLUR);
+    page.fill(IntRect::new(60, 202, 80, 60), color_of_part(2), blurred_twice);
+    add_held_box(&mut page, IntRect::new(140, 202, 80, 60), 3, blurred_twice);
+    assert_frames_show_page_scrolled_by_single_pixels(page, 10, "a blurred group right below the clip");
+}
+
 const BOUNDS_OF_PANE: IntRect = IntRect::new(80, 190, 60, 70);
 
 // A pane that the blur reads a part of past the clip around it. The frame composites the pane, as something fades in it.

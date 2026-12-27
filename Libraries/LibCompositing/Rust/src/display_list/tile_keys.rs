@@ -3337,6 +3337,45 @@ mod tests {
         );
     }
 
+    // The frame blurs the group again after the clip around it, and reads past the clip around both as it does.
+    #[test]
+    fn a_tile_holds_what_a_blur_reads_through_a_blur_inside_it_past_the_clip_around_it() {
+        let holds_content_of_group_below_clip_by = |gap: i32| {
+            let (mut tree, _, document) = tree_with_document_scroll();
+            let mut blurred_in_clip = |parent: ContextRef, bounds: IntRect| {
+                let clip = tree.append_clip(ClipNodeData::rect_clip(bounds.to_float()), parent.clip, parent.spatial);
+                let blur = libgfx_rust::filter::Filter::blur(4.0, 4.0, None).serialize();
+                element_with_filter(&mut tree, ContextRef { clip, ..parent }, Some(Arc::new(blur)))
+            };
+            let clip_around = IntRect::new(100, 100, 400, 100);
+            let blurred = blurred_in_clip(document, clip_around);
+            let bounds_of_group = clip_around.translated(0, clip_around.height + gap);
+            let blurred_again = blurred_in_clip(blurred, bounds_of_group);
+            let faded =
+                tree.append_effect_node_under(blurred_again, effects(1.0, CompositingAndBlendingOperator::Normal));
+            tree.set_visual_animations(vec![opacity_animation_of(faded.effect, 0.0, 1.0)]);
+            let display_list = ListOfOneChunk::default()
+                .with(fill(VIEWPORT, GREEN), document)
+                .with(fill(bounds_of_group, BLUE), blurred_again)
+                .with(fill(bounds_of_group, RED), faded)
+                .storage();
+            let stack = stack_of(&display_list, &tree.with_visual_animation_samples(0));
+            let effects: Vec<_> = stack.groups().map(|group| group.effect).collect();
+            assert_eq!(effects, [blurred.effect, blurred_again.effect, faded.effect]);
+            let layer = stack.layer_of_run(1).unwrap();
+            assert_eq!(stack.effect_of_layer(layer), Some(blurred_again.effect));
+            let list_keying = TileKeyingOfList::new(&display_list, &tree, &stack, NO_FRAME_STATE);
+            let geometry = geometry_of_space(&tree, &stack, stack.space_of_layer(layer));
+            let raster_space = TileKeyingOfRasterSpace::new(&list_keying, &geometry);
+            let mut tile_keys = raster_space.bind_layer(&stack, layer);
+            key_layer(&raster_space, &mut tile_keys, &stack, layer, VIEWPORT);
+            !tiles_within(&tile_keys, VIEWPORT).is_empty()
+        };
+        assert!(holds_content_of_group_below_clip_by(0));
+        assert!(holds_content_of_group_below_clip_by(2));
+        assert!(!holds_content_of_group_below_clip_by(100));
+    }
+
     // An effect that holds a backdrop filter gets no layer for the animation of its opacity.
     #[test]
     fn a_kept_tile_with_no_raster_margin_known_reads_the_sampled_opacity_of_an_effect_without_a_layer_again() {
