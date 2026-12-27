@@ -46,7 +46,7 @@ impl VisualContextTree {
         debug_assert_eq!(self.structural_epoch, earlier.structural_epoch);
         let has_other_transform = |data: &SpatialData, earlier: &SpatialData| match (data, earlier) {
             (SpatialData::Transform(transform), SpatialData::Transform(earlier)) => {
-                transform.matrix != earlier.matrix || transform.origin != earlier.origin
+                transforms_content_otherwise(transform, earlier)
             }
             _ => false,
         };
@@ -229,6 +229,21 @@ fn path_around(rect: FloatRect) -> Path {
     path
 }
 
+/// Whether a transform transforms what is in its box otherwise than it did in `earlier`. A layout that moves the box, as
+/// it does with all that is below a header that folds, moves the origin along.
+fn transforms_content_otherwise(transform: &TransformData, earlier: &TransformData) -> bool {
+    // Far down a long page, places are only known to about this many pixels.
+    const PRECISION: f32 = 0.125;
+    if transform.matrix != earlier.matrix {
+        return true;
+    }
+    let origin_moved_by = transform.origin - earlier.origin;
+    let box_moved_by = transform.bounds.top_left() - earlier.bounds.top_left();
+    let origin_moved_in_box_by = origin_moved_by - box_moved_by;
+    let origin_moved_in_box = origin_moved_in_box_by.x.abs().max(origin_moved_in_box_by.y.abs()) > PRECISION;
+    origin_moved_in_box && transform.matrix_including_origin() != earlier.matrix_including_origin()
+}
+
 /// Whether a clip that intersects differs from what it was in `earlier` otherwise than as it moves with what is inside
 /// it. The rect of a box that clips its content to itself does so as the page is laid out anew.
 fn may_clip_same_content_otherwise(data: &ClipNodeData, earlier: &ClipNodeData) -> bool {
@@ -300,7 +315,9 @@ mod tests {
     use crate::visual_context::ClipPathData;
     use crate::visual_context::test_nodes::{clip, effects, scroll, transform};
     use libgfx_rust::path::Path;
-    use libgfx_rust::{CornerRadii, FloatPoint, IntRect, WindingRule, translation_matrix};
+    use libgfx_rust::{
+        CornerRadii, FloatMatrix4x4, FloatPoint, IntRect, WindingRule, scale_matrix, translation_matrix,
+    };
     use std::sync::Arc;
 
     struct TreeWithBoxes {
@@ -373,15 +390,57 @@ mod tests {
                 clips: vec![clips[1]],
             }
         );
-        let before_origin_changed = tree.clone();
-        transform_of(&mut tree, boxes[0]).origin = FloatPoint { x: 5.0, y: 5.0 };
-        assert_eq!(
-            tree.nodes_with_other_values_than(&before_origin_changed),
-            NodesOfTree {
-                transforms: vec![boxes[0]],
-                ..Default::default()
+    }
+
+    #[test]
+    fn a_transform_whose_origin_moves_with_its_box_does_not_transform_its_content_otherwise() {
+        let bounds = FloatRect::new(10.0, 400.0, 100.0, 50.0);
+        let center_of = |rect: FloatRect| FloatPoint {
+            x: rect.x + rect.width / 2.0,
+            y: rect.y + rect.height / 2.0,
+        };
+        let transformed_otherwise = |matrix: FloatMatrix4x4, change: &dyn Fn(&mut TransformData)| {
+            let mut tree = VisualContextTree::create_identity();
+            let of_box = TransformData {
+                origin: center_of(bounds),
+                bounds,
+                ..transform(matrix)
+            };
+            let node = tree.append_spatial(SpatialData::Transform(of_box), VISUAL_VIEWPORT_NODE_INDEX);
+            let earlier = tree.clone();
+            change(transform_of(&mut tree, node));
+            !tree.nodes_with_other_values_than(&earlier).transforms.is_empty()
+        };
+        let lay_out_at = |rect: FloatRect| {
+            move |transform: &mut TransformData| {
+                transform.bounds = rect;
+                transform.origin = center_of(rect);
             }
-        );
+        };
+        let scale = scale_matrix(0.5, 0.5, 1.0);
+        let translation = translation_matrix(0.0, -25.0, 0.0);
+        for moved in [
+            FloatRect::new(10.0, 391.0, 100.0, 50.0),
+            FloatRect::new(-30.5, 400.0, 100.0, 50.0),
+            // The place of a box is rounded before its middle is worked out.
+            FloatRect::new(10.0, 391.0, 100.0, 50.1),
+        ] {
+            assert!(!transformed_otherwise(scale, &lay_out_at(moved)), "{moved:?}");
+            assert!(!transformed_otherwise(translation, &lay_out_at(moved)), "{moved:?}");
+        }
+
+        let resized = lay_out_at(FloatRect::new(10.0, 400.0, 100.0, 60.0));
+        assert!(transformed_otherwise(scale, &resized));
+        assert!(transformed_otherwise(scale, &|transform| transform.origin.x += 9.0));
+        assert!(transformed_otherwise(scale, &|transform| transform.origin.y += 9.0));
+        // A translation moves content alike around every origin.
+        assert!(!transformed_otherwise(translation, &resized));
+
+        let moved = lay_out_at(FloatRect::new(10.0, 391.0, 100.0, 50.0));
+        assert!(transformed_otherwise(scale, &|transform| {
+            moved(transform);
+            transform.matrix = scale_matrix(0.6, 0.6, 1.0);
+        }));
     }
 
     #[test]

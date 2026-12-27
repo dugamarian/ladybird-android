@@ -486,11 +486,26 @@ pub(crate) fn set_clip_path(
 }
 
 pub(crate) fn set_matrix(tree: &mut VisualContextTree, moved_box: ContextRef, matrix: FloatMatrix4x4) {
+    change_transform(tree, moved_box, |transform| transform.matrix = matrix);
+}
+
+/// Has the box transform what is in it around its middle, as every box does whose page does not say otherwise.
+pub(crate) fn set_matrix_around_middle(tree: &mut VisualContextTree, moved_box: ContextRef, matrix: FloatMatrix4x4) {
+    change_transform(tree, moved_box, |transform| {
+        transform.matrix = matrix;
+        transform.origin = FloatPoint {
+            x: transform.bounds.x + transform.bounds.width / 2.0,
+            y: transform.bounds.y + transform.bounds.height / 2.0,
+        };
+    });
+}
+
+fn change_transform(tree: &mut VisualContextTree, moved_box: ContextRef, change: impl FnOnce(&mut TransformData)) {
     let mut node = tree.spatial_nodes[moved_box.spatial.0 as usize].clone();
     let SpatialData::Transform(transform) = &mut node.data else {
         unreachable!("the box has a transform")
     };
-    transform.matrix = matrix;
+    change(transform);
     assert!(tree.replace_spatial_node(moved_box.spatial, node));
 }
 

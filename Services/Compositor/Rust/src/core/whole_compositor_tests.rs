@@ -21,7 +21,7 @@ use crate::host::{
 };
 use crate::overlays::{CompositorLayersOverlayState, UIOverlays};
 use crate::page_for_testing::{
-    CornersOfPath, Page, PageBuilder, color_of_part, set_clip_path, set_matrix, set_opacity,
+    CornersOfPath, Page, PageBuilder, color_of_part, set_clip_path, set_matrix, set_matrix_around_middle, set_opacity,
 };
 use crate::presenting::frame_statistics::FrameWorkCounts;
 use crate::presenting::{FrameToPaint, replay_into};
@@ -43,7 +43,7 @@ use libcompositing_rust::scrolling::{
     PinchEvent, PointerInputData, ScrollGesturePhase, ScrollStateSnapshot, WheelDeltaPrecision,
 };
 use libcompositing_rust::visual_context::{ContextRef, SpatialData, VisualContextTree};
-use libgfx_rust::{IntPoint, IntRect, IntSize, translation_matrix};
+use libgfx_rust::{IntPoint, IntRect, IntSize, scale_matrix, translation_matrix};
 use libipc_rust::cpp_connection::RawAttachment;
 use libipc_rust::wire::{Decoder, EndpointMessage, decode_message_header};
 use std::cell::{Cell, RefCell};
@@ -579,6 +579,12 @@ impl Phone {
         };
         self.core.set_ui_overlays(CONTEXT, overlays, self.now());
         self.take_in_what_was_started();
+    }
+
+    /// Of the frame that the UI heard of last.
+    fn layer_count(&self) -> usize {
+        let layers = self.world.latest_layers.borrow();
+        layers.as_ref().expect("the overlay is on").layers.len()
     }
 
     /// Of those that the UI heard of last.
@@ -1227,4 +1233,33 @@ fn the_statistics_count_what_the_stacks_of_layouts_take_that_frames_put_off() {
     assert_eq!(phone.statistics("missed"), ["0"; 3]);
     // The page gets its turn with the tick whose frame shows its layout.
     assert_eq!(phone.statistics("page ms"), ["3.4/3.4/3.4"; 3]);
+}
+
+#[test]
+fn boxes_that_a_folding_header_moves_get_no_layers_of_their_own() {
+    let laid_out_below_header = |height_of_header: i32| {
+        let mut page = PageBuilder::with_content_from(VIEWPORT, PAGE_HEIGHT, height_of_header);
+        for part in 0..20 {
+            let bounds = IntRect::new(20, height_of_header + 100 + part * 200, 260, 160);
+            let card = page.box_to_move_without_a_word(page.document, bounds);
+            page.fill(bounds, color_of_part(part + 3), card);
+            set_matrix_around_middle(&mut page.tree, card, scale_matrix(0.5, 0.5, 1.0));
+        }
+        page.finish()
+    };
+    let mut phone = Phone::showing(laid_out_below_header(60));
+    phone.show_layers_overlay(1);
+    phone.rest_for(20);
+    let layer_count = phone.layer_count();
+    for height_of_header in [54, 48, 42, 36] {
+        let mut page = laid_out_below_header(height_of_header);
+        // The page has the boxes it had.
+        Arc::make_mut(&mut page.tree).structural_epoch = phone.page.tree.structural_epoch;
+        phone.page = page;
+        phone.viewport_anchoring_total = f64::from(height_of_header - 60);
+        phone.page_draws();
+        phone.rest_for(6);
+    }
+    phone.rest_for(20);
+    assert_eq!(phone.layer_count(), layer_count);
 }
