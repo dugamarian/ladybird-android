@@ -615,6 +615,7 @@ extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativePauseAllMedia(JNIEnv*, jobject, jboolean);
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeSetUpgradesToHttps(JNIEnv*, jobject, jboolean);
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeSetShowsCompositorLayers(JNIEnv*, jobject, jboolean);
+extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeSetKeepsTimesOfShownFrames(JNIEnv*, jobject, jboolean);
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeResumePausedMedia(JNIEnv*, jobject);
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_DownloadCenter_nativeDownloadAction(JNIEnv*, jclass, jlong, jint);
 extern "C" JNIEXPORT void JNICALL Java_org_serenityos_ladybird_LadybirdActivity_nativeMediaSessionAction(JNIEnv*, jclass, jint, jdouble, jdouble);
