@@ -136,6 +136,7 @@ pub(crate) struct PointHit {
 enum Wanted {
     Topmost,
     Everything,
+    BoxBackgrounds,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -169,6 +170,13 @@ struct PointWalk<'a, R: PaintRead> {
 
 impl<R: PaintRead> HitTestItemSink for PointWalk<'_, R> {
     fn hit_test_facts(&mut self, paintable: NodeSlotId) -> HitTestFacts {
+        if self.wanted == Wanted::BoxBackgrounds {
+            // A box can paint without being a pointer target (pointer-events: none or inert).
+            return HitTestFacts {
+                visible_for_hit_testing: crate::painting::style_queries::is_visible(self.rows, paintable),
+                ..HitTestFacts::default()
+            };
+        }
         hit_test_facts(self.rows, paintable)
     }
 
@@ -400,6 +408,9 @@ impl<R: PaintRead> PointWalk<'_, R> {
     }
 
     fn part(&mut self, owner: NodeSlotId, part: HitTestedPart) -> Flow {
+        if self.wanted == Wanted::BoxBackgrounds && !matches!(part, HitTestedPart::Phase(PaintPhase::Background)) {
+            return Flow::Continue;
+        }
         match part {
             HitTestedPart::Phase(phase) => self.items_of_phase(owner, phase),
             HitTestedPart::SvgBox => self.svg_box(owner),
@@ -453,7 +464,7 @@ impl<R: PaintRead> PointWalk<'_, R> {
     }
 
     fn take_hit(&mut self, hit: PointHit) -> Flow {
-        if self.wanted == Wanted::Everything {
+        if self.wanted != Wanted::Topmost {
             self.hits.push(hit);
             return Flow::Continue;
         }
@@ -579,6 +590,12 @@ pub(crate) fn topmost_hit(rows: &impl PaintRead, query: PointQuery<'_>) -> Optio
         );
     }
     hit
+}
+
+/// The boxes whose background phase covers the point, in front-to-back order. Keep the
+/// same transforms, clips and rounded corners as hit testing, without resolving event targets.
+pub(crate) fn box_backgrounds(rows: &impl PaintRead, query: PointQuery<'_>) -> Vec<PointHit> {
+    walk_for(rows, query, Wanted::BoxBackgrounds, true).everything_topmost_first()
 }
 
 /// Every item under the point, topmost first.

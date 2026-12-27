@@ -53,6 +53,15 @@ Optional<HitTestResult> HitTestQuery::hit_test(Layout::BegunRead const& read, CS
     return hit_test_result_for(hit);
 }
 
+Vector<Compositing::RustFFI::NodeSlotId, 8> HitTestQuery::box_backgrounds_at_point(Layout::BegunRead const& read, CSSPixelPoint point) const
+{
+    Vector<Compositing::RustFFI::NodeSlotId, 8> boxes;
+    Layout::RustFFI::layout_box_backgrounds_at_point(m_arena->host(), &read, ffi_query(), point, &boxes, [](void* sink, Compositing::RustFFI::NodeSlotId slot) {
+        static_cast<Vector<Compositing::RustFFI::NodeSlotId, 8>*>(sink)->append(slot);
+    });
+    return boxes;
+}
+
 TraversalDecision HitTestQuery::hit_test_all(Layout::BegunRead const& read, CSSPixelPoint point, Function<TraversalDecision(HitTestResult)> const& callback) const
 {
     Layout::RustFFI::FfiPointHit topmost_hit;

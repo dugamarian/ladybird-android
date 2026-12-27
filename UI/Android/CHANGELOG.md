@@ -103,8 +103,8 @@ explains how releases are made.
 - The Ladybird engine as of the evening of 22 December 2026, which frees the memory of hidden tabs sooner.
 
 ### Fixed
-- Page content stays out of the clock and battery area when a site pins a toolbar inside a collapsed header,
-  leaves only its navigation row visible or places a button over its center.
+- Page content stays out of the clock and battery area when a site pins a toolbar inside a collapsed or
+  screen-sized container, leaves only its navigation row visible or lets taps pass through the toolbar.
 - Swiping sideways changes slides in galleries controlled by JavaScript. Swiping up or down over the same gallery
   still scrolls the page.
 - What you look at stays where it is on the screen when something above it on the page changes its height, as in Chrome.

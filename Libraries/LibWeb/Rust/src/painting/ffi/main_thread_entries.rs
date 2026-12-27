@@ -1568,6 +1568,30 @@ pub(crate) fn all_point_hits(
     })
 }
 
+/// Visits the boxes at this point for browser chrome, independently of pointer targeting.
+///
+/// # Safety
+///
+/// `host` must be a live document host on its document's thread. The sink must remain valid
+/// for the synchronous callbacks.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn layout_box_backgrounds_at_point(
+    host: &crate::render_state::DocumentHost,
+    read: &crate::render_state::BegunRead,
+    query: crate::painting::host::FfiHitTestQuery,
+    point: FfiCssPixelPoint,
+    sink: *mut c_void,
+    visit: unsafe extern "C" fn(*mut c_void, NodeSlotId),
+) {
+    let hits = with_point_query(host, read, &query, point, Vec::new(), |_, source, point_query| {
+        crate::painting::hit_test::walk::box_backgrounds(source, point_query)
+    });
+    for hit in hits {
+        // SAFETY: The caller keeps the sink alive until this function returns.
+        unsafe { visit(sink, hit.item.paintable) };
+    }
+}
+
 /// Hands `visit` everything under `point`, topmost first.
 ///
 /// # Safety
