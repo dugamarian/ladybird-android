@@ -4,17 +4,19 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Which nodes of its tree a page keeps changing from one tree to the next, as a script does that moves boxes or fades
-//! them with each step of a scroll. Layers are planned with these, so that a frame shows each step by compositing what
-//! is in the boxes otherwise, rather than by having it rastered again.
+//! Which nodes of its tree a page keeps changing from one tree to the next, as a script does that moves boxes, fades
+//! them or clips them otherwise with each step of a scroll. Layers are planned with these, so that a frame shows each
+//! step by compositing what is in the boxes otherwise, rather than by having it rastered again.
 
 use ak::time::{Duration, MonotonicTime};
-use libcompositing_rust::display_list::commands::{EffectNodeIndex, SpatialNodeIndex, VISUAL_VIEWPORT_NODE_INDEX};
-use libcompositing_rust::visual_context::{
-    EntriesWorkedOutAsRead, NodesThePageKeepsChanging, SpatialData, SpatialNodeTransforms, VisualContextTree,
-    WorldTransformsWorkedOutAsRead,
+use libcompositing_rust::display_list::commands::{
+    ClipNodeIndex, EffectNodeIndex, SpatialNodeIndex, VISUAL_VIEWPORT_NODE_INDEX,
 };
-use libgfx_rust::{FloatPoint, IntSize};
+use libcompositing_rust::visual_context::{
+    ClipNodeData, EntriesWorkedOutAsRead, NodesThePageKeepsChanging, SpatialData, SpatialNodeTransforms,
+    VisualContextTree, WorldTransformsWorkedOutAsRead,
+};
+use libgfx_rust::{FloatPoint, FloatRect, IntSize};
 use std::cell::LazyCell;
 use std::sync::Arc;
 
@@ -29,7 +31,7 @@ const TIME_UNTIL_A_TRANSFORM_IS_AT_REST: Duration = Duration::from_milliseconds(
 /// How long after its last change a node stays one that the page keeps changing where another needs its place.
 const TIME_A_NODE_KEEPS_ITS_PLACE: Duration = Duration::from_milliseconds(1_000);
 
-/// How many nodes of either kind can be ones that the page keeps changing. What a frame composites and holds in memory
+/// How many nodes of each kind can be ones that the page keeps changing. What a frame composites and holds in memory
 /// grows with each. Of a page that changes more at a time, those nearest to the viewport are. Where more than these are
 /// in the viewport, as with a page that draws particles with boxes, no more of them are, as each change has the rest
 /// rastered with what is around them in any case.
@@ -187,8 +189,23 @@ impl<Index: Copy + Ord> ChangedNodes<Index> {
     }
 }
 
-/// How far outside the viewport the nearest box around `node` is that its tree has the bounds of, along the axis on which
-/// it is farther. Zero for a box that is partly inside, and where there is none.
+/// How far outside the viewport `rect` of `node` is, along the axis on which it is farther. Zero where it is partly
+/// inside.
+fn distance_from_viewport_of_rect(
+    node: SpatialNodeIndex,
+    rect: FloatRect,
+    transforms_to_viewport: &impl SpatialNodeTransforms,
+    viewport_size: IntSize,
+) -> f32 {
+    let shown = transforms_to_viewport.map_rect_to_root(node, rect);
+    let beside = (-shown.right()).max(shown.x - viewport_size.width as f32);
+    let above_or_below = (-shown.bottom()).max(shown.y - viewport_size.height as f32);
+    let distance = beside.max(above_or_below).max(0.0);
+    if distance.is_finite() { distance } else { 0.0 }
+}
+
+/// How far outside the viewport the nearest box around `node` is that its tree has the bounds of. Zero where there is
+/// none.
 fn distance_from_viewport_of_box_around(
     node: SpatialNodeIndex,
     tree: &VisualContextTree,
@@ -201,15 +218,29 @@ fn distance_from_viewport_of_box_around(
         if let SpatialData::Transform(transform) = &node.data
             && !transform.bounds.is_empty()
         {
-            let shown = transforms_to_viewport.map_rect_to_root(around, transform.bounds);
-            let beside = (-shown.right()).max(shown.x - viewport_size.width as f32);
-            let above_or_below = (-shown.bottom()).max(shown.y - viewport_size.height as f32);
-            let distance = beside.max(above_or_below).max(0.0);
-            return if distance.is_finite() { distance } else { 0.0 };
+            return distance_from_viewport_of_rect(around, transform.bounds, transforms_to_viewport, viewport_size);
         }
         around = node.parent;
     }
     0.0
+}
+
+/// How far outside the viewport what `clip` leaves of its content is.
+fn distance_from_viewport_of_clip(
+    clip: ClipNodeIndex,
+    tree: &VisualContextTree,
+    transforms_to_viewport: &impl SpatialNodeTransforms,
+    viewport_size: IntSize,
+) -> f32 {
+    let node = &tree.clip_nodes[clip.0 as usize];
+    let rect = match &node.data {
+        ClipNodeData::Rect(clip) => clip.rect,
+        ClipNodeData::Path(clip) => clip.bounding_rect.to_float(),
+        ClipNodeData::Dead => return 0.0,
+    };
+    // A clip that leaves nothing of its content is at one place all the same.
+    let rect = FloatRect::new(rect.x, rect.y, rect.width.max(0.0), rect.height.max(0.0));
+    distance_from_viewport_of_rect(node.spatial, rect, transforms_to_viewport, viewport_size)
 }
 
 /// What the page of a scene changes from one tree to the next.
@@ -217,6 +248,7 @@ fn distance_from_viewport_of_box_around(
 pub struct ChangesByPage {
     transforms: ChangedNodes<SpatialNodeIndex>,
     effects: ChangedNodes<EffectNodeIndex>,
+    clips: ChangedNodes<ClipNodeIndex>,
     nodes_the_page_keeps_changing: Arc<NodesThePageKeepsChanging>,
 }
 
@@ -234,7 +266,7 @@ impl ChangesByPage {
         now: MonotonicTime,
     ) {
         if earlier.structural_epoch == tree.structural_epoch {
-            let changed = tree.transforms_and_effects_with_other_values_than(earlier);
+            let changed = tree.nodes_with_other_values_than(earlier);
             let transforms_to_viewport = LazyCell::new(|| {
                 WorldTransformsWorkedOutAsRead::new(
                     tree,
@@ -261,6 +293,12 @@ impl ChangesByPage {
                 |effect| distance_from_viewport(tree.effect_nodes[effect.0 as usize].spatial),
                 now,
             );
+            self.clips.nodes_changed(
+                &changed.clips,
+                |_| false,
+                |clip| distance_from_viewport_of_clip(clip, tree, &*transforms_to_viewport, view.viewport_size),
+                now,
+            );
         } else {
             // A node that is still there keeps its index, unless the tree was put together anew.
             self.transforms
@@ -269,6 +307,9 @@ impl ChangesByPage {
             self.effects
                 .nodes
                 .retain(|changed| tree.has_effects_of_earlier_tree_at(earlier, changed.node));
+            self.clips
+                .nodes
+                .retain(|changed| tree.has_clip_of_earlier_tree_at(earlier, changed.node));
         }
         self.tell_which_nodes_the_page_keeps_changing(now);
     }
@@ -301,6 +342,11 @@ impl ChangesByPage {
                 .nodes_the_page_keeps_changing()
                 .map(|changed| changed.node)
                 .collect(),
+            clips: self
+                .clips
+                .nodes_the_page_keeps_changing()
+                .map(|changed| changed.node)
+                .collect(),
         };
         if *self.nodes_the_page_keeps_changing == nodes {
             return false;
@@ -313,13 +359,13 @@ impl ChangesByPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libcompositing_rust::display_list::commands::ClipNodeIndex;
+    use libcompositing_rust::display_list::commands::ClipMode;
     use libcompositing_rust::node_slot_id::NodeSlotId;
     use libcompositing_rust::visual_context::scroll_state::NO_SCROLL_STATE_SLOT;
     use libcompositing_rust::visual_context::{
-        EffectNodeData, EffectsData, ScrollData, TransformData, TransformDataRole,
+        ClipData, EffectNodeData, EffectsData, ScrollData, TransformData, TransformDataRole,
     };
-    use libgfx_rust::{CompositingAndBlendingOperator, FloatRect, translation_matrix};
+    use libgfx_rust::{CompositingAndBlendingOperator, CornerRadii, translation_matrix};
 
     // A page of boxes that a script moves and groups that it fades, with a new tree every 10 ms.
     struct Page {
@@ -634,6 +680,73 @@ mod tests {
         page.milliseconds += 400;
         page.fade(1, 0.5);
         assert_eq!(effects(&page), page.groups);
+    }
+
+    // Clips `clips` to rects 100 pixels high, one every 200 pixels down the page, that are `width` wide.
+    fn clip_down_the_page_to(page: &mut Page, clips: &[ClipNodeIndex], width: f32) {
+        page.publish(|page| {
+            for (index, clip) in clips.iter().enumerate() {
+                page.tree.clip_nodes[clip.0 as usize].data = ClipNodeData::Rect(ClipData {
+                    rect: FloatRect::new(0.0, 200.0 * index as f32, width, 100.0),
+                    corner_radii: CornerRadii::default(),
+                    mode: ClipMode::Intersect,
+                });
+            }
+        });
+    }
+
+    fn page_with_clips(count: usize) -> (Page, Vec<ClipNodeIndex>) {
+        let mut page = Page::with(0, &[]);
+        let clips: Vec<ClipNodeIndex> = (0..count)
+            .map(|_| {
+                let clip = ClipNodeData::Rect(ClipData {
+                    rect: FloatRect::default(),
+                    corner_radii: CornerRadii::default(),
+                    mode: ClipMode::Intersect,
+                });
+                page.tree.append_clip(clip, ClipNodeIndex::NONE, page.document)
+            })
+            .collect();
+        clip_down_the_page_to(&mut page, &clips, 400.0);
+        page.milliseconds += 1_000;
+        (page, clips)
+    }
+
+    #[test]
+    fn a_page_keeps_changing_a_clip_that_it_changes_again_within_a_short_while() {
+        let (mut page, clips) = page_with_clips(3);
+        let clips_kept_changing = |page: &Page| page.changes.nodes_the_page_keeps_changing().clips.clone();
+        clip_down_the_page_to(&mut page, &clips[..2], 390.0);
+        assert_eq!(clips_kept_changing(&page), []);
+        clip_down_the_page_to(&mut page, &clips[..2], 380.0);
+        assert_eq!(clips_kept_changing(&page), clips[..2]);
+        // A clip that rests is still one that the page keeps changing, and no transform that comes to rest.
+        assert_eq!(page.changes.time_until_a_transform_is_at_rest(page.now()), None);
+        page.milliseconds += 60_000;
+        clip_down_the_page_to(&mut page, &clips[..1], 370.0);
+        assert_eq!(clips_kept_changing(&page), clips[..2]);
+        // It is until the page has no such clip.
+        page.publish(|page| {
+            page.tree.clip_nodes[clips[0].0 as usize].parent = clips[2];
+            page.tree.structural_epoch += 1;
+        });
+        assert_eq!(clips_kept_changing(&page), clips[1..2]);
+    }
+
+    #[test]
+    fn of_more_clips_than_get_layers_a_page_is_taken_to_keep_changing_those_nearest_to_the_viewport() {
+        let (mut page, clips) = page_with_clips(60);
+        page.scrolled_by = 4_050.0;
+        for width in [390.0, 380.0] {
+            clip_down_the_page_to(&mut page, &clips, width);
+        }
+        // The viewport shows the clips from 20 to 23.
+        let clips_around_viewport = page.changes.nodes_the_page_keeps_changing().clips.clone();
+        assert_eq!(clips_around_viewport.len(), PLACE_COUNT);
+        assert!(
+            (17..=27).all(|index| clips_around_viewport.contains(&clips[index])),
+            "{clips_around_viewport:?}"
+        );
     }
 
     #[test]

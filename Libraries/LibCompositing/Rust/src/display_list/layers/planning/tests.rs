@@ -4158,8 +4158,8 @@ fn while_the_page_keeps_changing(
 ) -> NodesThePageKeepsChanging {
     NodesThePageKeepsChanging {
         transforms: transforms.to_vec(),
-        transforms_at_rest: Vec::new(),
         effects: effects.to_vec(),
+        ..Default::default()
     }
 }
 

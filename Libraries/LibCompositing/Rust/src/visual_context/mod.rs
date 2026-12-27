@@ -27,7 +27,7 @@ use scroll_state::{NO_SCROLL_STATE_SLOT, ScrollStateSlot};
 pub use crate::display_list::commands::{
     ClipMode, ClipNodeIndex, ContextRef, EffectNodeIndex, SpatialNodeIndex, UniqueNodeId, VISUAL_VIEWPORT_NODE_INDEX,
 };
-pub use changes_by_page::{NodesThePageKeepsChanging, TransformsAndEffects};
+pub use changes_by_page::{NodesOfTree, NodesThePageKeepsChanging};
 pub use queries::{ClipBehavior, should_cull_back_face};
 pub use scroll_table::{
     CompositorScrollNodeKind, CompositorScrollNodeRecord, CompositorScrollTable, CompositorSnapAreaRecord,
