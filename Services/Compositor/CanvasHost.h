@@ -55,7 +55,8 @@ public:
     [[nodiscard]] bool describe_canvas_2d_fonts(Vector<Compositing::DisplayListFontDescription> const&, Compositing::RegisteredTypefaces const&);
     // The painter draws with the resources of this host, which has to outlive its use.
     NonnullOwnPtr<SkiaPainter> create_2d_painter(Gfx::PaintingSurface&);
-    // Whether 2D canvases drew video frames on the GPU since the last call that they had not drawn before.
+    // Whether 2D canvases drew video frames from the surface of a decoder since the last call that they had not drawn
+    // before.
     bool took_up_video_frame_on_gpu() { return exchange(m_took_up_video_frame_on_gpu, false); }
     void write_image_frame(Gfx::PaintingSurface&, Compositing::ImageFrameResourceId, Gfx::IntPoint) const;
 

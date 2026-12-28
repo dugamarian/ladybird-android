@@ -174,7 +174,9 @@ sk_sp<SkImage> CanvasHost::held_video_frame_image(Media::VideoSinkHandle handle,
 
     if (!video_frame_image->image_on_gpu) {
         video_frame_image->image_on_gpu = sk_image_from_video_frame(frame, skia_backend_context_of_canvas);
-        if (video_frame_image->image_on_gpu)
+        // OPTIMIZATION: Only a frame in the surface of a decoder can change while the GPU reads it. The planes of any other
+        //               frame are copied as the image is made, so nothing has to wait for the GPU to draw it.
+        if (video_frame_image->image_on_gpu && pixels_are_in_surface(frame.pixels))
             m_took_up_video_frame_on_gpu = true;
     }
     return video_frame_image->image_on_gpu;

@@ -337,8 +337,8 @@ pub struct FfiRasterHost {
     /// Arguments: the client, the surface of one of its 2D canvases, and where the painter is written. The painting
     /// draws with what the client registered, and lasts until `end_painting` is handed the `context` of the painter.
     pub begin_canvas_2d_painting: unsafe extern "C" fn(*mut c_void, u64, *const PaintingSurface, *mut FfiRasterPainter),
-    /// Answers whether the 2D canvases of the client drew video frames on the GPU since this was asked last that they
-    /// had not drawn before.
+    /// Answers whether the 2D canvases of the client drew video frames from the surface of a decoder since this was
+    /// asked last that they had not drawn before.
     pub canvas_2d_took_up_video_frame_on_gpu: unsafe extern "C" fn(*mut c_void, u64) -> bool,
     /// Arguments: the surface, the pixels, where they go, and their size, alpha type and color space. Unpremultiplied
     /// pixels are RGBA8888 and premultiplied ones BGRA8888. They replace those of the surface, without the
