@@ -154,30 +154,30 @@ class WebViewImplementation(private val view: WebView) {
     fun selectDropdownClosed(id: Int) = nativeSelectDropdownClosed(nativeInstance, id)
 
     /** The files the user chose, by name, and their file descriptors, which this takes over. */
-    fun filePickerClosed(names: Array<String>, fds: IntArray) {
+    fun filePickerClosed(pickerId: Long, names: Array<String>, fds: IntArray) {
         if (!isInitialized) {
             fds.forEach { android.os.ParcelFileDescriptor.adoptFd(it).close() }
             return
         }
-        nativeFilePickerClosed(nativeInstance, names, fds)
+        nativeFilePickerClosed(nativeInstance, pickerId, names, fds)
     }
 
     /** Shows the page the color that the user is picking, which fires its input events. */
-    fun colorPickerUpdate(color: Int) {
+    fun colorPickerUpdate(pickerId: Long, color: Int) {
         if (isInitialized)
-            nativeColorPickerUpdate(nativeInstance, color)
+            nativeColorPickerUpdate(nativeInstance, pickerId, color)
     }
 
     /** The color the user picked, as an ARGB color, or null if they picked none. */
-    fun colorPickerClosed(color: Int?) {
+    fun colorPickerClosed(pickerId: Long, color: Int?) {
         if (isInitialized)
-            nativeColorPickerClosed(nativeInstance, color != null, color ?: 0)
+            nativeColorPickerClosed(nativeInstance, pickerId, color != null, color ?: 0)
     }
 
     /** The value in the form the input takes, an empty one to clear it, or null if the user picked nothing. */
-    fun datePickerClosed(value: String?) {
+    fun datePickerClosed(pickerId: Long, value: String?) {
         if (isInitialized)
-            nativeDatePickerClosed(nativeInstance, value)
+            nativeDatePickerClosed(nativeInstance, pickerId, value)
     }
 
     /** One of the PROMPT_* outcomes. */
@@ -323,16 +323,24 @@ class WebViewImplementation(private val view: WebView) {
         view.client?.onRequestSelectDropdown(labels, ids, enabled, selectedIndex) ?: selectDropdownClosed(-1)
     }
 
-    fun onRequestFilePicker(types: Array<String>, multiple: Boolean) {
-        view.client?.onRequestFilePicker(types, multiple) ?: filePickerClosed(emptyArray(), IntArray(0))
+    fun onRequestFilePicker(pickerId: Long, types: Array<String>, multiple: Boolean) {
+        view.client?.onRequestFilePicker(pickerId, types, multiple) ?: filePickerClosed(pickerId, emptyArray(), IntArray(0))
     }
 
-    fun onRequestColorPicker(color: Int) {
-        view.client?.onRequestColorPicker(color) ?: colorPickerClosed(null)
+    fun onRequestColorPicker(pickerId: Long, color: Int) {
+        view.client?.onRequestColorPicker(pickerId, color) ?: colorPickerClosed(pickerId, null)
     }
 
-    fun onRequestDatePicker(type: String, value: String, minimum: String, maximum: String) {
-        view.client?.onRequestDatePicker(type, value, minimum, maximum) ?: datePickerClosed(null)
+    fun onRequestDatePicker(pickerId: Long, type: String, value: String, minimum: String, maximum: String) {
+        view.client?.onRequestDatePicker(pickerId, type, value, minimum, maximum) ?: datePickerClosed(pickerId, null)
+    }
+
+    fun onWithdrawColorPicker() {
+        view.client?.onWithdrawColorPicker()
+    }
+
+    fun onWithdrawDatePicker() {
+        view.client?.onWithdrawDatePicker()
     }
 
     fun onRequestPermission(answerId: Long, permission: Int, origin: String, systemDenied: Boolean) {
@@ -424,10 +432,10 @@ class WebViewImplementation(private val view: WebView) {
     private external fun nativeConfirmClosed(instance: Long, accepted: Boolean)
     private external fun nativePromptClosed(instance: Long, response: String?)
     private external fun nativeSelectDropdownClosed(instance: Long, id: Int)
-    private external fun nativeFilePickerClosed(instance: Long, names: Array<String>, fds: IntArray)
-    private external fun nativeColorPickerUpdate(instance: Long, color: Int)
-    private external fun nativeColorPickerClosed(instance: Long, picked: Boolean, color: Int)
-    private external fun nativeDatePickerClosed(instance: Long, value: String?)
+    private external fun nativeFilePickerClosed(instance: Long, pickerId: Long, names: Array<String>, fds: IntArray)
+    private external fun nativeColorPickerUpdate(instance: Long, pickerId: Long, color: Int)
+    private external fun nativeColorPickerClosed(instance: Long, pickerId: Long, picked: Boolean, color: Int)
+    private external fun nativeDatePickerClosed(instance: Long, pickerId: Long, value: String?)
     private external fun nativeAnswerPermissionRequest(instance: Long, answerId: Long, outcome: Int)
     private external fun nativeAnswerPasskeyChoice(instance: Long, answerId: Long, index: Int)
     private external fun nativePinch(instance: Long, focusX: Float, focusY: Float, scaleDelta: Float, continuesGesture: Boolean)

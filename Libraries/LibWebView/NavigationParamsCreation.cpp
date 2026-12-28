@@ -24,6 +24,7 @@
 #include <LibWebCommon/HTML/CrossOrigin/OpenerPolicyEnforcement.h>
 #include <LibWebCommon/HTML/POSTResource.h>
 #include <LibWebCommon/HTML/SerializationRecords.h>
+#include <LibWebCommon/HTML/URLLength.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/BlobURLStore.h>
 #include <LibWebView/BrowsingSession.h>
@@ -184,6 +185,11 @@ NavigationParamsCreation::~NavigationParamsCreation()
 HTTP::Cookie::SameSiteContext NavigationParamsCreation::same_site_context() const
 {
     return m_request ? m_request->same_site_context() : HTTP::Cookie::SameSiteContext {};
+}
+
+Optional<HTTP::NetworkIsolationKey> NavigationParamsCreation::network_isolation_key() const
+{
+    return m_request ? Web::Fetch::Infrastructure::determine_the_network_partition_key(*m_request) : OptionalNone {};
 }
 
 RefPtr<Requests::Request> NavigationParamsCreation::response_body_request() const
@@ -406,6 +412,8 @@ void NavigationParamsCreation::fetch_the_next_response()
     else {
         m_fetch_controller->process_the_next_manual_redirect();
     }
+    if (auto view = m_navigable.top_level_traversable().view(); view.has_value() && m_navigable.is_top_level_traversable())
+        view->did_change_which_server_navigation_waits_for({});
 
     // 7. Wait until either response is non-null, or navigable's ongoing navigation changes to no longer equal
     //    navigationId. If the latter condition occurs, then abort fetchController, and return.
@@ -561,7 +569,7 @@ RefPtr<Web::Fetch::Infrastructure::Response> NavigationParamsCreation::response_
             //         service worker's process is used only if every URL in it is of the origin of the request's
             //         current URL. Main fetch sets an empty URL list to a clone of the request's URL list.
             for (auto& url : descriptor.url_list)
-                (void)rebind_blob_url_entry(m_session->blob_url_store.ptr(), url);
+                (void)rebind_blob_url_entry_named_by_process(m_session->blob_url_store.ptr(), url, [](auto const&) { return false; });
             auto const& served_origin = m_request->current_url().origin();
             if (any_of(descriptor.url_list, [&](URL::URL const& url) { return !url.origin().is_same_origin(served_origin); }))
                 descriptor.url_list.clear();
@@ -703,6 +711,10 @@ void NavigationParamsCreation::continue_after_response()
     m_location_url = redirect_response->location_url(m_current_url.fragment());
     if (NavigationDiagnostics::is_enabled())
         record_response(*response, *redirect_response);
+
+    // AD-HOC: A URL that's too long counts as failure.
+    if (!m_location_url.is_error() && m_location_url.value().has_value() && Web::HTML::is_url_too_long_to_navigate_to(*m_location_url.value()))
+        m_location_url = Error::from_string_literal("URL is too long");
 
     // 15. If locationURL is failure or null, then break.
     if (m_location_url.is_error() || !m_location_url.value().has_value()) {

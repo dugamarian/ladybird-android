@@ -110,6 +110,7 @@ public:
     virtual void did_navigate_service_worker_client(Web::PageId page_id, u64 navigation_id, Optional<Web::ServiceWorker::ServiceWorkerJobError> error, Optional<Web::ServiceWorker::ServiceWorkerClientSnapshot> client, Optional<Utf16String> started_navigation_id) override;
     virtual void did_retain_blob_url_token(Web::HTML::CrossProcessId navigable_id, URL::BlobURLEntry::Token token) override;
     virtual Messages::WebContentClient::DidRequestBlobUrlEntryResponse did_request_blob_url_entry(Utf16String url, Optional<URL::BlobURLEntry::Token> token) override;
+    virtual Messages::WebContentClient::DidRequestBlobUrlEntryOriginResponse did_request_blob_url_entry_origin(Utf16String url) override;
 
     WebContentClient(NonnullOwnPtr<IPC::Transport>, BrowsingSession&, Web::PageId initial_page_id, Web::HTML::CrossProcessId root_navigable_id);
     ~WebContentClient();
@@ -120,6 +121,7 @@ public:
     RequestServerSiteBindings& request_server_site_bindings() { return m_request_server_site_bindings; }
     RequestServerSiteBindings const& request_server_site_bindings() const { return m_request_server_site_bindings; }
     void remove_blob_url_entries();
+    bool hosts_the_top_level_document_created_at(Utf16String const& url);
 
     void connect_test_endpoint(NonnullOwnPtr<IPC::Transport>);
     // Null outside test mode: the test endpoint is only connected when the UI process runs tests.
@@ -203,13 +205,18 @@ public:
     // other origins. The user may let the tabs of all origins of a site share processes, which then go by site.
     void note_hosted_document(CanonicalDocument const&);
     bool has_hosted_only_tabs_like(CanonicalDocument const&) const;
-    bool has_hosted_only_tabs_unlike(CanonicalDocument const&) const;
+    // Whether it has hosted a document already, other than tabs like this one and about:blank documents.
+    bool has_hosted_documents_unlike(CanonicalDocument const&) const;
     void register_embedded_page(Web::PageId page_id, CanonicalTraversable&);
     void unregister_embedded_page(Web::PageId page_id);
     Optional<Web::PageId> page_id_for_traversable(CanonicalTraversable const&) const;
     bool holds_part_of_a_tab_in_the_group_of(CanonicalTraversable const&);
     void release_unneeded_representing_pages();
     bool hosts_an_environment_with_storage_key(Web::StorageAPI::StorageKey const&);
+
+    // Whether the process may have the blob URL entries of `origin`, which decides every use of an entry it names.
+    bool may_have_blob_url_entries_of(URL::Origin const&);
+    void rebind_named_blob_url_entry(URL::URL&);
     Optional<CanonicalEnvironmentSettingsObject const&> hosted_environment(Web::HTML::EnvironmentId const& environment_id);
 
     WebContentPage* page(Web::PageId page_id) const;

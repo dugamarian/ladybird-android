@@ -358,6 +358,7 @@ private:
     virtual void page_did_remove_blob_url_entries(Web::HTML::EnvironmentSettingsObject const&, Vector<Utf16String> const& urls) override;
     virtual void page_did_retain_blob_url_token(Web::HTML::CrossProcessId navigable_id, URL::BlobURLEntry::Token) override;
     virtual Optional<Web::FileAPI::SerializedBlobURLEntry> page_did_request_blob_url_entry(Utf16String const& url, Optional<URL::BlobURLEntry::Token> token) override;
+    virtual Optional<URL::Origin> page_did_request_blob_url_entry_origin(Utf16String const& url) override;
     virtual void page_did_request_color_picker(Color current_color) override;
     virtual void page_did_request_date_picker(Utf16String input_type, Utf16String value, Utf16String minimum, Utf16String maximum) override;
     virtual void page_did_request_file_picker(Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles) override;
@@ -525,6 +526,8 @@ private:
     bool m_accessibility_publish_is_queued { false };
     AK::Duration m_last_accessibility_publish_duration;
     Web::UniqueNodeID m_last_accessibility_publish_document_id { 0 };
+    // Set while the UI process waits for a tree that couldn't be sent, as it ignores changes until it has one.
+    bool m_must_publish_whole_accessibility_tree { false };
     // What the UI process was last sent of the accessibility tree, and the number of the last tree sent: Each change
     // names the number of the tree it applies to, so the UI process can tell when it doesn't hold that tree.
     Web::DOM::AccessibilityChangeTracker m_accessibility_change_tracker;

@@ -284,7 +284,7 @@ void HistoryExecutor::run_ui_beforeunload_check(CrossProcessId check_id, Vector<
             return;
         }
         auto& navigable = *navigables.first();
-        on_complete = GC::create_function(navigable.heap(), GC::captures(navigable, *navigable.active_document(), navigation_id.release_value(), on_complete), [](auto& navigable, auto& document, auto& navigation_id, auto& on_complete, Result result, UnloadPromptShown shown) {
+        on_complete = GC::create_function(navigable.heap(), GC::captures(navigable, navigation_id.release_value(), on_complete), [](auto& navigable, auto& navigation_id, auto& on_complete, Result result, UnloadPromptShown shown) {
             bool is_handed_off_to_external_software = navigable.take_navigation_handed_off_to_external_software(navigation_id);
 
             // 25.2. If unloadPromptCanceled is not "continue", or navigable's ongoing navigation is no longer navigationId:
@@ -292,7 +292,7 @@ void HistoryExecutor::run_ui_beforeunload_check(CrossProcessId check_id, Vector<
                 on_complete->function()(result, shown);
                 return;
             }
-            if (navigable.has_been_destroyed() || navigable.active_document().ptr() != &document || !navigable.active_window() || navigable.ongoing_navigation() != navigation_id) {
+            if (navigable.has_been_destroyed() || !navigable.active_document() || !navigable.active_window() || navigable.ongoing_navigation() != navigation_id) {
                 on_complete->function()(Result::CanceledByNavigate, shown);
                 return;
             }
@@ -304,7 +304,7 @@ void HistoryExecutor::run_ui_beforeunload_check(CrossProcessId check_id, Vector<
                 on_complete->function()(result, shown);
                 return;
             }
-            queue_global_task(Task::Source::NavigationAndTraversal, relevant_settings_object(*navigable.active_window()), GC::create_function(navigable.heap(), GC::captures(document), [](auto& document) {
+            queue_global_task(Task::Source::NavigationAndTraversal, relevant_settings_object(*navigable.active_window()), GC::create_function(navigable.heap(), GC::captures(*navigable.active_document()), [](auto& document) {
                 document.abort_a_document_and_its_descendants();
             }));
             on_complete->function()(result, shown);

@@ -44,6 +44,14 @@ namespace Compositor {
 
 sk_sp<SkImage> image_of_canvas_image_frame(Gfx::DecodedImageFrame const&, RefPtr<Gfx::SkiaBackendContext> const&);
 
+// The fonts and the image frames that commands of 2D canvases name, as they were when the commands arrived.
+struct Canvas2DResources {
+    AK_ALLOC_WITH_KMALLOC;
+
+    HashMap<u64, NonnullRefPtr<Gfx::Font const>> fonts;
+    HashMap<u64, NonnullRefPtr<Compositing::RegisteredImageFrame const>> image_frames;
+};
+
 class CanvasHost {
 public:
     CanvasHost(RefPtr<Gfx::SkiaBackendContext>, Compositing::RegisteredImageFrames const&);
@@ -53,7 +61,9 @@ public:
     void destroy_webgl_context(Compositing::CanvasId);
 
     [[nodiscard]] bool describe_canvas_2d_fonts(Vector<Compositing::DisplayListFontDescription> const&, Compositing::RegisteredTypefaces const&);
-    // The painter draws with the resources of this host, which has to outlive its use.
+    NonnullOwnPtr<Canvas2DResources> keep_canvas_2d_resources(ReadonlySpan<u64> font_ids, ReadonlySpan<u64> image_frame_ids, size_t* image_frame_sizes) const;
+    void set_canvas_2d_resources(Canvas2DResources const* resources) { m_canvas_2d_resources = resources; }
+    // The painter draws with the resources that are set when it does, and this host has to outlive it.
     NonnullOwnPtr<SkiaPainter> create_2d_painter(Gfx::PaintingSurface&);
     // Whether 2D canvases drew video frames from the surface of a decoder since the last call that they had not drawn
     // before.
@@ -71,8 +81,9 @@ public:
     RustFFI::FfiImageConversionOutcome convert_image_for_webgl_upload(RustFFI::FfiImageSource, Gfx::ExportFormat, int export_flags, Gfx::BitmapExportResult& out_pixels) const;
     void forget_video_sink(Media::VideoSinkHandle);
 
-    // Unpremultiplied pixels are RGBA8888 and premultiplied ones BGRA8888, in the color space.
-    static void write_pixels_into(Gfx::PaintingSurface&, ReadonlySpan<u32> pixels, Gfx::IntPoint, Gfx::IntSize, Gfx::AlphaType, Gfx::ColorSpace const&);
+    // Unpremultiplied pixels are RGBA8888 and premultiplied ones BGRA8888, in the color space. Those to write are
+    // unpremultiplied.
+    static void write_pixels_into(Gfx::PaintingSurface&, ReadonlySpan<u32> pixels, Gfx::IntPoint, Gfx::IntSize, Gfx::ColorSpace const&);
     static Optional<Gfx::IntSize> read_back_surface_into(Gfx::PaintingSurface&, Gfx::IntRect, Gfx::AlphaType, Gfx::ColorSpace const&, Bytes pixels);
     // The pixels come back premultiplied, in sRGB, as BGRA8888 rows of the frame's width.
     static Optional<Gfx::IntSize> read_image_frame_into(Gfx::DecodedImageFrame const&, Bytes pixels);
@@ -108,6 +119,7 @@ private:
     struct WebGLFrameBeingDrawn;
     OwnPtr<WebGLFrameBeingDrawn> m_webgl_frame_being_drawn;
     DrawnFonts m_described_canvas_2d_fonts;
+    Canvas2DResources const* m_canvas_2d_resources { nullptr };
 
     struct VideoFrameImage;
     HashMap<Media::VideoSinkHandle, NonnullOwnPtr<VideoFrameImage>> m_video_frame_images;

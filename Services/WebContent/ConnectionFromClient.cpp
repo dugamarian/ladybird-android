@@ -1499,12 +1499,13 @@ void ConnectionFromClient::debug_request(Web::PageId page_id, ByteString request
         return;
 
     if (request == "dump-session-history") {
-        Web::dump_tree(*page->page().local_traversable());
+        if (page->page().has_local_traversable())
+            Web::dump_tree(*page->page().local_traversable());
         return;
     }
 
     if (request == "dump-display-list") {
-        if (auto doc = page->page().local_traversable()->active_document()) {
+        if (auto doc = page->page().local_top_level_document()) {
             auto display_list_dump = doc->dump_display_list({ .owners = true, .text = true, .fonts = true, .record_ids = true, .chunks = true, .jsonl = argument == "jsonl" });
             dbgln("{}", display_list_dump.to_utf8());
         }
@@ -1512,13 +1513,13 @@ void ConnectionFromClient::debug_request(Web::PageId page_id, ByteString request
     }
 
     if (request == "dump-dom-tree") {
-        if (auto doc = page->page().local_traversable()->active_document())
+        if (auto doc = page->page().local_top_level_document())
             Web::dump_tree(*doc);
         return;
     }
 
     if (request == "dump-layout-tree") {
-        if (auto doc = page->page().local_traversable()->active_document()) {
+        if (auto doc = page->page().local_top_level_document()) {
             page->page().local_traversable()->update_layout_of_hosted_inclusive_descendant_documents(Web::DOM::UpdateLayoutReason::Debugging);
             Web::Layout::ForcedReadScope read { *doc };
             if (auto* viewport = doc->layout_node(read))
@@ -1528,7 +1529,7 @@ void ConnectionFromClient::debug_request(Web::PageId page_id, ByteString request
     }
 
     if (request == "dump-stacking-context-tree") {
-        if (auto doc = page->page().local_traversable()->active_document()) {
+        if (auto doc = page->page().local_top_level_document()) {
             Web::Layout::ForcedReadScope read { *doc };
             if (doc->layout_node(read)) {
                 VERIFY(doc->has_committed_viewport_box());
@@ -1541,7 +1542,7 @@ void ConnectionFromClient::debug_request(Web::PageId page_id, ByteString request
     }
 
     if (request == "dump-style-sheets") {
-        if (auto doc = page->page().local_traversable()->active_document()) {
+        if (auto doc = page->page().local_top_level_document()) {
             dbgln("=== In document: ===");
             doc->style_scope().for_each_css_style_sheet([&](auto& sheet) {
                 Web::dump_sheet(sheet);
@@ -1572,7 +1573,7 @@ void ConnectionFromClient::debug_request(Web::PageId page_id, ByteString request
             dbgln("---");
         };
 
-        if (auto doc = page->page().local_traversable()->active_document()) {
+        if (auto doc = page->page().local_top_level_document()) {
             GC::RootVector<Web::DOM::Node*> nodes_to_visit;
             nodes_to_visit.append(doc->document_element());
             for (size_t i = 0; i < nodes_to_visit.size(); ++i) {
@@ -1682,7 +1683,7 @@ void ConnectionFromClient::debug_request(Web::PageId page_id, ByteString request
     }
 
     if (request == "dump-local-storage") {
-        if (auto document = page->page().local_traversable()->active_document()) {
+        if (auto document = page->page().local_top_level_document()) {
             auto storage_or_error = document->window()->local_storage();
             if (storage_or_error.is_error())
                 dbgln("Failed to retrieve local storage: {}", storage_or_error.release_error());
@@ -1693,7 +1694,7 @@ void ConnectionFromClient::debug_request(Web::PageId page_id, ByteString request
     }
 
     if (request == "dump-session-storage") {
-        if (auto document = page->page().local_traversable()->active_document()) {
+        if (auto document = page->page().local_top_level_document()) {
             auto storage_or_error = document->window()->session_storage();
             if (storage_or_error.is_error())
                 dbgln("Failed to retrieve session storage: {}", storage_or_error.release_error());
@@ -1724,7 +1725,7 @@ void ConnectionFromClient::debug_request(Web::PageId page_id, ByteString request
 void ConnectionFromClient::get_source(Web::PageId page_id)
 {
     if (auto page = this->page(page_id); page.has_value()) {
-        if (auto doc = page->page().local_traversable()->active_document()) {
+        if (auto doc = page->page().local_top_level_document()) {
             auto html = Web::highlight_source(doc->url(), doc->base_url(), doc->source().to_utf8(), Syntax::Language::HTML);
             async_did_get_highlighted_source(page_id, move(html));
         }
@@ -1734,7 +1735,7 @@ void ConnectionFromClient::get_source(Web::PageId page_id)
 void ConnectionFromClient::inspect_dom_tree(Web::PageId page_id)
 {
     if (auto page = this->page(page_id); page.has_value()) {
-        if (auto doc = page->page().local_traversable()->active_document())
+        if (auto doc = page->page().local_top_level_document())
             async_did_inspect_dom_tree(page_id, doc->dump_dom_tree_as_json().to_utf8());
     }
 }
@@ -1747,7 +1748,7 @@ void ConnectionFromClient::inspect_storage(Web::PageId page_id, Web::StorageAPI:
         return;
     }
 
-    auto document = page->page().local_traversable()->active_document();
+    auto document = page->page().local_top_level_document();
     if (!document || !document->window()) {
         async_did_inspect_storage(page_id, request_id, "[]"_string);
         return;
@@ -2143,7 +2144,7 @@ void ConnectionFromClient::inspect_indexed_database_storage(Web::PageId page_id,
     if (!page.has_value())
         return;
 
-    auto document = page->page().local_traversable()->active_document();
+    auto document = page->page().local_top_level_document();
     if (!document) {
         async_did_inspect_indexed_database(page_id, request_id, "{}"_string);
         return;
@@ -2158,7 +2159,7 @@ void ConnectionFromClient::inspect_indexed_database_objects(Web::PageId page_id,
     if (!page.has_value())
         return;
 
-    auto document = page->page().local_traversable()->active_document();
+    auto document = page->page().local_top_level_document();
     if (!document) {
         async_did_inspect_indexed_database(page_id, request_id, "{}"_string);
         return;
@@ -2185,9 +2186,9 @@ void ConnectionFromClient::delete_indexed_database(Web::PageId page_id, u64 requ
     if (!page.has_value())
         return;
 
-    auto document = page->page().local_traversable()->active_document();
+    auto document = page->page().local_top_level_document();
     if (!document) {
-        async_did_inspect_indexed_database(page_id, request_id, "{}"_string);
+        send_indexed_database_operation_result(*this, page_id, request_id, Error::from_string_literal("The page has no document"));
         return;
     }
 
@@ -2200,9 +2201,9 @@ void ConnectionFromClient::clear_indexed_database_object_store(Web::PageId page_
     if (!page.has_value())
         return;
 
-    auto document = page->page().local_traversable()->active_document();
+    auto document = page->page().local_top_level_document();
     if (!document) {
-        async_did_inspect_indexed_database(page_id, request_id, "{}"_string);
+        send_indexed_database_operation_result(*this, page_id, request_id, Error::from_string_literal("The page has no document"));
         return;
     }
 
@@ -2215,9 +2216,9 @@ void ConnectionFromClient::delete_indexed_database_record(Web::PageId page_id, u
     if (!page.has_value())
         return;
 
-    auto document = page->page().local_traversable()->active_document();
+    auto document = page->page().local_top_level_document();
     if (!document) {
-        async_did_inspect_indexed_database(page_id, request_id, "{}"_string);
+        send_indexed_database_operation_result(*this, page_id, request_id, Error::from_string_literal("The page has no document"));
         return;
     }
 
@@ -2530,7 +2531,7 @@ void ConnectionFromClient::request_style_sheet_source(Web::PageId page_id, Web::
     if (!page.has_value())
         return;
 
-    if (auto document = page->page().local_traversable()->active_document()) {
+    if (auto document = page->page().local_top_level_document()) {
         if (auto stylesheet = document->get_style_sheet_source(identifier); stylesheet.has_value())
             async_did_get_style_sheet_source(page_id, identifier, document->base_url(), stylesheet.value());
     }
@@ -2723,7 +2724,7 @@ void ConnectionFromClient::resolve_dom_node_url(Web::PageId page_id, u64 request
             return nullptr;
         }
 
-        return page->page().local_traversable()->active_document().ptr();
+        return page->page().local_top_level_document().ptr();
     }();
 
     auto resolved_url = document
@@ -2992,7 +2993,7 @@ void ConnectionFromClient::remove_dom_node(Web::PageId page_id, Web::UniqueNodeI
     if (!page.has_value())
         return;
 
-    auto active_document = page->page().local_traversable()->active_document();
+    auto active_document = page->page().local_top_level_document();
     if (!active_document) {
         async_did_finish_editing_dom_node(page_id, {});
         return;
@@ -3039,7 +3040,7 @@ void ConnectionFromClient::screenshot_finished(Web::PageId page_id, Compositing:
 
 static void append_page_text(Web::Page& page, StringBuilder& builder)
 {
-    auto document = page.local_traversable()->active_document();
+    auto document = page.local_top_level_document();
     if (!document) {
         builder.append("(no DOM tree)"sv);
         return;
@@ -3056,7 +3057,7 @@ static void append_page_text(Web::Page& page, StringBuilder& builder)
 
 static void append_layout_tree(Web::Page& page, StringBuilder& builder)
 {
-    auto document = page.local_traversable()->active_document();
+    auto document = page.local_top_level_document();
     if (!document) {
         builder.append("(no DOM tree)"sv);
         return;
@@ -3076,7 +3077,7 @@ static void append_layout_tree(Web::Page& page, StringBuilder& builder)
 
 static void append_stacking_context_tree(Web::Page& page, StringBuilder& builder)
 {
-    auto document = page.local_traversable()->active_document();
+    auto document = page.local_top_level_document();
     if (!document) {
         builder.append("(no DOM tree)"sv);
         return;
@@ -3100,7 +3101,7 @@ static void append_stacking_context_tree(Web::Page& page, StringBuilder& builder
 
 static void append_display_list(Web::Page& page, StringBuilder& builder)
 {
-    auto document = page.local_traversable()->active_document();
+    auto document = page.local_top_level_document();
     if (!document) {
         builder.append("(no DOM tree)"sv);
         return;
@@ -3161,7 +3162,7 @@ void ConnectionFromClient::request_internal_page_info(Web::PageId page_id, WebVi
     if (has_flag(type, WebView::PageInfoType::AccessibilityTree)) {
         if (!builder.is_empty())
             builder.append("\n"sv);
-        auto doc = page->page().local_traversable()->active_document();
+        auto doc = page->page().local_top_level_document();
         if (doc) {
             doc->update_layout(Web::DOM::UpdateLayoutReason::InspectAccessibilityTree);
             auto nodes = doc->build_accessibility_node_data();
@@ -3655,11 +3656,26 @@ void ConnectionFromClient::set_content_blocking_policy(Web::PageId page_id, bool
         page->page().set_content_blocking_policy(enabled, disabled_sites, hide_cookie_banners);
 }
 
-void ConnectionFromClient::set_content_blockers(Core::AnonymousBuffer patterns_buffer)
+void ConnectionFromClient::set_content_blockers(Optional<IPC::File> compiled_rules, u64 compiled_rules_size)
 {
+    // No file stands for no rules.
+    Core::ImmutableBytes compiled_rules_bytes;
+    if (compiled_rules.has_value()) {
+        if (compiled_rules_size == 0 || compiled_rules_size > NumericLimits<size_t>::max()) {
+            dbgln("Refusing invalid content blocker rules size {}", compiled_rules_size);
+            return;
+        }
+        auto mapping = Core::MappedFile::map_from_shared_memory(compiled_rules->take_handle(), "content blocker rules"sv, static_cast<size_t>(compiled_rules_size));
+        if (mapping.is_error()) {
+            dbgln("Failed to map content blocker rules: {}", mapping.error());
+            return;
+        }
+        compiled_rules_bytes = Core::ImmutableBytes::adopt_mapped_file(mapping.release_value());
+    }
+
     auto& blocker = Web::ContentBlocker::the();
     auto had_cosmetic_rules = blocker.has_cosmetic_rules();
-    auto result = blocker.set_rules_from_bytes(patterns_buffer.bytes());
+    auto result = blocker.set_compiled_rules(move(compiled_rules_bytes));
     if (result.is_error()) {
         dbgln("Failed to set content blockers: {}", result.error());
         return;
@@ -4082,7 +4098,7 @@ void ConnectionFromClient::update_visibility_state(Web::PageId page_id, Web::HTM
 
 void ConnectionFromClient::reset_zoom(Web::PageId page_id)
 {
-    if (auto page = this->page(page_id); page.has_value())
+    if (auto page = this->page(page_id); page.has_value() && page->page().has_local_traversable())
         page->page().local_traversable()->reset_zoom();
 }
 
@@ -4556,9 +4572,12 @@ void ConnectionFromClient::force_close(Web::PageId page_id)
 
 void ConnectionFromClient::exit_fullscreen(Web::PageId page_id)
 {
-    if (auto page = this->page(page_id); page.has_value()) {
-        Web::HTML::TemporaryExecutionContext context(page->page().local_traversable()->active_document()->relevant_settings_object(), Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
-        page->page().local_traversable()->active_document()->fully_exit_fullscreen();
+    auto page = this->page(page_id);
+    if (!page.has_value())
+        return;
+    if (auto document = page->page().local_top_level_document()) {
+        Web::HTML::TemporaryExecutionContext context(document->relevant_settings_object(), Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
+        document->fully_exit_fullscreen();
     }
 }
 

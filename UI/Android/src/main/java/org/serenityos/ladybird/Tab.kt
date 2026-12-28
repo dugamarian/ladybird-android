@@ -31,9 +31,11 @@ interface TabHost {
     fun onTabConfirm(tab: Tab, message: String)
     fun onTabPrompt(tab: Tab, message: String, default: String)
     fun onTabSelectDropdown(tab: Tab, labels: Array<String>, ids: IntArray, enabled: BooleanArray, selectedIndex: Int)
-    fun onTabFilePicker(tab: Tab, types: Array<String>, multiple: Boolean)
-    fun onTabColorPicker(tab: Tab, color: Int)
-    fun onTabDatePicker(tab: Tab, type: String, value: String, minimum: String, maximum: String)
+    fun onTabFilePicker(tab: Tab, pickerId: Long, types: Array<String>, multiple: Boolean)
+    fun onTabColorPicker(tab: Tab, pickerId: Long, color: Int)
+    fun onTabDatePicker(tab: Tab, pickerId: Long, type: String, value: String, minimum: String, maximum: String)
+    fun onTabWithdrawColorPicker(tab: Tab)
+    fun onTabWithdrawDatePicker(tab: Tab)
     fun onTabPermissionRequest(tab: Tab, answerId: Long, permission: Int, origin: String, systemDenied: Boolean)
     fun onTabCancelPermissionPrompt(tab: Tab)
     fun onTabPasskeyChoice(tab: Tab, answerId: Long, kind: Int, rpId: String, options: Array<String>)
@@ -388,10 +390,12 @@ class Tab(
     override fun onRequestSelectDropdown(labels: Array<String>, ids: IntArray, enabled: BooleanArray, selectedIndex: Int) =
         host.onTabSelectDropdown(this, labels, ids, enabled, selectedIndex)
 
-    override fun onRequestFilePicker(types: Array<String>, multiple: Boolean) = host.onTabFilePicker(this, types, multiple)
-    override fun onRequestColorPicker(color: Int) = host.onTabColorPicker(this, color)
-    override fun onRequestDatePicker(type: String, value: String, minimum: String, maximum: String) =
-        host.onTabDatePicker(this, type, value, minimum, maximum)
+    override fun onRequestFilePicker(pickerId: Long, types: Array<String>, multiple: Boolean) = host.onTabFilePicker(this, pickerId, types, multiple)
+    override fun onRequestColorPicker(pickerId: Long, color: Int) = host.onTabColorPicker(this, pickerId, color)
+    override fun onRequestDatePicker(pickerId: Long, type: String, value: String, minimum: String, maximum: String) =
+        host.onTabDatePicker(this, pickerId, type, value, minimum, maximum)
+    override fun onWithdrawColorPicker() = host.onTabWithdrawColorPicker(this)
+    override fun onWithdrawDatePicker() = host.onTabWithdrawDatePicker(this)
     override fun onRequestPermission(answerId: Long, permission: Int, origin: String, systemDenied: Boolean) =
         host.onTabPermissionRequest(this, answerId, permission, origin, systemDenied)
     override fun onCancelPermissionPrompt() = host.onTabCancelPermissionPrompt(this)

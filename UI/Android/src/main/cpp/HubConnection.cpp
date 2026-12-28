@@ -529,34 +529,46 @@ void HubConnection::view_request_select_dropdown(u64 view_id, u64 request_id, Gf
     FOR_VIEW(view_id, did_request_select_dropdown(request_id, items));
 }
 
-void HubConnection::view_request_file_picker(u64 view_id, Web::HTML::FileFilter accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files)
+void HubConnection::view_request_file_picker(u64 view_id, u64 picker_id, Web::HTML::FileFilter accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files)
 {
     auto* view = RemoteViewAndroid::find(view_id);
     if (!view) {
-        async_view_file_picker_closed(view_id, {});
+        async_view_file_picker_closed(view_id, picker_id, {});
         return;
     }
-    view->did_request_file_picker(accepted_file_types, allow_multiple_files);
+    view->did_request_file_picker(picker_id, accepted_file_types, allow_multiple_files);
 }
 
-void HubConnection::view_request_color_picker(u64 view_id, Color current_color)
+void HubConnection::view_request_color_picker(u64 view_id, u64 picker_id, Color current_color)
 {
     auto* view = RemoteViewAndroid::find(view_id);
     if (!view) {
-        async_view_color_picker_update(view_id, {}, Web::HTML::ColorPickerUpdateState::Closed);
+        async_view_color_picker_update(view_id, picker_id, {}, Web::HTML::ColorPickerUpdateState::Closed);
         return;
     }
-    view->did_request_color_picker(current_color);
+    view->did_request_color_picker(picker_id, current_color);
 }
 
-void HubConnection::view_request_date_picker(u64 view_id, Utf16String input_type, Utf16String value, Utf16String minimum, Utf16String maximum)
+void HubConnection::view_request_date_picker(u64 view_id, u64 picker_id, Utf16String input_type, Utf16String value, Utf16String minimum, Utf16String maximum)
 {
     auto* view = RemoteViewAndroid::find(view_id);
     if (!view) {
-        async_view_date_picker_closed(view_id, {});
+        async_view_date_picker_closed(view_id, picker_id, {});
         return;
     }
-    view->did_request_date_picker(input_type, value, minimum, maximum);
+    view->did_request_date_picker(picker_id, input_type, value, minimum, maximum);
+}
+
+// NB: The system shows the file picker, which can't be closed from here. The Hub ignores what the user picks in one that it
+//     has withdrawn, as it does for any picker.
+void HubConnection::view_withdraw_color_picker(u64 view_id)
+{
+    FOR_VIEW(view_id, did_withdraw_color_picker());
+}
+
+void HubConnection::view_withdraw_date_picker(u64 view_id)
+{
+    FOR_VIEW(view_id, did_withdraw_date_picker());
 }
 
 void HubConnection::view_request_permission(u64 view_id, u64 answer_id, WebView::PermissionPromptRequest request)

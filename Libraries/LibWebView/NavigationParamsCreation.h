@@ -75,13 +75,22 @@ public:
     RefPtr<PartitionedRequestServerClient> response_body_client() const { return m_network_loader->client(); }
     // The RequestServer request the response body arrives through, once the navigation params name one.
     RefPtr<Requests::Request> response_body_request() const;
-    // The same-site context of the navigation's request, which a download of the response resumes with.
+    // Those of the navigation's request, which a download of the response makes its own requests with.
     HTTP::Cookie::SameSiteContext same_site_context() const;
+    Optional<HTTP::NetworkIsolationKey> network_isolation_key() const;
 
     // Stops creating the navigation params unless the completion steps have run. They do not run after it.
     Web::HTML::PendingSessionHistoryEntryDescriptor take_history_entry() { return move(m_population_request.history_entry); }
     RefPtr<PageCoverHold> take_page_cover_hold() { return move(m_page_cover_hold); }
     void cancel();
+
+    // The URL that is being fetched, which is that of the last redirect so far.
+    Optional<URL::URL const&> url_being_fetched() const
+    {
+        if (!m_fetch_controller)
+            return {};
+        return m_current_url;
+    }
 
     // While the fetch waits for a response, a change of the navigable's ongoing navigation away from the request's
     // navigation stops it, and the completion steps run with null navigation params.

@@ -1943,6 +1943,8 @@ impl ParsedRule {
 
 /// A rule that the parser is in: what the builder knows of it before its block ends.
 struct OpenRule {
+    /// Where the values of the sheet hold the name that diagnostics of its children give it, once one does.
+    diagnostic_name: Option<(usize, usize)>,
     /// The rule, without its declarations and children.
     rule: Rule,
     original_rule_kind: ParsedRuleKind,
@@ -1996,6 +1998,8 @@ struct SyntaxParseBuilder<'a> {
     // Whether a top-level @import or @namespace rule appended next is still in its ordering window.
     import_rules_valid: bool,
     namespace_rules_valid: bool,
+    /// Whether the sheet has had a valid top-level @import or @namespace rule.
+    has_import_or_namespace_rule: bool,
     parse_context: Option<&'a ParseContext<'a>>,
     preserve_property_source_text: bool,
     dedup: DeclarationDedup,
@@ -2978,6 +2982,7 @@ impl<'a> SyntaxParseBuilder<'a> {
             declared_namespaces,
             import_rules_valid: true,
             namespace_rules_valid: true,
+            has_import_or_namespace_rule: false,
             parse_context,
             preserve_property_source_text,
             dedup: DeclarationDedup::default(),
@@ -3010,11 +3015,10 @@ impl<'a> SyntaxParseBuilder<'a> {
     fn append_diagnostic(
         &mut self,
         code: FfiSyntaxDiagnosticCode,
-        primary: Option<&[u16]>,
+        (primary_offset, primary_length): (usize, usize),
         secondary: Option<&[u16]>,
         prelude: Option<&[u16]>,
     ) {
-        let (primary_offset, primary_length) = self.append_optional_value(primary);
         let (secondary_offset, secondary_length) = self.append_optional_value(secondary);
         let (prelude_offset, prelude_length) = self.append_optional_value(prelude);
         self.diagnostics.push(FfiSyntaxDiagnostic {
@@ -3032,6 +3036,17 @@ impl<'a> SyntaxParseBuilder<'a> {
         });
     }
 
+    fn outer_diagnostic_name(&mut self, rule: &Rule) -> Option<(usize, usize)> {
+        if let Some(name) = self.open_rules.last().and_then(|outer| outer.diagnostic_name) {
+            return Some(name);
+        }
+        let name = self.append_value(rule_outer_name(rule)?.as_ref());
+        if let Some(outer) = self.open_rules.last_mut() {
+            outer.diagnostic_name = Some(name);
+        }
+        Some(name)
+    }
+
     fn append_rule_validation_diagnostic(
         &mut self,
         rule: &Rule,
@@ -3040,19 +3055,19 @@ impl<'a> SyntaxParseBuilder<'a> {
         prelude: &[u16],
     ) {
         if code == FfiSyntaxDiagnosticCode::InvalidRuleContext
-            && let Some(outer_name) = rule_outer_name(rule)
+            && let Some((offset, length)) = self.outer_diagnostic_name(rule)
         {
-            let inner_name = invalid_location_inner_name(rule, rule_kind, outer_name.as_ref());
+            let inner_name = invalid_location_inner_name(rule, rule_kind, &self.values[offset..offset + length]);
             self.append_diagnostic(
                 FfiSyntaxDiagnosticCode::InvalidRuleLocation,
-                Some(outer_name.as_ref()),
+                (offset, length),
                 Some(inner_name.as_ref()),
                 None,
             );
             return;
         }
-        let rule_name = rule_diagnostic_name(rule);
-        self.append_diagnostic(code, Some(rule_name.as_ref()), None, Some(prelude));
+        let name = self.append_value(rule_diagnostic_name(rule).as_ref());
+        self.append_diagnostic(code, name, None, Some(prelude));
     }
 
     fn append_optional_value(&mut self, value: Option<&[u16]>) -> (usize, usize) {
@@ -3516,6 +3531,7 @@ impl<'a> SyntaxParseBuilder<'a> {
         self.nesting.set(Some(inner_nesting));
         self.parent.set(Some(inner_parent));
         self.open_rules.push(OpenRule {
+            diagnostic_name: None,
             takes_declarations: matches!(rule, Rule::Qualified(_)),
             rule,
             original_rule_kind,
@@ -3628,13 +3644,8 @@ impl<'a> SyntaxParseBuilder<'a> {
             ParsedRuleKind::Invalid
         } else {
             if original_rule_kind == ParsedRuleKind::Unknown {
-                let rule_name = rule_diagnostic_name(rule);
-                self.append_diagnostic(
-                    FfiSyntaxDiagnosticCode::UnknownRule,
-                    Some(rule_name.as_ref()),
-                    None,
-                    None,
-                );
+                let name = self.append_value(rule_diagnostic_name(rule).as_ref());
+                self.append_diagnostic(FfiSyntaxDiagnosticCode::UnknownRule, name, None, None);
             }
             original_rule_kind
         };
@@ -3981,14 +3992,18 @@ impl<'a> SyntaxParseBuilder<'a> {
 
     /// Makes the rule at `index` among the rules a rule of the sheet.
     fn append_root(&mut self, rule: &Rule, index: u32) {
-        // NB: Invalid rules do not close either ordering window, and statement @layer rules do not
-        //     close the import or namespace window.
+        // "Any @import rules must precede all other valid at-rules and style rules in a style sheet (ignoring @charset
+        // and @layer statement rules) and must not have any other valid at-rules or style rules between it and
+        // previous @import rules, or else the @import rule is invalid."
+        // https://drafts.csswg.org/css-cascade-5/#at-import
+        // NB: So, @layer statements leave both ordering windows open only ahead of the first @import or @namespace
+        //     rule. Invalid rules never close one.
         let parsed = &self.rules[index as usize];
         let rule_kind = parsed.rule_kind;
         match rule_kind {
             ParsedRuleKind::Invalid | ParsedRuleKind::Unknown | ParsedRuleKind::IgnoredVendor => {}
-            ParsedRuleKind::Layer if !parsed.has_block => {}
-            ParsedRuleKind::Import if self.import_rules_valid => {}
+            ParsedRuleKind::Layer if !parsed.has_block && !self.has_import_or_namespace_rule => {}
+            ParsedRuleKind::Import if self.import_rules_valid => self.has_import_or_namespace_rule = true,
             ParsedRuleKind::Import => {
                 let prelude = component_list_source(match rule {
                     Rule::At(rule) => &rule.prelude,
@@ -4003,6 +4018,7 @@ impl<'a> SyntaxParseBuilder<'a> {
                 self.rules[index as usize].rule_kind = ParsedRuleKind::Invalid;
             }
             ParsedRuleKind::Namespace if self.namespace_rules_valid => {
+                self.has_import_or_namespace_rule = true;
                 self.import_rules_valid = false;
                 let namespace = self.rules[index as usize].namespace_rule().unwrap();
                 self.selectors
@@ -4454,6 +4470,25 @@ mod tests {
     }
 
     #[test]
+    fn nested_rule_diagnostics_share_the_outer_name() {
+        let name = format!("@{}", "x".repeat(1024));
+        let sheet = parse_test_stylesheet(format!("{name} {{ {} }}", "a {}".repeat(128)).as_bytes());
+        let locations: Vec<_> = sheet
+            .diagnostics
+            .iter()
+            .filter(|error| error.code == FfiSyntaxDiagnosticCode::InvalidRuleLocation)
+            .collect();
+        assert_eq!(locations.len(), 128);
+        let offset = locations[0].primary_offset;
+        assert_eq!(&sheet.values[offset..offset + name.len()], utf16(&name));
+        assert!(
+            locations
+                .iter()
+                .all(|error| error.primary_offset == offset && error.primary_length == name.len())
+        );
+    }
+
+    #[test]
     fn worker_diagnostics_visit_the_native_graph() {
         use super::{FfiDeclarationRejection, FfiSyntaxDeclaration, FfiSyntaxDiagnostic};
         use crate::css::ffi_support::FfiUtf16View;
@@ -4682,6 +4717,38 @@ mod tests {
                 .iter()
                 .any(|diagnostic| diagnostic.code == FfiSyntaxDiagnosticCode::MisplacedNamespace)
         );
+    }
+
+    #[test]
+    fn layer_statements_close_ordering_windows_after_an_import_or_namespace_rule() {
+        use ParsedRuleKind::{Import, Invalid, Layer, Namespace};
+        for (source, expected) in [
+            (
+                "@layer a; @layer b; @import 'c'; @import 'd';",
+                vec![Layer, Layer, Import, Import],
+            ),
+            (
+                "@import 'a'; @layer b; @import 'c'; @import 'd';",
+                vec![Import, Layer, Invalid, Invalid],
+            ),
+            (
+                "@layer a; @import 'b'; @layer c; @import 'd';",
+                vec![Layer, Import, Layer, Invalid],
+            ),
+            (
+                "@layer a; @namespace b 'b'; @namespace c 'c';",
+                vec![Layer, Namespace, Namespace],
+            ),
+            ("@import 'a'; @layer b; @namespace c 'c';", vec![Import, Layer, Invalid]),
+            (
+                "@namespace a 'a'; @layer b; @namespace c 'c';",
+                vec![Namespace, Layer, Invalid],
+            ),
+        ] {
+            let parse = parse_test_stylesheet(source.as_bytes());
+            let kinds: Vec<_> = parse.roots.iter().map(|&index| parse.rule(index).rule_kind).collect();
+            assert_eq!(kinds, expected, "{source}");
+        }
     }
 
     #[test]

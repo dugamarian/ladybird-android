@@ -20,6 +20,7 @@
 #include <LibCore/Directory.h>
 #include <LibCore/Environment.h>
 #include <LibCore/File.h>
+#include <LibCore/ImmutableBytes.h>
 #include <LibCore/StandardPaths.h>
 #include <LibCore/StatsLog.h>
 #include <LibCore/System.h>
@@ -412,7 +413,6 @@ Application::~Application()
 #endif
     }
     m_process_manager = nullptr;
-    m_browser_process = nullptr;
 
     s_the = nullptr;
 }
@@ -1677,14 +1677,50 @@ void Application::rebuild_content_blocker_list_paths()
     }
 }
 
+// A descriptor for an unnamed copy of the bytes that no process can change, not even one that receives the descriptor.
+static ErrorOr<IPC::File> create_read_only_file(ReadonlyBytes bytes)
+{
+#if defined(F_ADD_SEALS) && defined(F_SEAL_GROW) && defined(F_SEAL_SHRINK) && defined(F_SEAL_WRITE) && defined(F_SEAL_SEAL)
+    // Written through the descriptor: the write seal fails with EBUSY while any process maps the memory writable.
+    auto file = IPC::File::adopt_fd(TRY(Core::System::anon_create(bytes.size(), O_CLOEXEC, Core::System::AllowSealing::Yes)));
+    while (!bytes.is_empty())
+        bytes = bytes.slice(TRY(Core::System::write(file.fd(), bytes)));
+    TRY(Core::System::fcntl(file.fd(), F_ADD_SEALS, F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_WRITE | F_SEAL_SEAL));
+    return file;
+#elif defined(AK_OS_WINDOWS)
+    return IPC::File::create_immutable(bytes);
+#else
+    // A descriptor that was opened read-only, for a file that nobody else can open. The pages of a mapped file, unlike
+    // those of shared memory, do not count against every process that maps them.
+    auto pattern = ByteString::formatted("{}/ladybird-content-blocker-XXXXXX", Core::StandardPaths::tempfile_directory());
+    auto pattern_buffer = TRY(ByteBuffer::create_zeroed(pattern.length() + 1));
+    pattern.bytes().copy_to(pattern_buffer);
+    auto writable_fd = TRY(Core::System::mkstemp({ reinterpret_cast<char*>(pattern_buffer.data()), pattern_buffer.size() }));
+    StringView path { pattern_buffer.bytes().trim(pattern.length()) };
+    ArmedScopeGuard unlink_path = [&] { (void)Core::System::unlink(path); };
+    ScopeGuard close_writable_fd = [&] { (void)Core::System::close(writable_fd); };
+
+    auto file = IPC::File::adopt_fd(TRY(Core::System::open(path, O_RDONLY | O_CLOEXEC)));
+    TRY(Core::System::unlink(path));
+    unlink_path.disarm();
+
+    while (!bytes.is_empty())
+        bytes = bytes.slice(TRY(Core::System::write(writable_fd, bytes)));
+    return file;
+#endif
+}
+
 ErrorOr<bool> Application::load_content_blocker_lists()
 {
     auto custom_filters = m_settings->custom_content_blocker_filters();
     if (m_browser_options.content_blocker_list_paths.is_empty() && custom_filters.is_empty()) {
         if (m_content_blocker_list_buffer.has_value() && m_content_blocker_list_buffer->size() == 0)
             return false;
-        m_content_blocker_list_buffer = TRY(Core::AnonymousBuffer::create_with_size(0));
-        install_content_blocker_rules_in_ui_process();
+        auto empty_buffer = TRY(Core::AnonymousBuffer::create_with_size(0));
+        TRY(install_content_blocker_rules_in_ui_process(nullptr, 0));
+        m_content_blocker_list_buffer = move(empty_buffer);
+        m_compiled_content_blocker_rules = {};
+        m_compiled_content_blocker_rules_size = 0;
         return true;
     }
 
@@ -1719,15 +1755,40 @@ ErrorOr<bool> Application::load_content_blocker_lists()
     if (m_content_blocker_list_buffer.has_value() && m_content_blocker_list_buffer->bytes() == blocker_list_buffer.bytes())
         return false;
 
+    // Compiling the rules is the expensive step. Do it once here, so that every process that uses the rules can map the
+    // result and read it in place.
+    auto compiled_rules = TRY(Web::ContentBlocker::compile_rules(blocker_list_buffer.bytes()));
+    auto compiled_rules_file = TRY(create_read_only_file(compiled_rules));
+    TRY(install_content_blocker_rules_in_ui_process(&compiled_rules_file, compiled_rules.size()));
+
     m_content_blocker_list_buffer = move(blocker_list_buffer);
-    install_content_blocker_rules_in_ui_process();
+    m_compiled_content_blocker_rules = move(compiled_rules_file);
+    m_compiled_content_blocker_rules_size = compiled_rules.size();
     return true;
 }
 
-void Application::install_content_blocker_rules_in_ui_process()
+ErrorOr<void> Application::install_content_blocker_rules_in_ui_process(IPC::File const* compiled_rules_file, u64 compiled_rules_size)
 {
-    if (auto result = Web::ContentBlocker::the().set_rules_from_bytes(m_content_blocker_list_buffer->bytes()); result.is_error())
-        warnln("Unable to set the content blocker rules of the UI process: {}", result.error());
+    Core::ImmutableBytes compiled_rules;
+    if (compiled_rules_file) {
+        auto file = TRY(compiled_rules_file->clone());
+        compiled_rules = Core::ImmutableBytes::adopt_mapped_file(TRY(Core::MappedFile::map_from_shared_memory(file.take_handle(), "content blocker rules"sv, static_cast<size_t>(compiled_rules_size))));
+    }
+    return Web::ContentBlocker::the().set_compiled_rules(move(compiled_rules));
+}
+
+void Application::send_content_blockers(WebContentClient& client)
+{
+    Optional<IPC::File> compiled_rules;
+    if (m_compiled_content_blocker_rules.has_value()) {
+        auto file = m_compiled_content_blocker_rules->clone();
+        if (file.is_error()) {
+            warnln("Unable to share content blocker rules: {}", file.error());
+            return;
+        }
+        compiled_rules = file.release_value();
+    }
+    client.async_set_content_blockers(move(compiled_rules), m_compiled_content_blocker_rules_size);
 }
 
 HashTable<String> Application::sites_without_content_blocking() const
@@ -2010,7 +2071,7 @@ ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(
         webdriver_bidi->push_session_state_for_client(*client);
 
     if (m_content_blocker_list_buffer.has_value())
-        client->async_set_content_blockers(*m_content_blocker_list_buffer);
+        send_content_blockers(*client);
     if (auto observed_urls = ExtensionWebRequests::urls_that_extensions_observe(client->is_private()); !observed_urls.is_empty())
         client->async_set_urls_that_extensions_observe(Vector<String> { observed_urls });
 
@@ -2142,10 +2203,14 @@ void Application::close_prompt_for_credentials(int client_id, u64 prompt_id)
 
 bool Application::request_server_client_may_use_cookies_in(int client_id, Optional<HTTP::Cookie::PartitionContext> const& context) const
 {
-    if (m_unrestricted_request_server_clients.contains(client_id))
-        return true;
+    auto instance = RequestServerManager::the().instance_for_client(client_id);
+    if (m_unrestricted_request_server_clients.contains(client_id)) {
+        // NB: Every RequestServer has a client of the UI process, and knows its ID. The one of a site makes requests
+        //     under that site alone.
+        return instance && (!instance->site().has_value() || (context.has_value() && context->top_level_site == *instance->site()));
+    }
 
-    if (auto instance = RequestServerManager::the().instance_for_client(client_id); instance && instance->has_navigation_client(client_id))
+    if (instance && instance->has_navigation_client(client_id))
         return context.has_value() && instance->navigation_client_may_use_cookies_under(client_id, context->top_level_site);
 
     // NB: A bound client makes a request without a context for a document under a top-level document with an opaque
@@ -3712,7 +3777,7 @@ static Optional<Utf16String> authentication_partition(Optional<HTTP::Cookie::Par
     return partition_context.map([](auto const& context) { return context.top_level_site; });
 }
 
-void Application::configure_request_server_control_client(Requests::RequestControlClient& control_client)
+void Application::configure_request_server_control_client(Requests::RequestControlClient& control_client, RequestServerInstance& instance)
 {
     // NB: Each RequestServer counts the IDs of its webRequest decisions from its own start.
     static u64 s_next_request_server_id = 0;
@@ -3725,8 +3790,16 @@ void Application::configure_request_server_control_client(Requests::RequestContr
             on_died();
     };
 
-    control_client.on_store_response_cookies_and_hsts_policy = [](int client_id, URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> partition_context, HTTP::Cookie::SameSiteContext same_site_context, Vector<HTTP::Cookie::ParsedCookie> const& cookies, Optional<HTTP::HSTS::ParsedHSTSPolicy> const& hsts_policy) {
-        auto session = the().session_for_request_server_client(client_id);
+    // A RequestServer only speaks for its own clients, whichever client a message names.
+    auto session_of_client = [weak_instance = instance.make_weak_ptr()](int client_id) -> RefPtr<BrowsingSession> {
+        auto instance = weak_instance.strong_ref();
+        if (!instance || !instance->has_client_or_ui_client(client_id))
+            return {};
+        return the().session_for_request_server_client(client_id);
+    };
+
+    control_client.on_store_response_cookies_and_hsts_policy = [session_of_client](int client_id, URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> partition_context, HTTP::Cookie::SameSiteContext same_site_context, Vector<HTTP::Cookie::ParsedCookie> const& cookies, Optional<HTTP::HSTS::ParsedHSTSPolicy> const& hsts_policy) {
+        auto session = session_of_client(client_id);
         if (!session)
             return;
 
@@ -3741,8 +3814,8 @@ void Application::configure_request_server_control_client(Requests::RequestContr
             session->hsts_store->store_policy(url.host()->get<String>(), *hsts_policy);
     };
 
-    control_client.on_retrieve_http_cookie = [](int client_id, URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> partition_context, HTTP::Cookie::SameSiteContext same_site_context) -> String {
-        auto session = the().session_for_request_server_client(client_id);
+    control_client.on_retrieve_http_cookie = [session_of_client](int client_id, URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> partition_context, HTTP::Cookie::SameSiteContext same_site_context) -> String {
+        auto session = session_of_client(client_id);
         if (!session)
             return {};
         // NB: The client must be bound to the context that it names before the Hub may give it another one.
@@ -3762,8 +3835,8 @@ void Application::configure_request_server_control_client(Requests::RequestContr
         return cookie;
     };
 
-    control_client.on_retrieve_authorization = [](int client_id, URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> const& partition_context, Optional<u64> entry_id) -> Optional<Requests::RequestControlClient::Authorization> {
-        auto session = the().session_for_request_server_client(client_id);
+    control_client.on_retrieve_authorization = [session_of_client](int client_id, URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> const& partition_context, Optional<u64> entry_id) -> Optional<Requests::RequestControlClient::Authorization> {
+        auto session = session_of_client(client_id);
         auto top_level_site = authentication_partition(partition_context);
         if (!session || !top_level_site.has_value() || !the().request_server_client_may_use_cookies_in(client_id, partition_context))
             return {};
@@ -3773,24 +3846,24 @@ void Application::configure_request_server_control_client(Requests::RequestContr
         return authorization.map([](auto& authorization) { return Requests::RequestControlClient::Authorization { move(authorization.value), authorization.entry }; });
     };
 
-    control_client.on_reject_authentication_entry = [](int client_id, URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> const& partition_context, ByteString const& realm, u64 entry_id) {
-        auto session = the().session_for_request_server_client(client_id);
+    control_client.on_reject_authentication_entry = [session_of_client](int client_id, URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> const& partition_context, ByteString const& realm, u64 entry_id) {
+        auto session = session_of_client(client_id);
         auto top_level_site = authentication_partition(partition_context);
         if (!session || !top_level_site.has_value() || !the().request_server_client_may_use_cookies_in(client_id, partition_context))
             return;
         session->authentication_store.remove_rejected_entry(*top_level_site, url, realm, entry_id);
     };
 
-    control_client.on_look_up_authentication_entry = [](int client_id, URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> const& partition_context, ByteString const& realm) -> Optional<u64> {
-        auto session = the().session_for_request_server_client(client_id);
+    control_client.on_look_up_authentication_entry = [session_of_client](int client_id, URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> const& partition_context, ByteString const& realm) -> Optional<u64> {
+        auto session = session_of_client(client_id);
         auto top_level_site = authentication_partition(partition_context);
         if (!session || !top_level_site.has_value() || !the().request_server_client_may_use_cookies_in(client_id, partition_context))
             return {};
         return session->authentication_store.entry_for_realm(*top_level_site, url, realm);
     };
 
-    control_client.on_prompt_for_credentials = [](int client_id, u64 prompt_id, u64 page_id, URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> const& partition_context, ByteString const& realm, Function<void(Optional<u64> entry_id)> on_complete) {
-        auto session = the().session_for_request_server_client(client_id);
+    control_client.on_prompt_for_credentials = [session_of_client](int client_id, u64 prompt_id, u64 page_id, URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> const& partition_context, ByteString const& realm, Function<void(Optional<u64> entry_id)> on_complete) {
+        auto session = session_of_client(client_id);
         if (!session || !partition_context.has_value() || !the().request_server_client_may_use_cookies_in(client_id, partition_context)) {
             on_complete({});
             return;
@@ -3815,16 +3888,16 @@ void Application::configure_request_server_control_client(Requests::RequestContr
         the().close_prompt_for_credentials(client_id, prompt_id);
     };
 
-    control_client.on_store_url_credentials = [](int client_id, URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> const& partition_context, ByteString const& realm) {
-        auto session = the().session_for_request_server_client(client_id);
+    control_client.on_store_url_credentials = [session_of_client](int client_id, URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> const& partition_context, ByteString const& realm) {
+        auto session = session_of_client(client_id);
         auto top_level_site = authentication_partition(partition_context);
         if (!session || !top_level_site.has_value() || !url.includes_credentials() || !the().request_server_client_may_use_cookies_in(client_id, partition_context))
             return;
         session->authentication_store.set_credentials(*top_level_site, url, realm, AuthenticationStore::credentials_of(url));
     };
 
-    control_client.on_web_request_will_start = [request_server_id](int client_id, Optional<u64> page_id, u64 web_request_id, u64 web_request_chain_id, URL::URL const& url, ByteString const& method, ByteString const& resource_type, Optional<URL::URL> const& document_url, Optional<u64> document_namespace_id, Optional<u64> document_local_id, Optional<Vector<ByteString>> request_body_form_data, Optional<ByteBuffer> request_body_bytes, u64 request_body_size, Optional<ByteString> request_body_error, Requests::RequestControlClient::DecideWebRequest decide) {
-        auto session = the().session_for_request_server_client(client_id);
+    control_client.on_web_request_will_start = [request_server_id, session_of_client](int client_id, Optional<u64> page_id, u64 web_request_id, u64 web_request_chain_id, URL::URL const& url, ByteString const& method, ByteString const& resource_type, Optional<URL::URL> const& document_url, Optional<u64> document_namespace_id, Optional<u64> document_local_id, Optional<Vector<ByteString>> request_body_form_data, Optional<ByteBuffer> request_body_bytes, u64 request_body_size, Optional<ByteString> request_body_error, Requests::RequestControlClient::DecideWebRequest decide) {
+        auto session = session_of_client(client_id);
         auto tab_id = ExtensionTabs::tab_of_request(client_id, page_id);
         auto frame = ExtensionWebRequests::frame_of_request(client_id, page_id, document_namespace_id, document_local_id);
         Optional<ExtensionWebRequestBody> request_body;
@@ -3832,20 +3905,20 @@ void Application::configure_request_server_control_client(Requests::RequestContr
             request_body = ExtensionWebRequestBody { .form_data = move(request_body_form_data), .bytes = move(request_body_bytes), .size = request_body_size, .error = move(request_body_error) };
         ExtensionWebRequests::will_start_request(session, client_id, { request_server_id, web_request_id }, web_request_chain_id, { .id = 0, .url = url, .method = method, .resource_type = resource_type, .document_url = ExtensionWebRequests::document_url_of_request(client_id, page_id, document_namespace_id, document_local_id, document_url), .document_origin = move(frame.document_origin), .parent_document_url = move(frame.parent_document_url), .request_headers = {}, .status_code = {}, .response_headers = {}, .from_cache = false, .tab_id = tab_id, .redirect_url = {}, .error = {}, .frame_id = frame.frame_id, .parent_frame_id = frame.parent_frame_id, .is_of_background_page = ExtensionWebRequests::is_request_of_background_page(client_id, page_id), .child_id_of_requester = ExtensionWebRequests::child_id_of_client(client_id), .request_body = move(request_body) }, move(decide));
     };
-    control_client.on_web_request_will_send_headers = [request_server_id](int client_id, Optional<u64> page_id, u64 web_request_id, u64 extension_request_id, URL::URL const& url, ByteString const& method, ByteString const& resource_type, Optional<URL::URL> const& document_url, Optional<u64> document_namespace_id, Optional<u64> document_local_id, Vector<HTTP::Header> const& request_headers, Requests::RequestControlClient::DecideWebRequest decide) {
-        auto session = the().session_for_request_server_client(client_id);
+    control_client.on_web_request_will_send_headers = [request_server_id, session_of_client](int client_id, Optional<u64> page_id, u64 web_request_id, u64 extension_request_id, URL::URL const& url, ByteString const& method, ByteString const& resource_type, Optional<URL::URL> const& document_url, Optional<u64> document_namespace_id, Optional<u64> document_local_id, Vector<HTTP::Header> const& request_headers, Requests::RequestControlClient::DecideWebRequest decide) {
+        auto session = session_of_client(client_id);
         auto tab_id = ExtensionTabs::tab_of_request(client_id, page_id);
         auto frame = ExtensionWebRequests::frame_of_request(client_id, page_id, document_namespace_id, document_local_id);
         ExtensionWebRequests::will_send_headers(session, { request_server_id, web_request_id }, { .id = extension_request_id, .url = url, .method = method, .resource_type = resource_type, .document_url = ExtensionWebRequests::document_url_of_request(client_id, page_id, document_namespace_id, document_local_id, document_url), .document_origin = move(frame.document_origin), .parent_document_url = move(frame.parent_document_url), .request_headers = request_headers, .status_code = {}, .response_headers = {}, .from_cache = false, .tab_id = tab_id, .redirect_url = {}, .error = {}, .frame_id = frame.frame_id, .parent_frame_id = frame.parent_frame_id, .is_of_background_page = ExtensionWebRequests::is_request_of_background_page(client_id, page_id), .child_id_of_requester = ExtensionWebRequests::child_id_of_client(client_id) }, move(decide));
     };
-    control_client.on_web_request_headers_received = [request_server_id](int client_id, Optional<u64> page_id, u64 web_request_id, u64 extension_request_id, URL::URL const& url, ByteString const& method, ByteString const& resource_type, Optional<URL::URL> const& document_url, Optional<u64> document_namespace_id, Optional<u64> document_local_id, u32 status_code, ByteString const& status_line, ByteString const& ip, Vector<HTTP::Header> const& response_headers, bool from_cache, bool takes_supplied_credentials, Requests::RequestControlClient::DecideWebRequest decide) {
-        auto session = the().session_for_request_server_client(client_id);
+    control_client.on_web_request_headers_received = [request_server_id, session_of_client](int client_id, Optional<u64> page_id, u64 web_request_id, u64 extension_request_id, URL::URL const& url, ByteString const& method, ByteString const& resource_type, Optional<URL::URL> const& document_url, Optional<u64> document_namespace_id, Optional<u64> document_local_id, u32 status_code, ByteString const& status_line, ByteString const& ip, Vector<HTTP::Header> const& response_headers, bool from_cache, bool takes_supplied_credentials, Requests::RequestControlClient::DecideWebRequest decide) {
+        auto session = session_of_client(client_id);
         auto tab_id = ExtensionTabs::tab_of_request(client_id, page_id);
         auto frame = ExtensionWebRequests::frame_of_request(client_id, page_id, document_namespace_id, document_local_id);
         ExtensionWebRequests::headers_received(session, { request_server_id, web_request_id }, { .id = extension_request_id, .url = url, .method = method, .resource_type = resource_type, .document_url = ExtensionWebRequests::document_url_of_request(client_id, page_id, document_namespace_id, document_local_id, document_url), .document_origin = move(frame.document_origin), .parent_document_url = move(frame.parent_document_url), .request_headers = {}, .status_code = status_code, .status_line = status_line, .ip = ip, .response_headers = response_headers, .from_cache = from_cache, .tab_id = tab_id, .redirect_url = {}, .error = {}, .frame_id = frame.frame_id, .parent_frame_id = frame.parent_frame_id, .is_of_background_page = ExtensionWebRequests::is_request_of_background_page(client_id, page_id), .child_id_of_requester = ExtensionWebRequests::child_id_of_client(client_id) }, takes_supplied_credentials, move(decide));
     };
-    control_client.on_web_request_finished = [request_server_id](int client_id, Optional<u64> page_id, u64 extension_request_id, URL::URL const& url, ByteString const& method, ByteString const& resource_type, Optional<URL::URL> const& document_url, Optional<u64> document_namespace_id, Optional<u64> document_local_id, u32 status_code, ByteString const& status_line, ByteString const& ip, Vector<HTTP::Header> const& response_headers, Optional<Requests::NetworkError> network_error, bool was_stopped, u64 awaited_web_request_id, bool from_cache) {
-        auto session = the().session_for_request_server_client(client_id);
+    control_client.on_web_request_finished = [request_server_id, session_of_client](int client_id, Optional<u64> page_id, u64 extension_request_id, URL::URL const& url, ByteString const& method, ByteString const& resource_type, Optional<URL::URL> const& document_url, Optional<u64> document_namespace_id, Optional<u64> document_local_id, u32 status_code, ByteString const& status_line, ByteString const& ip, Vector<HTTP::Header> const& response_headers, Optional<Requests::NetworkError> network_error, bool was_stopped, u64 awaited_web_request_id, bool from_cache) {
+        auto session = session_of_client(client_id);
         auto tab_id = ExtensionTabs::tab_of_request(client_id, page_id);
         auto frame = ExtensionWebRequests::frame_of_request(client_id, page_id, document_namespace_id, document_local_id);
         Optional<u32> response_status_code;
@@ -3854,7 +3927,7 @@ void Application::configure_request_server_control_client(Requests::RequestContr
         ExtensionWebRequests::request_did_finish(session, { .id = extension_request_id, .url = url, .method = method, .resource_type = resource_type, .document_url = ExtensionWebRequests::document_url_of_request(client_id, page_id, document_namespace_id, document_local_id, document_url), .document_origin = move(frame.document_origin), .parent_document_url = move(frame.parent_document_url), .request_headers = {}, .status_code = response_status_code, .status_line = status_line, .ip = ip, .response_headers = response_headers, .from_cache = from_cache, .tab_id = tab_id, .redirect_url = {}, .error = {}, .frame_id = frame.frame_id, .parent_frame_id = frame.parent_frame_id, .is_of_background_page = ExtensionWebRequests::is_request_of_background_page(client_id, page_id) }, network_error, was_stopped ? ExtensionWebRequests::WasStopped::Yes : ExtensionWebRequests::WasStopped::No, { request_server_id, awaited_web_request_id });
     };
 
-    TabPerformanceMonitor::configure(control_client);
+    TabPerformanceMonitor::configure(control_client, instance);
 }
 
 ErrorOr<void> Application::launch_devtools_server()
@@ -4806,7 +4879,7 @@ void Application::apply_content_blocker_settings()
             return IterationDecision::Continue;
         });
         if (rules_changed)
-            client.async_set_content_blockers(*m_content_blocker_list_buffer);
+            send_content_blockers(client);
         return IterationDecision::Continue;
     });
     ViewImplementation::for_each_view([](ViewImplementation& view) {

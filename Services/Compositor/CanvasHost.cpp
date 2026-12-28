@@ -48,12 +48,12 @@ sk_sp<SkImage> image_of_canvas_image_frame(Gfx::DecodedImageFrame const& frame, 
 
 Gfx::Font const* CanvasHost::Canvas2DPainterResources::font(Compositing::FontResourceId id) const
 {
-    return m_host.m_described_canvas_2d_fonts.contains(id) ? &m_host.m_described_canvas_2d_fonts.font(id) : nullptr;
+    return m_host.m_canvas_2d_resources ? m_host.m_canvas_2d_resources->fonts.get(id.value()).value_or(nullptr) : nullptr;
 }
 
 Compositing::RegisteredImageFrame const* CanvasHost::Canvas2DPainterResources::image_frame(Compositing::ImageFrameResourceId id) const
 {
-    return m_host.m_registered_image_frames.image_frame(id).ptr();
+    return m_host.m_canvas_2d_resources ? m_host.m_canvas_2d_resources->image_frames.get(id.value()).value_or(nullptr) : nullptr;
 }
 
 sk_sp<SkImage> CanvasHost::Canvas2DPainterResources::image_of_image_frame(Compositing::RegisteredImageFrame const& image_frame, Compositing::ImageFrameResourceId) const
@@ -125,6 +125,24 @@ bool CanvasHost::describe_canvas_2d_fonts(Vector<Compositing::DisplayListFontDes
     return true;
 }
 
+NonnullOwnPtr<Canvas2DResources> CanvasHost::keep_canvas_2d_resources(ReadonlySpan<u64> font_ids, ReadonlySpan<u64> image_frame_ids, size_t* image_frame_sizes) const
+{
+    auto resources = make<Canvas2DResources>();
+    for (auto id : font_ids) {
+        if (Compositing::FontResourceId font_id { id }; m_described_canvas_2d_fonts.contains(font_id))
+            resources->fonts.set(id, m_described_canvas_2d_fonts.font(font_id));
+    }
+    for (size_t i = 0; i < image_frame_ids.size(); ++i) {
+        auto id = image_frame_ids[i];
+        auto registered_image_frame = m_registered_image_frames.image_frame(Compositing::ImageFrameResourceId { id });
+        if (!registered_image_frame)
+            continue;
+        image_frame_sizes[i] = registered_image_frame->frame().size_in_bytes();
+        resources->image_frames.set(id, registered_image_frame.release_nonnull());
+    }
+    return resources;
+}
+
 NonnullOwnPtr<SkiaPainter> CanvasHost::create_2d_painter(Gfx::PaintingSurface& surface)
 {
     Compositing::RustFFI::CanvasAtStart whole_canvas { .matrix = Gfx::FloatMatrix4x4::identity(), .clip_bounds = surface.rect(), .allows_lcd_text = false };
@@ -134,7 +152,7 @@ NonnullOwnPtr<SkiaPainter> CanvasHost::create_2d_painter(Gfx::PaintingSurface& s
 
 void CanvasHost::write_image_frame(Gfx::PaintingSurface& surface, Compositing::ImageFrameResourceId id, Gfx::IntPoint position) const
 {
-    auto image_frame = m_registered_image_frames.image_frame(id);
+    auto const* image_frame = m_painter_resources_in_memory.image_frame(id);
     if (!image_frame)
         return;
     auto const& frame = image_frame->frame();
@@ -147,9 +165,9 @@ static ErrorOr<NonnullRefPtr<Gfx::Bitmap>> bitmap_over_pixels(Gfx::AlphaType alp
     return Gfx::Bitmap::create_wrapper(format, alpha_type, size, static_cast<size_t>(size.width()) * sizeof(u32), pixels);
 }
 
-void CanvasHost::write_pixels_into(Gfx::PaintingSurface& surface, ReadonlySpan<u32> pixels, Gfx::IntPoint position, Gfx::IntSize size, Gfx::AlphaType alpha_type, Gfx::ColorSpace const& color_space)
+void CanvasHost::write_pixels_into(Gfx::PaintingSurface& surface, ReadonlySpan<u32> pixels, Gfx::IntPoint position, Gfx::IntSize size, Gfx::ColorSpace const& color_space)
 {
-    auto bitmap = bitmap_over_pixels(alpha_type, size, const_cast<u32*>(pixels.data()));
+    auto bitmap = bitmap_over_pixels(Gfx::AlphaType::Unpremultiplied, size, const_cast<u32*>(pixels.data()));
     if (bitmap.is_error())
         return;
     surface.write_from_bitmap(*bitmap.value(), position, color_space);

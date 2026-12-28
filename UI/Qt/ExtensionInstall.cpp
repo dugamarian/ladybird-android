@@ -14,9 +14,8 @@
 #include <UI/Qt/Theme.h>
 
 #include <QApplication>
-#include <QDir>
+#include <QDialog>
 #include <QEvent>
-#include <QFileDialog>
 #include <QFrame>
 #include <QLabel>
 #include <QPushButton>
@@ -37,11 +36,12 @@ static QWidget* dialog_parent()
 
 void choose_extension_to_install()
 {
-    auto path = QFileDialog::getOpenFileName(dialog_parent(), "Install Extension", QDir::homePath(), "Extensions (*.xpi *.zip);;All Files (*)");
-    if (path.isEmpty())
-        return;
-    if (auto* hub = HubConnection::the_if_connected())
-        hub->async_install_extension_from_file(ak_byte_string_from_qstring(path));
+    Application::show_open_file_picker(dialog_parent(), "Install Extension", "Extensions (*.xpi *.zip);;All Files (*)", [](QUrl const& file) {
+        if (!file.isLocalFile())
+            return;
+        if (auto* hub = HubConnection::the_if_connected())
+            hub->async_install_extension_from_file(ak_byte_string_from_qstring(file.toLocalFile()));
+    });
 }
 
 // Adds the groups to the layout, each with its heading and then its lines.

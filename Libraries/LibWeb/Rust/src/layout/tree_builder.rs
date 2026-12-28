@@ -111,6 +111,9 @@ pub(crate) fn used_display_of_node(data: &NodeData, display: FfiDisplay) -> FfiD
 /// The display the box of `kind`, with construction flags `flags`, uses for `display`, the computed display of its
 /// element or pseudo-element.
 pub(crate) fn used_display_of_box(kind: NodeKind, flags: u32, display: FfiDisplay) -> FfiDisplay {
+    if matches!(kind, NodeKind::BreakNode | NodeKind::WordBreakOpportunityNode) {
+        return FfiDisplay::inline();
+    }
     // https://svgwg.org/svg2-draft/painting.html#RenderingMarkers
     // ‘marker’ elements are available for referencing even when the display property on the ‘marker’ element or any of
     // its ancestors is set to none.
@@ -1864,6 +1867,11 @@ enum FirstLetterSearch {
 
 // https://drafts.csswg.org/css-pseudo-4/#first-letter-application
 fn find_first_letter_in_block(host: &mut TreeBuilderHost<'_>, block: LayoutNode) -> FirstLetterSearch {
+    if !node_facts::has_flag(host.data(block), NodeFlag::Anonymous)
+        && node_facts::node_is_flex_or_grid_container(host.style(block))
+    {
+        return FirstLetterSearch::Blocked;
+    }
     // NB: This walks a block container's inline descendants looking for the first-letter text. If the block has block
     //     children instead of inline, recurses into each in-flow block child in turn.
     if node_facts::has_flag(host.data(block), NodeFlag::ChildrenAreInline) {

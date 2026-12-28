@@ -106,14 +106,12 @@ public:
     void load_new_tab_page();
     void load(URL::URL const& url, Web::Bindings::NavigationHistoryBehavior navigation_history_behavior = Web::Bindings::NavigationHistoryBehavior::Auto);
     void load_from_user_input(URL::URL const&);
-    void load_from_user_input(StringView input);
-    void load_from_user_input(StringView input, Optional<URL::URL> fallback_url);
+    void open_external_url_from_user_input(URL::URL const&, Function<void()> on_handler_unavailable = {});
     void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab);
     void open_url_in_new_window(URL::URL const&, WebView::IsPrivate);
     void load(Web::HTML::PreparedNavigationDescriptor navigation);
     void set_next_history_visit_transition(WebView::HistoryVisitTransition transition) { HubConnection::the().async_view_set_next_history_visit_transition(view_id(), move(transition)); }
     void load_html(StringView html) { HubConnection::the().async_view_load_html(view_id(), html); }
-    void load_navigation_error_page(StringView input);
     void reload(WebView::BypassCache bypass_cache = WebView::BypassCache::No);
     void stop_loading() { HubConnection::the().async_view_stop_loading(view_id()); }
     bool is_loading() const { return m_state.is_loading; }
@@ -194,9 +192,9 @@ public:
     void confirm_closed(bool accepted) { HubConnection::the().async_view_confirm_closed(view_id(), accepted); }
     void prompt_closed(Optional<Utf16String> const& response) { HubConnection::the().async_view_prompt_closed(view_id(), response); }
     void authentication_closed(u64 request_id, Optional<Utf16String> const& username, Utf16String const& password) { HubConnection::the().async_view_authentication_closed(view_id(), request_id, username, password); }
-    void color_picker_update(Optional<Color> picked_color, Web::HTML::ColorPickerUpdateState state) { HubConnection::the().async_view_color_picker_update(view_id(), move(picked_color), move(state)); }
-    void date_picker_closed(Optional<Utf16String> picked_value) { HubConnection::the().async_view_date_picker_closed(view_id(), move(picked_value)); }
-    void file_picker_closed(Vector<Web::HTML::SelectedFile> selected_files) { HubConnection::the().async_view_file_picker_closed(view_id(), move(selected_files)); }
+    void color_picker_update(u64 picker_id, Optional<Color> picked_color, Web::HTML::ColorPickerUpdateState state) { HubConnection::the().async_view_color_picker_update(view_id(), picker_id, move(picked_color), move(state)); }
+    void date_picker_closed(u64 picker_id, Optional<Utf16String> picked_value) { HubConnection::the().async_view_date_picker_closed(view_id(), picker_id, move(picked_value)); }
+    void file_picker_closed(u64 picker_id, Vector<Web::HTML::SelectedFile> selected_files) { HubConnection::the().async_view_file_picker_closed(view_id(), picker_id, move(selected_files)); }
     void select_dropdown_closed(u64 request_id, Optional<u32> const& selected_item_id) { HubConnection::the().async_view_select_dropdown_closed(view_id(), request_id, selected_item_id); }
     void set_marked_text_from_input_method(Utf16String const& text) { HubConnection::the().async_view_set_marked_text_from_input_method(view_id(), text); }
     void commit_text_from_input_method(Utf16String const& text, i32 replacement_start = 0, i32 replacement_length = 0) { HubConnection::the().async_view_commit_text_from_input_method(view_id(), text, replacement_start, replacement_length); }
@@ -236,7 +234,8 @@ public:
 
     Vector<WebView::ViewImplementation::SessionHistoryTraversalItem> session_history_traversal_items(int direction) const;
     Vector<SessionHistoryTraversalMenuItem> session_history_traversal_menu_items(int direction) const;
-    WebView::SessionHistorySnapshot session_history_snapshot() const;
+    // None if the history is too big to send.
+    Optional<WebView::SessionHistorySnapshot> session_history_snapshot() const;
     ErrorOr<void> restore_session_history_from_snapshot(WebView::SessionHistorySnapshot);
     Optional<u64> keep_state_for_discarding();
     void restore_state_of_discarded_tab(u64 discarded_tab_state_id);
@@ -370,7 +369,6 @@ private:
         URL::Origin initiator_origin;
         Function<void()> on_handler_unavailable;
     };
-    void open_external_url_from_user_input(URL::URL const&, Function<void()> on_handler_unavailable = {});
     void open_next_external_url();
     void open_external_url_with_handler(PendingExternalURL, RefPtr<WebView::ExternalURLHandler>);
     void finish_external_url();
@@ -446,6 +444,9 @@ public:
     decltype(Hub::View::on_exit_fullscreen_window) on_exit_fullscreen_window;
     decltype(Hub::View::on_pointer_lock_change) on_pointer_lock_change;
     decltype(Hub::View::on_request_color_picker) on_request_color_picker;
+    decltype(Hub::View::on_withdraw_color_picker) on_withdraw_color_picker;
+    decltype(Hub::View::on_withdraw_date_picker) on_withdraw_date_picker;
+    decltype(Hub::View::on_withdraw_file_picker) on_withdraw_file_picker;
     decltype(Hub::View::on_request_date_picker) on_request_date_picker;
     decltype(Hub::View::on_request_permission) on_request_permission;
     Function<void(WebView::PermissionPromptRequest const&)> on_cancel_permission_prompt;

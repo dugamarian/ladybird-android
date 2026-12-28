@@ -74,6 +74,7 @@
 #include <LibWebCommon/HTML/NavigationPopulationRequest.h>
 #include <LibWebCommon/WebDriver/Input.h>
 #include <LibWebCommon/WebView/Debugger.h>
+#include <LibWebCommon/WebView/PageTitle.h>
 #include <LibWebCommon/WebView/ZoomLevel.h>
 #include <WebContent/ConnectionFromClient.h>
 #include <WebContent/DevToolsIndexedDB.h>
@@ -1166,7 +1167,7 @@ void PageClient::set_maximum_frames_per_second(double maximum_frames_per_second)
 
 void PageClient::page_did_change_title(Utf16String const& title)
 {
-    client().async_did_change_title(m_id, title);
+    client().async_did_change_title(m_id, WebView::truncate_page_title(title));
 }
 
 void PageClient::page_did_update_editing_history_state(bool can_undo, bool can_redo)
@@ -1413,14 +1414,16 @@ void PageClient::publish_accessibility_tree(bool whole_tree_requested)
         m_last_accessibility_publish_document_id = document->unique_id();
     };
 
-    auto change = document->build_accessibility_tree_change(m_accessibility_change_tracker, whole_tree_requested);
+    auto change = document->build_accessibility_tree_change(m_accessibility_change_tracker, whole_tree_requested || m_must_publish_whole_accessibility_tree);
     if (change.is_whole_tree) {
         auto tree = WebView::EncodedAccessibilityTree::encode(change.nodes);
         change.nodes = {};
         if (tree.is_error()) {
             dbgln("Unable to encode the accessibility tree: {}", tree.error());
+            m_must_publish_whole_accessibility_tree = true;
             return;
         }
+        m_must_publish_whole_accessibility_tree = false;
         client().async_did_get_accessibility_tree(m_id, ++m_accessibility_tree_sequence, tree.release_value());
         return;
     }
@@ -2478,6 +2481,16 @@ Optional<Web::FileAPI::SerializedBlobURLEntry> PageClient::page_did_request_blob
     return response->take_entry();
 }
 
+Optional<URL::Origin> PageClient::page_did_request_blob_url_entry_origin(Utf16String const& url)
+{
+    auto response = client().send_sync_but_allow_failure<Messages::WebContentClient::DidRequestBlobUrlEntryOrigin>(url);
+    if (!response) {
+        dbgln("WebContent client disconnected during DidRequestBlobUrlEntryOrigin");
+        return {};
+    }
+    return response->take_origin();
+}
+
 void PageClient::page_did_request_color_picker(Color current_color)
 {
     client().async_did_request_color_picker(m_id, current_color);
@@ -2885,7 +2898,7 @@ void PageClient::set_webdriver_session_config(Web::WebDriver::UserPromptHandler 
 
 ErrorOr<void> PageClient::connect_to_web_ui(IPC::TransportHandle handle)
 {
-    auto active_document = page().local_traversable()->active_document();
+    auto active_document = page().local_top_level_document();
     if (!active_document || !active_document->window())
         return {};
 
@@ -3036,7 +3049,7 @@ Optional<Web::HTML::ConsoleInputCompletion> PageClient::complete_js_console_inpu
 
 void PageClient::run_javascript(StringView js_source)
 {
-    auto active_document = page().local_traversable()->active_document();
+    auto active_document = page().local_top_level_document();
 
     if (!active_document)
         return;
@@ -3089,7 +3102,7 @@ Vector<Web::CSS::StyleSheetIdentifier> PageClient::list_style_sheets() const
 {
     Vector<Web::CSS::StyleSheetIdentifier> results;
 
-    auto document = page().local_traversable()->active_document();
+    auto document = page().local_top_level_document();
     if (document) {
         document->style_scope().for_each_css_style_sheet([&](auto& sheet) {
             gather_style_sheets(results, sheet);

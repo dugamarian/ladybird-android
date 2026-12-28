@@ -2712,9 +2712,9 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     // --- Pickers and permissions of pages ---
 
     /** Asks for the files of an <input type=file>. MIME types, which can end in a wildcard, or extensions such as .pdf. */
-    override fun onTabFilePicker(tab: Tab, types: Array<String>, multiple: Boolean) {
+    override fun onTabFilePicker(tab: Tab, pickerId: Long, types: Array<String>, multiple: Boolean) {
         if (pendingFilePickerTab != null) {
-            tab.view?.impl?.filePickerClosed(emptyArray(), IntArray(0))
+            tab.view?.impl?.filePickerClosed(pickerId, emptyArray(), IntArray(0))
             return
         }
         val mimeTypes = types.map {
@@ -2729,17 +2729,19 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             else -> intent.setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
         }
         pendingFilePickerTab = tab
+        pendingFilePickerId = pickerId
         try {
             filePicker.launch(intent)
         } catch (e: ActivityNotFoundException) {
             pendingFilePickerTab = null
-            tab.view?.impl?.filePickerClosed(emptyArray(), IntArray(0))
+            tab.view?.impl?.filePickerClosed(pickerId, emptyArray(), IntArray(0))
             Toast.makeText(this, getString(R.string.no_file_picker), Toast.LENGTH_SHORT).show()
         }
     }
 
     private val filePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val tab = pendingFilePickerTab ?: return@registerForActivityResult
+        val pickerId = pendingFilePickerId
         pendingFilePickerTab = null
         val data = result.data
         val uris = mutableListOf<Uri>()
@@ -2769,7 +2771,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
                 if (impl == null)
                     fds.forEach { ParcelFileDescriptor.adoptFd(it).close() }
                 else
-                    impl.filePickerClosed(names.toTypedArray(), fds.toIntArray())
+                    impl.filePickerClosed(pickerId, names.toTypedArray(), fds.toIntArray())
                 if (fds.size < uris.size)
                     Toast.makeText(this, getString(R.string.file_open_failed), Toast.LENGTH_SHORT).show()
             }
@@ -2788,7 +2790,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         return uri.lastPathSegment?.substringAfterLast('/')?.ifEmpty { null } ?: "file"
     }
 
-    override fun onTabColorPicker(tab: Tab, color: Int) {
+    override fun onTabColorPicker(tab: Tab, pickerId: Long, color: Int) {
         var picked: Int? = null
         var current = color or 0xff000000.toInt()
         val preview = View(this).apply {
@@ -2812,7 +2814,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             (preview.background as GradientDrawable).setColor(current)
             // The page shows the color while it's being picked, as other browsers' pickers do.
             if (current != original || didUpdatePage) {
-                tab.view?.impl?.colorPickerUpdate(current)
+                tab.view?.impl?.colorPickerUpdate(pickerId, current)
                 didUpdatePage = true
             }
             updating = true
@@ -2884,31 +2886,47 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             override fun onTextChanged(text: CharSequence, start: Int, before: Int, count: Int) {}
         })
         show(current)
-        menuDialog()
+        val dialog = menuDialog()
             .setView(android.widget.ScrollView(this).apply { addView(content) })
             .setPositiveButton(android.R.string.ok) { _, _ -> picked = current }
             .setNegativeButton(android.R.string.cancel, null)
             .showForPage({
                 // A canceled picker puts back the color that the page had.
                 if (picked == null && didUpdatePage)
-                    tab.view?.impl?.colorPickerUpdate(original)
-                tab.view?.impl?.colorPickerClosed(picked)
-            }) { onTabColorPicker(tab, current) }
+                    tab.view?.impl?.colorPickerUpdate(pickerId, original)
+                tab.view?.impl?.colorPickerClosed(pickerId, picked)
+            }) { onTabColorPicker(tab, pickerId, current) }
+        colorPickerDialog = tab to dialog
     }
 
+    // NB: Closing a withdrawn picker answers it as if the user had canceled it. The Hub ignores that answer.
+    override fun onTabWithdrawColorPicker(tab: Tab) {
+        colorPickerDialog?.takeIf { it.first === tab }?.second?.dismiss()
+        colorPickerDialog = null
+    }
+
+    override fun onTabWithdrawDatePicker(tab: Tab) {
+        datePickerDialog?.takeIf { it.first === tab }?.second?.dismiss()
+        datePickerDialog = null
+    }
+
+    /** The last picker shown for a page, with its tab. It may be closed already. */
+    private var colorPickerDialog: Pair<Tab, Dialog>? = null
+    private var datePickerDialog: Pair<Tab, Dialog>? = null
+
     /** For an input of type date, month, week, time or datetime-local, in the forms HTML gives their values. */
-    override fun onTabDatePicker(tab: Tab, type: String, value: String, minimum: String, maximum: String) {
-        val close: (String?) -> Unit = { picked -> tab.view?.impl?.datePickerClosed(picked) }
+    override fun onTabDatePicker(tab: Tab, pickerId: Long, type: String, value: String, minimum: String, maximum: String) {
+        val close: (String?) -> Unit = { picked -> tab.view?.impl?.datePickerClosed(pickerId, picked) }
         if (type == "time") {
-            showTimePicker(value, close)
+            showTimePicker(tab, value, close)
             return
         }
-        showDatePicker(type, value, minimum, maximum) { date ->
+        showDatePicker(tab, type, value, minimum, maximum) { date ->
             if (date.isNullOrEmpty() || type != "datetime-local") {
                 close(date)
                 return@showDatePicker
             }
-            showTimePicker(value.substringAfter('T', "")) { time ->
+            showTimePicker(tab, value.substringAfter('T', "")) { time ->
                 close(if (time.isNullOrEmpty()) time else "${date}T$time")
             }
         }
@@ -2932,7 +2950,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     /** Answers with the date in the form of the type, an empty string to clear it, or null if nothing was picked. */
-    private fun showDatePicker(type: String, value: String, minimum: String, maximum: String, done: (String?) -> Unit) {
+    private fun showDatePicker(tab: Tab, type: String, value: String, minimum: String, maximum: String, done: (String?) -> Unit) {
         val date = parseDate(type, value) ?: LocalDate.now()
         var picked: String? = null
         val dialog = DatePickerDialog(this, { _, year, month, day -> picked = formatDate(type, LocalDate.of(year, month + 1, day)) }, date.year, date.monthValue - 1, date.dayOfMonth)
@@ -2947,11 +2965,12 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             "week" -> dialog.setTitle(getString(R.string.pick_day_in_week))
         }
         dialog.setButton(DialogInterface.BUTTON_NEUTRAL, getString(R.string.clear)) { _, _ -> picked = "" }
-        dialog.showForPage({ done(picked) }) { showDatePicker(type, value, minimum, maximum, done) }
+        dialog.showForPage({ done(picked) }) { showDatePicker(tab, type, value, minimum, maximum, done) }
+        datePickerDialog = tab to dialog
     }
 
     /** A time keeps the seconds that it had, which the picker doesn't show. */
-    private fun showTimePicker(value: String, done: (String?) -> Unit) {
+    private fun showTimePicker(tab: Tab, value: String, done: (String?) -> Unit) {
         val parts = value.split(":")
         val hour = parts.getOrNull(0)?.toIntOrNull()?.takeIf { it in 0..23 }
         val minute = parts.getOrNull(1)?.take(2)?.toIntOrNull()?.takeIf { it in 0..59 }
@@ -2961,7 +2980,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val dialog = TimePickerDialog(this, { _, h, m -> picked = String.format(java.util.Locale.ROOT, "%02d:%02d", h, m) + seconds },
             hour ?: now.hour, minute ?: now.minute, android.text.format.DateFormat.is24HourFormat(this))
         dialog.setButton(DialogInterface.BUTTON_NEUTRAL, getString(R.string.clear)) { _, _ -> picked = "" }
-        dialog.showForPage({ done(picked) }) { showTimePicker(value, done) }
+        dialog.showForPage({ done(picked) }) { showTimePicker(tab, value, done) }
+        datePickerDialog = tab to dialog
     }
 
     /** The prompts of pages for permissions, by tab, which the Hub can take back. */
@@ -6403,6 +6423,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
 
         /** The tab whose page waits for the files that the user picks. */
         private var pendingFilePickerTab: Tab? = null
+        private var pendingFilePickerId = 0L
 
         /** The colors that the color picker offers, as Material's palette has them, then grays. */
         private val COLOR_SWATCHES = intArrayOf(

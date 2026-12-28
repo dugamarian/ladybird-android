@@ -37,8 +37,9 @@ public:
 
     explicit PageDialogs(WebContentView&);
 
-    // Called before a JavaScript dialog or the question about an external URL opens.
+    // Called before a JavaScript dialog, the question about an external URL or the file picker opens.
     Function<void()> on_open;
+    bool is_asking_user() const;
     // Called before the page asks the user whether it may close.
     Function<void()> on_before_unload_prompt;
     // Called once the user keeps the page that asked, before the page answers whoever wanted to close it.
@@ -64,6 +65,10 @@ private:
     void connect_javascript_dialogs();
     void connect_questions();
     void connect_pickers();
+    // These close what a page asked the user, without an answer.
+    void withdraw_color_picker();
+    void withdraw_date_picker();
+    void withdraw_file_picker();
     void will_open_javascript_dialog();
     void show_the_waiting_authentication_request();
     void update_page_cover();

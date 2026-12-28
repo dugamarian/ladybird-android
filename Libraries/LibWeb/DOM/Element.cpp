@@ -503,15 +503,13 @@ HTML::TokenizedFeature::NoOpener Element::get_an_elements_noopener(URL::URL cons
         return HTML::TokenizedFeature::NoOpener::Yes;
 
     // 3. If url's blob URL entry is not null:
-    if (auto blob_url_entry = FileAPI::blob_url_entry_in_the_user_agent_store(document().page(), url); blob_url_entry.has_value()) {
-        // 1. Let blobOrigin be url's blob URL entry's environment's origin.
-        auto blob_origin = blob_url_entry->origin;
-
+    // 1. Let blobOrigin be url's blob URL entry's environment's origin.
+    if (auto blob_origin = FileAPI::blob_url_entry_origin(document().page(), url); blob_origin.has_value()) {
         // 2. Let topLevelOrigin be element's relevant settings object's top-level origin.
         auto const& top_level_origin = HTML::relevant_settings_object(*this).top_level_origin;
 
         // 3. If blobOrigin is not same site with topLevelOrigin, then return true.
-        if (!blob_origin.is_same_site(top_level_origin.value()))
+        if (!blob_origin->is_same_site(top_level_origin.value()))
             return HTML::TokenizedFeature::NoOpener::Yes;
     }
 
@@ -1622,8 +1620,21 @@ void Element::apply_display_none_change(DisplayNoneState before)
 {
     auto after = display_none_state();
     VERIFY(after.has_value());
-    if (before.display_ignoring_animations_is_none != after->display_ignoring_animations_is_none)
-        play_or_cancel_animations_of_flat_tree_subtree();
+    if (before.display_ignoring_animations_is_none == after->display_ignoring_animations_is_none)
+        return;
+    // NB: A transition that displays the element until it ends keeps the animations below it running, but not its own.
+    if (after->display_ignoring_animations_is_none)
+        cancel_css_animations_and_transitions();
+    play_or_cancel_animations_of_flat_tree_subtree();
+}
+
+void Element::cancel_animations_of_hidden_flat_tree_descendants()
+{
+    for_each_inclusive_descendant_element_in_flat_tree(*this, [&](Element& element) {
+        if (&element != this)
+            element.play_or_cancel_animations_after_display_property_change();
+        return TraversalDecision::Continue;
+    });
 }
 
 void Element::play_or_cancel_animations_of_flat_tree_subtree()
@@ -4221,9 +4232,9 @@ void Element::play_or_cancel_animations_after_display_property_change()
     // AD-HOC: Other browsers also check for ancestors which meet the above criteria, so we do that as well.
     // FIXME: Do we need to open a spec issue for this?
 
-    auto has_inclusive_ancestor_with_display_none_ignoring_animations = this->has_inclusive_ancestor_with_display_none_ignoring_animations();
+    auto has_inclusive_ancestor_hidden_by_display_none = this->has_inclusive_ancestor_hidden_by_display_none();
 
-    if (has_inclusive_ancestor_with_display_none_ignoring_animations) {
+    if (has_inclusive_ancestor_hidden_by_display_none) {
         cancel_css_animations_and_transitions();
         return;
     }

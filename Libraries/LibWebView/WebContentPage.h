@@ -131,6 +131,10 @@ public:
         WeakPtr<BrowsingSession> session;
         MayReadLocalFile may_read_local_file;
         RefPtr<Extension> hosted_extension;
+        bool is_page_of_the_browser { false };
+
+        // Only the user and the browser's own pages open the browser's pages, such as about:settings.
+        bool may_navigate_to(URL::URL const&) const;
 
         // https://html.spec.whatwg.org/multipage/browsing-the-web.html#snapshotting-source-snapshot-params
         // allows downloading: false if sourceDocument's active sandboxing flag set has the sandboxed downloads browsing
@@ -181,6 +185,7 @@ public:
     Optional<bool> hosted_environment_is_cross_origin_isolated(Web::HTML::EnvironmentId const& environment_id) const;
     bool hosts_an_environment_with_storage_key(Web::StorageAPI::StorageKey const&) const;
     void for_each_hosted_environment(Function<IterationDecision(CanonicalEnvironmentSettingsObject const&)> const&) const;
+    bool hosts_the_top_level_document_created_at(Utf16String const& url) const;
     Optional<CanonicalNavigable const&> navigable_of_hosted_environment(Web::HTML::EnvironmentId const&) const;
     void spoof_document_origin_for_testing(Web::HTML::EnvironmentId const& environment_id, URL::Origin);
     // Clears the bottle an environment of this page names, the way the browser's own clearing does: through the jar.

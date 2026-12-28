@@ -5,6 +5,7 @@
  */
 
 #include <LibHTTP/Method.h>
+#include <LibWebCommon/FileAPI/BlobURLStore.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/AudioServerControlClient.h>
 #include <LibWebView/BlobURLStore.h>
@@ -101,10 +102,8 @@ void WebWorkerClient::did_set_execution_ready_flag(Optional<URL::URL> creation_u
 
     // 2. Set inside settings's creation URL to response's URL.
     // NB: A worker's script is of the origin of the URL that was requested, wherever a redirect leads.
-    if (creation_url.has_value()) {
-        auto session = m_session.strong_ref();
-        (void)rebind_blob_url_entry(session ? session->blob_url_store.ptr() : nullptr, *creation_url);
-    }
+    if (creation_url.has_value())
+        rebind_named_blob_url_entry(*creation_url);
     if (auto requested_url = m_inside_settings->creation_url(); creation_url.has_value() && requested_url.has_value() && creation_url->origin().is_same_origin(requested_url->origin()))
         m_inside_settings->set_creation_url(creation_url.release_value());
 
@@ -129,6 +128,14 @@ void WebWorkerClient::did_report_outside_settings_content_security_policy_violat
     WorkerAgentManager::the().worker_did_report_outside_settings_content_security_policy_violation(m_agent_id, policy_index, move(effective_directive), move(resource));
 }
 
+void WebWorkerClient::rebind_named_blob_url_entry(URL::URL& url)
+{
+    auto session = m_session.strong_ref();
+    (void)rebind_blob_url_entry_named_by_process(session ? session->blob_url_store.ptr() : nullptr, url, [&](URL::Origin const& entry_origin) {
+        return m_inside_settings && Web::FileAPI::check_for_same_partition_blob_url_usage(entry_origin, m_inside_settings->origin());
+    });
+}
+
 void WebWorkerClient::remove_blob_url_entries()
 {
     if (auto session = m_session.strong_ref())
@@ -151,6 +158,8 @@ void WebWorkerClient::set_inside_settings(NonnullOwnPtr<CanonicalWorkerEnvironme
 
 void WebWorkerClient::forget_inside_settings_of_closing_worker()
 {
+    if (m_inside_settings)
+        m_closing_worker_environment_id = m_inside_settings->id();
     m_inside_settings = nullptr;
     m_script_blob_url = {};
 }
@@ -270,9 +279,16 @@ void WebWorkerClient::did_remove_blob_url_entries(Web::HTML::EnvironmentId envir
 Messages::WebWorkerClient::DidRequestBlobUrlEntryResponse WebWorkerClient::did_request_blob_url_entry(Utf16String url, Optional<URL::BlobURLEntry::Token> token)
 {
     auto session = m_session.strong_ref();
-    if (!session)
+    if (!session || !m_inside_settings)
         return Optional<Web::FileAPI::SerializedBlobURLEntry> {};
-    return session->blob_url_store->resolve(url, token);
+
+    // https://w3c.github.io/FileAPI/#blob-url-obtain-object
+    // 2. If environment is an environment, then set isAuthorized to the result of checking for same-partition blob URL
+    //    usage with blobUrlEntry and environment.
+    auto entry = session->blob_url_store->resolve(url, token);
+    if (!entry.has_value() || !Web::FileAPI::check_for_same_partition_blob_url_usage(entry->origin, m_inside_settings->origin()))
+        return Optional<Web::FileAPI::SerializedBlobURLEntry> {};
+    return entry;
 }
 
 // A worker of a process that hosts an extension's pages may load each of the extension's files. Any other worker may
@@ -553,6 +569,12 @@ void WebWorkerClient::did_request_service_worker_match(u64 request_id, Web::HTML
         return;
     }
 
+    // A worker can ask before it learns that it is closing.
+    if (m_closing_worker_environment_id == reserved_client) {
+        async_service_worker_match_finished(request_id, {});
+        return;
+    }
+
     auto settings = hosted_environment(reserved_client);
     if (!settings.has_value()) {
         did_misbehave("did_request_service_worker_match"sv, "a worker named a reserved client that is not its own environment"sv);
@@ -587,6 +609,7 @@ void WebWorkerClient::did_request_service_worker_claim(u64 request_id)
 
 void WebWorkerClient::did_request_service_worker_client_navigation(u64 request_id, String client_id, URL::URL url)
 {
+    rebind_named_blob_url_entry(url);
     if (auto* registry = service_worker_registry_of_this_service_worker("did_request_service_worker_client_navigation"sv))
         registry->service_worker_did_request_client_navigation(m_agent_id, request_id, client_id, url);
 }
