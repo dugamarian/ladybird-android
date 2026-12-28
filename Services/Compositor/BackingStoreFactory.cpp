@@ -131,7 +131,7 @@ static ErrorOr<GpuBackingStore> create_shared_gpu_backing_store(Gfx::IntSize siz
 static ErrorOr<GpuBackingStore> create_shared_gpu_backing_store(Gfx::IntSize size, Gfx::SkiaBackendContext& skia_backend_context)
 {
     auto hardware_buffer = TRY(Gfx::AndroidHardwareBufferHandle::allocate(size));
-    auto surface = TRY(Gfx::PaintingSurface::create_from_android_hardware_buffer(skia_backend_context, hardware_buffer, Gfx::PaintingSurface::TextAntialiasing::LCD));
+    auto surface = TRY(Gfx::PaintingSurface::create_from_android_hardware_buffer(skia_backend_context, hardware_buffer, Gfx::PaintingSurface::Origin::TopLeft, Gfx::PaintingSurface::TextAntialiasing::LCD));
     return GpuBackingStore {
         .surface = move(surface),
         .shared_image = Gfx::SharedImage { move(hardware_buffer) },

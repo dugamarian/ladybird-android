@@ -10,6 +10,7 @@
 
 #include <AK/ByteBuffer.h>
 #include <AK/Error.h>
+#include <AK/Function.h>
 #include <AK/HashMap.h>
 #include <AK/NonnullOwnPtr.h>
 #include <AK/NonnullRefPtr.h>
@@ -60,7 +61,11 @@ public:
 
     OpenGLContext& webgl_context(Compositing::CanvasId);
     Optional<Gfx::IntSize> webgl_drawing_buffer_size(Compositing::CanvasId);
+    // Answers PresentedOnceDrawn for a frame that the GPU still draws. The caller hands this host no other message of the
+    // page until on_webgl_frame_drawn runs.
     RustFFI::PresentOutcome present_webgl_context(Compositing::CanvasId, bool preserve_drawing_buffer, bool show_presented_frame, RustFFI::FfiCanvasSurface& shown_surface);
+    bool is_webgl_frame_being_drawn() const { return m_webgl_frame_being_drawn; }
+    Function<void()> on_webgl_frame_drawn;
     Optional<Gfx::IntSize> read_back_webgl_drawing_buffer(Compositing::CanvasId, bool from_presented_frame, Gfx::IntRect, Bytes pixels);
     RustFFI::FfiImageConversionOutcome convert_image_for_webgl_upload(RustFFI::FfiImageSource, Gfx::ExportFormat, int export_flags, Gfx::BitmapExportResult& out_pixels) const;
     void forget_video_sink(Media::VideoSinkHandle);
@@ -99,6 +104,8 @@ private:
     Canvas2DPainterResources m_painter_resources_in_memory { *this, nullptr };
     Compositing::RegisteredImageFrames const& m_registered_image_frames;
     HashMap<Compositing::CanvasId, NonnullOwnPtr<OpenGLContext>> m_webgl_contexts;
+    struct WebGLFrameBeingDrawn;
+    OwnPtr<WebGLFrameBeingDrawn> m_webgl_frame_being_drawn;
     DrawnFonts m_described_canvas_2d_fonts;
 
     struct VideoFrameImage;

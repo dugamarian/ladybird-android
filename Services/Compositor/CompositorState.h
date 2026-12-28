@@ -85,6 +85,7 @@ public:
     void prepare_message_from_web_content(WebContentClientId, IPC::RawMessage&);
     // Whether the next message of the client can be handled yet: one prepared on another thread can once that is done.
     bool is_web_content_message_ready(WebContentClientId, i32 message_id) const;
+    void webgl_frame_was_drawn(WebContentClientId);
     IPC::RawMessage::OutcomeInRust handle_message_from_presentation(PresentationId, IPC::RawMessage&);
     IPC::RawMessage::OutcomeInRust handle_message_from_control(IPC::RawMessage&);
     IPC::RawMessage::OutcomeInRust handle_message_from_render_clock(WebContentClientId, IPC::RawMessage&);

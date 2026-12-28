@@ -12,6 +12,8 @@
 #include <Compositor/SkiaUtils.h>
 #include <Compositor/VideoFrameSkia.h>
 #include <LibCompositing/DisplayList/RegisteredImageFrames.h>
+#include <LibCore/Handle.h>
+#include <LibCore/Notifier.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/ColorSpace.h>
 #include <core/SkCanvas.h>
@@ -68,6 +70,14 @@ sk_sp<SkImage> CanvasHost::Canvas2DPainterResources::image_of_video_frame(Media:
 {
     return m_host.held_video_frame_image(handle, frame, m_skia_backend_context, picture_size);
 }
+
+struct CanvasHost::WebGLFrameBeingDrawn {
+    AK_ALLOC_WITH_KMALLOC;
+
+    // Becomes readable once the GPU has drawn the frame.
+    Core::Handle fence;
+    NonnullRefPtr<Core::Notifier> notifier;
+};
 
 struct CanvasHost::VideoFrameImage {
     AK_ALLOC_WITH_KMALLOC;
@@ -196,11 +206,23 @@ RustFFI::PresentOutcome CanvasHost::present_webgl_context(Compositing::CanvasId 
     auto outcome = RustFFI::PresentOutcome::ShowedPresentedFrame;
     auto surface = show_presented_frame ? gl_context.presented_surface() : nullptr;
     if (!surface) {
-        gl_context.present_drawing_buffer(preserve_drawing_buffer);
+        auto fence = gl_context.present_drawing_buffer(preserve_drawing_buffer);
         surface = gl_context.presented_surface();
         if (!surface)
             return RustFFI::PresentOutcome::NoDrawingBuffer;
         outcome = RustFFI::PresentOutcome::Presented;
+        if (fence.is_valid()) {
+            outcome = RustFFI::PresentOutcome::PresentedOnceDrawn;
+            VERIFY(!m_webgl_frame_being_drawn);
+            auto notifier = Core::Notifier::construct(Core::Notifier::Kind::Pipe, fence, Core::Notifier::Type::Read);
+            notifier->on_activation = [this] {
+                // NB: The event loop keeps the notifier, and with it this function, alive while this runs.
+                m_webgl_frame_being_drawn->notifier->close();
+                m_webgl_frame_being_drawn = nullptr;
+                on_webgl_frame_drawn();
+            };
+            m_webgl_frame_being_drawn = make<WebGLFrameBeingDrawn>(move(fence), move(notifier));
+        }
     }
     // The color buffers of the context keep the surfaces alive.
     shown_surface.painting_surface = surface.ptr();

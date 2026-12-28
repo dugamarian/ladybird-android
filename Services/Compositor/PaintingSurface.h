@@ -88,8 +88,9 @@ public:
 #endif
 
 #if defined(AK_OS_ANDROID) && defined(USE_VULKAN)
-    // Over a hardware buffer that the system's compositor shows. The surface keeps a reference to the buffer.
-    static ErrorOr<NonnullRefPtr<PaintingSurface>> create_from_android_hardware_buffer(NonnullRefPtr<SkiaBackendContext>, AndroidHardwareBufferHandle const&, TextAntialiasing = TextAntialiasing::Grayscale);
+    // Over a hardware buffer, which the system's compositor shows or OpenGL ES draws into. The surface keeps a reference
+    // to the buffer.
+    static ErrorOr<NonnullRefPtr<PaintingSurface>> create_from_android_hardware_buffer(NonnullRefPtr<SkiaBackendContext>, AndroidHardwareBufferHandle const&, Origin, TextAntialiasing = TextAntialiasing::Grayscale);
 #endif
 
 #ifdef USE_DIRECTX

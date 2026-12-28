@@ -82,6 +82,7 @@ pub struct FakeHost {
     pub copy_succeeds: Cell<bool>,
     pub conversion: RefCell<Option<ImageConversionOutcome<Vec<u8>>>>,
     pub has_presented_frame: Cell<bool>,
+    pub gpu_still_draws_presented_frame: Cell<bool>,
 }
 
 impl Default for FakeHost {
@@ -98,6 +99,7 @@ impl Default for FakeHost {
             copy_succeeds: Cell::new(true),
             conversion: RefCell::new(None),
             has_presented_frame: Cell::new(false),
+            gpu_still_draws_presented_frame: Cell::new(false),
         }
     }
 }
@@ -154,6 +156,9 @@ impl WebGLHost for FakeHost {
             return PresentOutcome::ShowedPresentedFrame;
         }
         self.has_presented_frame.set(true);
+        if self.gpu_still_draws_presented_frame.get() {
+            return PresentOutcome::PresentedOnceDrawn;
+        }
         PresentOutcome::Presented
     }
 

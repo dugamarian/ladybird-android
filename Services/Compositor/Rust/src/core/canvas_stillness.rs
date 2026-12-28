@@ -30,6 +30,12 @@ impl CompositorCore {
         self.finish_entry(now);
     }
 
+    /// The GPU has drawn the WebGL frames of the client that it was still drawing when the client presented them.
+    pub fn webgl_frames_were_drawn(&self, client: WebContentClientId, now: MonotonicTime) {
+        let canvases = self.raster().canvas_surfaces().show_drawn(client);
+        self.canvases_changed(client, &canvases, now);
+    }
+
     /// Most 2D canvases are drawn once, or anew now and then, so a new one is still until it turns out to be animated.
     pub fn canvas_2d_was_created(&self, client: WebContentClientId, canvas: CanvasId) {
         self.canvas_activity

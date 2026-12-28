@@ -16,9 +16,17 @@ ConnectionFromWebContent::ConnectionFromWebContent(NonnullOwnPtr<IPC::Transport>
     , m_web_content_client_id(m_compositor_state->register_web_content_client(*this))
     , m_canvas_host(m_compositor_state->skia_backend_context(), m_registered_image_frames)
 {
+    // OPTIMIZATION: The page waits for the GPU to draw its WebGL frame, in place of this thread, which goes on scrolling
+    //               the page meanwhile. Its messages stay in order, so that the display list which belongs to the frame
+    //               is shown with it, and nothing reads the frame before it is drawn.
     set_message_readiness_check([this](IPC::Message const& message) {
-        return m_compositor_state->is_web_content_message_ready(m_web_content_client_id, message.message_id());
+        return !m_canvas_host.is_webgl_frame_being_drawn()
+            && m_compositor_state->is_web_content_message_ready(m_web_content_client_id, message.message_id());
     });
+    m_canvas_host.on_webgl_frame_drawn = [this] {
+        m_compositor_state->webgl_frame_was_drawn(m_web_content_client_id);
+        resume_handling_messages();
+    };
 }
 
 void ConnectionFromWebContent::did_parse_raw_message(IPC::RawMessage& message)

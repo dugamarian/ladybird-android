@@ -441,6 +441,7 @@ impl WebGLContexts {
         result.map(|()| reply)
     }
 
+    /// Answers whether the canvas shows new content.
     pub fn present<H: WebGLHost>(
         &mut self,
         host: &H,
@@ -456,7 +457,7 @@ impl WebGLContexts {
             context.needs_clear_before_next_frame,
         );
         match outcome {
-            PresentOutcome::Presented => {
+            PresentOutcome::Presented | PresentOutcome::PresentedOnceDrawn => {
                 if !preserve_drawing_buffer {
                     context.needs_clear_before_next_frame = true;
                 }

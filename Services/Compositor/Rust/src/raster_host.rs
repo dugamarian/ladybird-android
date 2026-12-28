@@ -12,7 +12,7 @@
 pub(crate) mod software_raster_for_testing;
 
 use crate::backing_stores::{FfiNewStore, NewStore, Publication, SharedImageToPublish, StoreKind};
-use crate::canvas_surfaces::CanvasSurfaces;
+use crate::canvas_surfaces::{CanvasSurface, CanvasSurfaces};
 use crate::core::video_sinks::VideoSinks;
 use crate::cpp_object::{CppObject, FfiCppObject};
 use crate::host::WebContentClientId;
@@ -1189,11 +1189,14 @@ impl WebGLHost for RasterHost {
             if outcome == PresentOutcome::NoDrawingBuffer {
                 return outcome;
             }
-            if let Some(surface) = PresentableSurface::retained_from_ffi(shown.presentable_surface) {
-                self.2.show(client, canvas_id, &surface);
+            let surface = match PresentableSurface::retained_from_ffi(shown.presentable_surface) {
+                Some(surface) => CanvasSurface::from(&surface),
+                None => CanvasSurface::from(&PaintingSurface::retained_from_ffi(shown.painting_surface)),
+            };
+            if outcome == PresentOutcome::PresentedOnceDrawn {
+                self.2.show_once_drawn(client, canvas_id, surface);
             } else {
-                let surface = PaintingSurface::retained_from_ffi(shown.painting_surface);
-                self.2.show(client, canvas_id, &surface);
+                self.2.show(client, canvas_id, surface);
             }
             outcome
         }

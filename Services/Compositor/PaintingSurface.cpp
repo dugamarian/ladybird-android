@@ -34,6 +34,7 @@
 #elif defined(AK_OS_ANDROID) && defined(USE_VULKAN)
 #    include <LibGfx/AndroidHardwareBufferHandle.h>
 #    include <android/SkSurfaceAndroid.h>
+#    include <gpu/vk/VulkanMutableTextureState.h>
 #elif defined(USE_DIRECTX)
 #    include <AK/Windows.h>
 #    include <LibGfx/D3DSharedTexture.h>
@@ -134,7 +135,7 @@ PaintingSurface::Impl& PaintingSurface::impl() const
     return *static_cast<Impl*>(Compositor::RustFFI::compositor_painting_surface_skia_surface(this));
 }
 
-#if defined(AK_OS_MACOS) || defined(USE_VULKAN_DMABUF_IMAGES) || defined(USE_DIRECTX)
+#if defined(AK_OS_MACOS) || defined(USE_VULKAN_DMABUF_IMAGES) || defined(USE_DIRECTX) || (defined(AK_OS_ANDROID) && defined(USE_VULKAN))
 static GrSurfaceOrigin origin_to_sk_origin(PaintingSurface::Origin origin)
 {
     switch (origin) {
@@ -195,13 +196,15 @@ NonnullRefPtr<PaintingSurface> PaintingSurface::create_from_vkimage(NonnullRefPt
 #endif
 
 #if defined(AK_OS_ANDROID) && defined(USE_VULKAN)
-ErrorOr<NonnullRefPtr<PaintingSurface>> PaintingSurface::create_from_android_hardware_buffer(NonnullRefPtr<SkiaBackendContext> context, AndroidHardwareBufferHandle const& hardware_buffer, TextAntialiasing text_antialiasing)
+ErrorOr<NonnullRefPtr<PaintingSurface>> PaintingSurface::create_from_android_hardware_buffer(NonnullRefPtr<SkiaBackendContext> context, AndroidHardwareBufferHandle const& hardware_buffer, Origin origin, TextAntialiasing text_antialiasing)
 {
     auto properties = Compositor::skia_text_surface_properties(SkSurfaceProps::kDefault_Flag, text_antialiasing == TextAntialiasing::LCD);
-    auto surface = SkSurfaces::WrapAndroidHardwareBuffer(context->sk_context(), hardware_buffer.buffer(), kTopLeft_GrSurfaceOrigin, SkColorSpace::MakeSRGB(), &properties);
+    auto surface = SkSurfaces::WrapAndroidHardwareBuffer(context->sk_context(), hardware_buffer.buffer(), origin_to_sk_origin(origin), SkColorSpace::MakeSRGB(), &properties);
     if (!surface)
         return Error::from_string_literal("Skia could not paint into the hardware buffer");
-    return adopt_impl(hardware_buffer.size(), make<Impl>(context, surface, nullptr, true));
+    auto impl = make<Impl>(context, surface, nullptr, true);
+    impl->origin_of_wrapped_texture = origin_to_sk_origin(origin);
+    return adopt_impl(hardware_buffer.size(), move(impl));
 }
 #endif
 
@@ -475,15 +478,28 @@ void PaintingSurface::notify_content_will_change()
     auto& surface_impl = impl();
     surface_impl.image_borrowing_wrapped_texture = nullptr;
     surface_impl.surface->notifyContentWillChange(surface_impl.is_drawn_outside_skia ? SkSurface::kRetain_ContentChangeMode : SkSurface::kDiscard_ContentChangeMode);
+#if defined(AK_OS_ANDROID) && defined(USE_VULKAN)
+    // OpenGL ES drew into the memory of the image, so Skia has to acquire the image again, as it did when it wrapped the
+    // buffer, for the GPU to read the new pixels rather than what its caches hold of the old ones.
+    if (surface_impl.is_drawn_outside_skia) {
+        auto texture = SkSurfaces::GetBackendTexture(surface_impl.surface.get(), SkSurfaces::BackendHandleAccess::kFlushRead);
+        if (texture.isValid())
+            texture.setMutableState(skgpu::MutableTextureStates::MakeVulkan(VK_IMAGE_LAYOUT_UNDEFINED, VK_QUEUE_FAMILY_EXTERNAL));
+    }
+#endif
 }
 
-static sk_sp<SkImage> image_borrowing_texture_of(SkSurface& surface, GrSurfaceOrigin origin)
+static sk_sp<SkImage> image_borrowing_texture_of(sk_sp<SkSurface> surface, GrSurfaceOrigin origin)
 {
-    auto texture = SkSurfaces::GetBackendTexture(&surface, SkSurfaces::BackendHandleAccess::kFlushRead);
+    auto texture = SkSurfaces::GetBackendTexture(surface.get(), SkSurfaces::BackendHandleAccess::kFlushRead);
     if (!texture.isValid())
         return nullptr;
-    auto image_info = surface.imageInfo();
-    return SkImages::BorrowTextureFrom(surface.recordingContext(), texture, origin, image_info.colorType(), image_info.alphaType(), image_info.refColorSpace());
+    auto image_info = surface->imageInfo();
+    auto* context = surface->recordingContext();
+    // NB: The image doesn't keep a Vulkan texture alive, which goes with the surface, so the image holds the surface
+    //     until the GPU is done with it.
+    auto release_surface = [](void* held_surface) { static_cast<SkSurface*>(held_surface)->unref(); };
+    return SkImages::BorrowTextureFrom(context, texture, origin, image_info.colorType(), image_info.alphaType(), image_info.refColorSpace(), release_surface, surface.release());
 }
 
 template<>
@@ -491,7 +507,7 @@ sk_sp<SkImage> PaintingSurface::sk_image_snapshot() const
 {
     auto& surface_impl = impl();
     if (surface_impl.is_drawn_outside_skia && surface_impl.origin_of_wrapped_texture.has_value() && !surface_impl.image_borrowing_wrapped_texture)
-        surface_impl.image_borrowing_wrapped_texture = image_borrowing_texture_of(*surface_impl.surface, *surface_impl.origin_of_wrapped_texture);
+        surface_impl.image_borrowing_wrapped_texture = image_borrowing_texture_of(surface_impl.surface, *surface_impl.origin_of_wrapped_texture);
     auto snapshot = surface_impl.image_borrowing_wrapped_texture ? surface_impl.image_borrowing_wrapped_texture : surface_impl.surface->makeImageSnapshot();
     if (!surface_impl.holds_unpremultiplied_pixels || !snapshot)
         return snapshot;

@@ -16,16 +16,21 @@
 #include <Compositor/PaintingSurface.h>
 #include <Compositor/PresentableSurface.h>
 #include <LibCompositing/WebGL/Types.h>
+#include <LibCore/Handle.h>
 #include <LibGfx/DrmRenderNode.h>
 #include <LibGfx/Forward.h>
 #include <LibGfx/Size.h>
 
 class SkImage;
 
-// NB: Android's drawing buffers are read back too, as ANGLE draws through the system's OpenGL ES there, which can't share
-//     them with Skia's Vulkan.
 #if defined(AK_OS_MACOS) || defined(AK_OS_LINUX) || defined(AK_OS_WINDOWS) || defined(USE_VULKAN_DMABUF_IMAGES)
 #    define ENABLE_WEBGL
+#endif
+
+// ANGLE draws through the system's OpenGL ES on Android, which shares its drawing buffers with Skia's Vulkan as hardware
+// buffers.
+#if defined(AK_OS_ANDROID) && defined(USE_VULKAN)
+#    define USE_ANDROID_HARDWARE_BUFFERS
 #endif
 
 namespace Compositor {
@@ -68,8 +73,9 @@ public:
     // Makes everything drawn so far visible to readers of the drawing buffer's surface.
     void flush_drawing_buffer();
     // Hands the drawing buffer over for compositing and moves the page onto another one, so drawing the next frame
-    // cannot change the frame being composited.
-    void present_drawing_buffer(bool preserve_drawing_buffer);
+    // cannot change the frame being composited. Where the GPU still draws the frame, answers a sync file that becomes
+    // readable once it has, and nothing may read the presented surface before that.
+    Core::Handle present_drawing_buffer(bool preserve_drawing_buffer);
 
     void set_size(Gfx::IntSize const&);
     Gfx::IntSize size() const { return m_size; }
@@ -124,7 +130,12 @@ private:
 #if defined(USE_DIRECTX)
     bool allocate_d3d_color_buffer(ColorBuffer&, Gfx::IntSize, Gfx::PaintingSurface::Origin);
 #endif
-#if defined(USE_VULKAN_DMABUF_IMAGES) || defined(USE_DIRECTX)
+#if defined(USE_ANDROID_HARDWARE_BUFFERS)
+    bool allocate_hardware_buffer_color_buffer(ColorBuffer&, Gfx::IntSize, Gfx::PaintingSurface::Origin);
+    void clear_color_buffer(ColorBuffer const&);
+    Core::Handle fence_after_drawing();
+#endif
+#if defined(USE_VULKAN_DMABUF_IMAGES) || defined(USE_DIRECTX) || defined(USE_ANDROID_HARDWARE_BUFFERS)
     void create_texture_from_egl_image(ColorBuffer&);
 #endif
 #ifdef ENABLE_WEBGL

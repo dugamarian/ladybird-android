@@ -42,6 +42,9 @@ pub struct ContextOptions {
 #[repr(u8)]
 pub enum PresentOutcome {
     Presented,
+    /// The GPU still draws the frame, which becomes the content of the canvas once it is done. The host handles no
+    /// message of the client before that.
+    PresentedOnceDrawn,
     /// Nothing ran since the frame presented last, which the canvas went on showing.
     ShowedPresentedFrame,
     NoDrawingBuffer,

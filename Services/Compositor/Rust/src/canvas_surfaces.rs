@@ -53,6 +53,8 @@ type OwnedCanvasId = (WebContentClientId, CanvasId);
 #[derive(Default)]
 pub struct CanvasSurfaces {
     shown: RefCell<HashMap<OwnedCanvasId, ShownContent>>,
+    /// The content that the GPU still draws. A canvas goes on showing what it showed before until it is drawn.
+    being_drawn: RefCell<HashMap<OwnedCanvasId, CanvasSurface>>,
     drawn_into: RefCell<HashMap<OwnedCanvasId, Rc<PaintingSurface>>>,
     last_reserved_id: Cell<u64>,
     last_content_generation: Cell<u64>,
@@ -77,6 +79,28 @@ impl CanvasSurfaces {
         self.shown.borrow_mut().insert((client, canvas_id), content);
     }
 
+    /// The canvas shows the new content of the surface once the GPU has drawn it, which `show_drawn()` tells.
+    pub fn show_once_drawn(&self, client: WebContentClientId, canvas_id: CanvasId, surface: impl Into<CanvasSurface>) {
+        self.being_drawn
+            .borrow_mut()
+            .insert((client, canvas_id), surface.into());
+    }
+
+    /// The GPU has drawn all the content of the client that it was still drawing. Answers the canvases that show new
+    /// content for it.
+    pub fn show_drawn(&self, client: WebContentClientId) -> Vec<CanvasId> {
+        let drawn: Vec<_> = self
+            .being_drawn
+            .borrow_mut()
+            .extract_if(|&(owner, _), _| owner == client)
+            .collect();
+        let show = |((_, canvas_id), surface)| {
+            self.show(client, canvas_id, surface);
+            canvas_id
+        };
+        drawn.into_iter().map(show).collect()
+    }
+
     /// The canvas shows the same content from another surface, so what was drawn of it stays current.
     pub fn move_content(&self, client: WebContentClientId, canvas_id: CanvasId, surface: impl Into<CanvasSurface>) {
         let mut shown = self.shown.borrow_mut();
@@ -90,11 +114,13 @@ impl CanvasSurfaces {
 
     pub fn remove(&self, client: WebContentClientId, canvas_id: CanvasId) {
         self.shown.borrow_mut().remove(&(client, canvas_id));
+        self.being_drawn.borrow_mut().remove(&(client, canvas_id));
         self.drawn_into.borrow_mut().remove(&(client, canvas_id));
     }
 
     pub fn forget_client(&self, client: WebContentClientId) {
         self.shown.borrow_mut().retain(|&(owner, _), _| owner != client);
+        self.being_drawn.borrow_mut().retain(|&(owner, _), _| owner != client);
         self.drawn_into.borrow_mut().retain(|&(owner, _), _| owner != client);
     }
 
@@ -153,6 +179,46 @@ mod tests {
         surfaces.forget_client(OWNER);
         assert!(surfaces.shown(OWNER, canvas).is_none());
         assert!(surfaces.drawn_into(OWNER, canvas).is_none());
+    }
+
+    #[test]
+    fn a_canvas_goes_on_showing_its_old_content_until_the_new_one_is_drawn() {
+        let surfaces = CanvasSurfaces::default();
+        let canvas = CanvasId(surfaces.reserve_ids(1));
+        let old = surface();
+        let new = surface();
+        surfaces.show(OWNER, canvas, &old);
+        let old_generation = surfaces.content(OWNER, canvas).unwrap().content_generation;
+
+        surfaces.show_once_drawn(OWNER, canvas, &new);
+        assert!(surfaces.show_drawn(OTHER).is_empty());
+        assert!(Rc::ptr_eq(&surfaces.shown(OWNER, canvas).unwrap(), &old));
+        assert_eq!(
+            surfaces.content(OWNER, canvas).unwrap().content_generation,
+            old_generation
+        );
+
+        assert!(surfaces.show_drawn(OWNER) == [canvas]);
+        assert!(Rc::ptr_eq(&surfaces.shown(OWNER, canvas).unwrap(), &new));
+        assert_ne!(
+            surfaces.content(OWNER, canvas).unwrap().content_generation,
+            old_generation
+        );
+        assert!(surfaces.show_drawn(OWNER).is_empty());
+    }
+
+    #[test]
+    fn content_being_drawn_goes_with_its_canvas_and_its_client() {
+        let surfaces = CanvasSurfaces::default();
+        let canvas = CanvasId(surfaces.reserve_ids(1));
+        surfaces.show_once_drawn(OWNER, canvas, &surface());
+        surfaces.remove(OWNER, canvas);
+        assert!(surfaces.show_drawn(OWNER).is_empty());
+
+        surfaces.show_once_drawn(OWNER, canvas, &surface());
+        surfaces.forget_client(OWNER);
+        assert!(surfaces.show_drawn(OWNER).is_empty());
+        assert!(surfaces.shown(OWNER, canvas).is_none());
     }
 
     #[test]

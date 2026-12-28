@@ -31,7 +31,6 @@ extern "C" {
 #include <LibGfx/SharedImageBuffer.h>
 #include <stdlib.h>
 #ifdef USE_VULKAN_DMABUF_IMAGES
-#    include <LibCore/Handle.h>
 #    include <LibGfx/GBMAllocation.h>
 #    include <LibGfx/VulkanImage.h>
 #endif
@@ -42,8 +41,11 @@ extern "C" {
 #include <core/SkCanvas.h>
 #include <core/SkImage.h>
 
+#ifdef USE_ANDROID_HARDWARE_BUFFERS
+#    include <LibGfx/AndroidHardwareBufferHandle.h>
+#endif
+
 #ifdef USE_DIRECTX
-#    include <LibCore/Handle.h>
 #    include <LibGfx/D3DSharedTexture.h>
 #    include <LibGfx/Direct3DContext.h>
 #    include <d3d11_4.h>
@@ -104,7 +106,7 @@ struct OpenGLContext::ColorBuffer {
     RefPtr<PresentableSurface> presentable_surface;
 #endif
     EGLSurface surface { EGL_NO_SURFACE };
-#if defined(USE_VULKAN_DMABUF_IMAGES) || defined(USE_DIRECTX)
+#if defined(USE_VULKAN_DMABUF_IMAGES) || defined(USE_DIRECTX) || defined(USE_ANDROID_HARDWARE_BUFFERS)
     EGLImage egl_image { EGL_NO_IMAGE };
 #endif
     GLuint texture { 0 };
@@ -128,6 +130,9 @@ struct OpenGLContext::Impl {
     EGLint texture_target { 0 };
     bool uses_cpu_painting_surface { false };
     Optional<bool> supports_copy_texture {};
+#ifdef USE_ANDROID_HARDWARE_BUFFERS
+    Optional<bool> supports_native_fences {};
+#endif
 
     // A shared drawing buffer is composited straight from GPU memory, so presenting moves the default framebuffer
     // to another color buffer instead of letting the page draw over the frame being composited. Besides the
@@ -135,7 +140,13 @@ struct OpenGLContext::Impl {
     // before the latest present may still be reading on the GPU. A fourth is allocated only while the window server
     // shows the buffers itself and still reads the other two. The CPU painting surface is a copy made when
     // presenting, so it only uses the first.
+#ifdef USE_ANDROID_HARDWARE_BUFFERS
+    // The frame presented before is still shown while the GPU draws the presented one, so the one before that may still
+    // be read too.
+    static constexpr size_t usual_color_buffer_count = 4;
+#else
     static constexpr size_t usual_color_buffer_count = 3;
+#endif
     Array<ColorBuffer, usual_color_buffer_count + 1> color_buffers {};
     // What Skia draws for an upload into one of the page's textures, at the size of the latest upload.
     ColorBuffer upload_color_buffer {};
@@ -230,7 +241,7 @@ void OpenGLContext::free_color_buffer([[maybe_unused]] ColorBuffer& color_buffer
         color_buffer.texture = 0;
     }
 
-#    if defined(USE_VULKAN_DMABUF_IMAGES) || defined(USE_DIRECTX)
+#    if defined(USE_VULKAN_DMABUF_IMAGES) || defined(USE_DIRECTX) || defined(USE_ANDROID_HARDWARE_BUFFERS)
     if (color_buffer.egl_image != EGL_NO_IMAGE) {
         eglDestroyImage(m_impl->display, color_buffer.egl_image);
         color_buffer.egl_image = EGL_NO_IMAGE;
@@ -290,6 +301,23 @@ static bool extension_list_contains(GLenum list, StringView extension)
     auto const* extensions = reinterpret_cast<char const*>(glGetString(list));
     return extensions && StringView { extensions, strlen(extensions) }.split_view(' ').contains_slow(extension);
 }
+
+#    ifdef USE_ANDROID_HARDWARE_BUFFERS
+static bool display_has_extension(EGLDisplay display, StringView extension)
+{
+    auto const* extensions = eglQueryString(display, EGL_EXTENSIONS);
+    return extensions && StringView { extensions, strlen(extensions) }.split_view(' ').contains_slow(extension);
+}
+
+// Enables an extension that a WebGL context leaves disabled, and answers whether the context has it.
+static bool request_extension(char const* extension)
+{
+    StringView name { extension, strlen(extension) };
+    if (extension_list_contains(GL_REQUESTABLE_EXTENSIONS_ANGLE, name))
+        glRequestExtensionANGLE(extension);
+    return extension_list_contains(GL_EXTENSIONS, name);
+}
+#    endif
 #endif
 
 #ifdef USE_DIRECTX
@@ -414,13 +442,9 @@ OwnPtr<OpenGLContext> OpenGLContext::create(RefPtr<Gfx::SkiaBackendContext> skia
 #ifdef ENABLE_WEBGL
 OwnPtr<OpenGLContext> OpenGLContext::create_on_display(RefPtr<Gfx::SkiaBackendContext> const& skia_backend_context, WebGLVersion webgl_version, DrawingBufferOptions drawing_buffer_options, void* native_display, [[maybe_unused]] Optional<Gfx::DrmRenderNode> render_node)
 {
-#    if defined(AK_OS_ANDROID)
-    bool use_cpu_painting_surface = true;
-#    else
     bool use_cpu_painting_surface = !skia_backend_context;
-#    endif
 
-#    if !defined(AK_OS_MACOS) && !defined(USE_VULKAN_DMABUF_IMAGES) && !defined(USE_DIRECTX)
+#    if !defined(AK_OS_MACOS) && !defined(USE_VULKAN_DMABUF_IMAGES) && !defined(USE_DIRECTX) && !defined(USE_ANDROID_HARDWARE_BUFFERS)
     if (!use_cpu_painting_surface)
         return {};
 #    endif
@@ -569,6 +593,18 @@ OwnPtr<OpenGLContext> OpenGLContext::create_on_display(RefPtr<Gfx::SkiaBackendCo
     }
 #    endif
 
+#    ifdef USE_ANDROID_HARDWARE_BUFFERS
+    if (!use_cpu_painting_surface) {
+        // Drawing buffers are imported as EGL images, which a WebGL context leaves disabled.
+        if (!display_has_extension(display, "EGL_ANDROID_image_native_buffer"sv) || !display_has_extension(display, "EGL_ANDROID_get_native_client_buffer"sv) || !request_extension("GL_OES_EGL_image")) {
+            dbgln("Compositor: The system's OpenGL ES cannot draw into hardware buffers; falling back to a CPU painting surface");
+            use_cpu_painting_surface = true;
+        } else if (!request_extension("GL_CHROMIUM_copy_texture")) {
+            dbgln("Compositor: ANGLE cannot copy a drawing buffer that is preserved, so it is composited while it is drawn into");
+        }
+    }
+#    endif
+
 #    ifdef USE_DIRECTX
     if (!use_cpu_painting_surface) {
         eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
@@ -670,7 +706,7 @@ void OpenGLContext::allocate_iosurface_color_buffer(ColorBuffer& color_buffer, G
 }
 #endif
 
-#if defined(USE_VULKAN_DMABUF_IMAGES) || defined(USE_DIRECTX)
+#if defined(USE_VULKAN_DMABUF_IMAGES) || defined(USE_DIRECTX) || defined(USE_ANDROID_HARDWARE_BUFFERS)
 void OpenGLContext::create_texture_from_egl_image(ColorBuffer& color_buffer)
 {
     eglMakeCurrent(m_impl->display, EGL_NO_SURFACE, EGL_NO_SURFACE, m_impl->context);
@@ -723,6 +759,93 @@ bool OpenGLContext::allocate_d3d_color_buffer(ColorBuffer& color_buffer, Gfx::In
 
     create_texture_from_egl_image(color_buffer);
     return true;
+}
+#endif
+
+#ifdef USE_ANDROID_HARDWARE_BUFFERS
+bool OpenGLContext::allocate_hardware_buffer_color_buffer(ColorBuffer& color_buffer, Gfx::IntSize size, Gfx::PaintingSurface::Origin origin)
+{
+    auto hardware_buffer = Gfx::AndroidHardwareBufferHandle::allocate(size);
+    if (hardware_buffer.is_error()) {
+        dbgln("Compositor: Failed to allocate a hardware buffer for WebGL: {}", hardware_buffer.error());
+        return false;
+    }
+
+    // The EGL image and the painting surface each keep a reference to the buffer.
+    auto* client_buffer = eglGetNativeClientBufferANDROID(hardware_buffer.value().buffer());
+    color_buffer.egl_image = eglCreateImage(m_impl->display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, client_buffer, nullptr);
+    if (color_buffer.egl_image == EGL_NO_IMAGE) {
+        dbgln("Compositor: eglCreateImage for a hardware buffer failed: {:#x}", eglGetError());
+        return false;
+    }
+
+    auto painting_surface = Gfx::PaintingSurface::create_from_android_hardware_buffer(*m_skia_backend_context, hardware_buffer.value(), origin);
+    if (painting_surface.is_error()) {
+        dbgln("Compositor: {}", painting_surface.error());
+        free_color_buffer(color_buffer);
+        return false;
+    }
+    color_buffer.painting_surface = painting_surface.release_value();
+
+    create_texture_from_egl_image(color_buffer);
+    clear_color_buffer(color_buffer);
+    return true;
+}
+
+// ANGLE clears the textures it allocates itself, but takes an image it is given to hold pixels already.
+void OpenGLContext::clear_color_buffer(ColorBuffer const& color_buffer)
+{
+    GLint original_framebuffer = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &original_framebuffer);
+    GLfloat original_clear_color[4] {};
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, original_clear_color);
+    GLboolean original_color_mask[4] {};
+    glGetBooleanv(GL_COLOR_WRITEMASK, original_color_mask);
+    // The state of the page can clip a clear, or have it do nothing.
+    auto scissor_test_was_enabled = glIsEnabled(GL_SCISSOR_TEST);
+    auto rasterizer_discard_was_enabled = m_webgl_version == WebGLVersion::WebGL2 && glIsEnabled(GL_RASTERIZER_DISCARD);
+
+    // NB: With WebGL 2, binding a framebuffer to draw into leaves the one that is read from bound.
+    GLenum framebuffer_target = m_webgl_version == WebGLVersion::WebGL2 ? GL_DRAW_FRAMEBUFFER : GL_FRAMEBUFFER;
+    GLuint framebuffer = 0;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(framebuffer_target, framebuffer);
+    glFramebufferTexture2D(framebuffer_target, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color_buffer.texture, 0);
+    glDisable(GL_SCISSOR_TEST);
+    if (rasterizer_discard_was_enabled)
+        glDisable(GL_RASTERIZER_DISCARD);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    glClearColor(original_clear_color[0], original_clear_color[1], original_clear_color[2], original_clear_color[3]);
+    glColorMask(original_color_mask[0], original_color_mask[1], original_color_mask[2], original_color_mask[3]);
+    if (scissor_test_was_enabled)
+        glEnable(GL_SCISSOR_TEST);
+    if (rasterizer_discard_was_enabled)
+        glEnable(GL_RASTERIZER_DISCARD);
+    glBindFramebuffer(framebuffer_target, original_framebuffer);
+    glDeleteFramebuffers(1, &framebuffer);
+}
+
+// Has the GPU start on what was drawn so far, and answers a sync file that becomes readable once it is done, or nothing
+// if the driver has no such fences.
+Core::Handle OpenGLContext::fence_after_drawing()
+{
+    if (!m_impl->supports_native_fences.has_value())
+        m_impl->supports_native_fences = display_has_extension(m_impl->display, "EGL_ANDROID_native_fence_sync"sv);
+    if (!*m_impl->supports_native_fences)
+        return {};
+    auto sync = eglCreateSync(m_impl->display, EGL_SYNC_NATIVE_FENCE_ANDROID, nullptr);
+    if (sync == EGL_NO_SYNC)
+        return {};
+    // NB: The fence only has a sync file once the commands before it went to the GPU.
+    glFlush();
+    auto fd = eglDupNativeFenceFDANDROID(m_impl->display, sync);
+    eglDestroySync(m_impl->display, sync);
+    if (fd == EGL_NO_NATIVE_FENCE_FD_ANDROID)
+        return {};
+    return Core::Handle::adopt(fd);
 }
 #endif
 
@@ -1072,15 +1195,29 @@ void OpenGLContext::flush_drawing_buffer()
 #endif
 }
 
-void OpenGLContext::present_drawing_buffer([[maybe_unused]] bool preserve_drawing_buffer)
+Core::Handle OpenGLContext::present_drawing_buffer([[maybe_unused]] bool preserve_drawing_buffer)
 {
+    Core::Handle fence;
 #ifdef ENABLE_WEBGL
+#    ifdef USE_ANDROID_HARDWARE_BUFFERS
+    make_current();
+    if (m_impl->uses_cpu_painting_surface) {
+        flush_drawing_buffer();
+    } else {
+        // OPTIMIZATION: Waiting here for the GPU to draw the frame would hold up scrolling, which runs on this thread too.
+        resolve_drawing_buffer();
+        fence = fence_after_drawing();
+        if (!fence.is_valid())
+            glFinish();
+    }
+#    else
     flush_drawing_buffer();
+#    endif
 
     auto presented_index = m_impl->drawing_color_buffer_index;
     m_impl->presented_color_buffer_index = presented_index;
     if (m_impl->uses_cpu_painting_surface)
-        return;
+        return fence;
 
     // The page drew into the shared image behind Skia's back, so drop any snapshot Skia cached of it.
     auto& presented_color_buffer = m_impl->color_buffers[presented_index];
@@ -1091,9 +1228,9 @@ void OpenGLContext::present_drawing_buffer([[maybe_unused]] bool preserve_drawin
     // NB: Without a second color buffer the page keeps drawing into the presented one, which a frame composited
     //     while it draws can catch half drawn.
     if (preserve_drawing_buffer && !supports_copy_texture())
-        return;
+        return fence;
     if (!next_color_buffer.is_allocated() && !allocate_color_buffer(next_color_buffer))
-        return;
+        return fence;
 
     if (preserve_drawing_buffer) {
         glCopySubTextureCHROMIUM(presented_color_buffer.texture, 0, color_buffer_texture_target(), next_color_buffer.texture, 0,
@@ -1102,6 +1239,7 @@ void OpenGLContext::present_drawing_buffer([[maybe_unused]] bool preserve_drawin
     attach_color_buffer_to_default_framebuffer(next_color_buffer);
     m_impl->drawing_color_buffer_index = next_index;
 #endif
+    return fence;
 }
 
 #ifdef ENABLE_WEBGL
@@ -1150,6 +1288,8 @@ bool OpenGLContext::allocate_shared_color_buffer([[maybe_unused]] ColorBuffer& c
     return allocate_vkimage_color_buffer(color_buffer, size, origin);
 #    elif defined(USE_DIRECTX)
     return allocate_d3d_color_buffer(color_buffer, size, origin);
+#    elif defined(USE_ANDROID_HARDWARE_BUFFERS)
+    return allocate_hardware_buffer_color_buffer(color_buffer, size, origin);
 #    else
     return false;
 #    endif

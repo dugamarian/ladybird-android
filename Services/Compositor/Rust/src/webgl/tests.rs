@@ -1008,6 +1008,23 @@ fn a_drawing_buffer_that_is_not_preserved_is_cleared_before_the_next_frame() {
 }
 
 #[test]
+fn a_frame_that_the_gpu_still_draws_is_new_content_only_once_it_is_drawn() {
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_one(&host, false);
+    assert_eq!(contexts.present(&host, CLIENT, canvas_id, false), Ok(true));
+
+    let flush = record_of(&commands::Flush::ZEROED, InlineData::NONE);
+    replay(&mut contexts, &host, canvas_id, std::slice::from_ref(&flush), &[]).unwrap();
+    host.gpu_still_draws_presented_frame.set(true);
+    assert_eq!(contexts.present(&host, CLIENT, canvas_id, false), Ok(false));
+
+    // The page draws its next frame into a cleared buffer all the same.
+    take_calls();
+    replay(&mut contexts, &host, canvas_id, &[flush], &[]).unwrap();
+    assert!(take_calls().contains(&"glClear(17664)".to_string()));
+}
+
+#[test]
 fn published_commands_lie_inside_the_shared_command_buffer() {
     let host = FakeHost::default();
     let (mut contexts, canvas_id) = contexts_with_one(&host, false);

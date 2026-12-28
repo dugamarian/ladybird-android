@@ -159,6 +159,11 @@ bool CompositorState::is_web_content_message_ready(WebContentClientId client_id,
         || RustFFI::compositor_core_has_prepared_web_content_message(m_core, client_id.value());
 }
 
+void CompositorState::webgl_frame_was_drawn(WebContentClientId client_id)
+{
+    RustFFI::compositor_core_webgl_frames_were_drawn(m_core, client_id.value(), now_nanoseconds());
+}
+
 IPC::RawMessage::OutcomeInRust CompositorState::handle_message_from_presentation(PresentationId presentation_id, IPC::RawMessage& message)
 {
     return message.hand_to_rust([&](IPC::FfiRawMessage raw_message) {

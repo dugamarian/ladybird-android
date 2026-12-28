@@ -198,6 +198,17 @@ pub extern "C" fn compositor_core_gpu_work_finished(core: &CompositorCore, token
     core.gpu_work_finished(token, time(now_nanoseconds));
 }
 
+/// The GPU has drawn the WebGL frames of the client that the host answered `PresentedOnceDrawn` for.
+#[unsafe(no_mangle)]
+pub extern "C" fn compositor_core_webgl_frames_were_drawn(
+    core: &CompositorCore,
+    web_content_client_id: u64,
+    now_nanoseconds: i64,
+) {
+    let _trace = crate::trace::section(c"Compositor: WebGL frame drawn");
+    core.webgl_frames_were_drawn(WebContentClientId(web_content_client_id), time(now_nanoseconds));
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn compositor_core_frame_ready_for_hand_off(core: &CompositorCore, token: u64, now_nanoseconds: i64) {
     let _trace = crate::trace::section(c"Compositor: frame ready for hand-off");
