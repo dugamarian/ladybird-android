@@ -29,7 +29,7 @@ use crate::webgl::host::{ContextOptions, DefaultBuffers, ImageCopy, PresentOutco
 use libcompositing_rust::display_list::commands::{CanvasId, ClipMode, ImageFrameResourceId, ReplayClip, ReplayLayer};
 use libcompositing_rust::host::{
     CanvasAtStart, FfiImageSource as FfiPaintedImageSource, FfiPaint, FfiRasterPainter, FfiShape, GlyphRunDraw,
-    ImageDraw, PaintSourceKind, RasterDraw, RoundedRect, ShapeKind, Stroke, SurfaceDraw,
+    ImageDraw, ImageSourceKind, PaintSourceKind, RasterDraw, RoundedRect, ShapeKind, Stroke, SurfaceDraw,
 };
 use libcompositing_rust::ipc_types::Web_Bindings_PredefinedColorSpace;
 use libgfx_rust::filter::Filter;
@@ -1072,17 +1072,37 @@ unsafe extern "C" fn bounds_of_glyph_run(_: *mut c_void, _: *const GlyphRunDraw<
     panic!("tests draw no text");
 }
 
+/// The image of the surface of a canvas is the surface itself.
 unsafe extern "C" fn with_image(
     _: *mut c_void,
-    _: *const FfiPaintedImageSource,
-    _: unsafe extern "C" fn(*mut c_void, *const c_void),
-    _: *mut c_void,
+    source: *const FfiPaintedImageSource,
+    draw: unsafe extern "C" fn(*mut c_void, *const c_void),
+    context: *mut c_void,
 ) {
-    panic!("tests draw no images");
+    // SAFETY: The replay lends the source and the surface it names for the call, and `draw` takes `context`.
+    unsafe {
+        let source = &*source;
+        assert!(
+            matches!(source.kind, ImageSourceKind::Canvas),
+            "tests draw no images but those of canvases"
+        );
+        let surface = source.surface.expect("a surface to draw has an address");
+        draw(context, surface.as_ptr());
+    }
 }
 
-unsafe extern "C" fn draw_image(_: *mut c_void, _: *const c_void, _: *const ImageDraw<'_>) {
-    panic!("tests draw no images");
+unsafe extern "C" fn draw_image(context: *mut c_void, image: *const c_void, draw: *const ImageDraw<'_>) {
+    // SAFETY: The replay lends both for the call, and `with_image` made the image of a surface.
+    let (source, draw) = unsafe { (&*bitmap_of(image.cast()), &*draw) };
+    let target_rect = enclosing_int_rect(draw.dst_rect);
+    canvas_of(context).draw_bitmap(
+        source,
+        source.rect,
+        target_rect,
+        SurfaceBlend::SourceOver,
+        SurfaceSampling::Linear,
+        draw.opacity,
+    );
 }
 
 unsafe extern "C" fn make_raster(

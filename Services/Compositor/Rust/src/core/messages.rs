@@ -660,6 +660,7 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
             .webgl_contexts()
             .create(self.core.raster(), self.client_id, options);
         if let Some(created) = &created {
+            self.core.webgl_canvas_was_created(self.client_id, created.canvas_id);
             self.core
                 .canvases_changed(self.client_id, &[created.canvas_id], self.now);
         }

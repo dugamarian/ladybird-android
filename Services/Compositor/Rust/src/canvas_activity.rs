@@ -7,6 +7,12 @@
 //! Which canvases are still: new 2D canvases, and those that came to rest by showing the same content for a while. A
 //! canvas stops being still once it changes twice in short succession, so one that is drawn once, or anew now and then,
 //! stays still.
+//!
+//! A WebGL canvas is never still. Pages turn a model in one for a moment as the user scrolls or drags, and leave it as it
+//! is in between. Each time such a canvas came to rest or was drawn again, its layer went or came back, and a few frames
+//! in a row rastered every tile around it, for which the page stuttered.
+//!
+//! INTEROP: Like Chromium, which gives each WebGL canvas a layer of its own for as long as it lives.
 
 use crate::host::WebContentClientId;
 use ak::time::{Duration, MonotonicTime};
@@ -29,6 +35,7 @@ struct Canvas {
     changed_at: Option<MonotonicTime>,
     is_still: bool,
     is_at_rest: bool,
+    is_webgl: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +58,17 @@ impl CanvasActivity {
             changed_at: None,
             is_still: true,
             is_at_rest: true,
+            is_webgl: false,
+        });
+    }
+
+    pub fn webgl_canvas_was_created(&mut self, client: WebContentClientId, canvas: CanvasId) {
+        self.canvases.entry(canvas).or_insert(Canvas {
+            client,
+            changed_at: None,
+            is_still: false,
+            is_at_rest: false,
+            is_webgl: true,
         });
     }
 
@@ -61,6 +79,7 @@ impl CanvasActivity {
             changed_at: None,
             is_still: false,
             is_at_rest: false,
+            is_webgl: false,
         });
         if entry.client != client {
             return false;
@@ -114,10 +133,12 @@ impl CanvasActivity {
             })
             .map(|(&id, canvas)| {
                 canvas.is_at_rest = true;
+                let became_still = !canvas.is_still && !canvas.is_webgl;
+                canvas.is_still |= became_still;
                 CanvasThatCameToRest {
                     client: canvas.client,
                     canvas: id,
-                    became_still: !std::mem::replace(&mut canvas.is_still, true),
+                    became_still,
                 }
             })
             .collect();
@@ -225,6 +246,27 @@ mod tests {
                 became_still: true
             }]
         );
+    }
+
+    #[test]
+    fn a_webgl_canvas_is_never_still() {
+        let mut activity = CanvasActivity::default();
+        activity.webgl_canvas_was_created(CLIENT, CANVAS);
+        assert!(!activity.is_still(CLIENT, CANVAS));
+        for burst in [at(0), at(5000)] {
+            assert!(!activity.canvas_changed(CLIENT, CANVAS, burst));
+            assert!(!activity.canvas_changed(CLIENT, CANVAS, burst + Duration::from_milliseconds(16)));
+            // It comes to rest all the same.
+            assert_eq!(
+                activity.take_canvases_that_came_to_rest(burst + Duration::from_milliseconds(1016)),
+                [CanvasThatCameToRest {
+                    client: CLIENT,
+                    canvas: CANVAS,
+                    became_still: false
+                }]
+            );
+            assert!(!activity.is_still(CLIENT, CANVAS));
+        }
     }
 
     #[test]

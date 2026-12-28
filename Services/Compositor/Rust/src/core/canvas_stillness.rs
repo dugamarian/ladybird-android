@@ -43,6 +43,13 @@ impl CompositorCore {
             .still_canvas_was_created(client, canvas);
     }
 
+    /// A WebGL canvas keeps its layer, whether it is drawn or not.
+    pub fn webgl_canvas_was_created(&self, client: WebContentClientId, canvas: CanvasId) {
+        self.canvas_activity
+            .borrow_mut()
+            .webgl_canvas_was_created(client, canvas);
+    }
+
     pub fn canvas_was_destroyed(&self, client: WebContentClientId, canvas: CanvasId) {
         self.canvas_activity.borrow_mut().canvas_was_destroyed(client, canvas);
     }

@@ -14,6 +14,7 @@ use super::{
     ContextPresenting, FrameToPaint, LayerPlanRequest, PresentingEnvironment, RasterCachesOfContexts, replay_into,
 };
 use crate::backing_stores::StorePublication;
+use crate::canvas_activity::CanvasActivity;
 use crate::changes_by_page::ViewOfPage;
 use crate::context_scene::{ContextScene, PreparedVisualContextTree};
 use crate::frame_inputs::FrameInputs;
@@ -29,7 +30,7 @@ use crate::raster_host::software_raster_for_testing::{
 };
 use crate::surfaces::painting_surface::{PaintingSurface, PixelRange};
 use ak::time::{Duration, MonotonicTime};
-use libcompositing_rust::display_list::commands::{CompositorContextId, ContextRef, SpatialNodeIndex};
+use libcompositing_rust::display_list::commands::{CanvasId, CompositorContextId, ContextRef, SpatialNodeIndex};
 use libcompositing_rust::display_list::layers::{LayerStack, RasterSpaceAnchorKind};
 use libcompositing_rust::display_list::replay::{NoCompositedContexts, ReplaySelection};
 use libcompositing_rust::display_list::tile_keys::TileKeyChange;
@@ -264,6 +265,16 @@ impl PresentedPage {
 
     fn fade_group(&mut self, group: ContextRef, opacity: f32) {
         self.change_tree(|tree| set_opacity(tree, group, opacity));
+    }
+
+    /// Has a canvas show new content of the color, as after a script drew it.
+    fn draw_canvas(&mut self, canvas: CanvasId, color: Color) {
+        let surface = self
+            .raster
+            .create_surface(IntSize { width: 8, height: 8 }, None, false, PixelRange::Standard)
+            .expect("a surface in memory");
+        self.raster.clear(&surface, color);
+        self.raster.canvas_surfaces().show(CLIENT, canvas, &surface);
     }
 
     fn frame_inputs(&mut self, layer_plan: LayerPlanForFrame) -> FrameInputs {
@@ -1311,6 +1322,58 @@ fn section_widened_by_script(viewport_size: IntSize, step: i32) -> Scenario {
     }
 }
 
+const CLIENT: WebContentClientId = WebContentClientId(1);
+
+/// A product that a script turns in a WebGL canvas for a while whenever the page scrolls, and leaves as it is in
+/// between. Pictures lie below and above the canvas, which boxes with transforms hold, one within another.
+fn canvas_turned_in_bursts(viewport_size: IntSize, step: i32) -> Scenario {
+    const FRAMES_OF_BURST: i32 = 60;
+    const FRAMES_BETWEEN_BURSTS: i32 = 240;
+    let IntSize { width, height } = viewport_size;
+    let mut page = PageBuilder::new(viewport_size, 3 * height);
+    let document = page.document;
+    let stage = IntRect::new(0, height / 2, width, height * 3 / 5);
+    page.fill_rounded(
+        stage.inflated(-width / 20, -width / 20),
+        12,
+        color_of_part(8000),
+        document,
+    );
+    let viewer = page.box_to_move_without_a_word(document, IntRect::new(width / 2, stage.y, width, stage.height));
+    let holder = page.box_to_move_without_a_word(viewer, IntRect::new(width / 2, stage.y, width, stage.height));
+    let canvas = CanvasId(1);
+    page.draw_canvas(IntRect::new(width / 2, stage.y, width, stage.height), canvas, holder);
+    set_matrix(
+        &mut page.tree,
+        viewer,
+        translation_matrix(-width as f32 / 2.0, 0.0, 0.0),
+    );
+    for picture in 0..3 {
+        let top = stage.y + picture * stage.height / 3 + height / 40;
+        let bounds = IntRect::new(width / 10, top, width / 3, height / 20);
+        page.fill_rounded(bounds, 8, color_of_part(8010 + picture), document);
+    }
+    let mut activity = CanvasActivity::default();
+    activity.webgl_canvas_was_created(CLIENT, canvas);
+    Scenario {
+        name: "canvas turned in bursts",
+        page: page.finish(),
+        frame_count: 4 * (FRAMES_OF_BURST + FRAMES_BETWEEN_BURSTS),
+        change_before_frame: Box::new(move |presented, frame| {
+            let frame_of_burst = frame % (FRAMES_OF_BURST + FRAMES_BETWEEN_BURSTS);
+            presented.scroll_to(document.spatial, offset_down_and_up(frame, step / 20 + 1, height / 3));
+            activity.take_canvases_that_came_to_rest(presented.now);
+            if frame_of_burst < FRAMES_OF_BURST {
+                presented.draw_canvas(canvas, color_of_part(8100 + frame));
+                activity.canvas_changed(CLIENT, canvas, presented.now);
+            }
+            presented
+                .scene
+                .set_still_canvases(activity.still_canvases_among(CLIENT, &[canvas.0]));
+        }),
+    }
+}
+
 fn scenarios(viewport_size: IntSize, step: i32) -> Vec<Scenario> {
     vec![
         page_nobody_touches(viewport_size),
@@ -1337,6 +1400,7 @@ fn scenarios(viewport_size: IntSize, step: i32) -> Vec<Scenario> {
         boxes_moved_by_script_between_rests(viewport_size, step),
         pictures_moved_by_script_all_down_the_page(viewport_size, step),
         section_widened_by_script(viewport_size, step),
+        canvas_turned_in_bursts(viewport_size, step),
     ]
 }
 
@@ -1457,6 +1521,27 @@ fn frames_with_pictures_moved_by_script_all_down_the_page_show_their_list() {
 #[test]
 fn frames_with_a_section_widened_by_script_show_their_list() {
     assert_frames_show_page(section_widened_by_script(SMALL_VIEWPORT, 23));
+}
+
+#[test]
+fn frames_with_a_canvas_turned_in_bursts_show_their_list() {
+    assert_frames_show_page(canvas_turned_in_bursts(SMALL_VIEWPORT, 40));
+}
+
+#[test]
+fn a_canvas_turned_in_bursts_has_no_tiles_around_it_rastered_anew() {
+    let mut scenario = canvas_turned_in_bursts(SMALL_VIEWPORT, 40);
+    let mut presented = PresentedPage::new(&scenario.page, LayersOverlay::On);
+    presented.present();
+    for frame in 0..scenario.frame_count {
+        (scenario.change_before_frame)(&mut presented, frame);
+        presented.present();
+    }
+    assert!(
+        presented.key_changes().is_empty(),
+        "{:?}",
+        presented.lines_of_layers_rastered()
+    );
 }
 
 #[test]

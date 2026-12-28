@@ -120,6 +120,8 @@ explains how releases are made.
   and then copied it out of the chip's memory and back in, for which the page stood still for two or three refreshes of
   the display. It now shows the picture that the chip drew, once it is done, and goes on scrolling until then. What the
   browser draws also goes ahead of WebGL on the chip, where the phone can do that.
+- Pages scroll evenly past a 3D view, such as a product that turns as you scroll or drag. Each time it began to move or
+  came to rest, a few frames in a row had everything around it drawn again.
 - In dark mode, a light site that Ladybird darkens no longer shows a white strip behind the clock and battery as you
   scroll it, where the site has no background of its own. The clock and battery turn light over such a site.
 - When itsme returns to an eHealth sign-in, the browser keeps the waiting tab when available. It can

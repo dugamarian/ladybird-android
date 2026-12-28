@@ -10,8 +10,8 @@
 use libcompositing_rust::animation_timing::{AnimationEffectTiming, TimeValue};
 use libcompositing_rust::display_list::builder::DisplayListBuilder;
 use libcompositing_rust::display_list::commands::{
-    BackdropFilterRegion, ClipMode, ClipNodeIndex, ContextRef, EffectNodeIndex, FillRect, FillRectWithRoundedCorners,
-    SpatialNodeIndex, UniqueNodeId, VISUAL_VIEWPORT_NODE_INDEX,
+    BackdropFilterRegion, CanvasId, ClipMode, ClipNodeIndex, ContextRef, DrawCanvas, EffectNodeIndex, FillRect,
+    FillRectWithRoundedCorners, SpatialNodeIndex, UniqueNodeId, VISUAL_VIEWPORT_NODE_INDEX,
 };
 use libcompositing_rust::display_list::storage::DisplayListStorage;
 use libcompositing_rust::easing::Easing;
@@ -31,7 +31,7 @@ use libgfx_rust::filter::Filter;
 use libgfx_rust::path::Path;
 use libgfx_rust::{
     Color, CompositingAndBlendingOperator, CornerRadii, FloatMatrix4x4, FloatPoint, FloatRect, FloatSize, IntRect,
-    IntSize, WindingRule, enclosing_int_rect,
+    IntSize, ScalingMode, WindingRule, enclosing_int_rect,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -145,6 +145,18 @@ impl PageBuilder {
                 color,
                 compositing_and_blending_operator: CompositingAndBlendingOperator::Normal,
                 background_color_animation_effect: EffectNodeIndex::NONE,
+            },
+            &[],
+            context,
+        );
+    }
+
+    pub(crate) fn draw_canvas(&mut self, rect: IntRect, canvas: CanvasId, context: ContextRef) {
+        self.list.append(
+            &DrawCanvas {
+                dst_rect: rect,
+                canvas_id: canvas,
+                scaling_mode: ScalingMode::Bilinear,
             },
             &[],
             context,
