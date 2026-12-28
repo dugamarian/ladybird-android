@@ -23,6 +23,14 @@ if (USE_ANGLE_EGL OR ENABLE_WEBGL)
         ${libangle_gpu_info_util_linux_sources}
     )
 
+    # DisplayEGL makes images over Android's hardware buffers with these.
+    if (ANDROID)
+        list(APPEND ANGLE_SOURCES
+            src/libANGLE/renderer/gl/egl/android/NativeBufferImageSiblingAndroid.cpp
+            src/libANGLE/renderer/gl/egl/android/NativeBufferImageSiblingAndroid.h
+        )
+    endif ()
+
     list(APPEND ANGLE_DEFINITIONS
         ANGLE_ENABLE_OPENGL
     )

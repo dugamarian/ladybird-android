@@ -52,6 +52,7 @@ vcpkg_from_github(
     PATCHES
         001-fix-builder-error.patch
         002-bsd-support.patch
+        003-android-shared-buffers-and-context-priority.patch
 )
 
 # Generate angle_commit.h

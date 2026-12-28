@@ -1,0 +1,73 @@
+diff --git a/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp b/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp
+index 1032cc7..1553f68 100644
+--- a/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp
++++ b/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp
+@@ -25,6 +25,9 @@
+ #include "libANGLE/renderer/gl/egl/SyncEGL.h"
+ #include "libANGLE/renderer/gl/egl/WindowSurfaceEGL.h"
+ #include "libANGLE/renderer/gl/renderergl_utils.h"
++#if defined(ANGLE_PLATFORM_ANDROID)
++#    include "libANGLE/renderer/gl/egl/android/NativeBufferImageSiblingAndroid.h"
++#endif
+ 
+ namespace
+ {
+@@ -179,6 +182,18 @@ egl::Error DisplayEGL::initializeContext(EGLContext shareContext,
+         contextAttribLists.push_back(std::move(fallbackAttribs));
+     }
+ 
++#if defined(ANGLE_PLATFORM_ANDROID)
++    // What WebGL draws must not hold up the frames of the compositor, which draws with a context of the usual
++    // priority on the same GPU.
++    if (mEGL->hasExtension("EGL_IMG_context_priority"))
++    {
++        for (egl::AttributeMap &attribs : contextAttribLists)
++        {
++            attribs.insert(EGL_CONTEXT_PRIORITY_LEVEL_IMG, EGL_CONTEXT_PRIORITY_LOW_IMG);
++        }
++    }
++#endif
++
+     for (const egl::AttributeMap &attribs : contextAttribLists)
+     {
+         // If robustness is supported, try to create a context with robustness enabled. If it fails,
+@@ -1010,6 +1025,11 @@ egl::Error DisplayEGL::validateImageClientBuffer(const gl::Context *context,
+         case EGL_LINUX_DMA_BUF_EXT:
+             return egl::NoError();
+ 
++#if defined(ANGLE_PLATFORM_ANDROID)
++        case EGL_NATIVE_BUFFER_ANDROID:
++            return egl::NoError();
++#endif
++
+         default:
+             return DisplayGL::validateImageClientBuffer(context, target, clientBuffer, attribs);
+     }
+@@ -1027,6 +1047,11 @@ ExternalImageSiblingImpl *DisplayEGL::createExternalImageSibling(const gl::Conte
+             ASSERT(buffer == nullptr);
+             return new DmaBufImageSiblingEGL(attribs);
+ 
++#if defined(ANGLE_PLATFORM_ANDROID)
++        case EGL_NATIVE_BUFFER_ANDROID:
++            return new NativeBufferImageSiblingAndroid(buffer, attribs);
++#endif
++
+         default:
+             return DisplayGL::createExternalImageSibling(context, target, buffer, attribs);
+     }
+diff --git a/src/libANGLE/renderer/gl/renderergl_utils.cpp b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+index d1c395f..8f47911 100644
+--- a/src/libANGLE/renderer/gl/renderergl_utils.cpp
++++ b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+@@ -1647,7 +1647,10 @@ void GenerateCaps(const FunctionsGL *functions,
+         functions->hasGLESExtension("GL_OES_EGL_image_external_essl3");
+     extensions->EGLImageArrayEXT = functions->hasGLESExtension("GL_EXT_EGL_image_array");
+ 
+-    extensions->EGLSyncOES = functions->hasGLESExtension("GL_OES_EGL_sync");
++    // Not every driver of Android names the extension, or spells it so, but EGL_KHR_fence_sync, without which the context
++    // drops it again, works with OpenGL ES contexts there.
++    extensions->EGLSyncOES = functions->hasGLESExtension("GL_OES_EGL_sync") ||
++                             (IsAndroid() && functions->standard == STANDARD_GL_ES);
+ 
+     if (!features.disableTimestampQueries.enabled &&
+         (functions->isAtLeastGL(gl::Version(3, 3)) ||
