@@ -1190,6 +1190,12 @@ void OpenGLContext::flush_drawing_buffer()
     glFinish();
 #    endif
 
+#    ifdef USE_ANDROID_HARDWARE_BUFFERS
+    // The page drew into the shared image behind Skia's back, which has to acquire it again to read it.
+    if (auto surface = drawing_buffer_surface(); surface && !m_impl->uses_cpu_painting_surface)
+        surface->notify_content_will_change();
+#    endif
+
     if (m_impl->uses_cpu_painting_surface)
         copy_default_framebuffer_to_cpu_painting_surface();
 #endif
