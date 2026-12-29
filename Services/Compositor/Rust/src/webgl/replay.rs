@@ -28,6 +28,7 @@ use super::host::{DefaultBuffers, ImageConversionOutcome, WebGLHost};
 use super::object_map::ObjectMap;
 use super::pausing::{LONGEST_TURN, Pause, ShadersInProgress};
 use crate::host::WebContentClientId;
+use crate::long_work;
 
 /// What WebContent sent that it must not send.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,7 +125,10 @@ impl<H: WebGLHost> Replayer<'_, H> {
             self.pause = Some(Pause::AwaitsWorkInBackground);
             return Ok(false);
         }
-        self.replay_record(command_type, payload)?;
+        let work = long_work::begin();
+        let result = self.replay_record(command_type, payload);
+        work.end(|| format!("WebGL {command_type:?}"));
+        result?;
         if self.pause.is_some() {
             return Ok(false);
         }

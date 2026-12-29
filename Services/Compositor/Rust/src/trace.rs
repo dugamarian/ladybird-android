@@ -6,14 +6,16 @@
 
 //! Sections of the Compositor's work in system traces, such as the ones Android's System Tracing records, so that a trace
 //! of a page that stutters shows what each frame spent its time on. Elsewhere, and while nothing records a trace, they
-//! cost a check of a flag.
+//! cost a check of a flag. The compositor layers overlay names those that take long too.
 
+use crate::long_work::{self, WorkUnderWay};
 use std::ffi::CStr;
 
 /// A section of work on this thread, which ends as it is dropped.
 #[must_use]
 pub struct Section {
     began: bool,
+    work: Option<(WorkUnderWay, &'static CStr)>,
 }
 
 impl Drop for Section {
@@ -21,25 +23,28 @@ impl Drop for Section {
         if self.began {
             platform::end_section();
         }
+        if let Some((work, name)) = self.work.take() {
+            work.end(|| {
+                let name = name.to_string_lossy();
+                name.strip_prefix("Compositor: ").unwrap_or(&name).into()
+            });
+        }
     }
 }
 
 /// Begins a section of work named `name` on this thread.
-pub fn section(name: &CStr) -> Section {
+pub fn section(name: &'static CStr) -> Section {
     Section {
         began: platform::begin_section(name),
+        work: Some((long_work::begin(), name)),
     }
 }
 
 /// Begins a section of work on this thread, named by `name` only while a trace is recorded.
 pub fn section_named(name: impl FnOnce() -> String) -> Section {
-    if !platform::is_enabled() {
-        return Section { began: false };
-    }
-    let Ok(name) = std::ffi::CString::new(name()) else {
-        return Section { began: false };
-    };
-    section(&name)
+    let began =
+        platform::is_enabled() && std::ffi::CString::new(name()).is_ok_and(|name| platform::begin_section(&name));
+    Section { began, work: None }
 }
 
 /// Records the value of a counter of the process, such as the tiles that a frame rastered.

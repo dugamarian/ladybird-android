@@ -601,7 +601,10 @@ impl<H: WebGLHost> Replayer<'_, H> {
         let outcome = match self.image_converted_in_background(source, conversion) {
             Some(outcome) => outcome,
             None if self.pause.is_some() => return Ok(None),
-            None => self.host.convert_image_source(self.client, source, conversion),
+            None => {
+                let _trace = crate::trace::section(c"Compositor: convert image for WebGL");
+                self.host.convert_image_source(self.client, source, conversion)
+            }
         };
         match outcome {
             ImageConversionOutcome::Converted { pixels, width, height } => Ok(Some(ConvertedImage {

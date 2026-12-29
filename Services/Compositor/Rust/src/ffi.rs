@@ -14,6 +14,7 @@ use crate::core::{CompositorCore, ContextOwnerCheckResult};
 use crate::host::{
     ClientWorkQueueHost, FfiClientWorkQueueHost, FfiCompositorCoreHost, Host, PresentationId, WebContentClientId,
 };
+use crate::long_work::WorkUnderWay;
 use crate::prepared_web_content::PreparedWebContentMessage;
 use crate::raster_host::{FfiRasterHost, RasterHost};
 use crate::surfaces::painting_surface::PaintingSurface;
@@ -341,6 +342,18 @@ pub unsafe extern "C" fn compositor_core_commit_web_content_message(
     // SAFETY: The caller provides the callbacks for the original message's outcome.
     unsafe { outcome.hand_to(|_, _| stub.commit_prepared_message(prepared)) };
     core.finish_message(now);
+}
+
+/// Begins work of the host on the core's thread, which the compositor layers overlay names if it takes long. What this
+/// answers is for `compositor_core_end_work()`, which has to follow once the work is done.
+#[unsafe(no_mangle)]
+pub extern "C" fn compositor_core_begin_work() -> bool {
+    crate::long_work::begin().is_timed()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn compositor_core_end_work(is_timed: bool, name: ak::Span<'_, u8>) {
+    WorkUnderWay::from_is_timed(is_timed).end(|| String::from_utf8_lossy(name.as_slice()).into_owned());
 }
 
 /// The ID of the message whose bytes start with its header, which names it in system traces.

@@ -12,6 +12,7 @@
 
 use super::frame_statistics::{FrameStatistics, FrameWorkCounts};
 use super::tiles::{MemoryOfTiles, TileShownInFrame};
+use crate::long_work::LongWorkLog;
 use crate::overlays::{
     CompositorLayersOverlayState, OverlayLabel, OverlayLabelShaper, OverlayRecorder, OverlayRecords, font_family_name,
 };
@@ -812,6 +813,7 @@ pub struct LayerOverlay {
     frames_rastering_since_reset: u64,
     painted_at_of_latest_frame_counted: Option<MonotonicTime>,
     frame_statistics: FrameStatistics,
+    long_work: LongWorkLog,
     /// What the overlay itself took of the compositor's thread for the frame under way.
     time_spent: Cell<Duration>,
     shaped_labels: ShapedLabelCache,
@@ -932,6 +934,7 @@ impl LayerOverlay {
         self.raster_counts_since_reset = RasterCounts::default();
         self.frames_rastering_since_reset = 0;
         self.frame_statistics.reset();
+        self.long_work.reset();
         for history in self
             .raster_history_of_tiles_by_layer
             .values_mut()
@@ -988,6 +991,7 @@ impl LayerOverlay {
         self.unpublished_description_waits_until = None;
         let mut description = latest_frame.model.description_for_layers_window();
         let mut frame_statistics = self.frame_statistics.lines(display_refresh_rate);
+        frame_statistics.extend(self.long_work.text());
         frame_statistics.extend(latest_frame.model.key_changes_since_reset());
         let memory = memory_of_tiles();
         frame_statistics.push(format!(

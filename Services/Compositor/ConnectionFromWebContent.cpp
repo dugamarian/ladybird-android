@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/ScopeGuard.h>
 #include <Compositor/ConnectionFromWebContent.h>
 #include <LibGfx/ColorSpace.h>
 #include <LibWebCommon/Page/InputEvent.h>
@@ -34,6 +35,15 @@ void ConnectionFromWebContent::did_parse_raw_message(IPC::RawMessage& message)
 {
     if (message.endpoint_magic() == CompositorWebContentServerEndpoint::static_magic())
         m_compositor_state->prepare_message_from_web_content(m_web_content_client_id, message);
+}
+
+ErrorOr<OwnPtr<IPC::MessageBuffer>> ConnectionFromWebContent::handle(NonnullOwnPtr<IPC::Message> message)
+{
+    // NB: The names of messages are literals, which outlive the message.
+    auto name = message->message_name();
+    auto is_timed = RustFFI::compositor_core_begin_work();
+    ScopeGuard end_work = [&] { RustFFI::compositor_core_end_work(is_timed, name.bytes()); };
+    return CompositorWebContentServerStub::handle(move(message));
 }
 
 void ConnectionFromWebContent::die()

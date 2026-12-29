@@ -32,7 +32,7 @@ explains how releases are made.
   flashes the parts that each frame draws again. A box in the corner says why a page has a single layer and which
   layers were drawn again most often, names the elements that made them, and says why they had to be drawn again. It
   also tells how evenly frames reach the display, how many came late, and what each part of drawing them took, over
-  the last second, the last five seconds and since you tapped **Reset**.
+  the last second, the last five seconds and since you tapped **Reset**, and names what kept the browser from drawing.
 - A system trace, such as one recorded with **System Tracing** in Android's developer options, shows what the
   compositor does for each frame, and which refresh of the display each frame is for.
 - Downloads go on when you switch to another app. A notification shows how they go, with buttons to pause or cancel

@@ -48,6 +48,7 @@ private:
 
     virtual void die() override;
     virtual void did_parse_raw_message(IPC::RawMessage&) override;
+    virtual ErrorOr<OwnPtr<IPC::MessageBuffer>> handle(NonnullOwnPtr<IPC::Message>) override;
 
     virtual void connect_to_image_decoder(IPC::TransportHandle) override;
     virtual void add_animated_image(u64 frame_id, i64 session_id, Gfx::IntSize, Gfx::ColorSpace, Vector<u32> frame_durations_in_milliseconds, u32 loop_count) override;

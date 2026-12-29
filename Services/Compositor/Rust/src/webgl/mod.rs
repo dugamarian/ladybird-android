@@ -379,7 +379,10 @@ impl WebGLContexts {
         commands: impl FnOnce(&mut Replayer<'_, H>) -> Result<R, ReplayError>,
     ) -> Result<R, ReplayError> {
         let turn_started_at = host.now();
-        let defaults = host.make_webgl_context_current(client, canvas_id);
+        let defaults = {
+            let _trace = crate::trace::section(c"Compositor: turn to WebGL context");
+            host.make_webgl_context_current(client, canvas_id)
+        };
         clear_drawing_buffer_if_needed(context, gl, defaults);
         let mut replayer = Replayer {
             gl,
@@ -595,7 +598,13 @@ impl WebGLContexts {
         };
         let mut reply = Vec::new();
         let result = Self::replay(context, gl, host, client, canvas_id, &[], |replayer| {
-            reply = replayer.handle_sync_request(request)?;
+            let work = crate::long_work::begin();
+            let result = replayer.handle_sync_request(request);
+            work.end(|| match decode_sync_request(request) {
+                Ok((call_type, _)) => format!("WebGL {call_type:?}"),
+                Err(_) => "WebGL call".into(),
+            });
+            reply = result?;
             Ok(())
         });
         context.give_back_scratch(scratch);
