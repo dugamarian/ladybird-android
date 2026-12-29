@@ -8,8 +8,10 @@
 //! presents and reads back, and the images that it converts or copies for texture uploads.
 
 use core::ffi::{CStr, c_void};
+use std::sync::mpsc::Receiver;
+use std::time::Instant;
 
-use libcompositing_rust::display_list::commands::{CanvasId, VideoSinkHandle};
+use libcompositing_rust::display_list::commands::{CanvasId, ImageFrameResourceId, VideoSinkHandle};
 use libcompositing_rust::webgl::ImageSource;
 use libcompositing_rust::webgl::texture_upload::ExportFormat;
 use libcore_rust::anonymous_buffer::{SharedMemoryMapping, WritableSharedMemoryMapping};
@@ -57,8 +59,15 @@ pub struct ImageConversion {
     pub premultiply_alpha: bool,
 }
 
-pub enum ImageConversionOutcome<P> {
-    Converted { pixels: P, width: i32, height: i32 },
+/// The pixels of a converted image, row after row without gaps.
+pub type ConvertedPixels = Box<dyn AsRef<[u8]> + Send>;
+
+pub enum ImageConversionOutcome {
+    Converted {
+        pixels: ConvertedPixels,
+        width: i32,
+        height: i32,
+    },
     UnknownImageFrame,
     Failed,
 }
@@ -113,7 +122,6 @@ impl MappedMemory for crate::raster_host::SharedMemory {
 }
 
 pub trait WebGLHost {
-    type Pixels: AsRef<[u8]>;
     type VideoFrame;
     type Image;
 
@@ -175,5 +183,17 @@ pub trait WebGLHost {
         client: WebContentClientId,
         source: ImageSource,
         conversion: ImageConversion,
-    ) -> ImageConversionOutcome<Self::Pixels>;
+    ) -> ImageConversionOutcome;
+    /// Has another thread convert an image frame that the client registered, and send what comes of it. None where the
+    /// image is as well converted on this thread, by `convert_image_source()`.
+    fn convert_image_frame_in_background(
+        &self,
+        client: WebContentClientId,
+        image_frame_id: ImageFrameResourceId,
+        conversion: ImageConversion,
+    ) -> Option<Receiver<ImageConversionOutcome>>;
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
 }

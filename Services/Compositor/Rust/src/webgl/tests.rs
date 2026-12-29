@@ -9,12 +9,15 @@ use libcompositing_rust::webgl::ImageSource;
 use libcompositing_rust::webgl::SHARED_DATA_REGION_OFFSET;
 use libcompositing_rust::webgl::vocabulary::{CommandType, commands, sync_calls};
 use libcompositing_rust::webgl::wire::{
-    Command, DataSpan, InlineData, Record, SyncReply, WireStruct, encode_sync_request, resolve_data_span,
+    Command, DataSpan, InlineData, Record, SyncReply, SyncRequest, WireStruct, encode_sync_request, resolve_data_span,
 };
 use libgfx_rust::{IntRect, IntSize};
+use std::rc::Rc;
+use std::time::Duration;
 
 use super::gl::recording;
-use super::host::{ContextOptions, ImageConversionOutcome};
+use super::host::{ContextOptions, ImageConversionOutcome, MappedMemory};
+use super::pausing::{LONGEST_TURN, Pause};
 use super::replay::{ReplayError, has_only_pixel_data};
 use super::testing::{FakeHost, TestMemory, record, reset, take_calls};
 use super::{WebGLContexts, gl_constants::*};
@@ -64,9 +67,22 @@ fn replay(
     records: &[Vec<u8>],
     image_sources: &[ImageSource],
 ) -> Result<(), ReplayError> {
+    assert_eq!(start_replay(contexts, host, canvas_id, records, image_sources)?, None);
+    Ok(())
+}
+
+/// Answers why the replay paused, where it did.
+fn start_replay(
+    contexts: &mut WebGLContexts,
+    host: &FakeHost,
+    canvas_id: CanvasId,
+    records: &[Vec<u8>],
+    image_sources: &[ImageSource],
+) -> Result<Option<Pause>, ReplayError> {
     let commands = TestMemory::new(&records.concat());
     let size = commands.bytes().len() as u64;
-    contexts.execute_commands(host, CLIENT, canvas_id, Some(&commands), size, image_sources)
+    let commands = Some(Box::new(commands) as Box<dyn MappedMemory>);
+    contexts.execute_commands(host, CLIENT, canvas_id, commands, size, image_sources.to_vec())
 }
 
 fn ids(ids: &[u32]) -> Vec<u8> {
@@ -438,7 +454,7 @@ fn replay_and_take_data_placements(
     canvas_id: CanvasId,
     records: &[Vec<u8>],
 ) -> Vec<(u8, bool)> {
-    let commands = TestMemory::new(&records.concat());
+    let commands = Rc::new(TestMemory::new(&records.concat()));
     let written = commands.bytes().as_ptr_range();
     let written = written.start as usize..written.end as usize;
     contexts
@@ -446,9 +462,9 @@ fn replay_and_take_data_placements(
             host,
             CLIENT,
             canvas_id,
-            Some(&commands),
+            Some(Box::new(commands.clone())),
             commands.bytes().len() as u64,
-            &[],
+            Vec::new(),
         )
         .unwrap();
     DATA_CALLS
@@ -518,9 +534,16 @@ fn the_data_of_a_large_upload_lies_inside_its_record() {
             ..span
         },
     );
-    let commands = TestMemory::new(&record);
+    let commands = Box::new(TestMemory::new(&record));
     assert_eq!(
-        contexts.execute_commands(&host, CLIENT, canvas_id, Some(&commands), record.len() as u64, &[]),
+        contexts.execute_commands(
+            &host,
+            CLIENT,
+            canvas_id,
+            Some(commands),
+            record.len() as u64,
+            Vec::new()
+        ),
         Err(ReplayError("WebGL data span lies outside its payload"))
     );
     assert!(DATA_CALLS.take().is_empty());
@@ -531,9 +554,16 @@ fn only_the_records_that_webcontent_wrote_into_a_command_buffer_are_replayed() {
     let host = FakeHost::default();
     let (mut contexts, canvas_id) = contexts_with_one(&host, false);
     let enable = record_of(&commands::Enable { cap: 1 }, InlineData::NONE);
-    let commands = TestMemory::new(&[enable.clone(), vec![0; 64]].concat());
+    let commands = Rc::new(TestMemory::new(&[enable.clone(), vec![0; 64]].concat()));
     contexts
-        .execute_commands(&host, CLIENT, canvas_id, Some(&commands), enable.len() as u64, &[])
+        .execute_commands(
+            &host,
+            CLIENT,
+            canvas_id,
+            Some(Box::new(commands.clone())),
+            enable.len() as u64,
+            Vec::new(),
+        )
         .unwrap();
     assert_eq!(take_calls(), ["host.make_current", "glEnable(1)"]);
     assert_eq!(
@@ -541,9 +571,9 @@ fn only_the_records_that_webcontent_wrote_into_a_command_buffer_are_replayed() {
             &host,
             CLIENT,
             canvas_id,
-            Some(&commands),
+            Some(Box::new(commands.clone())),
             commands.bytes().len() as u64 + 1,
-            &[]
+            Vec::new()
         ),
         Err(ReplayError(
             "WebContent sent more WebGL commands than their buffer holds"
@@ -564,7 +594,7 @@ fn a_shared_command_buffer_is_given_back_once_its_records_are_replayed() {
     SHARED_COMMAND_BUFFER_START.set(shared_start as usize);
     contexts.set_command_buffer(CLIENT, canvas_id, Some(shared)).unwrap();
     contexts
-        .execute_commands_from_shared_buffer(&host, CLIENT, canvas_id, 0, record.len() as u64, 42, &[])
+        .execute_commands_from_shared_buffer(&host, CLIENT, canvas_id, 0, record.len() as u64, 42, Vec::new())
         .unwrap();
     let calls = DATA_CALLS.take();
     assert_eq!(calls.len(), 1);
@@ -788,6 +818,10 @@ fn the_errors_of_the_compositor_are_collected_before_those_of_gl() {
         image_sources: &[],
         payload_in_shared_memory: None,
         drew: false,
+        shaders_in_progress: &mut context.shaders_in_progress,
+        image_in_progress: &mut context.image_in_progress,
+        turn_started_at: host.now.get(),
+        pause: None,
     };
     assert!(replayer.stash_errors());
     let errors: Vec<u32> = (0..4).map(|_| replayer.get_error()).collect();
@@ -844,7 +878,7 @@ fn a_converted_image_is_uploaded_with_the_unpack_state_of_packed_pixels() {
     let (mut contexts, canvas_id) = contexts_with_one(&host, false);
     let image = [ImageSource::RegisteredImageFrame(ImageFrameResourceId(9))];
     *host.conversion.borrow_mut() = Some(ImageConversionOutcome::Converted {
-        pixels: vec![0; 16],
+        pixels: Box::new(vec![0; 16]),
         width: 2,
         height: 2,
     });
@@ -1034,14 +1068,14 @@ fn published_commands_lie_inside_the_shared_command_buffer() {
     let shared = Box::new(TestMemory::new(&shared));
     let shared_bytes = shared.bytes().as_ptr();
     assert_eq!(
-        contexts.execute_commands_from_shared_buffer(&host, CLIENT, canvas_id, 0, 16, 1, &[]),
+        contexts.execute_commands_from_shared_buffer(&host, CLIENT, canvas_id, 0, 16, 1, Vec::new()),
         Err(ReplayError(
             "WebContent published WebGL commands without a shared command buffer"
         ))
     );
     contexts.set_command_buffer(CLIENT, canvas_id, Some(shared)).unwrap();
     contexts
-        .execute_commands_from_shared_buffer(&host, CLIENT, canvas_id, 0, enable.len() as u64, 42, &[])
+        .execute_commands_from_shared_buffer(&host, CLIENT, canvas_id, 0, enable.len() as u64, 42, Vec::new())
         .unwrap();
     // SAFETY: The test owns the memory, which the context holds.
     let executed = unsafe { shared_bytes.cast::<u64>().read() };
@@ -1049,7 +1083,7 @@ fn published_commands_lie_inside_the_shared_command_buffer() {
     assert_eq!(take_calls()[1], "glEnable(1)");
     for (offset, size) in [(8, 16), (0, 65), (80, 0)] {
         assert_eq!(
-            contexts.execute_commands_from_shared_buffer(&host, CLIENT, canvas_id, offset, size, 43, &[]),
+            contexts.execute_commands_from_shared_buffer(&host, CLIENT, canvas_id, offset, size, 43, Vec::new()),
             Err(ReplayError(
                 "WebContent published an invalid WebGL shared command buffer range"
             ))
@@ -1198,4 +1232,228 @@ fn copies_from_a_multisampled_default_framebuffer_read_its_resolved_copy() {
         take_calls(),
         ["host.make_current", "glCopyTexImage2D(3553, 0, 6408, 0, 0, 4, 4, 0)"]
     );
+}
+
+thread_local! {
+    static DRIVER_IS_DONE: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+unsafe extern "system" fn get_string_naming_parallel_shader_compile(name: u32) -> *const u8 {
+    let names = if name == GL_REQUESTABLE_EXTENSIONS_ANGLE {
+        c"GL_KHR_parallel_shader_compile"
+    } else {
+        c""
+    };
+    names.as_ptr().cast()
+}
+
+/// # Safety
+///
+/// `value` is room for one value.
+unsafe fn answer_status(call: &str, name: u32, pname: u32, value: *mut i32) {
+    assert_eq!(pname, GL_COMPLETION_STATUS_KHR);
+    record(format!("{call}({name}, COMPLETION_STATUS)"));
+    // SAFETY: Guaranteed by the caller.
+    unsafe { value.write(DRIVER_IS_DONE.get().into()) };
+}
+
+unsafe extern "system" fn get_shaderiv_answering_whether_the_driver_is_done(name: u32, pname: u32, value: *mut i32) {
+    // SAFETY: The replayer passes room for one value.
+    unsafe { answer_status("glGetShaderiv", name, pname, value) };
+}
+
+unsafe extern "system" fn get_programiv_answering_whether_the_driver_is_done(name: u32, pname: u32, value: *mut i32) {
+    // SAFETY: The replayer passes room for one value.
+    unsafe { answer_status("glGetProgramiv", name, pname, value) };
+}
+
+/// A context whose driver compiles and links in the background, with the shader 1 and the program 2.
+fn contexts_with_shader_and_program(host: &FakeHost) -> (WebGLContexts, CanvasId) {
+    reset();
+    let mut gl = recording::functions();
+    gl.get_string = get_string_naming_parallel_shader_compile;
+    gl.get_shaderiv = get_shaderiv_answering_whether_the_driver_is_done;
+    gl.get_programiv = get_programiv_answering_whether_the_driver_is_done;
+    let mut contexts = WebGLContexts::with_gl_functions(gl);
+    let canvas_id = contexts
+        .create(host, CLIENT, options(true))
+        .expect("the context is created")
+        .canvas_id;
+    assert!(take_calls().contains(&"glRequestExtensionANGLE(\"ptr\")".to_string()));
+    let create = [
+        record_of(&commands::CreateShader { id: 1, r#type: 0x8B30 }, InlineData::NONE),
+        record_of(&commands::CreateProgram { id: 2 }, InlineData::NONE),
+    ];
+    replay(&mut contexts, host, canvas_id, &create, &[]).unwrap();
+    take_calls();
+    DRIVER_IS_DONE.set(false);
+    (contexts, canvas_id)
+}
+
+fn request_of<R: SyncRequest>(request: &R) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    assert!(encode_sync_request(&mut bytes, request, InlineData::NONE));
+    bytes
+}
+
+#[test]
+fn a_replay_waits_for_the_driver_to_compile_and_link_without_blocking() {
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_shader_and_program(&host);
+    let records = [
+        record_of(&commands::CompileShader { shader: 1 }, InlineData::NONE),
+        record_of(&commands::Enable { cap: 1 }, InlineData::NONE),
+        record_of(&commands::LinkProgram { program: 2 }, InlineData::NONE),
+        record_of(&commands::Enable { cap: 2 }, InlineData::NONE),
+        record_of(&commands::UseProgram { program: 2 }, InlineData::NONE),
+        record_of(&commands::Enable { cap: 3 }, InlineData::NONE),
+    ];
+    let waits = Ok(Some(Pause::AwaitsWorkInBackground));
+    assert_eq!(start_replay(&mut contexts, &host, canvas_id, &records, &[]), waits);
+    assert!(contexts.is_replaying(CLIENT));
+    assert_eq!(
+        take_calls()[1..],
+        [
+            "glCompileShader(1)",
+            "glEnable(1)",
+            "glGetShaderiv(1, COMPLETION_STATUS)"
+        ]
+    );
+    assert_eq!(contexts.go_on_replaying(&host, CLIENT), waits);
+    assert_eq!(take_calls()[1..], ["glGetShaderiv(1, COMPLETION_STATUS)"]);
+
+    DRIVER_IS_DONE.set(true);
+    // The program is done as soon as GL is asked about it, so nothing else pauses.
+    assert_eq!(contexts.go_on_replaying(&host, CLIENT), Ok(None));
+    assert!(!contexts.is_replaying(CLIENT));
+    assert_eq!(
+        take_calls()[1..],
+        [
+            "glGetShaderiv(1, COMPLETION_STATUS)",
+            "glLinkProgram(2)",
+            "glEnable(2)",
+            "glGetProgramiv(2, COMPLETION_STATUS)",
+            "glUseProgram(2)",
+            "glEnable(3)",
+        ]
+    );
+
+    // A driver that never tells is waited for with the call that needs it.
+    DRIVER_IS_DONE.set(false);
+    assert_eq!(start_replay(&mut contexts, &host, canvas_id, &records, &[]), waits);
+    host.now.set(host.now.get() + Duration::from_secs(10));
+    assert_eq!(contexts.go_on_replaying(&host, CLIENT), waits);
+    assert!(take_calls().contains(&"glLinkProgram(2)".to_string()));
+    contexts.forget_client(CLIENT);
+    assert!(!contexts.is_replaying(CLIENT));
+}
+
+#[test]
+fn a_call_about_a_program_waits_until_the_driver_linked_it() {
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_shader_and_program(&host);
+    let link_status = request_of(&sync_calls::GetProgramInfoLogRequest {
+        program: 2,
+        buf_size: 64,
+    });
+    let has_to_wait = |contexts: &mut WebGLContexts, request: &[u8]| {
+        contexts.sync_call_has_to_wait(&host, CLIENT, canvas_id, request)
+    };
+    assert!(!contexts.has_shaders_in_progress(CLIENT));
+    let link = record_of(&commands::LinkProgram { program: 2 }, InlineData::NONE);
+    replay(&mut contexts, &host, canvas_id, &[link], &[]).unwrap();
+    assert!(contexts.has_shaders_in_progress(CLIENT));
+    assert!(has_to_wait(&mut contexts, &link_status));
+    let is_program_done = request_of(&sync_calls::GetProgramivRequest {
+        program: 2,
+        pname: GL_COMPLETION_STATUS_KHR,
+    });
+    assert!(!has_to_wait(&mut contexts, &is_program_done));
+    assert!(!has_to_wait(
+        &mut contexts,
+        &request_of(&sync_calls::GetErrorRequest::ZEROED)
+    ));
+    assert!(!has_to_wait(&mut contexts, &[1, 2, 3]));
+    DRIVER_IS_DONE.set(true);
+    assert!(!has_to_wait(&mut contexts, &link_status));
+    assert!(!contexts.has_shaders_in_progress(CLIENT));
+}
+
+#[test]
+fn a_replay_uploads_an_image_once_another_thread_converted_it() {
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_one(&host, false);
+    let image = [ImageSource::RegisteredImageFrame(ImageFrameResourceId(9))];
+    let records = [
+        record_of(&commands::Enable { cap: 1 }, InlineData::NONE),
+        tex_image(0, GL_RGBA, None),
+        record_of(&commands::Enable { cap: 2 }, InlineData::NONE),
+    ];
+    let (sender, receiver) = std::sync::mpsc::channel();
+    *host.conversion_in_background.borrow_mut() = Some(receiver);
+    let waits = Ok(Some(Pause::AwaitsWorkInBackground));
+    assert_eq!(start_replay(&mut contexts, &host, canvas_id, &records, &image), waits);
+    assert_eq!(
+        take_calls()[1..],
+        ["glEnable(1)", "host.convert_in_background(9, RGBA8888)"]
+    );
+    assert_eq!(contexts.go_on_replaying(&host, CLIENT), waits);
+    assert_eq!(take_calls(), ["host.make_current"]);
+
+    let converted = ImageConversionOutcome::Converted {
+        pixels: Box::new(vec![0; 16]),
+        width: 2,
+        height: 2,
+    };
+    assert!(sender.send(converted).is_ok());
+    assert_eq!(contexts.go_on_replaying(&host, CLIENT), Ok(None));
+    let calls = take_calls();
+    assert!(calls.contains(&"glTexImage2DRobustANGLE(3553, 0, 6408, 2, 2, 0, 6408, 5121, 16, \"ptr\")".to_string()));
+    assert_eq!(calls.last().unwrap(), "glEnable(2)");
+}
+
+#[test]
+fn a_long_replay_goes_on_in_turns() {
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_one(&host, false);
+    let records: Vec<u8> = (1..=5)
+        .flat_map(|cap| record_of(&commands::Enable { cap }, InlineData::NONE))
+        .collect();
+    let mut shared = vec![0_u8; SHARED_DATA_REGION_OFFSET + records.len()];
+    shared[SHARED_DATA_REGION_OFFSET..].copy_from_slice(&records);
+    let shared = Box::new(TestMemory::new(&shared));
+    let shared_bytes = shared.bytes().as_ptr();
+    // SAFETY: The test owns the memory, which the context holds.
+    let executed = || unsafe { shared_bytes.cast::<u64>().read() };
+    contexts.set_command_buffer(CLIENT, canvas_id, Some(shared)).unwrap();
+
+    // Looking at the clock after each record ends a turn with every second one.
+    host.time_between_looks_at_clock.set(LONGEST_TURN / 2);
+    let size = records.len() as u64;
+    let mut pause = contexts
+        .execute_commands_from_shared_buffer(&host, CLIENT, canvas_id, 0, size, 42, Vec::new())
+        .unwrap();
+    for turn in [["glEnable(1)", "glEnable(2)"], ["glEnable(3)", "glEnable(4)"]] {
+        assert_eq!(pause, Some(Pause::TurnIsOver));
+        assert_eq!(executed(), 0);
+        assert_eq!(take_calls()[1..], turn);
+        pause = contexts.go_on_replaying(&host, CLIENT).unwrap();
+    }
+    assert_eq!(pause, None);
+    assert_eq!(executed(), 42);
+    assert_eq!(take_calls()[1..], ["glEnable(5)"]);
+
+    // What the page must not send is found out in the turn that gets to it.
+    let bad_records = [
+        record_of(&commands::Enable { cap: 1 }, InlineData::NONE),
+        record_of(&commands::Enable { cap: 2 }, InlineData::NONE),
+        tex_image(0, GL_RGBA, None),
+    ];
+    let pause = start_replay(&mut contexts, &host, canvas_id, &bad_records, &[]);
+    assert_eq!(pause, Ok(Some(Pause::TurnIsOver)));
+    assert_eq!(
+        contexts.go_on_replaying(&host, CLIENT),
+        Err(ReplayError("WebGL image upload references an out-of-range bitmap"))
+    );
+    assert!(!contexts.is_replaying(CLIENT));
 }

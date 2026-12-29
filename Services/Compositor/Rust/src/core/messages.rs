@@ -699,7 +699,8 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
     }
 
     fn webgl_commands_from_shared_buffer(&mut self, message: WebglCommandsFromSharedBuffer) -> Result<(), Misbehavior> {
-        self.core
+        let pause = self
+            .core
             .webgl_contexts()
             .execute_commands_from_shared_buffer(
                 self.core.raster(),
@@ -708,9 +709,11 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
                 message.offset,
                 message.size_in_bytes,
                 message.flush_sequence_number,
-                &message.image_sources,
+                message.image_sources,
             )
-            .map_err(misbehavior)
+            .map_err(misbehavior)?;
+        self.core.webgl_goes_on_after(self.client_id, pause);
+        Ok(())
     }
 
     fn webgl_drain_command_buffer(
@@ -722,17 +725,20 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
 
     fn webgl_commands(&mut self, message: WebglCommands) -> Result<(), Misbehavior> {
         let commands = self.map_shared_memory(message.commands)?;
-        self.core
+        let pause = self
+            .core
             .webgl_contexts()
             .execute_commands(
                 self.core.raster(),
                 self.client_id,
                 message.canvas_id,
-                commands.as_ref().map(|memory| memory as &dyn MappedMemory),
+                commands.map(|memory| Box::new(memory) as Box<dyn MappedMemory>),
                 message.size_in_bytes,
-                &message.image_sources,
+                message.image_sources,
             )
-            .map_err(misbehavior)
+            .map_err(misbehavior)?;
+        self.core.webgl_goes_on_after(self.client_id, pause);
+        Ok(())
     }
 
     fn webgl_present_canvas(&mut self, message: WebglPresentCanvas) -> Result<(), Misbehavior> {

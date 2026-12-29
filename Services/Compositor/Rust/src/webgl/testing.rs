@@ -6,8 +6,11 @@
 
 use core::cell::{Cell, RefCell};
 use core::ffi::{CStr, c_void};
+use std::rc::Rc;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
-use libcompositing_rust::display_list::commands::{CanvasId, VideoSinkHandle};
+use libcompositing_rust::display_list::commands::{CanvasId, ImageFrameResourceId, VideoSinkHandle};
 use libcompositing_rust::webgl::ImageSource;
 use libgfx_rust::{IntRect, IntSize};
 
@@ -74,15 +77,31 @@ impl MappedMemory for TestMemory {
     }
 }
 
+/// For memory that a test looks at after the replay was given it.
+impl MappedMemory for Rc<TestMemory> {
+    fn as_mut_ptr(&self) -> *mut u8 {
+        TestMemory::as_mut_ptr(self)
+    }
+
+    fn len(&self) -> usize {
+        TestMemory::len(self)
+    }
+}
+
 pub struct FakeHost {
     pub next_canvas_id: Cell<u64>,
     pub defaults: Cell<DefaultBuffers>,
     pub can_copy_images_into_textures: Cell<bool>,
     pub held_video_frame_size: Cell<Option<IntSize>>,
     pub copy_succeeds: Cell<bool>,
-    pub conversion: RefCell<Option<ImageConversionOutcome<Vec<u8>>>>,
+    pub conversion: RefCell<Option<ImageConversionOutcome>>,
     pub has_presented_frame: Cell<bool>,
     pub gpu_still_draws_presented_frame: Cell<bool>,
+    /// What another thread sends the image to that it converts, where the test has one.
+    pub conversion_in_background: RefCell<Option<Receiver<ImageConversionOutcome>>>,
+    pub now: Cell<Instant>,
+    /// How much time goes by each time that something looks at the clock.
+    pub time_between_looks_at_clock: Cell<Duration>,
 }
 
 impl Default for FakeHost {
@@ -100,12 +119,14 @@ impl Default for FakeHost {
             conversion: RefCell::new(None),
             has_presented_frame: Cell::new(false),
             gpu_still_draws_presented_frame: Cell::new(false),
+            conversion_in_background: RefCell::new(None),
+            now: Cell::new(Instant::now()),
+            time_between_looks_at_clock: Cell::new(Duration::ZERO),
         }
     }
 }
 
 impl WebGLHost for FakeHost {
-    type Pixels = Vec<u8>;
     type VideoFrame = u64;
     type Image = u64;
 
@@ -213,10 +234,29 @@ impl WebGLHost for FakeHost {
         _: WebContentClientId,
         source: ImageSource,
         conversion: ImageConversion,
-    ) -> ImageConversionOutcome<Vec<u8>> {
+    ) -> ImageConversionOutcome {
         record(format!("host.convert({source:?}, {:?})", conversion.export_format));
         self.conversion
             .take()
             .expect("the test sets up what the conversion answers")
+    }
+
+    fn convert_image_frame_in_background(
+        &self,
+        _: WebContentClientId,
+        image_frame_id: ImageFrameResourceId,
+        conversion: ImageConversion,
+    ) -> Option<Receiver<ImageConversionOutcome>> {
+        let receiver = self.conversion_in_background.take()?;
+        record(format!(
+            "host.convert_in_background({}, {:?})",
+            image_frame_id.0, conversion.export_format
+        ));
+        Some(receiver)
+    }
+
+    fn now(&self) -> Instant {
+        self.now
+            .replace(self.now.get() + self.time_between_looks_at_clock.get())
     }
 }

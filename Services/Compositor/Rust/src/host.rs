@@ -104,6 +104,8 @@ pub enum Timer {
     CanvasesComeToRest,
     CanvasFrameIsDueForCapture,
     UnpaintedVideoSinksAreDueForUpdate,
+    /// Goes on with the WebGL commands of the client that paused, or with the message that waits for them.
+    WebGLGoesOn(WebContentClientId),
 }
 
 // The host knows a timer by a number of its own, which stays the same for as long as the timer exists.
@@ -214,6 +216,8 @@ pub struct FfiCompositorCoreHost {
     ),
     /// Has the host look, on a later turn, for screenshots that no longer wait for the video sinks they draw.
     pub video_sinks_may_have_caught_up: unsafe extern "C" fn(*mut c_void),
+    /// Has the host, on a later turn, close the connection of the client, which sent what it must not send.
+    pub web_content_misbehaved: unsafe extern "C" fn(*mut c_void, u64, ak::Span<'_, u8>),
 }
 
 type PostEncodedMessage = unsafe extern "C" fn(*mut c_void, u64, ak::Span<'_, u8>, ak::Span<'_, RawAttachment>);
@@ -351,6 +355,13 @@ impl Host {
     pub fn video_sinks_may_have_caught_up(&self) {
         // SAFETY: The host outlives this.
         unsafe { (self.ffi.video_sinks_may_have_caught_up)(self.ffi.host) };
+    }
+
+    pub fn web_content_misbehaved(&self, client_id: WebContentClientId, what_it_did: &str) {
+        // SAFETY: The host outlives this, and copies the text.
+        unsafe {
+            (self.ffi.web_content_misbehaved)(self.ffi.host, client_id.0, ak::Span::new(what_it_did.as_bytes()));
+        }
     }
 
     pub fn overlay_label_shaper(&self, context_id: CompositorContextId) -> ContextOverlayLabelShaper<'_> {

@@ -45,6 +45,9 @@ public:
     virtual StringView message_name() const override { return m_message_name; }
     virtual ErrorOr<MessageBuffer> encode() const override;
 
+    // Empty once the payload is handed over.
+    ReadonlyBytes bytes_including_header() const { return m_bytes.bytes(); }
+
     struct OutcomeInRust {
         // What the sender did that it must not do, for which its connection is closed.
         Optional<ByteString> misbehavior;

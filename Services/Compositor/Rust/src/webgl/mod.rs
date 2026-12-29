@@ -12,6 +12,7 @@ pub mod gl;
 pub mod gl_constants;
 pub mod host;
 pub mod object_map;
+pub mod pausing;
 pub mod replay;
 #[cfg(test)]
 mod testing;
@@ -21,18 +22,20 @@ mod tests;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Receiver;
 
 use libcompositing_rust::display_list::commands::CanvasId;
 use libcompositing_rust::webgl::vocabulary::{CommandType, MAX_COMMAND_STRUCT_SIZE};
-use libcompositing_rust::webgl::wire::{HEADER_SIZE, read_header};
+use libcompositing_rust::webgl::wire::{HEADER_SIZE, decode_sync_request, read_header};
 use libcompositing_rust::webgl::{ImageSource, SHARED_DATA_REGION_OFFSET};
 use libgfx_rust::{IntRect, IntSize};
 
 use self::custom::{clear_buffer_to_default_values, reading_the_resolved_drawing_buffer, supported_extensions};
 use self::gl::GlFunctions;
 use self::gl_constants::{GL_MAP_READ_BIT, GL_OUT_OF_MEMORY};
-use self::host::{ContextOptions, DefaultBuffers, MappedMemory, PresentOutcome, WebGLHost};
+use self::host::{ContextOptions, DefaultBuffers, ImageConversionOutcome, MappedMemory, PresentOutcome, WebGLHost};
 use self::object_map::ObjectMap;
+use self::pausing::{PARALLEL_SHADER_COMPILE_EXTENSION, Pause, ShadersInProgress};
 use self::replay::{PayloadInSharedMemory, ReplayError, Replayer, has_only_pixel_data};
 use crate::host::WebContentClientId;
 
@@ -44,6 +47,10 @@ const MAX_KEPT_SCRATCH_SIZE: usize = 1024 * 1024;
 /// A record with a payload this big, which holds only the values of pixels, is replayed where WebContent wrote it
 /// rather than copied.
 const SMALLEST_PAYLOAD_REPLAYED_IN_PLACE: usize = 16 * 1024;
+
+/// Records that are copied together hold no more than this, but for the last of them, as a replay that pauses among
+/// them copies the rest again.
+const MAX_SIZE_OF_RECORDS_COPIED_TOGETHER: usize = 256 * 1024;
 
 pub struct CreatedContext {
     pub canvas_id: CanvasId,
@@ -72,10 +79,12 @@ struct WebGLContext {
     /// Where what is replayed is copied to, so that WebContent cannot change it while it is checked and replayed. Its
     /// elements keep the data of the records aligned as WebContent wrote it.
     scratch: Vec<u64>,
+    shaders_in_progress: ShadersInProgress,
+    image_in_progress: Option<Receiver<ImageConversionOutcome>>,
 }
 
 impl WebGLContext {
-    fn new(webgl2: bool, alpha: bool) -> Self {
+    fn new(webgl2: bool, alpha: bool, shaders_in_progress: ShadersInProgress) -> Self {
         Self {
             webgl2,
             alpha,
@@ -86,6 +95,8 @@ impl WebGLContext {
             drawing_count: 0,
             stashed_errors: Vec::new(),
             scratch: Vec::new(),
+            shaders_in_progress,
+            image_in_progress: None,
         }
     }
 
@@ -94,6 +105,25 @@ impl WebGLContext {
             self.scratch = scratch;
         }
     }
+}
+
+enum ReplayedCommands {
+    /// They start this many bytes after the start of the records of the context's command buffer.
+    InSharedBuffer {
+        offset: usize,
+        flush_sequence_number: u64,
+    },
+    InMemory(Box<dyn MappedMemory>),
+}
+
+/// A batch of commands that is replayed, in one turn or in more.
+struct Replay {
+    canvas_id: CanvasId,
+    commands: ReplayedCommands,
+    size: usize,
+    /// The records that start before this were replayed.
+    replayed_size: usize,
+    image_sources: Vec<ImageSource>,
 }
 
 /// Copies bytes that WebContent can write while they are replayed into the scratch, which keeps the data of the records
@@ -124,7 +154,8 @@ fn stash_out_of_memory_error<H: WebGLHost>(replayer: &mut Replayer<'_, H>) {
     }
 }
 
-/// Returns false when the records could not be copied.
+/// Answers where the first record is that was not replayed, which is after the last one unless the replay paused, or
+/// nothing when the records could not be copied.
 ///
 /// # Safety
 ///
@@ -134,22 +165,23 @@ unsafe fn replay_copied_records<H: WebGLHost>(
     scratch: &mut Vec<u64>,
     commands: *const u8,
     records: Range<usize>,
-) -> Result<bool, ReplayError> {
+) -> Result<Option<usize>, ReplayError> {
     if records.is_empty() {
-        return Ok(true);
+        return Ok(Some(records.end));
     }
     // SAFETY: Guaranteed by the caller.
     let Some(copy) = (unsafe { copy_to_scratch(scratch, commands.add(records.start), records.len()) }) else {
         stash_out_of_memory_error(replayer);
-        return Ok(false);
+        return Ok(None);
     };
-    replayer.replay_commands(copy)?;
-    Ok(true)
+    let replayed_size = replayer.replay_commands(copy)?;
+    Ok(Some(records.start + replayed_size))
 }
 
 /// Replays records that WebContent can write while they are replayed. Runs of records are copied before they are
 /// replayed, and a record with a large payload of only pixel values is replayed where it is, with only its struct
-/// copied. Records that cannot be copied end the replay.
+/// copied. Records that cannot be copied end the replay. Answers how many bytes of the records were replayed, which is
+/// all of them unless the replay paused.
 ///
 /// # Safety
 ///
@@ -159,10 +191,18 @@ unsafe fn replay_records_in_shared_memory<H: WebGLHost>(
     scratch: &mut Vec<u64>,
     commands: *const u8,
     size: usize,
-) -> Result<(), ReplayError> {
+) -> Result<usize, ReplayError> {
     let mut copied_records_start = 0;
     let mut offset = 0;
     while size - offset >= HEADER_SIZE {
+        if offset - copied_records_start >= MAX_SIZE_OF_RECORDS_COPIED_TOGETHER {
+            // SAFETY: Guaranteed by the caller.
+            let replayed = unsafe { replay_copied_records(replayer, scratch, commands, copied_records_start..offset)? };
+            if replayed != Some(offset) || replayer.pause.is_some() {
+                return Ok(replayed.unwrap_or(size));
+            }
+            copied_records_start = offset;
+        }
         let mut header = [0_u8; HEADER_SIZE];
         // SAFETY: The header lies inside the records.
         unsafe { core::ptr::copy_nonoverlapping(commands.add(offset), header.as_mut_ptr(), HEADER_SIZE) };
@@ -178,8 +218,9 @@ unsafe fn replay_records_in_shared_memory<H: WebGLHost>(
         });
         if let Some(command_type) = command_type {
             // SAFETY: Guaranteed by the caller.
-            if !unsafe { replay_copied_records(replayer, scratch, commands, copied_records_start..offset)? } {
-                return Ok(());
+            let replayed = unsafe { replay_copied_records(replayer, scratch, commands, copied_records_start..offset)? };
+            if replayed != Some(offset) || replayer.pause.is_some() {
+                return Ok(replayed.unwrap_or(size));
             }
             // SAFETY: The payload lies inside the records.
             let payload = unsafe { commands.add(payload_start) };
@@ -187,28 +228,35 @@ unsafe fn replay_records_in_shared_memory<H: WebGLHost>(
             let struct_size = payload_size.min(MAX_COMMAND_STRUCT_SIZE);
             let Some(struct_bytes) = (unsafe { copy_to_scratch(scratch, payload, struct_size) }) else {
                 stash_out_of_memory_error(replayer);
-                return Ok(());
+                return Ok(size);
             };
             replayer.payload_in_shared_memory = Some(PayloadInSharedMemory {
                 start: payload,
                 size: payload_size,
             });
-            let result = replayer.replay_record(command_type, struct_bytes);
+            let result = replayer.replay_record_unless_it_has_to_wait(command_type, struct_bytes);
             replayer.payload_in_shared_memory = None;
-            result?;
+            if !result? {
+                return Ok(offset);
+            }
             copied_records_start = payload_start + payload_size;
+            if replayer.pause.is_some() {
+                return Ok(copied_records_start);
+            }
         }
         offset = payload_start + payload_size;
     }
     // SAFETY: Guaranteed by the caller.
-    unsafe { replay_copied_records(replayer, scratch, commands, copied_records_start..size)? };
-    Ok(())
+    let replayed = unsafe { replay_copied_records(replayer, scratch, commands, copied_records_start..size)? };
+    Ok(replayed.unwrap_or(size))
 }
 
 #[derive(Default)]
 pub struct WebGLContexts {
     gl: Option<Box<GlFunctions>>,
     clients: HashMap<WebContentClientId, HashMap<CanvasId, WebGLContext>>,
+    /// The batches whose replay paused. The host handles no other message of their clients before they are replayed.
+    paused_replays: HashMap<WebContentClientId, Replay>,
 }
 
 impl WebGLContexts {
@@ -216,7 +264,7 @@ impl WebGLContexts {
     fn with_gl_functions(gl: GlFunctions) -> Self {
         Self {
             gl: Some(Box::new(gl)),
-            clients: HashMap::new(),
+            ..Self::default()
         }
     }
 
@@ -270,10 +318,19 @@ impl WebGLContexts {
             clear_buffer_to_default_values(gl, options.webgl2, options.alpha, defaults);
         }
         let supported_extensions = supported_extensions(gl);
-        self.clients
-            .entry(client)
-            .or_default()
-            .insert(canvas_id, WebGLContext::new(options.webgl2, options.alpha));
+        // NB: Whether a page may ask for completion depends on what the page enables, which WebContent keeps track of.
+        let driver_tells_of_completion = supported_extensions
+            .iter()
+            .any(|extension| extension.as_bytes() == PARALLEL_SHADER_COMPILE_EXTENSION.to_bytes());
+        if driver_tells_of_completion {
+            // SAFETY: The context is current, and the name is NUL-terminated.
+            unsafe { (gl.request_extension_angle)(PARALLEL_SHADER_COMPILE_EXTENSION.as_ptr()) };
+        }
+        let shaders_in_progress = ShadersInProgress::new(driver_tells_of_completion);
+        self.clients.entry(client).or_default().insert(
+            canvas_id,
+            WebGLContext::new(options.webgl2, options.alpha, shaders_in_progress),
+        );
         Some(CreatedContext {
             canvas_id,
             supported_extensions,
@@ -295,6 +352,7 @@ impl WebGLContexts {
     /// The C++ side destroys the GL contexts of a client that went away with the rest of what it holds for it.
     pub fn forget_client(&mut self, client: WebContentClientId) {
         self.clients.remove(&client);
+        self.paused_replays.remove(&client);
     }
 
     pub fn set_command_buffer(
@@ -311,15 +369,16 @@ impl WebGLContexts {
         Ok(())
     }
 
-    fn replay<H: WebGLHost>(
+    fn replay<H: WebGLHost, R>(
         context: &mut WebGLContext,
         gl: &GlFunctions,
         host: &H,
         client: WebContentClientId,
         canvas_id: CanvasId,
         image_sources: &[ImageSource],
-        commands: impl FnOnce(&mut Replayer<'_, H>) -> Result<(), ReplayError>,
-    ) -> Result<(), ReplayError> {
+        commands: impl FnOnce(&mut Replayer<'_, H>) -> Result<R, ReplayError>,
+    ) -> Result<R, ReplayError> {
+        let turn_started_at = host.now();
         let defaults = host.make_webgl_context_current(client, canvas_id);
         clear_drawing_buffer_if_needed(context, gl, defaults);
         let mut replayer = Replayer {
@@ -336,12 +395,116 @@ impl WebGLContexts {
             image_sources,
             payload_in_shared_memory: None,
             drew: false,
+            shaders_in_progress: &mut context.shaders_in_progress,
+            image_in_progress: &mut context.image_in_progress,
+            turn_started_at,
+            pause: None,
         };
         // NB: This also masks the alpha of a new context's drawing buffer before the page first draws to it.
         replayer.keep_drawing_buffer_opaque();
         let result = commands(&mut replayer);
         context.drawing_count += u64::from(replayer.drew);
         result
+    }
+
+    /// Replays the batch until it is done or pauses, and answers why it paused, after which `go_on_replaying()` goes on
+    /// with it.
+    fn replay_a_turn<H: WebGLHost>(
+        &mut self,
+        host: &H,
+        client: WebContentClientId,
+        mut replay: Replay,
+    ) -> Result<Option<Pause>, ReplayError> {
+        let (context, gl) = self.context_and_gl(client, replay.canvas_id)?;
+        let shared_buffer = context.command_buffer.as_deref().map(MappedMemory::as_mut_ptr);
+        let commands = match &replay.commands {
+            ReplayedCommands::InSharedBuffer { offset, .. } => {
+                let base = shared_buffer.ok_or(ReplayError(
+                    "WebContent published WebGL commands without a shared command buffer",
+                ))?;
+                // SAFETY: The range of the batch was checked to lie inside the region of records of the mapping.
+                unsafe { base.add(SHARED_DATA_REGION_OFFSET + offset) }
+            }
+            ReplayedCommands::InMemory(memory) => memory.as_mut_ptr(),
+        };
+        let rest = replay.replayed_size..replay.size;
+        let mut scratch = core::mem::take(&mut context.scratch);
+        let result = Self::replay(
+            context,
+            gl,
+            host,
+            client,
+            replay.canvas_id,
+            &replay.image_sources,
+            |replayer| {
+                // SAFETY: The batch is as many readable bytes, and its mapping is held while the records are replayed.
+                let replayed_size = unsafe {
+                    replay_records_in_shared_memory(replayer, &mut scratch, commands.add(rest.start), rest.len())
+                }?;
+                Ok((replayed_size, replayer.pause))
+            },
+        );
+        context.give_back_scratch(scratch);
+        if let Ok((replayed_size, pause)) = result {
+            replay.replayed_size += replayed_size;
+            if pause.is_some() && replay.replayed_size < replay.size {
+                self.paused_replays.insert(client, replay);
+                return Ok(pause);
+            }
+        }
+        if let ReplayedCommands::InSharedBuffer {
+            flush_sequence_number, ..
+        } = replay.commands
+            && let Some(base) = shared_buffer
+        {
+            // NB: The records were replayed, so WebContent may write over them once it learns that they were taken.
+            // SAFETY: The mapping starts at a page, where the u64 that the sequence number is stored in is, and
+            //         WebContent only reads it.
+            unsafe { AtomicU64::from_ptr(base.cast::<u64>()) }.store(flush_sequence_number, Ordering::Release);
+        }
+        result.map(|_| None)
+    }
+
+    /// Goes on with the batch of the client whose replay paused, if there is one.
+    pub fn go_on_replaying<H: WebGLHost>(
+        &mut self,
+        host: &H,
+        client: WebContentClientId,
+    ) -> Result<Option<Pause>, ReplayError> {
+        match self.paused_replays.remove(&client) {
+            Some(replay) => self.replay_a_turn(host, client, replay),
+            None => Ok(None),
+        }
+    }
+
+    pub fn is_replaying(&self, client: WebContentClientId) -> bool {
+        self.paused_replays.contains_key(&client)
+    }
+
+    pub fn has_shaders_in_progress(&self, client: WebContentClientId) -> bool {
+        self.clients
+            .get(&client)
+            .is_some_and(|contexts| contexts.values().any(|context| !context.shaders_in_progress.is_empty()))
+    }
+
+    /// Whether GL would have the synchronous call wait for a shader or a program that the driver still works on.
+    pub fn sync_call_has_to_wait<H: WebGLHost>(
+        &mut self,
+        host: &H,
+        client: WebContentClientId,
+        canvas_id: CanvasId,
+        request: &[u8],
+    ) -> bool {
+        let Ok((context, gl)) = self.context_and_gl(client, canvas_id) else {
+            return false;
+        };
+        let Ok((call_type, payload)) = decode_sync_request(request) else {
+            return false;
+        };
+        host.make_webgl_context_current(client, canvas_id);
+        context
+            .shaders_in_progress
+            .hold_up_call(gl, &context.objects, call_type, payload, || host.now())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -353,15 +516,14 @@ impl WebGLContexts {
         offset: u64,
         size_in_bytes: u64,
         flush_sequence_number: u64,
-        image_sources: &[ImageSource],
-    ) -> Result<(), ReplayError> {
-        let (context, gl) = self.context_and_gl(client, canvas_id)?;
+        image_sources: Vec<ImageSource>,
+    ) -> Result<Option<Pause>, ReplayError> {
+        let (context, _) = self.context_and_gl(client, canvas_id)?;
         let Some(command_buffer) = context.command_buffer.as_deref() else {
             return Err(ReplayError(
                 "WebContent published WebGL commands without a shared command buffer",
             ));
         };
-        let base = command_buffer.as_mut_ptr();
         let region_size = command_buffer.len() - SHARED_DATA_REGION_OFFSET;
         let range = usize::try_from(offset)
             .ok()
@@ -376,19 +538,17 @@ impl WebGLContexts {
                 "WebContent published an invalid WebGL shared command buffer range",
             ));
         };
-        let mut scratch = core::mem::take(&mut context.scratch);
-        // SAFETY: The range lies inside the region of records of the mapping, which is readable.
-        let commands = unsafe { base.add(SHARED_DATA_REGION_OFFSET + offset) };
-        let result = Self::replay(context, gl, host, client, canvas_id, image_sources, |replayer| {
-            // SAFETY: The context holds the mapping while the records are replayed.
-            unsafe { replay_records_in_shared_memory(replayer, &mut scratch, commands, size) }
-        });
-        // NB: The records were replayed, so WebContent may write over them once it learns that they were taken.
-        // SAFETY: The mapping starts at a page, where the u64 that the sequence number is stored in is, and WebContent
-        //         only reads it.
-        unsafe { AtomicU64::from_ptr(base.cast::<u64>()) }.store(flush_sequence_number, Ordering::Release);
-        context.give_back_scratch(scratch);
-        result
+        let replay = Replay {
+            canvas_id,
+            commands: ReplayedCommands::InSharedBuffer {
+                offset,
+                flush_sequence_number,
+            },
+            size,
+            replayed_size: 0,
+            image_sources,
+        };
+        self.replay_a_turn(host, client, replay)
     }
 
     pub fn execute_commands<H: WebGLHost>(
@@ -396,11 +556,11 @@ impl WebGLContexts {
         host: &H,
         client: WebContentClientId,
         canvas_id: CanvasId,
-        commands: Option<&dyn MappedMemory>,
+        commands: Option<Box<dyn MappedMemory>>,
         size_in_bytes: u64,
-        image_sources: &[ImageSource],
-    ) -> Result<(), ReplayError> {
-        let (context, gl) = self.context_and_gl(client, canvas_id)?;
+        image_sources: Vec<ImageSource>,
+    ) -> Result<Option<Pause>, ReplayError> {
+        self.context_and_gl(client, canvas_id)?;
         let commands = commands.ok_or(ReplayError("WebContent sent an invalid WebGL command buffer"))?;
         let size = usize::try_from(size_in_bytes)
             .ok()
@@ -408,13 +568,14 @@ impl WebGLContexts {
             .ok_or(ReplayError(
                 "WebContent sent more WebGL commands than their buffer holds",
             ))?;
-        let mut scratch = core::mem::take(&mut context.scratch);
-        let result = Self::replay(context, gl, host, client, canvas_id, image_sources, |replayer| {
-            // SAFETY: The mapping holds as many readable bytes, and the caller holds it while the records are replayed.
-            unsafe { replay_records_in_shared_memory(replayer, &mut scratch, commands.as_mut_ptr(), size) }
-        });
-        context.give_back_scratch(scratch);
-        result
+        let replay = Replay {
+            canvas_id,
+            commands: ReplayedCommands::InMemory(commands),
+            size,
+            replayed_size: 0,
+            image_sources,
+        };
+        self.replay_a_turn(host, client, replay)
     }
 
     pub fn execute_sync_call<H: WebGLHost>(

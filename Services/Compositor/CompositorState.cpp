@@ -88,7 +88,6 @@ public:
         };
     }
 
-private:
     void schedule(WebContentClientId client, auto callback)
     {
         m_event_loop->deferred_invoke([wake = NonnullRefPtr { *this }, client, callback = move(callback)] {
@@ -100,6 +99,7 @@ private:
         });
     }
 
+private:
     // Only the event loop thread reads or clears this pointer.
     CompositorState* m_state;
     NonnullRefPtr<Core::WeakEventLoopReference> const m_event_loop { Core::EventLoop::current_weak() };
@@ -153,10 +153,11 @@ void CompositorState::prepare_message_from_web_content(WebContentClientId client
     });
 }
 
-bool CompositorState::is_web_content_message_ready(WebContentClientId client_id, i32 message_id) const
+bool CompositorState::is_web_content_message_ready(WebContentClientId client_id, IPC::Message const& message) const
 {
-    return !prepares_web_content_message(message_id)
-        || RustFFI::compositor_core_has_prepared_web_content_message(m_core, client_id.value());
+    auto const* raw_message = as_if<IPC::RawMessage>(message);
+    auto bytes = raw_message ? raw_message->bytes_including_header() : ReadonlyBytes {};
+    return RustFFI::compositor_core_web_content_message_is_ready(m_core, client_id.value(), message.message_id(), bytes);
 }
 
 void CompositorState::webgl_frame_was_drawn(WebContentClientId client_id)
@@ -1250,6 +1251,15 @@ struct ConvertedPixelsForRust {
     ByteBuffer buffer;
 };
 
+// The bitmap is that of a decoded image, which nothing writes, and counts its references atomically, so any thread can
+// convert it.
+struct ImageFrameToConvertForRust {
+    AK_ALLOC_WITH_KMALLOC;
+
+    NonnullRefPtr<Gfx::Bitmap const> bitmap;
+    Gfx::ColorSpace color_space;
+};
+
 // NB: `ExportFormat` of libcompositing_rust lists the formats in this order.
 static_assert(to_underlying(Gfx::ExportFormat::Luminance8) == 0);
 static_assert(to_underlying(Gfx::ExportFormat::Red8) == 3);
@@ -1283,6 +1293,34 @@ static SkCanvas& canvas_of(Gfx::PaintingSurface const* surface)
 static Gfx::PaintingSurface& mutable_surface(Gfx::PaintingSurface const* surface)
 {
     return const_cast<Gfx::PaintingSurface&>(*surface);
+}
+
+static int export_flags_of(RustFFI::FfiImageConversion conversion)
+{
+    int export_flags = 0;
+    if (conversion.flip_y)
+        export_flags |= Gfx::ExportFlags::FlipY;
+    if (conversion.premultiply_alpha)
+        export_flags |= Gfx::ExportFlags::PremultiplyAlpha;
+    return export_flags;
+}
+
+static Gfx::ExportFormat export_format_of(RustFFI::FfiImageConversion conversion)
+{
+    VERIFY(conversion.export_format <= to_underlying(Gfx::ExportFormat::RGBA16F));
+    return static_cast<Gfx::ExportFormat>(conversion.export_format);
+}
+
+static RustFFI::FfiConvertedPixels hand_converted_pixels_to_rust(Gfx::BitmapExportResult pixels)
+{
+    auto* owned_pixels = make<ConvertedPixelsForRust>(move(pixels.buffer)).leak_ptr();
+    return {
+        .pixels = { .object = owned_pixels, .destroy = [](void* object) { delete static_cast<ConvertedPixelsForRust*>(object); } },
+        .data = owned_pixels->buffer.data(),
+        .size = owned_pixels->buffer.size(),
+        .width = pixels.width,
+        .height = pixels.height,
+    };
 }
 
 static Optional<u64> display_of(bool has_display_id, u64 display_id)
@@ -1341,6 +1379,9 @@ RustFFI::FfiCompositorCoreHost CompositorState::core_host(CompositorState& state
                 font_family_view = StringView { font_family };
             context->raster_targets.shape_overlay_label(font_family_view, font_size_in_points, device_pixel_ratio, StringView { text }, receiver, receive); },
         .video_sinks_may_have_caught_up = [](void* host) { state_of(host).paint_screenshots_whose_sinks_have_caught_up(); },
+        .web_content_misbehaved = [](void* host, u64 client, ReadonlyBytes what_it_did) { state_of(host).m_client_work_queue_wake->schedule(WebContentClientId { client }, [what_it_did = ByteString { what_it_did }](CompositorState&, ConnectionFromWebContent& connection) {
+            connection.did_misbehave(what_it_did.characters());
+        }); },
     };
 }
 
@@ -1517,25 +1558,24 @@ RustFFI::FfiRasterHost CompositorState::raster_host(CompositorState& state)
             auto& gl_context = state_of(host).canvas_host_of(WebContentClientId { client }).webgl_context(canvas_id);
             return gl_context.copy_image_into_bound_texture(*static_cast<ImageForRust*>(image)->image, copy.source_size, copy.size, copy.target, copy.level, copy.xoffset, copy.yoffset, copy.flip_y, copy.premultiply_alpha); },
         .convert_image_source_for_webgl = [](void* host, u64 client_id, RustFFI::FfiImageSource source, RustFFI::FfiImageConversion conversion, RustFFI::FfiConvertedPixels* converted) {
-            VERIFY(conversion.export_format <= to_underlying(Gfx::ExportFormat::RGBA16F));
-            int export_flags = 0;
-            if (conversion.flip_y)
-                export_flags |= Gfx::ExportFlags::FlipY;
-            if (conversion.premultiply_alpha)
-                export_flags |= Gfx::ExportFlags::PremultiplyAlpha;
             Gfx::BitmapExportResult pixels;
-            auto outcome = state_of(host).canvas_host_of(WebContentClientId { client_id }).convert_image_for_webgl_upload(source, static_cast<Gfx::ExportFormat>(conversion.export_format), export_flags, pixels);
-            if (outcome != RustFFI::FfiImageConversionOutcome::Converted)
-                return outcome;
-            auto owned_pixels = make<ConvertedPixelsForRust>(move(pixels.buffer));
-            *converted = {
-                .pixels = { .object = owned_pixels.ptr(), .destroy = [](void* object) { delete static_cast<ConvertedPixelsForRust*>(object); } },
-                .data = owned_pixels->buffer.data(),
-                .size = owned_pixels->buffer.size(),
-                .width = pixels.width,
-                .height = pixels.height,
-            };
-            (void)owned_pixels.leak_ptr();
+            auto outcome = state_of(host).canvas_host_of(WebContentClientId { client_id }).convert_image_for_webgl_upload(source, export_format_of(conversion), export_flags_of(conversion), pixels);
+            if (outcome == RustFFI::FfiImageConversionOutcome::Converted)
+                *converted = hand_converted_pixels_to_rust(move(pixels));
+            return outcome; },
+        .image_frame_to_convert_for_webgl = [](void* host, u64 client, Compositing::ImageFrameResourceId image_frame_id, RustFFI::FfiCppObject* image) {
+            auto image_frame = state_of(host).registered_image_frame_of(WebContentClientId { client }, image_frame_id);
+            if (!image_frame)
+                return;
+            image->object = make<ImageFrameToConvertForRust>(image_frame->frame().bitmap_sharing_pixels(), image_frame->frame().color_space()).leak_ptr();
+            image->destroy = [](void* object) { delete static_cast<ImageFrameToConvertForRust*>(object); }; },
+        // NB: This runs on any thread, so it uses nothing but what it is given.
+        .convert_image_frame_for_webgl = [](void const* image, RustFFI::FfiImageConversion conversion, RustFFI::FfiConvertedPixels* converted) {
+            auto const& image_frame = *static_cast<ImageFrameToConvertForRust const*>(image);
+            auto pixels = Gfx::export_bitmap_to_byte_buffer(*image_frame.bitmap, image_frame.color_space, export_format_of(conversion), export_flags_of(conversion));
+            if (pixels.is_error())
+                return RustFFI::FfiImageConversionOutcome::Failed;
+            *converted = hand_converted_pixels_to_rust(pixels.release_value());
             return RustFFI::FfiImageConversionOutcome::Converted; },
     };
 }

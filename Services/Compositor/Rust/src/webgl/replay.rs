@@ -8,12 +8,14 @@
 //! struct, span and size is checked before GL sees it, and object ids become the names of GL objects.
 
 use core::ffi::{c_char, c_void};
+use std::sync::mpsc::Receiver;
+use std::time::Instant;
 
 use libcompositing_rust::display_list::commands::CanvasId;
 use libcompositing_rust::webgl::ImageSource;
 use libcompositing_rust::webgl::vocabulary::{CommandType, SyncCallType, commands, sync_calls};
 use libcompositing_rust::webgl::wire::{
-    DataSpan, WireStruct, decode_sync_request, encode_reply, records, reply_data_spans,
+    DataSpan, HEADER_SIZE, WireStruct, decode_sync_request, encode_reply, records, reply_data_spans,
 };
 
 use super::custom::{
@@ -22,8 +24,9 @@ use super::custom::{
 };
 use super::gl::GlFunctions;
 use super::gl_constants::{GL_COLOR, GL_COLOR_WRITEMASK, GL_NO_ERROR};
-use super::host::{DefaultBuffers, WebGLHost};
+use super::host::{DefaultBuffers, ImageConversionOutcome, WebGLHost};
 use super::object_map::ObjectMap;
+use super::pausing::{LONGEST_TURN, Pause, ShadersInProgress};
 use crate::host::WebContentClientId;
 
 /// What WebContent sent that it must not send.
@@ -72,13 +75,24 @@ pub struct Replayer<'a, H: WebGLHost> {
     pub image_sources: &'a [ImageSource],
     pub payload_in_shared_memory: Option<PayloadInSharedMemory>,
     pub drew: bool,
+    pub shaders_in_progress: &'a mut ShadersInProgress,
+    /// What comes of the image that another thread converts for the record that the replay goes on with.
+    pub image_in_progress: &'a mut Option<Receiver<ImageConversionOutcome>>,
+    pub turn_started_at: Instant,
+    /// Set once the replay is to stop. The record that it stopped at is replayed when it goes on.
+    pub pause: Option<Pause>,
 }
 
 impl<H: WebGLHost> Replayer<'_, H> {
-    pub fn replay_commands(&mut self, commands: &[u8]) -> Result<(), ReplayError> {
+    /// Answers how many bytes of the records were replayed, which is all of them unless the replay paused.
+    pub fn replay_commands(&mut self, commands: &[u8]) -> Result<usize, ReplayError> {
+        let mut replayed_size = 0;
         for record in records(commands) {
             let (command_type, payload) = record.map_err(ReplayError)?;
-            self.replay_record(command_type, payload)?;
+            if !self.replay_record_unless_it_has_to_wait(command_type, payload)? {
+                return Ok(replayed_size);
+            }
+            replayed_size += HEADER_SIZE + payload.len();
             self.drew |= draws(command_type);
             if matches!(command_type, CommandType::DeleteFramebuffers) {
                 bind_drawing_buffer_in_place_of_a_deleted_framebuffer(self.gl, self.webgl2, self.defaults);
@@ -88,8 +102,38 @@ impl<H: WebGLHost> Replayer<'_, H> {
             if !self.alpha {
                 self.keep_drawing_buffer_opaque_after(command_type, payload)?;
             }
+            if self.pause.is_some() {
+                return Ok(replayed_size);
+            }
         }
-        Ok(())
+        Ok(commands.len())
+    }
+
+    /// Answers false, with the pause set, where the record has to wait for what goes on in the background. A pause that
+    /// is set after a record that was replayed is the end of the turn.
+    pub fn replay_record_unless_it_has_to_wait(
+        &mut self,
+        command_type: CommandType,
+        payload: &[u8],
+    ) -> Result<bool, ReplayError> {
+        let host = self.host;
+        if self
+            .shaders_in_progress
+            .hold_up_command(self.gl, self.objects, command_type, payload, || host.now())
+        {
+            self.pause = Some(Pause::AwaitsWorkInBackground);
+            return Ok(false);
+        }
+        self.replay_record(command_type, payload)?;
+        if self.pause.is_some() {
+            return Ok(false);
+        }
+        self.shaders_in_progress
+            .note_replayed(command_type, payload, || host.now());
+        if host.now().saturating_duration_since(self.turn_started_at) >= LONGEST_TURN {
+            self.pause = Some(Pause::TurnIsOver);
+        }
+        Ok(true)
     }
 
     pub fn handle_sync_request(&mut self, request: &[u8]) -> Result<Vec<u8>, ReplayError> {

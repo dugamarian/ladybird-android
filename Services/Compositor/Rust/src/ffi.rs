@@ -302,14 +302,21 @@ pub unsafe extern "C" fn compositor_core_prepare_web_content_message(
     });
 }
 
-/// Whether the oldest message of the client that was handed to its work queue, and not committed yet, is prepared.
+/// Whether the next message of the client can be handled yet. One that is prepared on a worker thread can once that is
+/// done, and none can before the WebGL commands that came before it are replayed. The host is woken for the client once
+/// it can. The bytes are those of a message that is handled here, and empty for the others.
 #[unsafe(no_mangle)]
-pub extern "C" fn compositor_core_has_prepared_web_content_message(
+pub extern "C" fn compositor_core_web_content_message_is_ready(
     core: &CompositorCore,
     web_content_client_id: u64,
+    message_id: i32,
+    bytes: ak::Span<'_, u8>,
 ) -> bool {
-    core.client_work_queues
-        .has_completed(WebContentClientId(web_content_client_id))
+    let client = WebContentClientId(web_content_client_id);
+    if PreparedWebContentMessage::handles(message_id) && !core.client_work_queues.has_completed(client) {
+        return false;
+    }
+    !core.webgl_holds_up_message(client, message_id, bytes.as_slice())
 }
 
 /// Commits the oldest prepared message of the client, in place of handling the message whose payload it was.
@@ -479,7 +486,7 @@ pub extern "C" fn compositor_core_forget_web_content_client(core: &CompositorCor
     core.display_list_chunk_stores.forget_client(client);
     core.canvas_2d_contexts().forget_client(client);
     core.canvas_captures.borrow_mut().forget_client(client);
-    core.webgl_contexts().forget_client(client);
+    core.forget_webgl_of_client(client);
     core.forget_placeholder_canvases_of_client(client);
     core.raster().canvas_surfaces().forget_client(client);
     core.forget_canvases_of_client(client);

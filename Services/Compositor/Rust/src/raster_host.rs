@@ -40,6 +40,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
 
 /// How a surface is drawn into another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -399,6 +400,13 @@ pub struct FfiRasterHost {
         FfiImageConversion,
         *mut FfiConvertedPixels,
     ) -> FfiImageConversionOutcome,
+    /// Arguments: the client, an image frame it registered, and where the frame is written, for
+    /// `convert_image_frame_for_webgl` to convert on any thread. It is null where the client has registered none under
+    /// the id.
+    pub image_frame_to_convert_for_webgl:
+        unsafe extern "C" fn(*mut c_void, u64, ImageFrameResourceId, *mut FfiCppObject),
+    pub convert_image_frame_for_webgl:
+        unsafe extern "C" fn(*const c_void, FfiImageConversion, *mut FfiConvertedPixels) -> FfiImageConversionOutcome,
 }
 
 #[repr(C)]
@@ -430,6 +438,16 @@ pub struct FfiConvertedPixels {
     pub height: i32,
 }
 
+impl From<ImageConversion> for FfiImageConversion {
+    fn from(conversion: ImageConversion) -> Self {
+        Self {
+            export_format: conversion.export_format as u8,
+            flip_y: conversion.flip_y,
+            premultiply_alpha: conversion.premultiply_alpha,
+        }
+    }
+}
+
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FfiImageConversionOutcome {
@@ -444,12 +462,71 @@ pub struct ConvertedPixels {
     size: usize,
 }
 
+// SAFETY: The owner is a buffer that nothing else refers to, which any thread can read and free.
+unsafe impl Send for ConvertedPixels {}
+
 impl AsRef<[u8]> for ConvertedPixels {
     fn as_ref(&self) -> &[u8] {
         // SAFETY: The owner keeps the bytes for as long as this lives, and nothing writes them.
         unsafe { ak::slice_from_raw_parts(self.data, self.size) }
     }
 }
+
+/// What came of a conversion that the host makes.
+///
+/// # Safety
+///
+/// `convert` writes the converted pixels where it answers that it converted them.
+unsafe fn outcome_of_conversion(
+    convert: impl FnOnce(*mut FfiConvertedPixels) -> FfiImageConversionOutcome,
+) -> ImageConversionOutcome {
+    let mut converted = FfiConvertedPixels {
+        pixels: FfiCppObject::default(),
+        data: std::ptr::null(),
+        size: 0,
+        width: 0,
+        height: 0,
+    };
+    match convert(&raw mut converted) {
+        FfiImageConversionOutcome::Converted => {
+            // SAFETY: The host handed the pixels over.
+            let owner = unsafe { CppObject::adopt(converted.pixels) }.expect("converted pixels have an owner");
+            ImageConversionOutcome::Converted {
+                pixels: Box::new(ConvertedPixels {
+                    _owner: owner,
+                    data: converted.data,
+                    size: converted.size,
+                }),
+                width: converted.width,
+                height: converted.height,
+            }
+        }
+        FfiImageConversionOutcome::UnknownImageFrame => ImageConversionOutcome::UnknownImageFrame,
+        FfiImageConversionOutcome::Failed => ImageConversionOutcome::Failed,
+    }
+}
+
+/// An image frame that a client registered, for another thread to convert.
+struct ImageFrameToConvert {
+    image_frame: CppObject,
+    convert:
+        unsafe extern "C" fn(*const c_void, FfiImageConversion, *mut FfiConvertedPixels) -> FfiImageConversionOutcome,
+}
+
+// SAFETY: The host hands over an object that any thread can use and destroy.
+unsafe impl Send for ImageFrameToConvert {}
+
+impl ImageFrameToConvert {
+    fn convert(&self, conversion: ImageConversion) -> ImageConversionOutcome {
+        // SAFETY: The function converts what the object is, on any thread, and writes the pixels it converts it to.
+        unsafe {
+            outcome_of_conversion(|converted| (self.convert)(self.image_frame.as_ptr(), conversion.into(), converted))
+        }
+    }
+}
+
+/// An image of no more pixels than this is converted sooner than another thread takes to start.
+const MOST_PIXELS_CONVERTED_WHILE_REPLAYING: i64 = 256 * 256;
 
 /// Maps shared memory without the state of the compositor, so that any thread can. A mapping is used and dropped by the
 /// thread that made it.
@@ -1124,7 +1201,6 @@ impl RasterHost {
 }
 
 impl WebGLHost for RasterHost {
-    type Pixels = ConvertedPixels;
     type VideoFrame = Arc<VideoFrame>;
     type Image = CppObject;
 
@@ -1280,7 +1356,7 @@ impl WebGLHost for RasterHost {
         client: WebContentClientId,
         source: ImageSource,
         conversion: ImageConversion,
-    ) -> ImageConversionOutcome<ConvertedPixels> {
+    ) -> ImageConversionOutcome {
         let held_video_frame;
         let canvas_2d_surface;
         let no_source = FfiImageSource {
@@ -1318,39 +1394,43 @@ impl WebGLHost for RasterHost {
                 }
             }
         };
-        let conversion = FfiImageConversion {
-            export_format: conversion.export_format as u8,
-            flip_y: conversion.flip_y,
-            premultiply_alpha: conversion.premultiply_alpha,
-        };
-        let mut converted = FfiConvertedPixels {
-            pixels: FfiCppObject::default(),
-            data: std::ptr::null(),
-            size: 0,
-            width: 0,
-            height: 0,
-        };
         // SAFETY: The host outlives this, and writes the converted pixels where it answers that it converted them.
-        let outcome = unsafe {
-            (self.0.convert_image_source_for_webgl)(self.host(), client.0, source, conversion, &raw mut converted)
-        };
-        match outcome {
-            FfiImageConversionOutcome::Converted => {
-                // SAFETY: The host handed the pixels over.
-                let owner = unsafe { CppObject::adopt(converted.pixels) }.expect("converted pixels have an owner");
-                ImageConversionOutcome::Converted {
-                    pixels: ConvertedPixels {
-                        _owner: owner,
-                        data: converted.data,
-                        size: converted.size,
-                    },
-                    width: converted.width,
-                    height: converted.height,
-                }
-            }
-            FfiImageConversionOutcome::UnknownImageFrame => ImageConversionOutcome::UnknownImageFrame,
-            FfiImageConversionOutcome::Failed => ImageConversionOutcome::Failed,
+        unsafe {
+            outcome_of_conversion(|converted| {
+                (self.0.convert_image_source_for_webgl)(self.host(), client.0, source, conversion.into(), converted)
+            })
         }
+    }
+
+    fn convert_image_frame_in_background(
+        &self,
+        client: WebContentClientId,
+        image_frame_id: ImageFrameResourceId,
+        conversion: ImageConversion,
+    ) -> Option<Receiver<ImageConversionOutcome>> {
+        let size = self.image_frame_size_for_capture(client, image_frame_id)?;
+        if i64::from(size.width) * i64::from(size.height) <= MOST_PIXELS_CONVERTED_WHILE_REPLAYING {
+            return None;
+        }
+        let mut image_frame = FfiCppObject::default();
+        // SAFETY: The host outlives this, and writes the image frame or null.
+        unsafe {
+            (self.0.image_frame_to_convert_for_webgl)(self.host(), client.0, image_frame_id, &raw mut image_frame);
+        }
+        let image_frame = ImageFrameToConvert {
+            // SAFETY: The host handed the image frame over, if there is one.
+            image_frame: unsafe { CppObject::adopt(image_frame) }?,
+            convert: self.0.convert_image_frame_for_webgl,
+        };
+        let (sender, receiver) = channel();
+        std::thread::Builder::new()
+            .name("webgl-image".into())
+            .spawn(move || {
+                // NB: Nothing receives the pixels of a canvas that is gone.
+                let _ = sender.send(image_frame.convert(conversion));
+            })
+            .ok()?;
+        Some(receiver)
     }
 }
 

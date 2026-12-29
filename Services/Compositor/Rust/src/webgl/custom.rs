@@ -9,6 +9,7 @@
 //! takes its pixels from.
 
 use core::ffi::{CStr, c_char, c_void};
+use std::sync::mpsc::TryRecvError;
 
 use libcompositing_rust::display_list::commands::CanvasId;
 use libcompositing_rust::webgl::ImageSource;
@@ -19,7 +20,8 @@ use libgfx_rust::IntSize;
 
 use super::gl::GlFunctions;
 use super::gl_constants::*;
-use super::host::{DefaultBuffers, ImageConversion, ImageConversionOutcome, ImageCopy, WebGLHost};
+use super::host::{ConvertedPixels, DefaultBuffers, ImageConversion, ImageConversionOutcome, ImageCopy, WebGLHost};
+use super::pausing::Pause;
 use super::replay::{ReplayError, Replayer, bytes_of_slice, data_span, decode, split_packed_strings, string_data};
 use crate::host::WebContentClientId;
 
@@ -63,7 +65,7 @@ fn copy_can_write_internal_format(internalformat: i32) -> bool {
 }
 
 /// The size of an upload: An explicit size selects that much of the image, and otherwise the whole image is uploaded.
-fn upload_size_in<P>(image: &ConvertedImage<P>, upload: &ImageUpload) -> (i32, i32) {
+fn upload_size_in(image: &ConvertedImage, upload: &ImageUpload) -> (i32, i32) {
     if upload.has_explicit_destination_size {
         (upload.destination_width, upload.destination_height)
     } else {
@@ -73,7 +75,7 @@ fn upload_size_in<P>(image: &ConvertedImage<P>, upload: &ImageUpload) -> (i32, i
 
 /// The image height to upload the slices of a 3D texture with. One slice can be anywhere in the image. More than one
 /// are as far apart as the page says, so None leaves its image height as it is.
-fn slice_height_in<P>(image: &ConvertedImage<P>, depth: i32) -> Option<i32> {
+fn slice_height_in(image: &ConvertedImage, depth: i32) -> Option<i32> {
     (depth == 1).then_some(image.height)
 }
 
@@ -276,8 +278,8 @@ enum GpuCopySource<H: WebGLHost> {
 }
 
 /// The pixels of an image as a texture upload takes them, or the negative size that GL is to reject.
-struct ConvertedImage<P> {
-    pixels: Option<P>,
+struct ConvertedImage {
+    pixels: Option<ConvertedPixels>,
     width: i32,
     height: i32,
 }
@@ -309,8 +311,8 @@ macro_rules! image_upload {
     };
 }
 
-fn pixels_of<P: AsRef<[u8]>>(image: &ConvertedImage<P>) -> Result<(i32, *const c_void), ReplayError> {
-    let bytes = image.pixels.as_ref().map_or(&[][..], AsRef::as_ref);
+fn pixels_of(image: &ConvertedImage) -> Result<(i32, *const c_void), ReplayError> {
+    let bytes = image.pixels.as_ref().map_or(&[][..], |pixels| (**pixels).as_ref());
     let size = i32::try_from(bytes.len()).map_err(|_| ReplayError("WebGL image upload is too big"))?;
     Ok((size, bytes.as_ptr().cast()))
 }
@@ -576,9 +578,10 @@ impl<H: WebGLHost> Replayer<'_, H> {
             .ok_or(ReplayError("WebGL image upload references an out-of-range bitmap"))
     }
 
-    /// None where the image could not be converted, which leaves the texture as it is. The whole image is converted,
-    /// whatever size the upload gives: That size selects a part of it.
-    fn converted_image(&self, upload: &ImageUpload) -> Result<Option<ConvertedImage<H::Pixels>>, ReplayError> {
+    /// None where the image could not be converted, which leaves the texture as it is, and where another thread still
+    /// converts it, which pauses the replay. The whole image is converted, whatever size the upload gives: That size
+    /// selects a part of it.
+    fn converted_image(&mut self, upload: &ImageUpload) -> Result<Option<ConvertedImage>, ReplayError> {
         let source = self.image_source_at(upload.bitmap_index)?;
         let export_format = texture_export_format(upload.format, upload.r#type).ok_or(ReplayError(
             "WebGL image upload has an unsupported format and type combination",
@@ -595,7 +598,12 @@ impl<H: WebGLHost> Replayer<'_, H> {
             flip_y: upload.flip_y,
             premultiply_alpha: upload.premultiply_alpha,
         };
-        match self.host.convert_image_source(self.client, source, conversion) {
+        let outcome = match self.image_converted_in_background(source, conversion) {
+            Some(outcome) => outcome,
+            None if self.pause.is_some() => return Ok(None),
+            None => self.host.convert_image_source(self.client, source, conversion),
+        };
+        match outcome {
             ImageConversionOutcome::Converted { pixels, width, height } => Ok(Some(ConvertedImage {
                 pixels: Some(pixels),
                 width,
@@ -609,6 +617,32 @@ impl<H: WebGLHost> Replayer<'_, H> {
                 Ok(None)
             }
         }
+    }
+
+    /// What came of the conversion of the image on another thread. None, with the replay paused, while that goes on, and
+    /// None where the image is to be converted on this one.
+    fn image_converted_in_background(
+        &mut self,
+        source: ImageSource,
+        conversion: ImageConversion,
+    ) -> Option<ImageConversionOutcome> {
+        let conversion_in_progress = match self.image_in_progress.take() {
+            Some(conversion_in_progress) => match conversion_in_progress.try_recv() {
+                Ok(outcome) => return Some(outcome),
+                Err(TryRecvError::Disconnected) => return Some(ImageConversionOutcome::Failed),
+                Err(TryRecvError::Empty) => conversion_in_progress,
+            },
+            None => {
+                let ImageSource::RegisteredImageFrame(image_frame_id) = source else {
+                    return None;
+                };
+                self.host
+                    .convert_image_frame_in_background(self.client, image_frame_id, conversion)?
+            }
+        };
+        *self.image_in_progress = Some(conversion_in_progress);
+        self.pause = Some(Pause::AwaitsWorkInBackground);
+        None
     }
 
     fn supports_pixel_buffer_objects(&self) -> bool {

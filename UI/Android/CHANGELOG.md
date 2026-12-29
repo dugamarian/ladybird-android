@@ -122,6 +122,9 @@ explains how releases are made.
   browser draws also goes ahead of WebGL on the chip, where the phone can do that.
 - Pages scroll evenly past a 3D view, such as a product that turns as you scroll or drag. Each time it began to move or
   came to rest, a few frames in a row had everything around it drawn again.
+- A page scrolls more evenly while a 3D view on it loads. The process that scrolls the page prepared the view's pictures
+  and waited for the graphics driver to build its shaders, all in one go. Both now happen in the background, and the rest
+  is done a little at a time between the frames of the page.
 - In dark mode, a light site that Ladybird darkens no longer shows a white strip behind the clock and battery as you
   scroll it, where the site has no background of its own. The clock and battery turn light over such a site.
 - When itsme returns to an eHealth sign-in, the browser keeps the waiting tab when available. It can

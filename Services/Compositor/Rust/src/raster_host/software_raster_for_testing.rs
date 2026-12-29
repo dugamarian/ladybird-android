@@ -1436,6 +1436,20 @@ unsafe extern "C" fn convert_image_source_for_webgl(
 ) -> FfiImageConversionOutcome {
     FfiImageConversionOutcome::Failed
 }
+unsafe extern "C" fn image_frame_to_convert_for_webgl(
+    _: *mut c_void,
+    _: u64,
+    _: ImageFrameResourceId,
+    _: *mut FfiCppObject,
+) {
+}
+unsafe extern "C" fn convert_image_frame_for_webgl(
+    _: *const c_void,
+    _: FfiImageConversion,
+    _: *mut FfiConvertedPixels,
+) -> FfiImageConversionOutcome {
+    FfiImageConversionOutcome::Failed
+}
 
 /// A raster host whose surfaces are bitmaps in memory.
 pub(crate) fn software_raster_host() -> RasterHost {
@@ -1502,6 +1516,8 @@ pub(crate) fn software_raster_host() -> RasterHost {
         video_frame_image,
         copy_image_into_bound_texture,
         convert_image_source_for_webgl,
+        image_frame_to_convert_for_webgl,
+        convert_image_frame_for_webgl,
     };
     // SAFETY: The functions need no host, and none of them calls back into the core.
     unsafe { RasterHost::new(ffi, Rc::new(VideoSinks::default())) }

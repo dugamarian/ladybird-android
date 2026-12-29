@@ -10,6 +10,7 @@ pub const GL_OUT_OF_MEMORY: u32 = 0x0505;
 pub const GL_COLOR: u32 = 0x1800;
 pub const GL_EXTENSIONS: u32 = 0x1F03;
 pub const GL_REQUESTABLE_EXTENSIONS_ANGLE: u32 = 0x93A8;
+pub const GL_COMPLETION_STATUS_KHR: u32 = 0x91B1;
 
 pub const GL_FRAMEBUFFER: u32 = 0x8D40;
 pub const GL_DRAW_FRAMEBUFFER: u32 = 0x8CA9;

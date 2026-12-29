@@ -16,6 +16,7 @@ pub mod presenting;
 mod remote_layers;
 mod testing;
 pub mod video_sinks;
+mod webgl_replays;
 mod wheel;
 #[cfg(test)]
 mod whole_compositor_tests;
@@ -917,6 +918,7 @@ impl CompositorCore {
             Some(Timer::CanvasesComeToRest) => self.canvases_coming_to_rest_timer_fired(now),
             Some(Timer::CanvasFrameIsDueForCapture) => self.capture_due_canvas_frames(now),
             Some(Timer::UnpaintedVideoSinksAreDueForUpdate) => self.unpainted_video_sinks_are_due_for_update(now),
+            Some(Timer::WebGLGoesOn(client)) => self.go_on_with_webgl(client),
             None => {}
         }
         self.finish_entry(now);

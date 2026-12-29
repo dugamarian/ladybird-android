@@ -67,6 +67,7 @@ unsafe extern "C" fn shape_overlay_label(
 ) {
 }
 unsafe extern "C" fn video_sinks_may_have_caught_up(_: *mut c_void) {}
+unsafe extern "C" fn web_content_misbehaved(_: *mut c_void, _: u64, _: ak::Span<'_, u8>) {}
 
 fn host_without_clients() -> Host {
     // SAFETY: The functions need no host, and none of them calls back into the core.
@@ -81,6 +82,7 @@ fn host_without_clients() -> Host {
             destroy_timer: drop_timer,
             shape_overlay_label,
             video_sinks_may_have_caught_up,
+            web_content_misbehaved,
         })
     }
 }

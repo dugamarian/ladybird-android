@@ -18,10 +18,11 @@ ConnectionFromWebContent::ConnectionFromWebContent(NonnullOwnPtr<IPC::Transport>
 {
     // OPTIMIZATION: The page waits for the GPU to draw its WebGL frame, in place of this thread, which goes on scrolling
     //               the page meanwhile. Its messages stay in order, so that the display list which belongs to the frame
-    //               is shown with it, and nothing reads the frame before it is drawn.
+    //               is shown with it, and nothing reads the frame before it is drawn. They wait in the same way for
+    //               the WebGL commands before them, which are replayed in turns.
     set_message_readiness_check([this](IPC::Message const& message) {
         return !m_canvas_host.is_webgl_frame_being_drawn()
-            && m_compositor_state->is_web_content_message_ready(m_web_content_client_id, message.message_id());
+            && m_compositor_state->is_web_content_message_ready(m_web_content_client_id, message);
     });
     m_canvas_host.on_webgl_frame_drawn = [this] {
         m_compositor_state->webgl_frame_was_drawn(m_web_content_client_id);

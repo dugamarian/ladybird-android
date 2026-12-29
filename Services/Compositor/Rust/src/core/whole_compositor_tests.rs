@@ -147,6 +147,7 @@ unsafe extern "C" fn shape_overlay_label(
 }
 
 unsafe extern "C" fn video_sinks_may_have_caught_up(_: *mut c_void) {}
+unsafe extern "C" fn web_content_misbehaved(_: *mut c_void, _: u64, _: ak::Span<'_, u8>) {}
 
 fn keyboard_that_scrolls_nothing() -> KeyboardScrollState {
     KeyboardScrollState {
@@ -247,6 +248,7 @@ impl Phone {
                 destroy_timer: drop_timer,
                 shape_overlay_label,
                 video_sinks_may_have_caught_up,
+                web_content_misbehaved,
             })
         };
         let plans_done = Arc::new(PlansDone::default());

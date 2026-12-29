@@ -1103,6 +1103,7 @@ mod tests {
     ) {
     }
     unsafe extern "C" fn video_sinks_may_have_caught_up(_: *mut c_void) {}
+    unsafe extern "C" fn web_content_misbehaved(_: *mut c_void, _: u64, _: ak::Span<'_, u8>) {}
 
     #[derive(Default)]
     struct RecordedAsyncScrollUpdates {
@@ -1133,6 +1134,7 @@ mod tests {
                     destroy_timer,
                     shape_overlay_label,
                     video_sinks_may_have_caught_up,
+                    web_content_misbehaved,
                 })
             };
             let mut context = ContextState::new(
