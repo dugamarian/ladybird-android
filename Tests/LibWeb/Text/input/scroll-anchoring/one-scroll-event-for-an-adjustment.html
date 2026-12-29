@@ -39,6 +39,8 @@
             above.style.height = "300px";
             document.body.offsetHeight;
             above.style.height = "400px";
+            // The next frame may fire the event before it has the layout of this one, which would move the page again.
+            document.body.offsetHeight;
         });
         await report("a box below grows", () => (below.style.height = "200px"));
         await report("a box above grows, with the page excluded", () => {
