@@ -31,7 +31,6 @@ jobs:
     container:
       # The image of upstream's ci.yml.
       image: ghcr.io/ladybirdbrowser/ladybird-ci:2026.12.01
-      # The tests of the media server open more files at once than the runner's default limit of 1024 allows.
       options: --ulimit core=1 --ulimit nofile=65536:65536
       # The runner's second disk, which has room for the build.
       volumes:
@@ -123,10 +122,13 @@ jobs:
             --load="module-native-protocol-unix auth-anonymous=1 socket=/tmp/pulse-native" \
             --load="module-null-sink sink_name=virtual_sink"
 
+      # The tests of the media server open more files at once than the limit of 1024 allows that runuser sets, and those of
+      # LibIPC send files to each other, of which a user can only have as many on their way.
       - name: Test
         working-directory: ${{ env.SRC }}
         run: |
           runuser -u builder -- env HOME=/home/builder XDG_RUNTIME_DIR="$BUILDER_RUNTIME_DIR" PATH="$PATH" \
+            sh -c 'ulimit -S -n 65536 && exec "$@"' sh \
             ctest --parallel --output-on-failure -E 'LibWebAccessibilityBridge|AccessibilityBridgeMac' --test-dir Build/release --timeout 1800
 
       - name: Upload the LibWeb test results
