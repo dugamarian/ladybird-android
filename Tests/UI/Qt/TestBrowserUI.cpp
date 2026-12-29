@@ -7,10 +7,13 @@
 #include "../../LibWebView/PageServer.h"
 #include "BrowserTest.h"
 #include <AK/AnyOf.h>
+#include <AK/ScopeGuard.h>
 #include <AK/TemporaryChange.h>
 #include <Hub/LaunchArguments.h>
+#include <LibCore/File.h>
 #include <LibCore/Promise.h>
 #include <LibGfx/Bitmap.h>
+#include <LibTest/TemporaryDirectory.h>
 #include <LibURL/InternalURLs.h>
 #include <LibURL/Parser.h>
 #include <LibURL/URL.h>
@@ -32,16 +35,19 @@
 #include <UI/Qt/Popover.h>
 #include <UI/Qt/RemoteDownloads.h>
 #include <UI/Qt/StringUtils.h>
+#include <UI/Qt/Tab.h>
 #include <UI/Qt/VerticalTextCursor.h>
 #include <UI/Qt/WebContentView.h>
 
 #include <QAction>
 #include <QBitmap>
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QCursor>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QEventLoop>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QKeyEvent>
 #include <QKeySequence>
@@ -64,6 +70,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QtCore/qtestsupport_core.h>
+#include <QtWidgets/qtestsupport_widgets.h>
 
 using namespace Ladybird;
 
@@ -1204,6 +1211,58 @@ TEST_CASE(page_does_not_get_the_rest_of_a_key_press_that_closed_a_dialog)
     store.remove_item(folder);
 }
 
+TEST_CASE(unhandled_external_address_without_search_keeps_the_current_page)
+{
+    auto url = URL::Parser::basic_parse("data:text/html,<title>Ready</title>"sv).release_value();
+    auto& window = Application::the().new_window({ url });
+    VERIFY(QTest::qWaitFor([&] { return window.view().title() == "Ready"_utf16 && !window.view().is_loading(); }));
+    auto& tab = *window.current_tab();
+    auto input = "ladybird-test-unhandled:<b>value</b>"_string;
+    tab.location_edit().on_navigation(input, WebView::resolve_omnibox_destination(input, WebView::OmniboxDestinationKind::URL, {}, WebView::AppendTLD::No));
+
+    auto notification = [&] { return tab.findChild<QWidget*>("LadybirdNotificationBar"); };
+    VERIFY(QTest::qWaitFor([&] { return notification() && notification()->isVisible(); }));
+    EXPECT_EQ(window.view().url(), url);
+    auto* label = notification()->findChild<QLabel*>();
+    VERIFY(label);
+    EXPECT_EQ(label->textFormat(), Qt::PlainText);
+    EXPECT(label->text().contains("ladybird-test-unhandled:<b>value</b>"));
+    auto* button = notification()->findChild<QPushButton*>();
+    VERIFY(button);
+    button->click();
+    EXPECT(QTest::qWaitFor([&] { return window.view().url().serialize() == "about:settings#search"sv; }));
+    EXPECT(!notification() || !notification()->isVisible());
+    window.close();
+}
+
+TEST_CASE(going_back_within_a_document_dismisses_the_address_bar_error)
+{
+    Test::PageServer server { [](StringView) { return Test::PageResponse { .body = "<title>Ready</title>"sv }; } };
+    auto url = server.url("127.0.0.1"sv, "/"sv);
+    auto& window = Application::the().new_window({ url });
+    auto& view = window.view();
+    auto& tab = *window.current_tab();
+    VERIFY(QTest::qWaitFor([&] { return view.title() == "Ready"_utf16 && !view.is_loading(); }));
+
+    auto url_with_fragment = url;
+    url_with_fragment.set_fragment("fragment"sv);
+    tab.navigate(url_with_fragment);
+    VERIFY(QTest::qWaitFor([&] { return view.url() == url_with_fragment && !view.is_loading() && view.navigate_back_action().isEnabled(); }));
+
+    tab.location_edit().on_navigation("ladybird-test-unhandled:value"_string, WebView::OmniboxExternalURL { *URL::Parser::basic_parse("ladybird-test-unhandled:value"sv), {} });
+    auto shows_error = [&] {
+        auto* notification = tab.findChild<QWidget*>("LadybirdNotificationBar");
+        return notification && notification->isVisible();
+    };
+    VERIFY(QTest::qWaitFor(shows_error));
+
+    // The document stays, so nothing is loaded.
+    view.navigate_back_action().trigger();
+    VERIFY(QTest::qWaitFor([&] { return view.url() == url; }));
+    EXPECT(QTest::qWaitFor([&] { return !shows_error(); }));
+    window.close();
+}
+
 TEST_CASE(alt_mnemonics_in_open_menus)
 {
 #if defined(AK_OS_MACOS)
@@ -1512,6 +1571,108 @@ TEST_CASE(background_focus_user_initiated_update_offers)
     browser.close();
 }
 
+// The start of a load cancels the close of its window, so a test that closes one has to wait for its page.
+static BrowserWindow& open_window_with_loaded_page()
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto& view = window.view();
+    view.load_html("<title>Ready</title>"sv);
+    VERIFY(QTest::qWaitFor([&] { return view.title() == "Ready"_utf16 && !view.is_loading(); }));
+    return window;
+}
+
+TEST_CASE(a_page_shows_one_color_picker_at_a_time)
+{
+    QPointer window = &open_window_with_loaded_page();
+    auto& view = window->current_tab()->view();
+
+    view.on_request_color_picker(1, Color::Red);
+    QPointer picker = view.findChild<QColorDialog*>();
+    VERIFY(picker && picker->isVisible());
+    view.on_request_color_picker(2, Color::Blue);
+    EXPECT_EQ(view.findChildren<QColorDialog*>().size(), 1);
+
+    static_cast<QDialog&>(*picker).accept();
+    EXPECT(QTest::qWaitFor([&] { return !picker; }));
+    view.on_request_color_picker(3, Color::Blue);
+    EXPECT_EQ(view.findChildren<QColorDialog*>().size(), 1);
+    window->close();
+    VERIFY(QTest::qWaitFor([&] { return !window; }));
+}
+
+TEST_CASE(a_picker_closes_when_the_frame_that_opened_it_is_removed)
+{
+    auto check_picker = [&]<typename Picker>(StringView type, Picker*) {
+        bool remove_frame = false;
+        auto frame = MUST(String::formatted(R"(
+            <!doctype html>
+            <input type="{}">
+            <script>
+                onclick = () => document.querySelector("input").showPicker();
+                requestAnimationFrame(() => requestAnimationFrame(() => parent.postMessage("Ready", "*")));
+            </script>
+        )"sv,
+            type));
+        Test::PageServer server([&](StringView path) {
+            if (path == "/remove-frame"sv)
+                return Test::PageResponse { .body = remove_frame ? "yes"sv : "no"sv };
+            if (path == "/frame"sv)
+                return Test::PageResponse { .body = frame };
+            return Test::PageResponse { .body = R"(
+                <!doctype html>
+                <style>
+                    body { margin: 0 }
+                    iframe { border: 0; width: 100vw; height: 100vh }
+                </style>
+                <iframe></iframe>
+                <script>
+                    const frame = document.querySelector("iframe");
+                    onmessage = event => document.title = event.data;
+                    frame.src = "http://127.0.0.1:" + location.port + "/frame";
+                    const timer = setInterval(async () => {
+                        const response = await fetch("/remove-frame");
+                        if (await response.text() !== "yes")
+                            return;
+                        clearInterval(timer);
+                        frame.remove();
+                    }, 50);
+                </script>
+            )"sv };
+        });
+        QPointer window = &Application::the().new_window({ server.url("localhost"sv, "/"sv) });
+        auto& view = window->current_tab()->view();
+        VERIFY(QTest::qWaitFor([&] { return view.title() == "Ready"_utf16; }));
+        send_mouse_event(view, QEvent::MouseButtonPress, Qt::LeftButton);
+        send_mouse_event(view, QEvent::MouseButtonRelease, Qt::NoButton);
+
+        QPointer<Picker> picker;
+        VERIFY(QTest::qWaitFor([&] {
+            picker = view.template findChild<Picker*>();
+            return picker && picker->isVisible();
+        }));
+        remove_frame = true;
+        EXPECT(QTest::qWaitFor([&] { return !picker; }));
+        window->close();
+        VERIFY(QTest::qWaitFor([&] { return !window; }));
+    };
+    check_picker("color"sv, static_cast<QColorDialog*>(nullptr));
+    check_picker("file"sv, static_cast<QFileDialog*>(nullptr));
+}
+
+TEST_CASE(a_date_picker_closes_when_its_page_is_gone)
+{
+    QPointer window = &open_window_with_loaded_page();
+    auto& view = window->current_tab()->view();
+    view.on_request_date_picker(1, "date"_utf16, {}, {}, {});
+    QPointer picker = view.findChild<QDialog*>();
+    VERIFY(picker && picker->isVisible());
+    HubClientStub& ui = HubConnection::the();
+    ui.view_withdraw_date_picker(view.view_id());
+    EXPECT(QTest::qWaitFor([&] { return !picker; }));
+    window->close();
+    VERIFY(QTest::qWaitFor([&] { return !window; }));
+}
+
 TEST_CASE(only_the_popup_of_an_extension_page_opens_without_a_browser_window)
 {
     auto window = open_extension_window();
@@ -1722,9 +1883,9 @@ TEST_CASE(close_check_of_an_extension_window_approves_only_the_page_that_it_aske
     EXPECT(QTest::qWaitFor([&] { return !window; }));
 }
 
-static JavaScriptDialog& dialog_of_page(ExtensionWindow const& window)
+static JavaScriptDialog& dialog_of_page(auto const& window)
 {
-    for (auto* widget : window.view().findChildren<QWidget*>()) {
+    for (auto* widget : window.view().template findChildren<QWidget*>()) {
         if (auto* dialog = as_if<JavaScriptDialog>(widget))
             return *dialog;
     }
@@ -1747,7 +1908,7 @@ TEST_CASE(extension_window_shows_the_dialogs_of_its_page)
     EXPECT(QTest::qWaitFor([&] { return !window; }));
 }
 
-static void press_key_in_page(ExtensionWindow& window)
+static void press_key_in_page(auto& window)
 {
     QKeyEvent press(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, "a");
     QApplication::sendEvent(&window.view(), &press);
@@ -2354,4 +2515,138 @@ TEST_CASE(hub_forwards_only_the_suggestions_content_type_and_cancels_stopped_req
     EXPECT(QTest::qWaitFor([&] { return received; }));
     hub.stop_request(id);
     Application::settings().remove_custom_search_engine(engine);
+}
+
+static QFileDialog* show_open_file_picker(Tab& tab)
+{
+    bool returned = false;
+    // Lets the test fail, rather than hang, if the picker runs an event loop of its own.
+    QTimer::singleShot(0, &tab, [&returned] {
+        if (auto* dialog = QApplication::activeModalWidget(); dialog && !returned)
+            dialog->close();
+    });
+    tab.open_file();
+    returned = true;
+    QApplication::processEvents();
+    auto* picker = tab.findChild<QFileDialog*>();
+    VERIFY(picker && QTest::qWaitForWindowExposed(picker));
+    return picker;
+}
+
+TEST_CASE(closing_a_tab_closes_its_open_file_picker)
+{
+    auto& window = Application::the().new_window({ URL::about_blank(), URL::about_blank() });
+    ScopeGuard cleanup = [&] { window.deleteLater(); };
+    QPointer tab = window.current_tab();
+    QPointer picker = show_open_file_picker(*tab);
+    tab->request_close();
+    EXPECT(QTest::qWaitFor([&] { return !tab; }));
+    EXPECT(!picker);
+}
+
+TEST_CASE(open_file_loads_the_chosen_file)
+{
+    Test::TemporaryDirectory directory { "TestBrowserUI"sv };
+    auto path = directory.path().append("page.html"sv).string();
+    auto file = TRY_OR_FAIL(Core::File::open(path, Core::File::OpenMode::Write));
+    TRY_OR_FAIL(file->write_until_depleted("<title>Chosen</title>"sv));
+    file->close();
+
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    ScopeGuard cleanup = [&] { window.deleteLater(); };
+    auto* tab = window.current_tab();
+    QPointer canceled_picker = show_open_file_picker(*tab);
+    canceled_picker->reject();
+    VERIFY(QTest::qWaitFor([&] { return !canceled_picker; }));
+    EXPECT_EQ(tab->view().url(), URL::about_blank());
+
+    QPointer picker = show_open_file_picker(*tab);
+    picker->setFocus();
+    picker->selectFile(qstring_from_ak_string(path));
+    static_cast<QDialog&>(*picker).accept();
+    EXPECT(QTest::qWaitFor([&] { return tab->view().title() == "Chosen"_utf16; }));
+    EXPECT(QTest::qWaitFor([&] { return !picker; }));
+}
+
+static auto delete_after_test(BrowserWindow& window)
+{
+    return ScopeGuard([window = QPointer { &window }] { delete window.data(); });
+}
+
+static constexpr auto page_that_asks_in_fullscreen = R"~~~(
+    <!doctype html>
+    <link rel="icon" href="data:,">
+    <title>window</title>
+    <input type="file">
+    <script>
+        const questions = {
+            "/alert": () => alert(),
+            "/confirm": () => confirm(),
+            "/prompt": () => prompt(),
+            "/file": () => document.querySelector("input").click(),
+            "/popup": () => open("about:blank", "", "width=200,height=200"),
+        };
+        addEventListener("fullscreenchange", () => document.title = document.fullscreenElement ? "fullscreen" : "window");
+        addEventListener("keydown", () => {
+            if (document.fullscreenElement)
+                questions[location.pathname]();
+            else
+                document.documentElement.requestFullscreen();
+        });
+    </script>
+)~~~"sv;
+
+static BrowserWindow& new_window_with_fullscreen_page(Test::PageServer const& server, StringView path)
+{
+    auto& window = Application::the().new_window({ server.url("127.0.0.1"sv, path) });
+    VERIFY(QTest::qWaitFor([&] { return window.view().title() == "window"_utf16; }));
+    press_key_in_page(window);
+    VERIFY(QTest::qWaitFor([&] { return window.view().title() == "fullscreen"_utf16; }));
+    EXPECT(window.isFullScreen());
+    return window;
+}
+
+TEST_CASE(a_page_leaves_fullscreen_when_it_asks_the_user_something)
+{
+    Test::PageServer server { [](StringView) { return Test::PageResponse { .body = page_that_asks_in_fullscreen }; } };
+
+    for (auto path : { "/alert"sv, "/confirm"sv, "/prompt"sv }) {
+        auto& window = new_window_with_fullscreen_page(server, path);
+        auto cleanup = delete_after_test(window);
+        press_key_in_page(window);
+        auto& dialog = dialog_of_page(window);
+        VERIFY(QTest::qWaitFor([&] { return dialog.is_open(); }));
+        EXPECT(!window.isFullScreen());
+        dialog.dismiss();
+        EXPECT(QTest::qWaitFor([&] { return window.view().title() == "window"_utf16; }));
+    }
+
+    {
+        auto& window = new_window_with_fullscreen_page(server, "/file"sv);
+        auto cleanup = delete_after_test(window);
+        press_key_in_page(window);
+        VERIFY(QTest::qWaitFor([&] { return window.findChild<QFileDialog*>(); }));
+        EXPECT(!window.isFullScreen());
+        window.findChild<QFileDialog*>()->reject();
+        EXPECT(QTest::qWaitFor([&] { return window.view().title() == "window"_utf16; }));
+    }
+}
+
+TEST_CASE(a_page_leaves_fullscreen_when_it_opens_a_popup_window)
+{
+    Test::PageServer server { [](StringView) { return Test::PageResponse { .body = page_that_asks_in_fullscreen }; } };
+    auto& window = new_window_with_fullscreen_page(server, "/popup"sv);
+    auto cleanup = delete_after_test(window);
+    auto windows_before = QApplication::topLevelWidgets();
+    press_key_in_page(window);
+    EXPECT(QTest::qWaitFor([&] { return window.view().title() == "window"_utf16; }));
+    EXPECT(!window.isFullScreen());
+
+    BrowserWindow* popup = nullptr;
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        if (!windows_before.contains(widget) && is<BrowserWindow>(widget))
+            popup = as<BrowserWindow>(widget);
+    }
+    EXPECT(popup);
+    delete popup;
 }

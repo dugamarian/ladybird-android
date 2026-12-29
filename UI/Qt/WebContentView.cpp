@@ -20,6 +20,7 @@
 #include <AK/ScopeGuard.h>
 #include <AK/Types.h>
 #include <AK/kmalloc.h>
+#include <LibCore/ConfigFile.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Promise.h>
 #include <LibCore/Resource.h>
@@ -29,6 +30,7 @@
 #include <LibGfx/Palette.h>
 #include <LibGfx/Rect.h>
 #include <LibGfx/SystemTheme.h>
+#include <LibIPC/Limits.h>
 #include <LibWebCommon/CSS/SystemColor.h>
 #include <LibWebCommon/UIEvents/KeyCode.h>
 #include <LibWebCommon/UIEvents/MouseButton.h>
@@ -1422,6 +1424,12 @@ void WebContentView::dragEnterEvent(QDragEnterEvent* event)
     if (!event->mimeData()->hasUrls())
         return;
 
+    // The page gets every file as an attachment of a single message.
+    if (static_cast<size_t>(event->mimeData()->urls().size()) > IPC::MAX_MESSAGE_FD_COUNT) {
+        event->ignore();
+        return;
+    }
+
     enqueue_native_event(Web::DragEvent::Type::DragStart, *event);
     event->acceptProposedAction();
 }
@@ -2553,14 +2561,25 @@ void WebContentView::hideEvent(QHideEvent* event)
 #endif
 }
 
+static Core::ConfigFile const& theme_file(bool dark)
+{
+    // The first call loads both files, as a package update can remove them while the browser runs.
+    static auto load = [](StringView uri) -> ErrorOr<NonnullRefPtr<Core::ConfigFile>> {
+        return Core::ConfigFile::open(TRY(Core::Resource::load_from_uri(uri))->filesystem_path());
+    };
+    static NeverDestroyed<ErrorOr<NonnullRefPtr<Core::ConfigFile>>> default_theme { load("resource://themes/Default.ini"sv) };
+    static NeverDestroyed<ErrorOr<NonnullRefPtr<Core::ConfigFile>>> dark_theme { load("resource://themes/Dark.ini"sv) };
+    auto const& theme = dark ? *dark_theme : *default_theme;
+    auto const& other_theme = dark ? *default_theme : *dark_theme;
+    return theme.is_error() ? *other_theme.value() : *theme.value();
+}
+
 static Core::AnonymousBuffer make_system_theme_from_qt_palette(QWidget& widget, WebContentView::PaletteMode mode)
 {
     auto qt_palette = widget.palette();
     auto dark = websites_prefer_dark();
 
-    auto theme_file = mode == WebContentView::PaletteMode::Dark || dark ? "Dark"sv : "Default"sv;
-    auto theme_ini = MUST(Core::Resource::load_from_uri(MUST(String::formatted("resource://themes/{}.ini", theme_file))));
-    auto theme = Gfx::load_system_theme(theme_ini->filesystem_path()).release_value_but_fixme_should_propagate_errors();
+    auto theme = MUST(Gfx::load_system_theme(theme_file(mode == WebContentView::PaletteMode::Dark || dark)));
 
     auto palette_impl = Gfx::PaletteImpl::create_with_anonymous_buffer(theme);
     auto palette = Gfx::Palette(move(palette_impl));

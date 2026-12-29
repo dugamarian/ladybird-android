@@ -11,15 +11,20 @@
 #include <AK/String.h>
 #include <LibCore/ArgsParser.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/System.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibTest/TestCase.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/CanonicalDocument.h>
 #include <LibWebView/HeadlessWebView.h>
+#include <LibWebView/ProcessManager.h>
+#include <LibWebView/ProcessSnapshot.h>
+#include <LibWebView/TabPerformanceMonitor.h>
 #include <LibWebView/Utilities.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebContentPage.h>
+#include <signal.h>
 #include <stdlib.h>
 
 namespace {
@@ -355,4 +360,132 @@ TEST_CASE(crash_discards_pending_child_shortcut)
     Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents);
     EXPECT(!child_page->is_open());
     EXPECT_EQ(callbacks, 0u);
+}
+
+static Vector<Web::InputEvent> input_events_of_every_kind()
+{
+    auto mouse_event = [](Web::MouseEvent::Type type) {
+        return Web::MouseEvent { .type = type, .position = { 10, 10 }, .screen_position = { 10, 10 } };
+    };
+    Vector<Web::InputEvent> events;
+    events.append(mouse_event(Web::MouseEvent::Type::MouseMove));
+    events.append(mouse_event(Web::MouseEvent::Type::MouseDown));
+    events.append(mouse_event(Web::MouseEvent::Type::MouseUp));
+    events.append(mouse_event(Web::MouseEvent::Type::MouseLeave));
+    auto wheel = mouse_event(Web::MouseEvent::Type::MouseWheel);
+    wheel.wheel_delta_y = 10;
+    events.append(move(wheel));
+    auto touch = mouse_event(Web::MouseEvent::Type::MouseDown);
+    touch.pointer_data = Web::PointerInputData { Web::PointerProperties { .pointer_id = 2, .pointer_type = Web::PointerType::Touch } };
+    events.append(move(touch));
+    events.append(Web::KeyEvent { .type = Web::KeyEvent::Type::KeyDown, .key = Web::UIEvents::Key_A, .code_point = 'a' });
+    events.append(Web::KeyEvent { .type = Web::KeyEvent::Type::KeyUp, .key = Web::UIEvents::Key_A, .code_point = 'a' });
+    events.append(Web::DragEvent { .type = Web::DragEvent::Type::DragStart, .position = { 10, 10 }, .screen_position = { 10, 10 }, .button = Web::UIEvents::MouseButton::Primary, .buttons = Web::UIEvents::MouseButton::Primary, .modifiers = Web::UIEvents::KeyModifier::Mod_None, .files = {}, .browser_data = {} });
+    events.append(Web::PinchEvent { .position = { 10, 10 }, .scale_delta = 0.5 });
+    return events;
+}
+
+// Leaves the view's page closed, with no client, until the event loop runs the crash handling that was deferred.
+static void lose_page_process(WebView::HeadlessWebView& view)
+{
+    auto client = view.page().client().make_weak_ptr<WebView::WebContentClient>();
+    auto child_id = client->child_id();
+    auto pid = client->pid();
+
+    // The messages of the process being handled hold its client, so stop it from sending more.
+    MUST(Core::System::kill(pid, SIGSTOP));
+    Core::EventLoop::current().spin_until([&] { return client->ref_count() == 1; });
+
+    client->shutdown();
+    auto& processes = WebView::Application::process_manager();
+    processes.on_process_exited(processes.remove_process(child_id).release_value(), {});
+    MUST(Core::System::kill(pid, SIGKILL));
+
+    EXPECT(!client);
+    EXPECT(!view.page().is_open());
+    EXPECT(!view.crash_overlay_active());
+}
+
+TEST_CASE(use_of_a_tab_whose_process_is_gone)
+{
+    Test::HeadlessTestEnvironment environment { "TabWithoutProcess"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    (void)WebView::TabPerformanceMonitor::the();
+    auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
+    auto theme = TRY_OR_FAIL(Gfx::load_system_theme(theme_path.string()));
+    auto view = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    auto& loop = Core::EventLoop::current();
+    unsigned loads = 0;
+    view->on_load_finish = [&](auto const&) { ++loads; };
+    loop.spin_until([&] { return loads != 0; });
+
+    auto url = URL::Parser::basic_parse("data:text/html,page"sv).release_value();
+    view->load_from_browser_ui(url);
+    loop.spin_until([&] { return loads == 2; });
+
+    unsigned finished_keys = 0;
+    view->on_finish_handling_key_event = [&](auto const&) { ++finished_keys; };
+    unsigned finished_mouse_events = 0;
+    view->on_finish_handling_mouse_event = [&](auto const&, auto result) {
+        EXPECT_EQ(result, Web::EventResult::Dropped);
+        ++finished_mouse_events;
+    };
+
+    lose_page_process(*view);
+    for (auto& event : input_events_of_every_kind())
+        view->enqueue_input_event(move(event));
+
+    (void)WebView::process_snapshots(WebView::Application::process_manager());
+    WebView::Application::settings().set_config_variable(WebView::ConfigVariableID::ShowTabPerformanceMonitor, true);
+    EXPECT(view->webdriver_session_history().as_object().get("webContentProcessID"sv)->is_null());
+    EXPECT(view->take_screenshot(WebView::ViewImplementation::ScreenshotType::Full)->is_rejected());
+    EXPECT(view->take_dom_node_screenshot(1)->is_rejected());
+    EXPECT(!view->page().is_open());
+
+    loop.spin_until([&] { return view->crash_overlay_active() && finished_keys >= 2 && finished_mouse_events >= 5; });
+    EXPECT_EQ(view->crash_overlay_failed_url(), url.serialize());
+    EXPECT_EQ(finished_keys, 2u);
+    EXPECT_EQ(finished_mouse_events, 5u);
+
+    auto loads_before_reload = loads;
+    view->reload();
+    loop.spin_until([&] { return loads > loads_before_reload && !view->crash_overlay_active(); });
+    EXPECT_EQ(view->url(), url);
+    EXPECT(view->page().is_open());
+}
+
+TEST_CASE(a_load_cut_short_by_a_crash_is_displayed_only_while_no_page_can_draw)
+{
+    Test::HeadlessTestEnvironment environment { "LoadCutShortByCrash"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
+    auto theme = TRY_OR_FAIL(Gfx::load_system_theme(theme_path.string()));
+    unsigned pending_requests = 0;
+    Test::PageServer server { [&](StringView path) {
+        if (path == "/pending"sv) {
+            ++pending_requests;
+            return Test::PageResponse { .hold = true };
+        }
+        return Test::PageResponse { .body = "<!DOCTYPE html>page"sv };
+    } };
+    auto page = server.url("127.0.0.1"sv, "/page"sv);
+    auto pending = server.url("127.0.0.1"sv, "/pending"sv);
+    auto view = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    auto& loop = Core::EventLoop::current();
+    Optional<URL::URL> loaded;
+    view->on_load_finish = [&](auto const& url) { loaded = url; };
+    loop.spin_until([&] { return loaded.has_value(); });
+    view->load_from_browser_ui(page);
+    loop.spin_until([&] { return loaded == page; });
+
+    view->load_for_extension(pending);
+    loop.spin_until([&] { return pending_requests == 1; });
+    EXPECT_EQ(view->displayed_url(), page);
+
+    view->debug_request("crash-current-page"sv);
+    loop.spin_until([&] { return view->crash_overlay_active(); });
+    EXPECT_EQ(view->crash_overlay_failed_url(), pending.serialize());
+    view->reload();
+    loop.spin_until([&] { return pending_requests == 2; });
+    EXPECT_EQ(view->displayed_url(), pending);
 }

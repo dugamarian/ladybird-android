@@ -16,10 +16,12 @@
 #include <LibCore/StatsLog.h>
 #include <LibCore/Timer.h>
 #include <LibFetch/Fetch/Engine/WholeBodyRead.h>
+#include <LibFetch/Fetch/Infrastructure/NetworkPartitionKey.h>
 #include <LibFetch/HTML/Scripting/RemoteEnvironmentSettings.h>
 #include <LibHTTP/ContentDisposition.h>
 #include <LibHTTP/Cookie/ParsedCookie.h>
 #include <LibHTTP/Method.h>
+#include <LibURL/InternalURLs.h>
 #include <LibURL/Parser.h>
 #include <LibWebCommon/WebView/ConsoleOutput.h>
 #include <LibWakeLock/SystemSleepInhibitor.h>
@@ -27,11 +29,13 @@
 #include <LibWebCommon/Geolocation/GeolocationPositionErrorCode.h>
 #include <LibWebCommon/HTML/BrowsingContext.h>
 #include <LibWebCommon/HTML/PolicyContainers.h>
+#include <LibWebCommon/HTML/URLLength.h>
 #include <LibWebCommon/HTML/URLRewriting.h>
 #include <LibWebCommon/Loader/DownloadFilename.h>
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebCommon/SecureContexts/AbstractOperations.h>
 #include <LibWebCommon/WebDriver/Error.h>
+#include <LibWebCommon/WebView/PageTitle.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/AuthenticatorManager.h>
 #include <LibWebView/BlobURLStore.h>
@@ -301,7 +305,7 @@ static bool handle_as_a_download(BrowsingSession& session, URL::URL const& respo
         return false;
     }
     auto const& lease = body.get<NavigationLoader::ResponseBodyForDownload>();
-    auto download_id = file_downloader.adopt_download(session, response_url, destination.release_value(), Web::response_content_length(header_list), lease.same_site_context, lease.transfer_lease.source_client_id, lease.transfer_lease.source_request_id, lease.owner_client_id, may_issue_own_requests, retry_credentials, move(report_download_finished), may_replace_destination);
+    auto download_id = file_downloader.adopt_download(session, response_url, destination.release_value(), Web::response_content_length(header_list), lease.same_site_context, lease.network_isolation_key, lease.transfer_lease.source_client_id, lease.transfer_lease.source_request_id, lease.owner_client_id, may_issue_own_requests, retry_credentials, move(report_download_finished), may_replace_destination);
     return is_download_in_progress(file_downloader, download_id);
 }
 
@@ -472,6 +476,16 @@ bool WebContentPage::hosts_an_environment_with_storage_key(Web::StorageAPI::Stor
         return hosts_one ? IterationDecision::Break : IterationDecision::Continue;
     });
     return hosts_one;
+}
+
+bool WebContentPage::hosts_the_top_level_document_created_at(Utf16String const& url) const
+{
+    bool hosts_it = false;
+    for_each_hosted_document([&](CanonicalDocument& document) {
+        hosts_it = document.is_top_level() && document.creation_url().serialize(URL::ExcludeFragment::Yes) == url;
+        return hosts_it ? IterationDecision::Break : IterationDecision::Continue;
+    });
+    return hosts_it;
 }
 
 void WebContentPage::for_each_hosted_environment(Function<IterationDecision(CanonicalEnvironmentSettingsObject const&)> const& callback) const
@@ -894,7 +908,7 @@ static bool may_navigate_to_a_local_file(WebContentClient& requesting_client);
 
 void WebContentPage::did_request_navigation_of_navigable(Web::HTML::CrossProcessId navigable_id, Web::HTML::CrossProcessId source_navigable_id, Web::HTML::CrossProcessId source_document_id, Web::HTML::PreparedNavigationDescriptor navigation)
 {
-    (void)rebind_blob_url_entry(client().session().blob_url_store.ptr(), navigation.url);
+    client().rebind_named_blob_url_entry(navigation.url);
     if (navigation.url.scheme() == "file"sv && !may_navigate_to_a_local_file(client()))
         return;
 
@@ -949,6 +963,8 @@ void WebContentPage::did_request_navigation_of_navigable(Web::HTML::CrossProcess
     navigation.source_page_id = source_page->id();
 
     auto source_of_this_navigation = source_of_navigation(*source, *source_page, *fetch_client);
+    if (!source_of_this_navigation.has_value() || !source_of_this_navigation->may_navigate_to(navigation.url))
+        return;
     target->begin_navigation(move(navigation), move(source_of_this_navigation));
 }
 
@@ -1249,7 +1265,7 @@ static Optional<WebContentPage::NavigationFromPage> navigation_from_page(WebCont
     auto source = WebContentPage::find_source_of_navigation(requesting_client, *navigation.source_snapshot_params.fetch_client);
     if (!source.has_value())
         return {};
-    (void)rebind_blob_url_entry(requesting_client.session().blob_url_store.ptr(), navigation.url);
+    requesting_client.rebind_named_blob_url_entry(navigation.url);
     if (navigation.url.scheme() == "file"sv && !may_navigate_to_a_local_file(requesting_client))
         return {};
     navigation.initiator_origin_snapshot = source->client_context->origin;
@@ -2010,7 +2026,7 @@ void WebContentPage::did_request_extension_resource(URL::URL url, ByteString met
         if (auto document = hosted_document_with_id(*client_document_id)) {
             requester.origin = document->origin();
             if (document_url.has_value())
-                (void)rebind_blob_url_entry(client().session().blob_url_store.ptr(), *document_url);
+                client().rebind_named_blob_url_entry(*document_url);
             // NB: The document's URL may have changed since it was created, by pushState(), which the Hub may not have
             //     heard of yet. The process can name only a URL of the document's origin, as pushState() can. What it
             //     names is the fallback base URL, which for an about:srcdoc or about:blank document is its parent's, so
@@ -2027,7 +2043,7 @@ void WebContentPage::did_request_extension_resource(URL::URL url, ByteString met
     // NB: The process can only narrow what it loads by naming the URL that redirected: the extension's own process may
     //     load every file of the extension anyway.
     if (url_that_redirected.has_value())
-        (void)rebind_blob_url_entry(client().session().blob_url_store.ptr(), *url_that_redirected);
+        client().rebind_named_blob_url_entry(*url_that_redirected);
     if (url_that_redirected.has_value() && !extension->narrow_access_after_redirect(url.serialize_path(), *url_that_redirected, access, requester)) {
         async_handle_extension_resource_return(request_id, {}, {});
         return;
@@ -3610,6 +3626,10 @@ void WebContentPage::relay_finished_input_event(WebContentPage const& reporting_
 
 void WebContentPage::did_update_input_method_state(Optional<Web::DevicePixelRect> caret_rect, bool is_enabled, bool is_sensitive, i32 cursor_position, i32 anchor_position, Utf16String text_before_cursor, Utf16String text_after_cursor, Web::HTML::InputMode input_mode)
 {
+    if (max(text_before_cursor.length_in_code_units(), text_after_cursor.length_in_code_units()) > ViewImplementation::InputMethodState::MAX_SURROUNDING_TEXT_LENGTH) {
+        client().did_misbehave("did_update_input_method_state"sv, "surrounding text is too long"sv);
+        return;
+    }
 
     // The page hosting the tab's focused navigable describes its text input, in the viewport of its local root.
     auto& traversable = view().traversable();
@@ -3802,6 +3822,15 @@ void WebContentPage::did_request_key_event_for_testing(Web::KeyEvent event)
 //     document.open() gives it the URL of an entry document of its origin; or, for an about:blank document, one that
 //     matches about:blank, as a new child navigable or popup is given. Any other URL could name a document of another
 //     origin, or a local file.
+// AD-HOC: See is_url_too_long_to_navigate_to(). A URL's fragment includes its fragment directive, until a document gets it.
+static bool has_url_too_long_to_navigate_to(Web::HTML::SameDocumentNavigationEntry const& entry)
+{
+    auto fragment_directive_url = URL::about_blank();
+    if (entry.directive_state_value.has_value())
+        fragment_directive_url.set_fragment(entry.directive_state_value->bytes_as_string_view());
+    return Web::HTML::is_url_too_long_to_navigate_to(entry.url) || Web::HTML::is_url_too_long_to_navigate_to(fragment_directive_url);
+}
+
 static bool document_may_have_url(WebContentPage const& page, CanonicalNavigable const& navigable, Web::HTML::CrossProcessId document_id, URL::URL const& url)
 {
     auto document = navigable.document_with_id(document_id);
@@ -3857,9 +3886,11 @@ void WebContentPage::request_history_operation(Web::HTML::CrossProcessId operati
     // Only the process hosting a navigable's active document appends its synchronous navigation steps, and only for a
     // URL its document could have.
     if (auto* same_document = parameters.get_pointer<Web::FinalizeSameDocumentNavigationHistoryOperationParameters>()) {
-        (void)rebind_blob_url_entry(client().session().blob_url_store.ptr(), same_document->target_entry.url);
+        client().rebind_named_blob_url_entry(same_document->target_entry.url);
         auto navigable = hosted_navigable(same_document->navigable_id);
-        if (!navigable.has_value() || !document_may_have_url(*this, *navigable, same_document->document_id, same_document->target_entry.url)) {
+        if (!navigable.has_value()
+            || has_url_too_long_to_navigate_to(same_document->target_entry)
+            || !document_may_have_url(*this, *navigable, same_document->document_id, same_document->target_entry.url)) {
             async_complete_history_operation(operation_id, {}, {}, traversable().session_history().size());
             return;
         }
@@ -4305,7 +4336,7 @@ void WebContentPage::did_request_set_system_visibility_state(Web::HTML::Visibili
 
 void WebContentPage::did_request_navigation_start(Web::HTML::CrossProcessId navigable_id, URL::URL url, Utf16String navigation_id, Optional<Web::HTML::NavigationStartRequest> start_request)
 {
-    (void)rebind_blob_url_entry(client().session().blob_url_store.ptr(), url);
+    client().rebind_named_blob_url_entry(url);
     auto target_navigable = hosted_navigable(navigable_id);
 
     // https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate
@@ -4347,11 +4378,13 @@ void WebContentPage::did_request_navigation_start(Web::HTML::CrossProcessId navi
         client().did_misbehave("did_request_navigation_start"sv, "navigation ID is taken"sv);
         return;
     }
-    if (start_request.has_value() && url.scheme() == "file"sv && !may_navigate_to_a_local_file(client())) {
+    if ((start_request.has_value() && url.scheme() == "file"sv && !may_navigate_to_a_local_file(client()))
+        || (source.has_value() && !source->may_navigate_to(url))) {
         async_navigation_ended(navigable_id, navigation_id);
         return;
     }
-    if (ExtensionIdentity::intercept_navigation(*target_navigable, url) || target_navigable->is_navigation_refused_by_extension_popup(url)) {
+    // AD-HOC: See is_url_too_long_to_navigate_to().
+    if (Web::HTML::is_url_too_long_to_navigate_to(url) || ExtensionIdentity::intercept_navigation(*target_navigable, url) || target_navigable->is_navigation_refused_by_extension_popup(url)) {
         // NB: The page's process has already reported the start of the navigation to WebDriver BiDi.
         if (auto* webdriver_bidi = WebDriverBiDi::the())
             webdriver_bidi->navigation_failed(*target_navigable, { .id = navigation_id, .status = WebDriverBiDi::NavigationStatusType::Canceled, .url = url });
@@ -4411,7 +4444,13 @@ Optional<WebContentPage::SourceOfNavigation> WebContentPage::source_of_navigatio
         .session = page.client().session().make_weak_ptr(),
         .may_read_local_file = page.client().may_read_local_files() ? MayReadLocalFile::Yes : MayReadLocalFile::No,
         .hosted_extension = page.client().hosted_extension(),
+        .is_page_of_the_browser = navigable.is_top_level_traversable() && URL::is_webui_url(navigable.active_document().creation_url()),
     };
+}
+
+bool WebContentPage::SourceOfNavigation::may_navigate_to(URL::URL const& url) const
+{
+    return is_page_of_the_browser || !URL::is_webui_url(url);
 }
 
 void WebContentPage::SourceOfNavigation::report_violation(Web::ContentSecurityPolicy::RemoteViolationDirective directive, u64 policy_index, URL::URL const& url) const
@@ -4819,6 +4858,7 @@ void WebContentPage::did_request_hyperlink_download(Web::HTML::SerializedEnviron
     // 8. Optionally, the user agent may return, if it believes doing so would safeguard the user from a potentially
     //    hostile download.
 
+    client().rebind_named_blob_url_entry(url);
     fetch_hyperlink_download(source.release_value(), fetch_client, move(url), move(proposed_filename), referrer_policy, StartedInBrowserUI::No, {});
 }
 
@@ -4941,6 +4981,7 @@ void WebContentPage::fetch_download(SourceOfNavigation source, Web::HTML::Serial
                             .transfer_lease = *lease,
                             .owner_client_id = handle->request()->request_server_client_id(),
                             .same_site_context = request->same_site_context(),
+                            .network_isolation_key = Web::Fetch::Infrastructure::determine_the_network_partition_key(*request),
                         };
                         // RequestServer ignores the stop of a request it moved, and ends one whose adoption it rejected.
                         FileDownloader::ResponseFinished stop_source_and_report = [weak_handle = handle->make_weak_ptr<Web::Fetch::Engine::NetworkTransportHandle>(), report = move(report_download_finished)](u64 decoded_size, Requests::RequestTimingInfo const* timing, Optional<StringView> error) {
@@ -5168,6 +5209,11 @@ void WebContentPage::did_first_paint(Web::HTML::CrossProcessId document_id, bool
 
 void WebContentPage::did_change_title(Utf16String title)
 {
+    if (title.length_in_code_units() > MAX_PAGE_TITLE_LENGTH) {
+        client().did_misbehave("did_change_title"sv, "title is too long"sv);
+        return;
+    }
+
     if (auto process = WebView::Application::process_manager().find_child(client().child_id()); process.has_value())
         process->set_title(title);
 

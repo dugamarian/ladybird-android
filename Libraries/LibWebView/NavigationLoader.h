@@ -21,6 +21,7 @@
 #include <AK/Weakable.h>
 #include <LibHTTP/Cookie/Cookie.h>
 #include <LibHTTP/Forward.h>
+#include <LibHTTP/NetworkIsolationKey.h>
 #include <LibRequests/Forward.h>
 #include <LibRequests/Request.h>
 #include <LibRequests/RequestTransferLease.h>
@@ -78,6 +79,8 @@ public:
     [[nodiscard]] bool attempt_to_populate_the_history_entrys_document(CanonicalSessionHistoryEntry&, CanonicalNavigable&, WebContentPage& population_page, Optional<WebContentPage::SourceOfNavigation> const& source, AllowPOST, MayReadLocalFile, StartedInBrowserUI, PopulationCompletionSteps);
     void choose_page_to_populate(WebContentPage&);
     RefPtr<NavigationParamsCreation> const& navigation_params_creation() const { return m_navigation_params_creation; }
+    // The URL that a server was asked for, if the navigation has too little of the response yet to go on.
+    Optional<URL::URL const&> url_awaited_from_server() const;
     RefPtr<WebContentPage> const& page_to_populate() const { return m_page_to_populate; }
     RefPtr<CanonicalDocument> take_populated_document();
     CanonicalDocument const* populated_document() const { return m_populated_document; }
@@ -97,12 +100,13 @@ public:
     void did_finish_navigation_params_creation(NavigationPopulationResult, Optional<String> webdriver_bidi_context);
     // Takes the response body of a navigation the UI process fetched through the client's request, which hold the body
     // until a host adopts it. The client stays connected while the loader holds the body.
-    [[nodiscard]] bool acquire_response_body_fetched_through(RefPtr<PartitionedRequestServerClient>, RefPtr<Requests::Request>, HTTP::Cookie::SameSiteContext);
+    [[nodiscard]] bool acquire_response_body_fetched_through(RefPtr<PartitionedRequestServerClient>, RefPtr<Requests::Request>, HTTP::Cookie::SameSiteContext, Optional<HTTP::NetworkIsolationKey>);
     // The lease of the response body that RequestServer holds, which a download takes over, and the client holding it.
     struct ResponseBodyForDownload {
         Requests::RequestTransferLeaseKey transfer_lease;
         int owner_client_id { -1 };
         HTTP::Cookie::SameSiteContext same_site_context;
+        Optional<HTTP::NetworkIsolationKey> network_isolation_key;
     };
     Optional<ResponseBodyForDownload> response_body_for_a_download() const;
     WeakPtr<Requests::Request> response_body_request() const { return m_response_body_request; }
@@ -142,6 +146,7 @@ private:
     };
     Variant<Web::HTML::NavigationResponseHandling, ResponseBodyBytesToRead> document_loading_result(Optional<ReadonlyBytes> resource_header) const;
     void load_document();
+    void set_is_waiting_for_response_body(bool);
     void populate_document(Web::HTML::NavigationDocumentContent, IsNavigationFailure);
     void end_population_before_deciding_response_handling();
     void did_decide_response_handling(Web::HTML::NavigationResponseHandling, Requests::RequestTimingInfo const* = nullptr);
@@ -177,9 +182,11 @@ private:
     RefPtr<RequestServerInstance> m_response_body_request_server;
     Optional<Requests::RequestTransferLeaseKey> m_response_body_transfer_lease;
     HTTP::Cookie::SameSiteContext m_same_site_context;
+    Optional<HTTP::NetworkIsolationKey> m_network_isolation_key;
     // The top-level site of the document the response creates.
     Optional<Utf16String> m_top_level_site;
     bool m_response_body_was_handed_off { false };
+    bool m_is_waiting_for_response_body { false };
     Function<void(bool)> m_completion_steps;
     Function<void(bool)> m_steps_after_adopter_designation;
     RefPtr<NavigationParamsCreation> m_navigation_params_creation;

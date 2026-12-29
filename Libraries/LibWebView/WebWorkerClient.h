@@ -50,6 +50,7 @@ public:
     Vector<URL::Origin> const& permission_origins() const { return m_permission_origins; }
     RequestServerSiteBindings& request_server_site_bindings() { return m_request_server_site_bindings; }
     void remove_blob_url_entries();
+    void rebind_named_blob_url_entry(URL::URL&);
     void release_file_system_handles();
 
     // The process the worker's thread runs in.
@@ -142,6 +143,7 @@ private:
     Vector<URL::Origin> m_permission_origins;
 
     OwnPtr<CanonicalWorkerEnvironmentSettingsObject> m_inside_settings;
+    Optional<Web::HTML::EnvironmentId> m_closing_worker_environment_id;
     Optional<URL::Origin> m_top_level_origin;
     bool m_may_read_local_files { false };
     // Keeps the blob URL entry of the worker's script alive until the script is loaded, so that the owner can

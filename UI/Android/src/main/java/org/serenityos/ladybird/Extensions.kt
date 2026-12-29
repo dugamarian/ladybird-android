@@ -125,9 +125,11 @@ class ExtensionPopup(
         override fun onRequestConfirm(message: String) {}
         override fun onRequestPrompt(message: String, default: String) {}
         override fun onRequestSelectDropdown(labels: Array<String>, ids: IntArray, enabled: BooleanArray, selectedIndex: Int) {}
-        override fun onRequestFilePicker(types: Array<String>, multiple: Boolean) {}
-        override fun onRequestColorPicker(color: Int) {}
-        override fun onRequestDatePicker(type: String, value: String, minimum: String, maximum: String) {}
+        override fun onRequestFilePicker(pickerId: Long, types: Array<String>, multiple: Boolean) {}
+        override fun onRequestColorPicker(pickerId: Long, color: Int) {}
+        override fun onRequestDatePicker(pickerId: Long, type: String, value: String, minimum: String, maximum: String) {}
+        override fun onWithdrawColorPicker() {}
+        override fun onWithdrawDatePicker() {}
         override fun onRequestPermission(answerId: Long, permission: Int, origin: String, systemDenied: Boolean) {}
         override fun onCancelPermissionPrompt() {}
         override fun onRequestPasskeyChoice(answerId: Long, kind: Int, rpId: String, options: Array<String>) {}

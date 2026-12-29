@@ -60,6 +60,8 @@ static struct {
     jmethodID on_request_file_picker;
     jmethodID on_request_color_picker;
     jmethodID on_request_date_picker;
+    jmethodID on_withdraw_color_picker;
+    jmethodID on_withdraw_date_picker;
     jmethodID on_request_permission;
     jmethodID on_cancel_permission_prompt;
     jmethodID on_request_passkey_choice;
@@ -111,9 +113,11 @@ void RemoteViewAndroid::cache_java_methods(JNIEnv* env, jclass clazz)
     s_methods.on_request_confirm = get("onRequestConfirm", "(Ljava/lang/String;)V");
     s_methods.on_request_prompt = get("onRequestPrompt", "(Ljava/lang/String;Ljava/lang/String;)V");
     s_methods.on_request_select_dropdown = get("onRequestSelectDropdown", "([Ljava/lang/String;[I[ZI)V");
-    s_methods.on_request_file_picker = get("onRequestFilePicker", "([Ljava/lang/String;Z)V");
-    s_methods.on_request_color_picker = get("onRequestColorPicker", "(I)V");
-    s_methods.on_request_date_picker = get("onRequestDatePicker", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+    s_methods.on_request_file_picker = get("onRequestFilePicker", "(J[Ljava/lang/String;Z)V");
+    s_methods.on_request_color_picker = get("onRequestColorPicker", "(JI)V");
+    s_methods.on_request_date_picker = get("onRequestDatePicker", "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+    s_methods.on_withdraw_color_picker = get("onWithdrawColorPicker", "()V");
+    s_methods.on_withdraw_date_picker = get("onWithdrawDatePicker", "()V");
     s_methods.on_request_permission = get("onRequestPermission", "(JILjava/lang/String;Z)V");
     s_methods.on_cancel_permission_prompt = get("onCancelPermissionPrompt", "()V");
     s_methods.on_request_passkey_choice = get("onRequestPasskeyChoice", "(JILjava/lang/String;[Ljava/lang/String;)V");
@@ -376,24 +380,24 @@ void RemoteViewAndroid::select_dropdown_closed(Optional<u32> item_id)
     HubConnection::the().async_view_select_dropdown_closed(m_view_id, m_select_dropdown_request_id, item_id);
 }
 
-void RemoteViewAndroid::file_picker_closed(Vector<Web::HTML::SelectedFile> files)
+void RemoteViewAndroid::file_picker_closed(u64 picker_id, Vector<Web::HTML::SelectedFile> files)
 {
-    HubConnection::the().async_view_file_picker_closed(m_view_id, move(files));
+    HubConnection::the().async_view_file_picker_closed(m_view_id, picker_id, move(files));
 }
 
-void RemoteViewAndroid::color_picker_update(Color color)
+void RemoteViewAndroid::color_picker_update(u64 picker_id, Color color)
 {
-    HubConnection::the().async_view_color_picker_update(m_view_id, color, Web::HTML::ColorPickerUpdateState::Update);
+    HubConnection::the().async_view_color_picker_update(m_view_id, picker_id, color, Web::HTML::ColorPickerUpdateState::Update);
 }
 
-void RemoteViewAndroid::color_picker_closed(Optional<Color> color)
+void RemoteViewAndroid::color_picker_closed(u64 picker_id, Optional<Color> color)
 {
-    HubConnection::the().async_view_color_picker_update(m_view_id, color, Web::HTML::ColorPickerUpdateState::Closed);
+    HubConnection::the().async_view_color_picker_update(m_view_id, picker_id, color, Web::HTML::ColorPickerUpdateState::Closed);
 }
 
-void RemoteViewAndroid::date_picker_closed(Optional<Utf16String> value)
+void RemoteViewAndroid::date_picker_closed(u64 picker_id, Optional<Utf16String> value)
 {
-    HubConnection::the().async_view_date_picker_closed(m_view_id, move(value));
+    HubConnection::the().async_view_date_picker_closed(m_view_id, picker_id, move(value));
 }
 
 void RemoteViewAndroid::answer_passkey_choice(u64 answer_id, Optional<u32> index)
@@ -1209,7 +1213,7 @@ static jobjectArray java_string_array(JavaEnvironment& env, Vector<String> const
     return array;
 }
 
-void RemoteViewAndroid::did_request_file_picker(Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files)
+void RemoteViewAndroid::did_request_file_picker(u64 picker_id, Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files)
 {
     // MIME types as Android's pickers take them. Kotlin turns the extensions, which start with a dot, into MIME types.
     Vector<String> types;
@@ -1234,16 +1238,16 @@ void RemoteViewAndroid::did_request_file_picker(Web::HTML::FileFilter const& acc
 
     JavaEnvironment env(global_vm);
     auto jtypes = java_string_array(env, types);
-    env.get()->CallVoidMethod(m_java_instance, s_methods.on_request_file_picker, jtypes, static_cast<jboolean>(allow_multiple_files == Web::HTML::AllowMultipleFiles::Yes));
+    env.get()->CallVoidMethod(m_java_instance, s_methods.on_request_file_picker, static_cast<jlong>(picker_id), jtypes, static_cast<jboolean>(allow_multiple_files == Web::HTML::AllowMultipleFiles::Yes));
     env.get()->DeleteLocalRef(jtypes);
 }
 
-void RemoteViewAndroid::did_request_color_picker(Color current_color)
+void RemoteViewAndroid::did_request_color_picker(u64 picker_id, Color current_color)
 {
-    call_java(s_methods.on_request_color_picker, static_cast<jint>(current_color.with_alpha(255).value()));
+    call_java(s_methods.on_request_color_picker, static_cast<jlong>(picker_id), static_cast<jint>(current_color.with_alpha(255).value()));
 }
 
-void RemoteViewAndroid::did_request_date_picker(Utf16String const& input_type, Utf16String const& value, Utf16String const& minimum, Utf16String const& maximum)
+void RemoteViewAndroid::did_request_date_picker(u64 picker_id, Utf16String const& input_type, Utf16String const& value, Utf16String const& minimum, Utf16String const& maximum)
 {
     JavaEnvironment env(global_vm);
     jstring strings[] = {
@@ -1252,9 +1256,19 @@ void RemoteViewAndroid::did_request_date_picker(Utf16String const& input_type, U
         env.jstring_from_ak_string(minimum.to_utf8()),
         env.jstring_from_ak_string(maximum.to_utf8()),
     };
-    env.get()->CallVoidMethod(m_java_instance, s_methods.on_request_date_picker, strings[0], strings[1], strings[2], strings[3]);
+    env.get()->CallVoidMethod(m_java_instance, s_methods.on_request_date_picker, static_cast<jlong>(picker_id), strings[0], strings[1], strings[2], strings[3]);
     for (auto string : strings)
         env.get()->DeleteLocalRef(string);
+}
+
+void RemoteViewAndroid::did_withdraw_color_picker()
+{
+    call_java(s_methods.on_withdraw_color_picker);
+}
+
+void RemoteViewAndroid::did_withdraw_date_picker()
+{
+    call_java(s_methods.on_withdraw_date_picker);
 }
 
 // Permission names, mirrored in LadybirdActivity.kt.

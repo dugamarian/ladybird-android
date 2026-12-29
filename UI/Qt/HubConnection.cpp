@@ -9,6 +9,7 @@
 #include <AK/JsonValue.h>
 #include <LibCore/Process.h>
 #include <LibGamepad/SDLGamepadSource.h>
+#include <LibIPC/Limits.h>
 #include <LibWebView/AutocompleteService.h>
 #include <LibWebView/CaptureAuthorizer.h>
 #include <LibWebView/CrashReportOutbox.h>
@@ -320,10 +321,10 @@ void HubConnection::view_show_passkey_message(u64 view_id, WebView::PasskeyMessa
         view->on_show_passkey_message(message, rp_id);
 }
 
-void HubConnection::view_request_date_picker(u64 view_id, Utf16String input_type, Utf16String value, Utf16String minimum, Utf16String maximum)
+void HubConnection::view_request_date_picker(u64 view_id, u64 picker_id, Utf16String input_type, Utf16String value, Utf16String minimum, Utf16String maximum)
 {
     if (auto* view = RemoteView::find(view_id); view && view->on_request_date_picker)
-        view->on_request_date_picker(input_type, value, minimum, maximum);
+        view->on_request_date_picker(picker_id, input_type, value, minimum, maximum);
 }
 
 void HubConnection::view_request_dictionary_lookup(u64 view_id, WebView::DictionaryLookup lookup, Gfx::IntPoint position)
@@ -513,7 +514,11 @@ void HubConnection::app_read_clipboard_text(u64 request_id, WebView::Application
 
 void HubConnection::app_read_clipboard_item(u64 request_id)
 {
-    async_answer_clipboard_item(request_id, Application::the().clipboard_item());
+    auto item = Application::the().clipboard_item();
+    // Each file is an attachment of a single message.
+    if (item.system_clipboard_representations.size() > IPC::MAX_MESSAGE_FD_COUNT)
+        item = {};
+    async_answer_clipboard_item(request_id, move(item));
 }
 
 void HubConnection::app_ask_user_for_download_path(u64 request_id, ByteString file)
@@ -1438,10 +1443,28 @@ void HubConnection::view_pointer_lock_change(u64 view_id, bool locked, String ho
         view->on_pointer_lock_change(locked, host);
 }
 
-void HubConnection::view_request_color_picker(u64 view_id, Color current_color)
+void HubConnection::view_request_color_picker(u64 view_id, u64 picker_id, Color current_color)
 {
     if (auto* view = RemoteView::find(view_id); view && view->on_request_color_picker)
-        view->on_request_color_picker(move(current_color));
+        view->on_request_color_picker(picker_id, move(current_color));
+}
+
+void HubConnection::view_withdraw_color_picker(u64 view_id)
+{
+    if (auto* view = RemoteView::find(view_id); view && view->on_withdraw_color_picker)
+        view->on_withdraw_color_picker();
+}
+
+void HubConnection::view_withdraw_date_picker(u64 view_id)
+{
+    if (auto* view = RemoteView::find(view_id); view && view->on_withdraw_date_picker)
+        view->on_withdraw_date_picker();
+}
+
+void HubConnection::view_withdraw_file_picker(u64 view_id)
+{
+    if (auto* view = RemoteView::find(view_id); view && view->on_withdraw_file_picker)
+        view->on_withdraw_file_picker();
 }
 
 void HubConnection::view_cancel_permission_prompt(u64 view_id, WebView::PermissionPromptRequest request)
@@ -1494,10 +1517,10 @@ void HubConnection::view_tab_indicator_change(u64 view_id, WebView::TabIndicator
         view->on_tab_indicator_change(move(indicator), move(visible));
 }
 
-void HubConnection::view_request_file_picker(u64 view_id, Web::HTML::FileFilter accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files)
+void HubConnection::view_request_file_picker(u64 view_id, u64 picker_id, Web::HTML::FileFilter accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files)
 {
     if (auto* view = RemoteView::find(view_id); view && view->on_request_file_picker)
-        view->on_request_file_picker(move(accepted_file_types), move(allow_multiple_files));
+        view->on_request_file_picker(picker_id, move(accepted_file_types), move(allow_multiple_files));
 }
 
 void HubConnection::view_show_validation_message(u64 view_id, Gfx::IntPoint position, Utf16String message)

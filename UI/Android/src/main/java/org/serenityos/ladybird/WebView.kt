@@ -72,10 +72,14 @@ interface WebViewClient {
     fun onRequestPrompt(message: String, default: String)
     fun onRequestSelectDropdown(labels: Array<String>, ids: IntArray, enabled: BooleanArray, selectedIndex: Int)
     /** MIME types, which can end in a wildcard, or extensions such as .pdf; none for any file. */
-    fun onRequestFilePicker(types: Array<String>, multiple: Boolean)
-    fun onRequestColorPicker(color: Int)
+    /** An answer names the picker that it is from, so that a page never gets one meant for another. */
+    fun onRequestFilePicker(pickerId: Long, types: Array<String>, multiple: Boolean)
+    fun onRequestColorPicker(pickerId: Long, color: Int)
     /** For an input of type date, month, week, time or datetime-local, with values in the forms HTML gives them. */
-    fun onRequestDatePicker(type: String, value: String, minimum: String, maximum: String)
+    fun onRequestDatePicker(pickerId: Long, type: String, value: String, minimum: String, maximum: String)
+    /** The page that asked for the picker is gone. */
+    fun onWithdrawColorPicker()
+    fun onWithdrawDatePicker()
     fun onRequestPermission(answerId: Long, permission: Int, origin: String, systemDenied: Boolean)
     /** The prompt of [onRequestPermission] is no longer wanted, as when the page went away. */
     fun onCancelPermissionPrompt()

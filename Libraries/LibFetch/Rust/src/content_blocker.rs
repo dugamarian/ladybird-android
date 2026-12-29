@@ -5,11 +5,17 @@
  */
 
 use crate::rust_panic::abort_on_panic;
+use adblock::lists::FilterSet;
+use adblock::lists::ParseOptions;
+use adblock::lists::ParsedLine;
+use adblock::lists::parse_filter;
 use adblock::resources::MimeType;
 use adblock::resources::Resource;
 use adblock::resources::ResourceType;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::ffi::c_void;
 
 #[repr(C)]
 #[derive(Default)]
@@ -21,6 +27,62 @@ pub struct ContentBlockerString {
 pub struct ContentBlockerEngine {
     engine: adblock::engine::Engine,
     generic_selector_list_rules: GenericSelectorListRules,
+    has_cosmetic_rules: bool,
+}
+
+// The rules are compiled once, and every process that uses them maps the result and reads it in place. The compiled
+// rules are:
+//   - 1 byte: whether there are cosmetic rules
+//   - 3 bytes: zero
+//   - 4 bytes: the length of the selector lists, little endian
+//   - the selector lists of the generic rules, one per line
+//   - zero bytes up to a multiple of 8 bytes
+//   - the serialized engine
+const COMPILED_RULES_HEADER_LENGTH: usize = 8;
+
+// The engine reads its rule data in place only where the serialized engine is aligned to 8 bytes. Otherwise it makes its
+// own copy.
+const SERIALIZED_ENGINE_ALIGNMENT: usize = 8;
+
+/// Where the serialized engine begins in the compiled rules, or none where that is past any possible end.
+fn serialized_engine_offset(selector_lists_length: usize) -> Option<usize> {
+    COMPILED_RULES_HEADER_LENGTH
+        .checked_add(selector_lists_length)?
+        .checked_next_multiple_of(SERIALIZED_ENGINE_ALIGNMENT)
+}
+
+/// The compiled rules, which stay alive in C++ until this is dropped.
+struct CompiledRules {
+    data: *const u8,
+    length: usize,
+    serialized_engine_offset: usize,
+    context: *mut c_void,
+    release: unsafe extern "C" fn(*mut c_void),
+}
+
+// SAFETY: Nothing changes the compiled rules, and C++ lets any thread release them.
+unsafe impl Send for CompiledRules {}
+unsafe impl Sync for CompiledRules {}
+
+impl CompiledRules {
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: The caller of `rust_content_blocker_create` promises that these bytes stay valid until `release`.
+        unsafe { ak::slice_from_raw_parts(self.data, self.length) }
+    }
+}
+
+impl AsRef<[u8]> for CompiledRules {
+    /// The serialized engine.
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes()[self.serialized_engine_offset..]
+    }
+}
+
+impl Drop for CompiledRules {
+    fn drop(&mut self) {
+        // SAFETY: The caller of `rust_content_blocker_create` promises that `release` takes `context`.
+        unsafe { (self.release)(self.context) };
+    }
 }
 
 #[derive(Default)]
@@ -41,18 +103,49 @@ fn as_str(bytes: ak::Span<'_, u8>) -> Option<&str> {
 }
 
 fn string_to_ffi(string: String) -> ContentBlockerString {
-    if string.is_empty() {
+    bytes_to_ffi(string.into_bytes())
+}
+
+fn bytes_to_ffi(bytes: Vec<u8>) -> ContentBlockerString {
+    if bytes.is_empty() {
         return ContentBlockerString {
             data: std::ptr::null_mut(),
             length: 0,
         };
     }
 
-    let bytes = Box::leak(string.into_bytes().into_boxed_slice());
+    let bytes = Box::leak(bytes.into_boxed_slice());
     let data = bytes.as_mut_ptr();
     let length = bytes.len();
 
     ContentBlockerString { data, length }
+}
+
+fn line_looks_like_supported_cosmetic_rule(line: &str) -> bool {
+    let line = line.trim_ascii();
+    if line.is_empty() || line.starts_with('!') || line.starts_with('[') {
+        return false;
+    }
+
+    let Some(sharp_index) = line.find('#') else {
+        return false;
+    };
+    let Some(between_sharps_length) = line[sharp_index + 1..].find('#') else {
+        return false;
+    };
+
+    let mut between_sharps = &line[sharp_index + 1..sharp_index + 1 + between_sharps_length];
+    if let Some(rest) = between_sharps.strip_prefix('@') {
+        if sharp_index == 0 {
+            return false;
+        }
+        between_sharps = rest;
+    }
+    if let Some(rest) = between_sharps.strip_prefix('?') {
+        between_sharps = rest;
+    }
+
+    between_sharps.is_empty()
 }
 
 fn for_each_selector_list_item(selector: &str, mut callback: impl FnMut(&str)) {
@@ -163,6 +256,23 @@ impl GenericSelectorListRules {
         selector_list_rules
     }
 
+    fn from_selector_lists(selector_lists: &str) -> Self {
+        let mut selector_list_rules = Self::default();
+        for selector in selector_lists.lines() {
+            selector_list_rules.add_selector(selector);
+        }
+        selector_list_rules
+    }
+
+    fn selector_lists(&self) -> BTreeSet<&str> {
+        self.always_needed
+            .iter()
+            .chain(self.by_class.values().flatten())
+            .chain(self.by_id.values().flatten())
+            .map(String::as_str)
+            .collect()
+    }
+
     fn add_selector(&mut self, selector: &str) {
         let mut selector_list_item_count = 0;
         let mut has_unkeyable_item = false;
@@ -264,6 +374,75 @@ impl GenericSelectorListRules {
     }
 }
 
+/// Whether `text` leaves no string or bracket open, and has no braces, at-keywords, comments or unquoted URLs outside its
+/// strings. So, in a style sheet, it can't end the rule that it's part of, or change what the rules after it mean.
+fn is_self_contained(text: &str) -> bool {
+    let mut open_brackets = Vec::new();
+    let mut quote = None;
+    // NB: What follows "url(" isn't tokenized as usual: A quote in it needn't start a string.
+    let mut name = String::new();
+    let mut name_has_escape = false;
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == '\\' {
+            if characters.next().is_none() {
+                return false;
+            }
+            name_has_escape = true;
+            continue;
+        }
+        if matches!(character, '\n' | '\r' | '\u{c}') {
+            return false;
+        }
+        if quote.is_some() {
+            if quote == Some(character) {
+                quote = None;
+            }
+            continue;
+        }
+        if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') || !character.is_ascii() {
+            name.push(character);
+            continue;
+        }
+        if name_has_escape && matches!(character, ' ' | '\t') {
+            // NB: A space can be the end of an escape, rather than of the name.
+            continue;
+        }
+        match character {
+            '"' | '\'' => quote = Some(character),
+            '(' if name_has_escape || name.eq_ignore_ascii_case("url") => return false,
+            '(' => open_brackets.push(')'),
+            '[' => open_brackets.push(']'),
+            ')' | ']' if open_brackets.pop() != Some(character) => return false,
+            '{' | '}' | '@' => return false,
+            '/' if characters.peek() == Some(&'*') => return false,
+            '<' if characters.peek() == Some(&'!') => return false,
+            _ => {}
+        }
+        name.clear();
+        name_has_escape = false;
+    }
+    quote.is_none() && open_brackets.is_empty()
+}
+
+/// Whether a style sheet can have a rule with this selector and style from a filter list. Filter lists can restyle an
+/// element, but can't make the page load anything.
+fn is_cosmetic_rule_allowed(selector: &str, style: &str) -> bool {
+    const LOADING_FUNCTIONS: [&str; 4] = ["url(", "src(", "image(", "image-set("];
+    // NB: Escapes could spell the name of any function.
+    if style.contains('\\') || !is_self_contained(selector) || !is_self_contained(style) {
+        return false;
+    }
+    // The page's own style can use a custom property in a function that loads what a string names.
+    // A value can have semicolons of its own, so a string anywhere in the style counts.
+    let sets_custom_property = style.split(';').any(|part| part.trim_start().starts_with("--"));
+    if sets_custom_property && style.contains(['"', '\'']) {
+        return false;
+    }
+    let style = style.to_ascii_lowercase();
+    !LOADING_FUNCTIONS.iter().any(|function| style.contains(function))
+}
+
 fn cosmetic_css_for_url(engine: &ContentBlockerEngine, url: &str, classes: &[&str], ids: &[&str]) -> String {
     let resources = engine.engine.url_cosmetic_resources(url);
     let mut selectors = resources.hide_selectors;
@@ -296,6 +475,7 @@ fn cosmetic_css_for_url(engine: &ContentBlockerEngine, url: &str, classes: &[&st
         }
     }
 
+    selector_styles.retain(|(selector, style)| is_cosmetic_rule_allowed(selector, style));
     selector_styles.sort_unstable();
     selector_styles.dedup();
 
@@ -360,6 +540,13 @@ impl adblock::url_parser::ResolvesDomain for LibUrlDomainResolver {
     }
 }
 
+/// Every process that compiles or uses rules needs the resolver: the adblock crate panics without one.
+#[cfg(not(test))]
+fn set_domain_resolver() {
+    // NB: Only the first call sets it; later ones get theirs back, as the same one is set already.
+    let _ = adblock::url_parser::set_domain_resolver(Box::new(LibUrlDomainResolver));
+}
+
 fn redirect_resources() -> [Resource; 6] {
     fn resource(name: &str, aliases: &[&str], mime: MimeType, content: &str) -> Resource {
         Resource {
@@ -388,29 +575,141 @@ fn redirect_resources() -> [Resource; 6] {
     ]
 }
 
-/// An engine for `rules`, which C++ frees with `rust_content_blocker_free`, or null where the rules are not UTF-8.
+/// Whether the rule adds a policy to a page that has the page's violations reported somewhere. Filter lists can restrict
+/// what a page does, but can't have reports about it sent.
+fn adds_policy_with_reports(line: &str) -> bool {
+    // OPTIMIZATION: Few rules add a policy, and parsing every rule twice is expensive.
+    if !line.contains("csp") {
+        return false;
+    }
+    let Ok(ParsedLine::Network(filter)) = parse_filter(line, false, ParseOptions::default()) else {
+        return false;
+    };
+    filter.is_csp()
+        && filter.modifier_option.is_some_and(|policies| {
+            policies
+                .split([',', ';'])
+                .filter_map(|directive| directive.split_ascii_whitespace().next())
+                .any(|name| name.eq_ignore_ascii_case("report-uri") || name.eq_ignore_ascii_case("report-to"))
+        })
+}
+
+fn network_and_cosmetic_filters(rules: &str) -> FilterSet {
+    let mut allowed_rules = String::with_capacity(rules.len());
+    for line in rules.lines().filter(|line| !adds_policy_with_reports(line)) {
+        allowed_rules.push_str(line);
+        allowed_rules.push('\n');
+    }
+    let mut filter_set = FilterSet::new(false);
+    filter_set.add_filter_list(allowed_rules, ParseOptions::default());
+    filter_set
+}
+
+/// The compiled form of `rules`, which C++ frees with `rust_content_blocker_free_string`. Empty where the rules are not
+/// UTF-8.
 #[unsafe(no_mangle)]
-pub extern "C" fn rust_content_blocker_create(rules: ak::Span<'_, u8>) -> *mut ContentBlockerEngine {
+pub extern "C" fn rust_content_blocker_compile(rules: ak::Span<'_, u8>) -> ContentBlockerString {
     abort_on_panic(|| {
         let Some(rules) = as_str(rules) else {
+            return ContentBlockerString::default();
+        };
+
+        let generic_selector_list_rules = GenericSelectorListRules::from_rules(rules);
+        let mut selector_lists = String::new();
+        for selector in generic_selector_list_rules.selector_lists() {
+            selector_lists.push_str(selector);
+            selector_lists.push('\n');
+        }
+        let Ok(selector_lists_length) = u32::try_from(selector_lists.len()) else {
+            return ContentBlockerString::default();
+        };
+        let Some(serialized_engine_offset) = serialized_engine_offset(selector_lists.len()) else {
+            return ContentBlockerString::default();
+        };
+
+        #[cfg(not(test))]
+        set_domain_resolver();
+
+        let filter_set = network_and_cosmetic_filters(rules);
+        let serialized_engine = adblock::engine::Engine::new_with_filter_set(filter_set).serialize();
+
+        let mut compiled_rules = Vec::with_capacity(serialized_engine_offset + serialized_engine.len());
+        let has_cosmetic_rules = rules.split('\n').any(line_looks_like_supported_cosmetic_rule);
+        compiled_rules.extend_from_slice(&[u8::from(has_cosmetic_rules), 0, 0, 0]);
+        compiled_rules.extend_from_slice(&selector_lists_length.to_le_bytes());
+        compiled_rules.extend_from_slice(selector_lists.as_bytes());
+        compiled_rules.resize(serialized_engine_offset, 0);
+        compiled_rules.extend_from_slice(&serialized_engine);
+        bytes_to_ffi(compiled_rules)
+    })
+}
+
+/// An engine that reads the compiled rules in place, which C++ frees with `rust_content_blocker_free`, or null where the
+/// compiled rules are not valid. Calls `release` with `context` when it no longer reads the compiled rules, which is
+/// before it returns where it returns null.
+///
+/// # Safety
+/// - `data` must be valid for reads of `length` bytes, and aligned to 8 bytes
+/// - those bytes must not change, and must stay valid until `release` is called with `context`
+/// - any thread must be able to call `release`
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rust_content_blocker_create(
+    data: *const u8,
+    length: usize,
+    context: *mut c_void,
+    release: unsafe extern "C" fn(*mut c_void),
+) -> *mut ContentBlockerEngine {
+    abort_on_panic(|| {
+        let mut compiled_rules = CompiledRules {
+            data,
+            length,
+            serialized_engine_offset: 0,
+            context,
+            release,
+        };
+        assert!(data.addr().is_multiple_of(SERIALIZED_ENGINE_ALIGNMENT));
+
+        let bytes = compiled_rules.bytes();
+        let Some((header, rest)) = bytes.split_at_checked(COMPILED_RULES_HEADER_LENGTH) else {
             return std::ptr::null_mut();
         };
+        let has_cosmetic_rules = header[0] != 0;
+        let selector_lists_length = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+        let Some(selector_lists) = rest
+            .get(..selector_lists_length)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        else {
+            return std::ptr::null_mut();
+        };
+        let generic_selector_list_rules = GenericSelectorListRules::from_selector_lists(selector_lists);
+        let Some(serialized_engine_offset) = serialized_engine_offset(selector_lists_length) else {
+            return std::ptr::null_mut();
+        };
+        if serialized_engine_offset > length {
+            return std::ptr::null_mut();
+        }
+        compiled_rules.serialized_engine_offset = serialized_engine_offset;
 
-        // NB: Only the first call sets it; later ones get theirs back, as the same one is set already.
         #[cfg(not(test))]
-        let _ = adblock::url_parser::set_domain_resolver(Box::new(LibUrlDomainResolver));
+        set_domain_resolver();
 
-        let mut filter_set = adblock::lists::FilterSet::new(false);
-        filter_set.add_filter_list(rules.to_string(), adblock::lists::ParseOptions::default());
-        let mut engine = adblock::engine::Engine::new_with_filter_set(filter_set);
+        let mut engine = adblock::engine::Engine::default();
+        // SAFETY: The caller promises that the compiled rules do not change while the engine reads them.
+        if unsafe { engine.deserialize_from_owner(compiled_rules) }.is_err() {
+            return std::ptr::null_mut();
+        }
         engine.use_resources(redirect_resources());
-        let generic_selector_list_rules = GenericSelectorListRules::from_rules(rules);
-        let engine = ContentBlockerEngine {
+        Box::into_raw(Box::new(ContentBlockerEngine {
             engine,
             generic_selector_list_rules,
-        };
-        Box::into_raw(Box::new(engine))
+            has_cosmetic_rules,
+        }))
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_content_blocker_has_cosmetic_rules(engine: Option<&ContentBlockerEngine>) -> bool {
+    abort_on_panic(|| engine.is_some_and(|engine| engine.has_cosmetic_rules))
 }
 
 /// # Safety
@@ -566,7 +865,7 @@ pub unsafe extern "C" fn rust_content_blocker_free_string(data: *mut u8, length:
 
 #[cfg(test)]
 mod tests {
-    use super::redirect_resources;
+    use super::{adds_policy_with_reports, is_cosmetic_rule_allowed, redirect_resources};
     use adblock::engine::Engine;
     use adblock::lists::FilterSet;
     use adblock::request::Request;
@@ -584,6 +883,75 @@ mod tests {
     fn set_domain_resolver() {
         // NB: The tests share the resolver, which the first of them sets.
         let _ = adblock::url_parser::set_domain_resolver(Box::new(LastTwoLabels));
+    }
+
+    #[test]
+    fn cosmetic_rules_stay_within_their_own_rule() {
+        for (selector, allowed) in [
+            ("#a > .b, c::before", true),
+            (r#"a[title="}{ /* ( "]:not([href='"'])"#, true),
+            (r"#a\{b", true),
+            ("a[href*='@']", true),
+            (r"a\@b", true),
+            ("a { color: red } b", false),
+            (r#"@import "style.css"; a"#, false),
+            ("a[style*='url(']:not(.b)", true),
+            (r".a\:b:not(.c\(d)", true),
+            (r#"a:is(url(b"){} c{}"))"#, false),
+            (r#"a:is(URL(b"){} c{}"))"#, false),
+            (r#"a:is(u\72 l(b"){} c{}"))"#, false),
+            (r#"<!--url(b"){} c{}")"#, false),
+            ("a /* b", false),
+            ("a:not(.b", false),
+            ("a[b]]", false),
+            ("a[b)", false),
+            (r#"a[b="c]"#, false),
+            (r"a\", false),
+        ] {
+            assert_eq!(is_cosmetic_rule_allowed(selector, "color: red"), allowed, "{selector}");
+        }
+    }
+
+    #[test]
+    fn cosmetic_rules_do_not_set_custom_properties_to_strings() {
+        for (style, allowed) in [
+            ("--width: 0 !important", true),
+            ("content: 'text'", true),
+            ("width: var(--width, 0)", true),
+            ("--image: 'image.png'", false),
+            ("color: red;\t--image: \"image.png\" 1x", false),
+            ("color: red; --image: 1x, 'image.png'; width: 0", false),
+            ("--image: if(media(print): 1; else: 'image.png')", false),
+        ] {
+            assert_eq!(is_cosmetic_rule_allowed("a", style), allowed, "{style}");
+        }
+    }
+
+    #[test]
+    fn rules_cannot_add_policies_with_reports() {
+        for (rule, adds_reports) in [
+            ("||example.com^$csp=script-src 'none'", false),
+            ("||example.com^$csp=report-uri https://example.org/", true),
+            (
+                "||example.com^$csp=script-src 'none'; report-uri https://example.org/",
+                true,
+            ),
+            ("||example.com^$csp=script-src 'none';REPORT-TO group", true),
+            ("||example.com^$csp=script-src 'none';\treport-uri\t/reports", true),
+            (
+                "||example.com^$third-party,csp=img-src 'none'; report-to group,domain=example.net",
+                true,
+            ),
+            ("  ||example.com^$csp=report-uri /reports  ", true),
+            ("@@||example.com^$csp=report-uri /reports", true),
+            ("||example.com^$csp=script-src report-uri.example.org", false),
+            ("||example.com^$csp=script-src 'report-sample'", false),
+            ("||example.com/csp/report-uri^", false),
+            ("||example.com^$csp", false),
+            ("example.com###csp-report-uri", false),
+        ] {
+            assert_eq!(adds_policy_with_reports(rule), adds_reports, "{rule}");
+        }
     }
 
     #[test]

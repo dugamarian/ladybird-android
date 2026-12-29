@@ -192,6 +192,8 @@ public:
 
     GC::Ref<HTML::LocalNavigable> local_traversable() const;
     bool has_local_traversable() const;
+    // The tab's document, or null if another process hosts it.
+    GC::Ptr<DOM::Document> local_top_level_document() const;
     GC::RootVector<GC::Ref<HTML::LocalNavigable>> local_roots() const;
     Vector<GC::Root<HTML::LocalNavigable>> hosted_navigables() const;
     GC::Ptr<HTML::Navigable> navigable_with_id(HTML::CrossProcessId) const;
@@ -766,6 +768,7 @@ private:
         Optional<UniqueNodeID> node_id;
         ScreenshotOrigin origin { ScreenshotOrigin::Document };
     };
+    void cancel_queued_screenshots();
     Queue<ScreenshotTask> m_screenshot_tasks;
 
     bool m_is_scripting_enabled { true };
@@ -1121,6 +1124,7 @@ public:
     virtual void page_did_remove_blob_url_entries(HTML::EnvironmentSettingsObject const&, [[maybe_unused]] Vector<Utf16String> const& urls) { }
     virtual void page_did_retain_blob_url_token([[maybe_unused]] HTML::CrossProcessId navigable_id, [[maybe_unused]] URL::BlobURLEntry::Token token) { }
     virtual Optional<FileAPI::SerializedBlobURLEntry> page_did_request_blob_url_entry([[maybe_unused]] Utf16String const& url, [[maybe_unused]] Optional<URL::BlobURLEntry::Token> token) { return {}; }
+    virtual Optional<URL::Origin> page_did_request_blob_url_entry_origin([[maybe_unused]] Utf16String const& url) { return {}; }
     virtual void page_did_update_indexed_database([[maybe_unused]] String const& url, [[maybe_unused]] IndexedDB::TransactionChanges const&) { }
     virtual void page_did_update_resource_count(i32) { }
     struct NewWebViewResult {

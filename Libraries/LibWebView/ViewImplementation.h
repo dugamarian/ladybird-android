@@ -242,6 +242,7 @@ public:
     void did_cancel_loading(Badge<CanonicalNavigable>, bool canceled_navigation);
     void did_stop_loading(Badge<CanonicalTraversable>, bool stopped_navigation);
     void did_change_ongoing_navigation(Badge<CanonicalNavigable>);
+    void did_change_which_server_navigation_waits_for(Badge<NavigationLoader, NavigationParamsCreation>);
     void did_change_active_document(Badge<CanonicalTraversable>);
 
     void set_text_fragment_indication_visibility(Badge<WebContentPage>, bool);
@@ -335,6 +336,7 @@ public:
     void set_has_system_focus(bool);
 
     void load_from_browser_ui(URL::URL const&, Web::Bindings::NavigationHistoryBehavior = Web::Bindings::NavigationHistoryBehavior::Auto);
+    void load_for_extension(URL::URL const&);
 
     // Shown by about:certificate so only the user, never a web page, can answer it.
     struct CertificateWarning {
@@ -654,9 +656,9 @@ public:
     void authentication_closed(AuthenticationRequestId, Optional<AuthenticationStore::Credentials>);
     // Nothing unless the page is covered, which it stays for as long as anything keeps this.
     RefPtr<PageCoverHold> page_cover_hold() const { return m_page_cover_hold.strong_ref(); }
-    void color_picker_update(Optional<Color> picked_color, Web::HTML::ColorPickerUpdateState state);
-    void date_picker_closed(Optional<Utf16String> picked_value);
-    void file_picker_closed(Vector<Web::HTML::SelectedFile> selected_files);
+    void color_picker_update(u64 picker_id, Optional<Color> picked_color, Web::HTML::ColorPickerUpdateState state);
+    void date_picker_closed(u64 picker_id, Optional<Utf16String> picked_value);
+    void file_picker_closed(u64 picker_id, Vector<Web::HTML::SelectedFile> selected_files);
     void select_dropdown_closed(u64 request_id, Optional<u32> const& selected_item_id);
 
     void copy_selection();
@@ -666,6 +668,9 @@ public:
     // Used by platform input methods to drive marked/preedit-text composition, and to query the on-screen caret
     // position for placing IME overlays.
     struct InputMethodState {
+        // The most code units that a renderer reports on each side of the cursor.
+        static constexpr size_t MAX_SURROUNDING_TEXT_LENGTH = 1024;
+
         bool is_enabled { false };
         // The focused field holds sensitive data, such as a password.
         bool is_sensitive { false };
@@ -889,8 +894,12 @@ public:
     // go of the pointer as the lock ends. The host of the document that locks the pointer, which the UI names to the
     // user, is empty for an opaque origin.
     Function<void(bool locked, String const& host)> on_pointer_lock_change;
-    Function<void(Color current_color)> on_request_color_picker;
-    Function<void(Utf16String const& input_type, Utf16String const& value, Utf16String const& minimum, Utf16String const& maximum)> on_request_date_picker;
+    Function<void(u64 picker_id, Color current_color)> on_request_color_picker;
+    // The page whose picker is open is gone, so nothing waits for an answer.
+    Function<void()> on_withdraw_color_picker;
+    Function<void()> on_withdraw_date_picker;
+    Function<void()> on_withdraw_file_picker;
+    Function<void(u64 picker_id, Utf16String const& input_type, Utf16String const& value, Utf16String const& minimum, Utf16String const& maximum)> on_request_date_picker;
     Function<void(WebContentPage& requesting_page, u64 request_id, Web::HTML::CrossProcessId document_id)> on_request_geolocation_position;
     Function<void(WebContentPage& requesting_page, u64 request_id)> on_cancel_geolocation_position_request;
     Function<void(WebContentPage& requesting_page, u64 request_id, Web::HTML::CrossProcessId document_id)> on_start_geolocation_position_watch;
@@ -921,7 +930,7 @@ public:
     Function<void(PinPromptReason, String const& rp_id, Function<void(Optional<String>)> on_pin)> on_request_pin;
     Function<void(PasskeyMessage, String const& rp_id)> on_show_passkey_message;
     Function<void(TabIndicator, bool visible)> on_tab_indicator_change;
-    Function<void(Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles)> on_request_file_picker;
+    Function<void(u64 picker_id, Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles)> on_request_file_picker;
     Function<void(Gfx::IntPoint position, Utf16String const& message)> on_show_validation_message;
     Function<void(u64 request_id, Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> items)> on_request_select_dropdown;
     Function<void()> on_close_select_dropdown;
@@ -1075,6 +1084,10 @@ protected:
     void for_each_process_that_discarding_ends(Function<void(WebContentClient&)> const&) const;
     Optional<URL::URL const&> browser_ui_load_url() const;
     void update_displayed_url();
+    // Nothing draws in a new tab, nor in a crashed one until another document is active in it.
+    bool page_can_draw() const;
+    void start_browser_ui_load_timer();
+    void stop_showing_overdue_load();
     void did_start_navigation();
     void did_finish_navigation();
     void did_end_uncommitted_navigation(StringView reason);
@@ -1145,6 +1158,12 @@ protected:
     void update_audibility();
     void update_capture(CaptureDevice);
 
+    // Whether the address bar shows the URL of a navigation while it's pending, over a page that can still draw.
+    enum class ShowPendingURL : u8 {
+        No,
+        Yes,
+    };
+
     // A navigation to make again on reload: one the user stopped before its document was activated, or one a crash cut
     // short. It's made again from the source it was first made from, when it has one (a javascript: URL has none).
     struct NavigationToRetry {
@@ -1152,8 +1171,9 @@ protected:
         Optional<Web::HTML::PreparedNavigationDescriptor> navigation;
         // Whether the user started the navigation to retry in the browser's UI, which the retry is then too.
         StartedInBrowserUI started_in_browser_ui { StartedInBrowserUI::No };
+        ShowPendingURL show_pending_url { ShowPendingURL::No };
     };
-    void load(Web::HTML::PreparedNavigationDescriptor, Optional<WebContentPage::SourceOfNavigation>, StartedInBrowserUI);
+    void load(Web::HTML::PreparedNavigationDescriptor, Optional<WebContentPage::SourceOfNavigation>, StartedInBrowserUI, ShowPendingURL);
     Optional<NavigationToRetry> navigation_to_retry_for_ongoing_navigation() const;
     void retry_navigation(NavigationToRetry, Web::Bindings::NavigationHistoryBehavior);
 
@@ -1202,12 +1222,19 @@ protected:
     IsPrivate m_is_private { IsPrivate::No };
     NonnullRefPtr<BrowsingSession> m_session;
 
-    // A load the browser's UI started, whose URL the address bar shows while it is the ongoing navigation.
+    // A load the browser's UI carries out, for the user or for a page. While it is the ongoing navigation, a crash of the
+    // tab's process is taken for a failure to load its URL. The page in the tab can keep the load from completing, so if
+    // that takes longer than the timer allows, not counting the time spent waiting for a server of the site that the address
+    // bar shows, the address bar shows the page's own URL again.
     struct BrowserUILoad {
         Utf16String navigation_id;
         URL::URL url;
+        ShowPendingURL show_pending_url;
+        bool has_begun { false };
+        bool is_overdue { false };
     };
     Optional<BrowserUILoad> m_browser_ui_load;
+    RefPtr<Core::Timer> m_browser_ui_load_timer;
     URL::URL m_displayed_url { URL::about_blank() };
     bool m_text_fragment_indication_is_visible { false };
     String m_echo_server_hostname;
@@ -1333,6 +1360,11 @@ protected:
     Optional<ClipboardWrite> m_last_clipboard_write_by_a_page;
     void finish_input_event(PendingInputEvent const&, Web::EventResult);
     void send_queued_input_events();
+    enum class FinishDroppedInput : bool {
+        No,
+        Yes,
+    };
+    void drop_input_events_if(Function<bool(PendingInputEvent const&)> const& should_drop, FinishDroppedInput);
     void send_input_event(size_t index);
     bool may_scroll_for_key_event_in_compositor(size_t index) const;
     Optional<size_t> index_of_input_in_flight_giving_user_activation_to(WebContentPage const&) const;
@@ -1567,8 +1599,11 @@ protected:
     Web::ViewportIsFullscreen m_is_fullscreen { Web::ViewportIsFullscreen::No };
 
     RefPtr<WebContentPage> m_color_picker_page;
+    u64 m_color_picker_id { 0 };
     RefPtr<WebContentPage> m_date_picker_page;
+    u64 m_date_picker_id { 0 };
     RefPtr<WebContentPage> m_file_picker_page;
+    u64 m_file_picker_id { 0 };
     RefPtr<WebContentPage> m_select_dropdown_page;
     u64 m_select_dropdown_page_request_id { 0 };
     Optional<Web::PageId> m_closed_select_dropdown_page_id;

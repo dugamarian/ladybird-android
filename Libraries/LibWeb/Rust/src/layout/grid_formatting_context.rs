@@ -2995,7 +2995,6 @@ impl<'pass> GridFormattingContext<'pass> {
     /// Whether the automatic sizes of a non-replaced item with a preferred aspect ratio are stretched in the row axis
     /// when the columns are sized again, so that its inline size contributions follow its row through the ratio.
     fn item_inline_size_follows_row_size(&self, item: GridItem) -> bool {
-        let style = self.item_style(item);
         let facts = self.item_facts(item);
         facts.has_preferred_aspect_ratio()
             && !facts.is_replaced_box()
@@ -3005,8 +3004,7 @@ impl<'pass> GridFormattingContext<'pass> {
                 self.item_alignment(item, Axis::Row).position,
                 SelfPosition::Normal | SelfPosition::Stretch
             )
-            && !style.margin_top().is_auto()
-            && !style.margin_bottom().is_auto()
+            && (self.grid_item_is_subgridded(item, Axis::Row) || !self.item_has_auto_margin_in_rows(item))
     }
 
     // https://drafts.csswg.org/css-grid-2/#algo-overview
@@ -3114,6 +3112,11 @@ impl<'pass> GridFormattingContext<'pass> {
                 cells.has_definite_block_size = false;
             });
         }
+        // NB: Sizing the items made the free space their auto margins absorb part of their margins. That space is no part
+        //     of their contributions.
+        for &index in &candidates {
+            self.resolve_metrics_of_item(index, Axis::Column);
+        }
         // NB: Both contributions feed the column sizing, so either changing counts.
         let contributions = |context: &Self| -> Vec<(CssPixels, CssPixels)> {
             candidates
@@ -3144,6 +3147,7 @@ impl<'pass> GridFormattingContext<'pass> {
             }
             return;
         }
+        self.resolve_item_metrics(Axis::Column);
         self.run_track_sizing(Axis::Column);
         self.resolve_item_metrics(Axis::Column);
         self.resolve_item_sizes(Axis::Column);
@@ -3760,21 +3764,22 @@ impl<'pass> GridFormattingContext<'pass> {
         )
     }
 
-    /// Whether the grid container's maximum size in an axis is an intrinsic sizing keyword, or a calc-size() of one,
-    /// that cannot resolve while the grid measures its intrinsic size, which that keyword would measure again.
     fn maximum_size_is_unresolvable_during_measurement(&self, axis: Axis) -> bool {
         let style = self.container_style;
         let maximum = axis.select(style.max_width(), style.max_height());
         if !maximum.is_intrinsic_sizing_constraint() {
             return false;
         }
-        if !axis.is_column() && self.own_block_size_is_being_measured() {
-            return true;
-        }
-        self.container_available_space()
+        // Sizing the columns can require sizing the rows, whose intrinsic maximum needs the columns again.
+        // Only an inline maximum the caller has already measured can limit that intrinsic inline size.
+        if self
+            .container_available_space()
             .inline_size
             .is_intrinsic_sizing_constraint()
-            && maximum.calc_size().is_some()
+        {
+            return !axis.is_column() || self.maximum_inline_size_resolved_by_caller.is_none();
+        }
+        !axis.is_column() && self.own_block_size_is_being_measured()
     }
 
     fn own_block_size_is_being_measured(&self) -> bool {
@@ -5112,6 +5117,13 @@ impl<'pass> GridFormattingContext<'pass> {
     }
 
     fn item_is_stretched(&self, item: GridItem, axis: Axis) -> bool {
+        // https://drafts.csswg.org/css-grid-2/#subgrid-box-alignment
+        // The subgrid is always stretched in its subgridded dimension(s): the align-self/justify-self properties on it
+        // are ignored, as are any specified width/height constraints.
+        // NB: So its auto margins have no free space to absorb there.
+        if self.grid_item_is_subgridded(item, axis) {
+            return true;
+        }
         let style = self.item_style(item);
         let has_auto_margin = if axis.is_column() {
             style.margin_left().is_auto() || style.margin_right().is_auto()
@@ -5523,7 +5535,9 @@ impl<'pass> GridFormattingContext<'pass> {
         let mut transferred_block_size = None;
         // NB: The sizing of a replaced element resolves a calc-size() with an auto basis itself.
         let mut size_resolved_calc_size = false;
-        let size = if self.replaced_item_is_explicitly_stretched(item, axis) {
+        // NB: A subgrid is stretched in its subgridded axes even if it has a preferred aspect ratio.
+        let size = if self.grid_item_is_subgridded(item, axis) || self.replaced_item_is_explicitly_stretched(item, axis)
+        {
             containing - self.item_margin_box_start(item, axis) - self.item_margin_box_end(item, axis)
         } else if self.size_transfers_from_stretched_size(item, axis)
             && (!axis.is_column() || self.transfer_stretched_block_sizes)
@@ -8701,14 +8715,14 @@ pub(crate) fn expand_standalone(
 pub(crate) fn count_subgrid_line_name_lists(source: TrackListSource<'_>, list: ComputedGridTrackList) -> usize {
     let mut count = 0usize;
     source.for_each_entry(list, |_index, entry| match entry.kind {
-        kind if kind == ComputedGridTrackEntryKind::LineNames as u8 => count += 1,
+        kind if kind == ComputedGridTrackEntryKind::LineNames as u8 => count = count.saturating_add(1),
         kind if kind == ComputedGridTrackEntryKind::Repeat as u8 => {
             let nested = count_subgrid_line_name_lists(source, entry.repeat_list);
-            count += if entry.repeat_type == REPEAT_FIXED {
+            count = count.saturating_add(if entry.repeat_type == REPEAT_FIXED {
                 nested.saturating_mul(entry.repeat_count)
             } else {
                 nested
-            };
+            });
         }
         _ => {}
     });
@@ -8716,7 +8730,10 @@ pub(crate) fn count_subgrid_line_name_lists(source: TrackListSource<'_>, list: C
 }
 
 pub(crate) fn automatic_subgrid_span(source: TrackListSource<'_>, list: ComputedGridTrackList) -> usize {
-    count_subgrid_line_name_lists(source, list).saturating_sub(1).max(1)
+    // https://drafts.csswg.org/css-grid-2/#overlarge-grids
+    count_subgrid_line_name_lists(source, list)
+        .saturating_sub(1)
+        .clamp(1, MAX_GRID_LINE_NUMBER as usize)
 }
 
 fn expand_subgrid_names(
@@ -8726,18 +8743,13 @@ fn expand_subgrid_names(
     line_index: &mut usize,
     names_left: &mut usize,
 ) {
-    let entries = {
-        let mut entries: Vec<(u32, &ComputedGridTrackEntry)> = Vec::new();
-        source.for_each_entry(list, |index, entry| entries.push((index, entry)));
-        entries
-    };
-
-    for (position, (_entry_index, entry)) in entries.iter().enumerate() {
+    source.for_each_entry(list, |_index, entry| {
+        if *line_index >= lines.len() {
+            return;
+        }
         match entry.kind {
             kind if kind == ComputedGridTrackEntryKind::LineNames as u8 => {
-                if let Some(line) = lines.get_mut(*line_index) {
-                    extend_line_names(line, source.names(entry), names_left);
-                }
+                extend_line_names(&mut lines[*line_index], source.names(entry), names_left);
                 *line_index += 1;
             }
             kind if kind == ComputedGridTrackEntryKind::Repeat as u8 => {
@@ -8750,22 +8762,14 @@ fn expand_subgrid_names(
                         // subgrid's specified grid span, falling back to 0 if the span is already
                         // fulfilled.
                         let per_repeat = count_subgrid_line_name_lists(source, entry.repeat_list);
-                        let remaining = entries[position + 1..]
-                            .iter()
-                            .map(|(_, entry)| match entry.kind {
-                                kind if kind == ComputedGridTrackEntryKind::LineNames as u8 => 1,
-                                kind if kind == ComputedGridTrackEntryKind::Repeat as u8 => {
-                                    count_subgrid_line_name_lists(source, entry.repeat_list)
-                                        * if entry.repeat_type == REPEAT_FIXED {
-                                            entry.repeat_count
-                                        } else {
-                                            1
-                                        }
-                                }
-                                _ => 0,
-                            })
-                            .sum::<usize>();
-                        if per_repeat > 0 && *line_index < lines.len() && lines.len() - *line_index > remaining {
+                        let remaining = count_subgrid_line_name_lists(
+                            source,
+                            ComputedGridTrackList {
+                                first_entry: entry.next_sibling,
+                                ..list
+                            },
+                        );
+                        if per_repeat > 0 && lines.len() - *line_index > remaining {
                             (lines.len() - *line_index - remaining) / per_repeat
                         } else {
                             0
@@ -8783,7 +8787,7 @@ fn expand_subgrid_names(
             }
             _ => {}
         }
-    }
+    });
 }
 
 pub(crate) fn expand_subgrid<'pass>(

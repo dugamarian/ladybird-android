@@ -320,7 +320,7 @@ void NavigationLoader::did_create_navigation_params(NavigationPopulationResult r
     m_page_cover_hold = creation->take_page_cover_hold();
     did_finish_navigation_params_creation(move(result), WebDriverBiDi::navigable_id(navigable));
 
-    if (!acquire_response_body_fetched_through(creation->response_body_client(), creation->response_body_request(), creation->same_site_context())) {
+    if (!acquire_response_body_fetched_through(creation->response_body_client(), creation->response_body_request(), creation->same_site_context(), creation->network_isolation_key())) {
         complete_population(nullptr);
         return;
     }
@@ -329,7 +329,26 @@ void NavigationLoader::did_create_navigation_params(NavigationPopulationResult r
         complete_population(nullptr);
         return;
     }
+    set_is_waiting_for_response_body(false);
     process_navigation_response();
+}
+
+Optional<URL::URL const&> NavigationLoader::url_awaited_from_server() const
+{
+    if (m_is_waiting_for_response_body)
+        return m_request.history_entry.url;
+    if (m_navigation_params_creation)
+        return m_navigation_params_creation->url_being_fetched();
+    return {};
+}
+
+void NavigationLoader::set_is_waiting_for_response_body(bool is_waiting)
+{
+    m_is_waiting_for_response_body = is_waiting;
+    if (!m_navigable || !m_navigable->is_top_level_traversable())
+        return;
+    if (auto view = m_navigable->top_level_traversable().view(); view.has_value())
+        view->did_change_which_server_navigation_waits_for({});
 }
 
 bool NavigationLoader::navigation_response_is_current() const
@@ -483,6 +502,7 @@ void NavigationLoader::load_document()
         return;
     }
 
+    set_is_waiting_for_response_body(true);
     if (auto body = result().navigation_params.get<NavigationParams>().service_worker_response_body) {
         body->read_prefix(bytes_to_read->byte_count, [weak_this = make_weak_ptr()](Optional<ReadonlyBytes> prefix) {
             auto self = weak_this.strong_ref();
@@ -537,6 +557,8 @@ void NavigationLoader::did_decide_response_handling(Web::HTML::NavigationRespons
     if (!m_navigable)
         return;
     NonnullRefPtr protector = *this;
+    if (m_is_waiting_for_response_body)
+        set_is_waiting_for_response_body(false);
 
     handling.visit(
         [&](Web::HTML::NavigationResponseHandledAsADownload) {
@@ -806,7 +828,7 @@ Optional<Web::HTML::NavigationErrorPage> NavigationLoader::check_whether_the_res
     return Web::HTML::NavigationErrorPage { .failed_url = response_url, .message = blocked_with.release_value() };
 }
 
-bool NavigationLoader::acquire_response_body_fetched_through(RefPtr<PartitionedRequestServerClient> client, RefPtr<Requests::Request> request, HTTP::Cookie::SameSiteContext same_site_context)
+bool NavigationLoader::acquire_response_body_fetched_through(RefPtr<PartitionedRequestServerClient> client, RefPtr<Requests::Request> request, HTTP::Cookie::SameSiteContext same_site_context, Optional<HTTP::NetworkIsolationKey> network_isolation_key)
 {
     VERIFY(m_result.has_value());
     VERIFY(!m_response_body_request);
@@ -828,6 +850,7 @@ bool NavigationLoader::acquire_response_body_fetched_through(RefPtr<PartitionedR
     m_response_body_request_server = request_server;
     m_response_body_transfer_lease = transfer_lease;
     m_same_site_context = same_site_context;
+    m_network_isolation_key = move(network_isolation_key);
     return true;
 }
 
@@ -839,6 +862,7 @@ Optional<NavigationLoader::ResponseBodyForDownload> NavigationLoader::response_b
         .transfer_lease = *m_response_body_transfer_lease,
         .owner_client_id = m_response_body_request->request_server_client_id(),
         .same_site_context = m_same_site_context,
+        .network_isolation_key = m_network_isolation_key,
     };
 }
 

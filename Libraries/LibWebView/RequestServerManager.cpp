@@ -54,6 +54,11 @@ RequestServerInstance::RequestServerInstance(BrowsingSession& session, Optional<
 
 RequestServerInstance::~RequestServerInstance() = default;
 
+bool RequestServerInstance::has_client_or_ui_client(int client_id) const
+{
+    return has_client(client_id) || (m_ui_client && m_ui_client->request_server_client_id() == client_id);
+}
+
 bool RequestServerInstance::navigation_client_matches(int client_id, Optional<u64> performance_owner, Optional<NavigationFrame> frame) const
 {
     auto client = m_navigation_clients.get(client_id);
@@ -169,9 +174,7 @@ ErrorOr<NonnullRefPtr<RequestServerInstance>> RequestServerManager::instance_for
 RefPtr<RequestServerInstance> RequestServerManager::instance_for_client(int client_id)
 {
     for (auto& instance : m_instances) {
-        if (instance->has_client(client_id))
-            return instance;
-        if (instance->m_ui_client && instance->m_ui_client->request_server_client_id() == client_id)
+        if (instance->has_client_or_ui_client(client_id))
             return instance;
     }
     return nullptr;
@@ -238,7 +241,7 @@ ErrorOr<void> RequestServerManager::launch_process(RequestServerInstance& instan
         if (auto instance = weak_instance.strong_ref())
             the().did_reach_host(*instance, host, location);
     };
-    Application::the().configure_request_server_control_client(*control_client);
+    Application::the().configure_request_server_control_client(*control_client, instance);
 
     for (auto const& exception : instance.session()->trusted_certificates)
         control_client->async_trust_certificate(exception.host, exception.port, exception.fingerprint, exception.errors, exception.error_details);
@@ -312,6 +315,8 @@ void RequestServerManager::retire_without_delay_once_disconnected(int client_id)
 
 void RequestServerManager::client_disconnected(RequestServerInstance& instance, int client_id)
 {
+    if (!instance.has_client_or_ui_client(client_id))
+        return;
     Application::the().did_disconnect_request_server_client(client_id);
     instance.m_client_ids.remove(client_id);
     instance.m_fallback_client_sites.remove(client_id);

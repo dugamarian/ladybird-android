@@ -1331,6 +1331,17 @@ unsafe extern "C" fn create_canvas_2d_surface(
 ) -> *const PaintingSurface {
     std::ptr::null()
 }
+unsafe extern "C" fn keep_canvas_2d_resources(
+    _: *mut c_void,
+    _: u64,
+    _: ak::Span<'_, u64>,
+    _: ak::Span<'_, u64>,
+    _: *mut usize,
+    _: *mut FfiCppObject,
+) {
+}
+unsafe extern "C" fn set_canvas_2d_resources(_: *mut c_void, _: u64, _: *const c_void) {}
+unsafe extern "C" fn submit_gpu_work_without_waiting(_: *mut c_void) {}
 unsafe extern "C" fn begin_canvas_2d_painting(
     _: *mut c_void,
     _: u64,
@@ -1347,7 +1358,6 @@ unsafe extern "C" fn write_pixels(
     _: ak::Span<'_, u32>,
     _: IntPoint,
     _: IntSize,
-    _: u8,
     _: Web_Bindings_PredefinedColorSpace,
 ) {
 }
@@ -1501,6 +1511,9 @@ pub(crate) fn software_raster_host() -> RasterHost {
         begin_staged_rasterization,
         finish_staged_rasterization,
         create_canvas_2d_surface,
+        keep_canvas_2d_resources,
+        set_canvas_2d_resources,
+        submit_gpu_work_without_waiting,
         begin_canvas_2d_painting,
         canvas_2d_took_up_video_frame_on_gpu,
         write_pixels,

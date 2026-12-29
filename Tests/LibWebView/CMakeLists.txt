@@ -8,6 +8,7 @@ if (BUILD_TESTING AND NOT WIN32)
         ladybird_python_test(test-iframe-console.py ARGS $<TARGET_FILE:ladybird>)
         ladybird_python_test(test-console-previews.py ARGS $<TARGET_FILE:ladybird>)
         ladybird_python_test(test-console-output-escapes-control-characters.py ARGS $<TARGET_FILE:ladybird>)
+        ladybird_python_test(test-terminal-control-characters.py ARGS $<TARGET_FILE:ladybird>)
         ladybird_python_test(test-hub-launcher-exit.py ARGS $<TARGET_FILE:Hub>)
         ladybird_python_test(test-message-port-collection.py ARGS $<TARGET_FILE:WebDriver>)
         ladybird_python_test(test-shared-stylesheet-memory.py ARGS $<TARGET_FILE:WebDriver> TIMEOUT 180)
@@ -188,10 +189,13 @@ if (NOT WIN32)
         TestApplicationDestruction.cpp
         TestAutocomplete.cpp
         TestBeforeUnload.cpp
+        TestBlockedResources.cpp
         TestBrowserHistoryTraversal.cpp
+        TestBrowserPageNavigation.cpp
         TestChildFrameReports.cpp
         TestCompositorRelaunchFailure.cpp
         TestCompositorStartup.cpp
+        TestPickers.cpp
         TestCrashOverlay.cpp
         TestCrashReportSubmission.cpp
         TestExtensionCommands.cpp
@@ -212,6 +216,7 @@ if (NOT WIN32)
         TestInspectDOMTree.cpp
         TestLinkHoverStatus.cpp
         TestLocalFileNavigation.cpp
+        TestMessagesToUnloadedPage.cpp
         TestNavigationDownloads.cpp
         TestNavigationFetch.cpp
         TestNavigationRequestServerClients.cpp

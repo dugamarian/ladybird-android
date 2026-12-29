@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::aia::{AiaCollector, apply_aia_verification};
+use crate::aia::{AiaCollector, Peer, apply_aia_verification};
 use crate::certificate_exceptions::has_any_certificate_exception;
 use crate::curl::{self, Easy};
 use crate::curl_sys::*;
@@ -203,6 +203,19 @@ fn curl_uses_openssl() -> bool {
     })
 }
 
+fn supports_https_proxies() -> bool {
+    curl::version_info().features & CURL_VERSION_HTTPS_PROXY != 0
+}
+
+/// Has the handle trust the root certificates in the file, for sites and proxies alike. Returns a `CURLcode`.
+pub fn trust_root_certificates_in(easy: &Easy, certificate_path: &CStr) -> c_int {
+    let result = easy.set_string(CURLOPT_CAINFO, certificate_path.to_bytes());
+    if result != CURLE_OK || !supports_https_proxies() {
+        return result;
+    }
+    easy.set_string(CURLOPT_PROXY_CAINFO, certificate_path.to_bytes())
+}
+
 /// Sets what the handle offers in its TLS handshakes. `configure_certificate_verification()` does this as well.
 /// Returns a `CURLcode`.
 pub fn configure_tls_handshake(easy: &Easy) -> c_int {
@@ -212,7 +225,7 @@ pub fn configure_tls_handshake(easy: &Easy) -> c_int {
         return CURLE_OK;
     }
 
-    let supports_https_proxies = curl::version_info().features & CURL_VERSION_HTTPS_PROXY != 0;
+    let supports_https_proxies = supports_https_proxies();
     let set_cipher_suites = |option, proxy_option, cipher_suites: &CStr| {
         // The host's configuration enables none of our cipher suites, so its own list stays.
         if cipher_suites.is_empty() {
@@ -254,6 +267,15 @@ pub fn configure_certificate_verification(easy: &Easy, collector: &Rc<AiaCollect
     let result = configure_tls_handshake(easy);
     if result != CURLE_OK {
         return result;
+    }
+
+    // libcurl calls the SSL context callback for connections to a proxy too, without saying so. So have it name the
+    // highest TLS version for those alone, which changes nothing about them, and which peer_of() looks for.
+    if supports_https_proxies() {
+        let result = easy.set_long(CURLOPT_PROXY_SSLVERSION, CURL_SSLVERSION_MAX_TLSV1_3);
+        if result != CURLE_OK {
+            return result;
+        }
     }
 
     // Exceptions may allow another host name, so our OpenSSL verifier must check names instead of curl.
@@ -342,6 +364,19 @@ unsafe extern "C" fn verify_server_certificate_has_subject_alt_name(
     0
 }
 
+/// Whose certificate the connections of an SSL context verify, see `configure_certificate_verification()`.
+///
+/// # Safety
+/// `ssl_context` must be a live SSL context.
+unsafe fn peer_of(ssl_context: *mut SSL_CTX) -> Peer {
+    // SAFETY: The caller gave a live context.
+    if unsafe { SSL_CTX_get_max_proto_version(ssl_context) } == TLS1_3_VERSION {
+        Peer::Proxy
+    } else {
+        Peer::Site
+    }
+}
+
 /// The `CURLOPT_SSL_CTX_FUNCTION` callback, which libcurl calls with each SSL context it makes for a handle. The
 /// collector arrives as `CURLOPT_SSL_CTX_DATA`, and is null on handles that lack AIA state.
 ///
@@ -406,10 +441,14 @@ unsafe extern "C" fn configure_ssl_context(
     if !aia_collector.is_null() {
         let collector = aia_collector.cast::<AiaCollector>().cast_const();
         // SAFETY: The context is alive, and the caller gave a collector that an Rc owns.
-        unsafe { apply_aia_verification(ssl_context, collector) };
-        // The user decided on the certificates that have exceptions.
+        let peer = unsafe {
+            let peer = peer_of(ssl_context);
+            apply_aia_verification(ssl_context, collector, peer);
+            peer
+        };
+        // The user decided on the certificates that have exceptions, which cover a site alone.
         // SAFETY: As above.
-        if !unsafe { &*collector }.checks_host_name.get() {
+        if peer == Peer::Proxy || !unsafe { &*collector }.checks_host_name.get() {
             // SAFETY: The context is alive.
             unsafe { crate::network_guards::require_certificate_transparency(ssl_context) };
         }

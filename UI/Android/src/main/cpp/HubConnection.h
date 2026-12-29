@@ -123,9 +123,11 @@ private:
     virtual void view_request_confirm(u64, Utf16String) override;
     virtual void view_request_prompt(u64, Utf16String, Utf16String) override;
     virtual void view_request_select_dropdown(u64, u64, Gfx::IntRect, float, Vector<Web::HTML::SelectItem>) override;
-    virtual void view_request_file_picker(u64, Web::HTML::FileFilter, Web::HTML::AllowMultipleFiles) override;
-    virtual void view_request_color_picker(u64, Color) override;
-    virtual void view_request_date_picker(u64, Utf16String, Utf16String, Utf16String, Utf16String) override;
+    virtual void view_request_file_picker(u64, u64, Web::HTML::FileFilter, Web::HTML::AllowMultipleFiles) override;
+    virtual void view_request_color_picker(u64, u64, Color) override;
+    virtual void view_request_date_picker(u64, u64, Utf16String, Utf16String, Utf16String, Utf16String) override;
+    virtual void view_withdraw_color_picker(u64) override;
+    virtual void view_withdraw_date_picker(u64) override;
     virtual void view_request_permission(u64, u64, WebView::PermissionPromptRequest) override;
     virtual void view_cancel_permission_prompt(u64, WebView::PermissionPromptRequest) override;
     virtual void view_find_in_page(u64, size_t, Optional<size_t>) override;

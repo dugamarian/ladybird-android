@@ -544,7 +544,7 @@ static Utf16String utf16_string_from_jstring(JNIEnv* env, jstring string)
 }
 
 // The files' names and their file descriptors, which this takes over. The Hub reads them.
-LADYBIRD_JNI(void, nativeFilePickerClosed, JNIEnv* env, jobject, jlong instance, jobjectArray names, jintArray fds)
+LADYBIRD_JNI(void, nativeFilePickerClosed, JNIEnv* env, jobject, jlong instance, jlong picker_id, jobjectArray names, jintArray fds)
 {
     auto count = env->GetArrayLength(fds);
     Vector<jint> descriptors;
@@ -557,28 +557,28 @@ LADYBIRD_JNI(void, nativeFilePickerClosed, JNIEnv* env, jobject, jlong instance,
         files.empend(utf16_string_from_jstring(env, name), IPC::File::adopt_fd(descriptors[i]));
         env->DeleteLocalRef(name);
     }
-    view_from(instance).file_picker_closed(move(files));
+    view_from(instance).file_picker_closed(static_cast<u64>(picker_id), move(files));
 }
 
-LADYBIRD_JNI(void, nativeColorPickerUpdate, JNIEnv*, jobject, jlong instance, jint argb)
+LADYBIRD_JNI(void, nativeColorPickerUpdate, JNIEnv*, jobject, jlong instance, jlong picker_id, jint argb)
 {
-    view_from(instance).color_picker_update(Color::from_bgra(static_cast<u32>(argb) | 0xff000000));
+    view_from(instance).color_picker_update(static_cast<u64>(picker_id), Color::from_bgra(static_cast<u32>(argb) | 0xff000000));
 }
 
-LADYBIRD_JNI(void, nativeColorPickerClosed, JNIEnv*, jobject, jlong instance, jboolean picked, jint argb)
+LADYBIRD_JNI(void, nativeColorPickerClosed, JNIEnv*, jobject, jlong instance, jlong picker_id, jboolean picked, jint argb)
 {
     Optional<Color> color;
     if (picked)
         color = Color::from_bgra(static_cast<u32>(argb) | 0xff000000);
-    view_from(instance).color_picker_closed(color);
+    view_from(instance).color_picker_closed(static_cast<u64>(picker_id), color);
 }
 
-LADYBIRD_JNI(void, nativeDatePickerClosed, JNIEnv* env, jobject, jlong instance, jstring value)
+LADYBIRD_JNI(void, nativeDatePickerClosed, JNIEnv* env, jobject, jlong instance, jlong picker_id, jstring value)
 {
     Optional<Utf16String> picked;
     if (value)
         picked = utf16_string_from_jstring(env, value);
-    view_from(instance).date_picker_closed(move(picked));
+    view_from(instance).date_picker_closed(static_cast<u64>(picker_id), move(picked));
 }
 
 // Outcomes as Web::Permissions::PromptOutcome has them.

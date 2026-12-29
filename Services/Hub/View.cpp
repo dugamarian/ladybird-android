@@ -479,6 +479,9 @@ void View::forward_callbacks_to_ui(bool is_tab)
     };
 
     on_request_color_picker = forward_event<Messages::HubClient::ViewRequestColorPicker>(*this);
+    on_withdraw_color_picker = forward_event<Messages::HubClient::ViewWithdrawColorPicker>(*this);
+    on_withdraw_date_picker = forward_event<Messages::HubClient::ViewWithdrawDatePicker>(*this);
+    on_withdraw_file_picker = forward_event<Messages::HubClient::ViewWithdrawFilePicker>(*this);
 
     on_request_paste_confirmation = [this](Function<void(bool)> on_answer) {
         auto* ui = ConnectionFromUI::the();
@@ -590,6 +593,8 @@ void View::push_state_to_ui()
         return;
 
     auto event = MUST(Messages::HubClient::ViewStateChanged::static_encode(view_id(), current_state()));
+    if (!ConnectionFromUI::can_send(event))
+        return;
     auto attachments = IPC::release_raw_attachments(event.take_attachments());
     FFI::hub_send_view_state(&ui->service(), view_id(), event.data().span(), attachments);
 }

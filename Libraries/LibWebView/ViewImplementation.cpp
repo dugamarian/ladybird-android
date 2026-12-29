@@ -27,6 +27,7 @@
 #include <LibURL/InternalURLs.h>
 #include <LibWebCommon/CSS/SystemColor.h>
 #include <LibWebCommon/Geolocation/GeolocationPositionErrorCode.h>
+#include <LibWebCommon/HTML/URLLength.h>
 #include <LibWebCommon/Infra/Strings.h>
 #include <LibWebCommon/Loader/ContentBlocking.h>
 #include <LibWebCommon/Loader/DownloadFilename.h>
@@ -35,6 +36,7 @@
 #include <LibWebCommon/WebDriver/Screenshot.h>
 #include <LibWebCommon/WebView/Utilities.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/CanonicalNavigation.h>
 #include <LibWebView/CanonicalSessionHistoryEntry.h>
 #include <LibWebView/CrashReportOutbox.h>
 #include <LibWebView/CrashReportReview.h>
@@ -220,6 +222,10 @@ ViewImplementation::~ViewImplementation()
     on_dismiss_passkey_prompt = nullptr;
     on_request_pin = nullptr;
     on_show_passkey_message = nullptr;
+    // Nor does the frontend take back what the view asked it, as those requests went with it.
+    on_withdraw_color_picker = nullptr;
+    on_withdraw_date_picker = nullptr;
+    on_withdraw_file_picker = nullptr;
     answer_pending_console_input_completions();
     TabPerformanceMonitor::forget_view(view_id());
     // Leave the views before the permission manager hears: a one-time grant that ends with this view has it revoke
@@ -534,7 +540,57 @@ Optional<URL::URL const&> ViewImplementation::browser_ui_load_url() const
 
 void ViewImplementation::did_change_ongoing_navigation(Badge<CanonicalNavigable>)
 {
+    if (browser_ui_load_url().has_value())
+        m_browser_ui_load->has_begun = true;
+    else if (m_browser_ui_load.has_value() && m_browser_ui_load->has_begun && m_browser_ui_load_timer)
+        m_browser_ui_load_timer->stop();
     update_displayed_url();
+}
+
+void ViewImplementation::did_change_which_server_navigation_waits_for(Badge<NavigationLoader, NavigationParamsCreation>)
+{
+    if (!browser_ui_load_url().has_value())
+        return;
+    auto navigation = traversable().navigation_with_id(m_browser_ui_load->navigation_id);
+    auto loader = navigation ? navigation->loader() : nullptr;
+    auto awaited_url = loader ? loader->url_awaited_from_server() : Optional<URL::URL const&> {};
+    auto const& shown_url = m_browser_ui_load->url;
+    if (!awaited_url.has_value() || !(awaited_url->equals(shown_url, URL::ExcludeFragment::Yes) || awaited_url->origin().is_schemelessly_same_site(shown_url.origin()))) {
+        start_browser_ui_load_timer();
+        return;
+    }
+    if (m_browser_ui_load_timer)
+        m_browser_ui_load_timer->stop();
+    m_browser_ui_load->is_overdue = false;
+    update_displayed_url();
+}
+
+void ViewImplementation::start_browser_ui_load_timer()
+{
+    static constexpr auto TIME_LIMIT = AK::Duration::from_seconds(2);
+
+    if (m_browser_ui_load->show_pending_url == ShowPendingURL::No || m_browser_ui_load->is_overdue)
+        return;
+    if (!m_browser_ui_load_timer) {
+        m_browser_ui_load_timer = Core::Timer::create_single_shot(TIME_LIMIT, [this] {
+            m_browser_ui_load->is_overdue = true;
+            stop_showing_overdue_load();
+        });
+    }
+    // A redirect from one site to another doesn't give the load more time.
+    if (!m_browser_ui_load_timer->is_active())
+        m_browser_ui_load_timer->start();
+}
+
+void ViewImplementation::stop_showing_overdue_load()
+{
+    if (!m_browser_ui_load.has_value() || !m_browser_ui_load->is_overdue || !page_can_draw())
+        return;
+    update_displayed_url();
+    // NB: The UI shows the URL that the user entered on its own, so it also has to hear of a URL that never changed here,
+    //     as when the load hasn't begun yet.
+    if (!m_browser_ui_load->has_begun && m_browser_ui_load->url != m_displayed_url && on_url_change)
+        on_url_change(m_displayed_url);
 }
 
 void ViewImplementation::did_change_active_document(Badge<CanonicalTraversable>)
@@ -551,14 +607,24 @@ void ViewImplementation::did_change_active_document(Badge<CanonicalTraversable>)
         set_favicon({});
         did_update_url();
     });
+    stop_showing_overdue_load();
     if (on_find_in_page)
         on_find_in_page(0, {});
+}
+
+bool ViewImplementation::page_can_draw() const
+{
+    if (traversable().has_page_standing_in_for_lost_document())
+        return false;
+    return !traversable().active_document().is_initial_about_blank() || traversable().is_created_by_web_content();
 }
 
 void ViewImplementation::update_displayed_url()
 {
     auto displayed_url = url();
-    if (auto browser_ui_load_url = this->browser_ui_load_url(); browser_ui_load_url.has_value())
+    // NB: Until its document is replaced, a page can still draw whatever it wants, so the address bar keeps naming the page
+    //     while a navigation that it started is pending.
+    if (auto browser_ui_load_url = this->browser_ui_load_url(); browser_ui_load_url.has_value() && (!page_can_draw() || (m_browser_ui_load->show_pending_url == ShowPendingURL::Yes && !m_browser_ui_load->is_overdue)))
         displayed_url = *browser_ui_load_url;
     // NB: The page that the view shows is covered, so that it is not taken for the one that asks to sign in.
     if (m_url_of_the_navigation_that_covers_the_page.has_value())
@@ -1102,38 +1168,59 @@ void ViewImplementation::load_from_browser_ui(URL::URL const& url, Web::Bindings
     if (NavigationDiagnostics::is_enabled())
         NavigationDiagnostics::record(m_view_id, "browser-ui-load"sv, MUST(String::formatted("url={} replace={} before=({})", NavigationDiagnostics::describe_url(url), history_handling == Web::Bindings::NavigationHistoryBehavior::Replace ? "yes"sv : "no"sv, m_external_url_request_policy.describe_state())));
     m_external_url_request_policy.cancel_authentication_return();
-    load(traversable().prepare_navigation(url, {}, history_handling), {}, StartedInBrowserUI::Yes);
+    load(traversable().prepare_navigation(url, {}, history_handling), {}, StartedInBrowserUI::Yes, ShowPendingURL::Yes);
+}
+
+void ViewImplementation::load_for_extension(URL::URL const& url)
+{
+    // NB: An extension can load a URL that a page gave it.
+    load(traversable().prepare_navigation(url), {}, StartedInBrowserUI::Yes, ShowPendingURL::No);
 }
 
 // A navigation a page asked the browser's UI to start for it — a link opened with a middle-click, e.g. — whose
 // source is still that page.
 void ViewImplementation::load(WebContentPage::NavigationFromPage navigation)
 {
-    load(move(navigation.descriptor), move(navigation.source), StartedInBrowserUI::No);
+    load(move(navigation.descriptor), move(navigation.source), StartedInBrowserUI::No, ShowPendingURL::No);
 }
 
 void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation)
 {
-    load(move(navigation), {}, StartedInBrowserUI::No);
+    load(move(navigation), {}, StartedInBrowserUI::No, ShowPendingURL::Yes);
 }
 
-void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation, Optional<WebContentPage::SourceOfNavigation> source, StartedInBrowserUI started_in_browser_ui)
+void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation, Optional<WebContentPage::SourceOfNavigation> source, StartedInBrowserUI started_in_browser_ui, ShowPendingURL show_pending_url)
 {
     // NB: A page can't have the browser's UI load a file: URL that its own navigation couldn't.
     if (navigation.url.scheme() == "file"sv && navigation.source_snapshot_params.fetch_client.has_value()) {
         if (!source.has_value() || source->may_read_local_file == MayReadLocalFile::No)
             return;
     }
+    if (source.has_value() && !source->may_navigate_to(navigation.url))
+        return;
+
+    // AD-HOC: See is_url_too_long_to_navigate_to(). The navigation only fails, and the view stays as it is.
+    if (Web::HTML::is_url_too_long_to_navigate_to(navigation.url)) {
+        traversable().begin_navigation(move(navigation));
+        return;
+    }
 
     if (on_before_browser_initiated_navigation)
         on_before_browser_initiated_navigation();
 
-    prepare_for_navigation_after_crash(NavigationToRetry { navigation.url, prepare_navigation_to_retry(navigation), started_in_browser_ui });
+    prepare_for_navigation_after_crash(NavigationToRetry { navigation.url, prepare_navigation_to_retry(navigation), started_in_browser_ui, show_pending_url });
     m_last_stopped_navigation.clear();
     if (navigation.url.scheme() != "javascript"sv) {
         if (navigation.url.fragment().has_value() && navigation.url.fragment()->contains(":~:"sv))
             m_text_fragment_indication_is_visible = true;
-        m_browser_ui_load = BrowserUILoad { navigation.navigation_id, navigation.url };
+        auto replaces_shown_url = show_pending_url == ShowPendingURL::No && m_browser_ui_load.has_value()
+            && m_browser_ui_load->show_pending_url == ShowPendingURL::Yes && !m_browser_ui_load->has_begun && page_can_draw();
+        if (replaces_shown_url && on_url_change)
+            on_url_change(m_displayed_url);
+        m_browser_ui_load = BrowserUILoad { navigation.navigation_id, navigation.url, show_pending_url };
+        if (m_browser_ui_load_timer)
+            m_browser_ui_load_timer->stop();
+        start_browser_ui_load_timer();
     }
     traversable().begin_navigation(move(navigation), move(source), started_in_browser_ui);
     if (traversable().has_uncommitted_navigation())
@@ -1167,6 +1254,8 @@ void ViewImplementation::open_url_in_new_tab(URL::URL const& url, Web::HTML::Act
 
 void ViewImplementation::open_navigation_in_new_tab(WebContentPage::NavigationFromPage navigation, Web::HTML::ActivateTab activate_tab)
 {
+    if (!navigation.source.may_navigate_to(navigation.descriptor.url))
+        return;
     if (!is_url_handled_internally(navigation.descriptor.url)) {
         handle_external_url_from_user_input(navigation.descriptor.url);
         return;
@@ -1182,6 +1271,8 @@ void ViewImplementation::open_navigation_in_new_tab(WebContentPage::NavigationFr
 
 void ViewImplementation::open_navigation_in_new_window(WebContentPage::NavigationFromPage navigation, IsPrivate is_private)
 {
+    if (!navigation.source.may_navigate_to(navigation.descriptor.url))
+        return;
     if (!is_url_handled_internally(navigation.descriptor.url)) {
         handle_external_url_from_user_input(navigation.descriptor.url);
         return;
@@ -1802,6 +1893,9 @@ void ViewImplementation::enqueue_input_event(Web::InputEvent event)
 // Input waits for the compositor to finish scrolling for a key, so later input cannot overtake it.
 void ViewImplementation::send_queued_input_events()
 {
+    // A page whose process is gone still displays the tab until another page takes its place.
+    drop_input_events_if([](auto const& pending) { return !pending.endpoint->is_open(); }, FinishDroppedInput::Yes);
+
     bool awaiting_scroll_change = false;
     bool has_earlier_pinch_yet_to_zoom = false;
     for (size_t index = 0; index < m_pending_input_events.size(); ++index) {
@@ -2455,17 +2549,23 @@ bool ViewImplementation::take_input_to_open_link_in_new_tab(Badge<WebContentPage
 
 void ViewImplementation::did_lose_input_event_endpoint(Badge<WebContentPage>, WebContentPage& page, WebContentProcessLost process_lost)
 {
+    drop_input_events_if([&](auto const& pending) { return pending.endpoint.ptr() == &page; },
+        process_lost == WebContentProcessLost::Yes ? FinishDroppedInput::No : FinishDroppedInput::Yes);
+    send_queued_input_events();
+}
+
+void ViewImplementation::drop_input_events_if(Function<bool(PendingInputEvent const&)> const& should_drop, FinishDroppedInput finish_dropped_input)
+{
     Vector<PendingInputEvent> dropped;
     m_pending_input_events.remove_all_matching([&](PendingInputEvent& pending) {
-        if (pending.endpoint.ptr() != &page)
+        if (!should_drop(pending))
             return false;
         auto event_id = Web::input_event_id(pending.event);
         m_inputs_to_open_links_in_new_tabs.remove_all_matching([&](auto const& input) { return input.event_id == event_id; });
-        if (process_lost == WebContentProcessLost::No && (pending.event.has<Web::KeyEvent>() || pending.event.has<Web::MouseEvent>()))
+        if (finish_dropped_input == FinishDroppedInput::Yes && (pending.event.has<Web::KeyEvent>() || pending.event.has<Web::MouseEvent>()))
             dropped.append(move(pending));
         return true;
     });
-    send_queued_input_events();
     if (dropped.is_empty())
         return;
 
@@ -3828,6 +3928,9 @@ void ViewImplementation::request_style_sheet_source(Web::CSS::StyleSheetIdentifi
 // was blocked is kept short, each host and kind listed once.
 static constexpr size_t MAX_BLOCKED_RESOURCES = 100;
 
+// DNS allows no longer name, even with a trailing dot, so nothing loads from such a host.
+static constexpr size_t MAX_BLOCKED_RESOURCE_HOST_LENGTH = 254;
+
 static StringView known_blocked_resource_kind(StringView kind)
 {
     static constexpr Array kinds { "Script"sv, "Image"sv, "Stylesheet"sv, "Font"sv, "Media"sv, "Frame"sv, "Request"sv };
@@ -3846,7 +3949,7 @@ void ViewImplementation::did_block_resource(Badge<WebContentPage>, URL::URL cons
     auto host = MUST(String::from_utf8(url.serialized_host()));
     auto resource_kind = known_blocked_resource_kind(kind);
     auto is_listed = any_of(m_blocked_resources, [&](auto const& resource) { return resource.host == host && resource.kind == resource_kind; });
-    if (host.is_empty() || is_listed)
+    if (host.is_empty() || host.byte_count() > MAX_BLOCKED_RESOURCE_HOST_LENGTH || is_listed)
         return;
 
     m_blocked_resources.append({ move(host), MUST(String::from_utf8(resource_kind)) });
@@ -4169,18 +4272,22 @@ static bool another_page_awaits(RefPtr<WebContentPage> const& owner, WebContentP
 
 void ViewImplementation::did_request_color_picker(Badge<WebContentPage>, WebContentPage& requesting_page, Color current_color)
 {
-    if (another_page_awaits(m_color_picker_page, requesting_page)) {
+    // That goes for the page that opened the picker, too: The UI would refuse it, and we'd forget whose picker is open.
+    if (m_color_picker_page && m_color_picker_page->is_open()) {
         requesting_page.async_color_picker_update({}, Web::HTML::ColorPickerUpdateState::Closed);
         return;
     }
     m_color_picker_page = requesting_page;
     if (on_request_color_picker)
-        on_request_color_picker(current_color);
+        on_request_color_picker(++m_color_picker_id, current_color);
 }
 
-void ViewImplementation::color_picker_update(Optional<Color> picked_color, Web::HTML::ColorPickerUpdateState state)
+void ViewImplementation::color_picker_update(u64 picker_id, Optional<Color> picked_color, Web::HTML::ColorPickerUpdateState state)
 {
-    NonnullRefPtr<WebContentPage> target = m_color_picker_page ? *m_color_picker_page : page();
+    // The UI may answer for a picker that was withdrawn before it heard so.
+    if (!m_color_picker_page || picker_id != m_color_picker_id)
+        return;
+    NonnullRefPtr<WebContentPage> target = *m_color_picker_page;
     if (state == Web::HTML::ColorPickerUpdateState::Closed)
         m_color_picker_page.clear();
     target->async_color_picker_update(picked_color, state);
@@ -4193,12 +4300,14 @@ void ViewImplementation::did_request_date_picker(Badge<WebContentPage>, WebConte
         return;
     }
     m_date_picker_page = requesting_page;
-    on_request_date_picker(input_type, value, minimum, maximum);
+    on_request_date_picker(++m_date_picker_id, input_type, value, minimum, maximum);
 }
 
-void ViewImplementation::date_picker_closed(Optional<Utf16String> picked_value)
+void ViewImplementation::date_picker_closed(u64 picker_id, Optional<Utf16String> picked_value)
 {
-    NonnullRefPtr<WebContentPage> target = m_date_picker_page ? *m_date_picker_page : page();
+    if (!m_date_picker_page || picker_id != m_date_picker_id)
+        return;
+    NonnullRefPtr<WebContentPage> target = *m_date_picker_page;
     m_date_picker_page.clear();
     target->async_date_picker_closed(move(picked_value));
 }
@@ -4211,12 +4320,14 @@ void ViewImplementation::did_request_file_picker(Badge<WebContentPage>, WebConte
     }
     m_file_picker_page = requesting_page;
     if (on_request_file_picker)
-        on_request_file_picker(accepted_file_types, allow_multiple_files);
+        on_request_file_picker(++m_file_picker_id, accepted_file_types, allow_multiple_files);
 }
 
-void ViewImplementation::file_picker_closed(Vector<Web::HTML::SelectedFile> selected_files)
+void ViewImplementation::file_picker_closed(u64 picker_id, Vector<Web::HTML::SelectedFile> selected_files)
 {
-    NonnullRefPtr<WebContentPage> target = m_file_picker_page ? *m_file_picker_page : page();
+    if (!m_file_picker_page || picker_id != m_file_picker_id)
+        return;
+    NonnullRefPtr<WebContentPage> target = *m_file_picker_page;
     m_file_picker_page.clear();
     target->async_file_picker_closed(move(selected_files));
 }
@@ -5294,6 +5405,17 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
 
 void ViewImplementation::did_lose_page(Badge<CanonicalTraversable>, WebContentPage& page, WebContentProcessLost process_lost)
 {
+    auto withdraw_picker_of_page = [&](RefPtr<WebContentPage>& picker_page, Function<void()>& on_withdraw) {
+        if (picker_page.ptr() != &page)
+            return;
+        picker_page.clear();
+        if (on_withdraw)
+            on_withdraw();
+    };
+    withdraw_picker_of_page(m_color_picker_page, on_withdraw_color_picker);
+    withdraw_picker_of_page(m_date_picker_page, on_withdraw_date_picker);
+    withdraw_picker_of_page(m_file_picker_page, on_withdraw_file_picker);
+
     bool lost_active_input_host = process_lost == WebContentProcessLost::Yes && !m_webdriver_input_commands.is_empty()
         && m_webdriver_input_commands.first().command.name != "element_click"sv
         && m_pending_webdriver_commands.contains(m_webdriver_input_commands.first().command_id)
@@ -5671,7 +5793,7 @@ JsonValue ViewImplementation::webdriver_session_history() const
     serialized.set("currentURL"sv, url().serialize());
     serialized.set("displayedURL"sv, m_displayed_url.serialize());
     serialized.set("title"sv, m_title.to_utf8());
-    serialized.set("webContentProcessID"sv, page().client().pid());
+    serialized.set("webContentProcessID"sv, page().is_open() ? JsonValue { page().client().pid() } : JsonValue {});
     serialized.set("backButtonEnabled"sv, m_can_navigate_back);
     serialized.set("forwardButtonEnabled"sv, m_can_navigate_forward);
     serialized.set("crashOverlayActive"sv, crash_overlay_active());
@@ -6109,14 +6231,15 @@ Optional<ViewImplementation::NavigationToRetry> ViewImplementation::navigation_t
         navigation = traversable().navigation_being_finalized();
     if (!navigation)
         return {};
-    return NavigationToRetry { navigation->current_url(), navigation->retry, navigation->started_in_browser_ui };
+    auto show_pending_url = m_browser_ui_load.has_value() && m_browser_ui_load->navigation_id == navigation->navigation_id ? m_browser_ui_load->show_pending_url : ShowPendingURL::No;
+    return NavigationToRetry { navigation->current_url(), navigation->retry, navigation->started_in_browser_ui, show_pending_url };
 }
 
 void ViewImplementation::retry_navigation(NavigationToRetry retry, Web::Bindings::NavigationHistoryBehavior history_handling)
 {
     // NB: A retry is a navigation that the user started in the browser's UI only if the one it retries was.
     if (!retry.navigation.has_value()) {
-        load(traversable().prepare_navigation(retry.url, {}, history_handling), {}, retry.started_in_browser_ui);
+        load(traversable().prepare_navigation(retry.url, {}, history_handling), {}, retry.started_in_browser_ui, retry.show_pending_url);
         return;
     }
     auto navigation = retry.navigation.release_value();
@@ -6127,12 +6250,12 @@ void ViewImplementation::retry_navigation(NavigationToRetry retry, Web::Bindings
         if (auto source_page = navigation.source_page_id.has_value() ? WebContentPage::page_with_id(*navigation.source_page_id) : nullptr)
             source = WebContentPage::find_source_of_navigation(source_page->client(), *fetch_client);
         if (!source.has_value() && navigation.url.scheme().is_one_of("http"sv, "https"sv)) {
-            load(traversable().prepare_navigation(retry.url, {}, history_handling), {}, retry.started_in_browser_ui);
+            load(traversable().prepare_navigation(retry.url, {}, history_handling), {}, retry.started_in_browser_ui, retry.show_pending_url);
             return;
         }
     }
     navigation.history_handling = history_handling;
-    load(move(navigation), move(source), retry.started_in_browser_ui);
+    load(move(navigation), move(source), retry.started_in_browser_ui, retry.show_pending_url);
 }
 
 void ViewImplementation::prepare_for_navigation_after_crash(Optional<NavigationToRetry> navigation_to_retry)
@@ -6634,6 +6757,9 @@ NonnullRefPtr<Core::Promise<LexicalPath>> ViewImplementation::take_screenshot(Sc
         break;
     }
 
+    if (!page().is_open())
+        return Core::Promise<LexicalPath>::rejected(Error::from_string_literal("The page has no process to paint a screenshot"));
+
     auto promise = Core::Promise<LexicalPath>::construct();
     m_pending_screenshot = promise;
     m_pending_screenshot_destination = move(destination);
@@ -6660,6 +6786,11 @@ NonnullRefPtr<Core::Promise<LexicalPath>> ViewImplementation::take_dom_node_scre
         // For simplicity, only allow taking one screenshot at a time for now. Revisit if we need
         // to allow spamming screenshot requests for some reason.
         promise->reject(Error::from_string_literal("A screenshot request is already in progress"));
+        return promise;
+    }
+
+    if (!page().is_open()) {
+        promise->reject(Error::from_string_literal("The page has no process to paint a screenshot"));
         return promise;
     }
 

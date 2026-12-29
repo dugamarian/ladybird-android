@@ -101,6 +101,8 @@ explains how releases are made.
   you to be signed in to the site gets the file.
 - A vertical drag scrolls immediately, without waiting for the page to answer.
 - The Ladybird engine as of the evening of 22 December 2026, which frees the memory of hidden tabs sooner.
+- The fixes of Ladybird 2026.52.1, released on 27 December 2026. Drawings in a page, such as charts, are only made once
+  something shows them, which saves work on pages that redraw them often.
 
 ### Fixed
 - Page content stays out of the clock and battery area when a site pins a toolbar inside a collapsed or
