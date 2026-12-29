@@ -63,6 +63,8 @@ target_link_libraries(compositorservice PRIVATE LibCore LibGfx LibImageDecoderCl
 if (ANDROID)
     # The Choreographer times frames to the display.
     target_sources(compositorservice PRIVATE VSyncSchedulerAndroid.cpp)
+    # The driver compiles WebGL's shaders on a thread of their own.
+    target_sources(compositorservice PRIVATE OtherGLThread.cpp)
     # Shaders that the GPU compiled are kept from one run to the next, and from one build to the next that builds the same
     # Skia, which the files that vcpkg builds it from name.
     target_sources(compositorservice PRIVATE PersistentShaderCache.cpp)

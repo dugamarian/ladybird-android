@@ -15,8 +15,8 @@ use libcompositing_rust::webgl::ImageSource;
 use libgfx_rust::{IntRect, IntSize};
 
 use super::host::{
-    ContextOptions, DefaultBuffers, ImageConversion, ImageConversionOutcome, ImageCopy, MappedMemory, PresentOutcome,
-    WebGLHost,
+    ContextOptions, DefaultBuffers, GlFunctionForObject, ImageConversion, ImageConversionOutcome, ImageCopy,
+    MappedMemory, PresentOutcome, WebGLHost,
 };
 use crate::host::WebContentClientId;
 
@@ -100,6 +100,9 @@ pub struct FakeHost {
     /// What another thread sends the image to that it converts, where the test has one.
     pub conversion_in_background: RefCell<Option<Receiver<ImageConversionOutcome>>>,
     pub now: Cell<Instant>,
+    /// Whether another thread takes the calls that it is given.
+    pub has_other_thread: Cell<bool>,
+    pub other_thread_calls_gl: Cell<bool>,
     /// How much time goes by each time that something looks at the clock.
     pub time_between_looks_at_clock: Cell<Duration>,
 }
@@ -121,6 +124,8 @@ impl Default for FakeHost {
             gpu_still_draws_presented_frame: Cell::new(false),
             conversion_in_background: RefCell::new(None),
             now: Cell::new(Instant::now()),
+            has_other_thread: Cell::new(false),
+            other_thread_calls_gl: Cell::new(false),
             time_between_looks_at_clock: Cell::new(Duration::ZERO),
         }
     }
@@ -151,8 +156,30 @@ impl WebGLHost for FakeHost {
     }
 
     fn make_webgl_context_current(&self, _: WebContentClientId, _: CanvasId) -> DefaultBuffers {
+        assert!(!self.other_thread_calls_gl.get(), "nothing waits for the other thread");
         record("host.make_current".into());
         self.defaults.get()
+    }
+
+    fn call_gl_on_other_thread(
+        &self,
+        _: WebContentClientId,
+        _: CanvasId,
+        function: GlFunctionForObject,
+        name: u32,
+    ) -> bool {
+        if !self.has_other_thread.get() {
+            return false;
+        }
+        record("host.call_on_other_thread".into());
+        // SAFETY: The functions of the tests only record that they are called.
+        unsafe { function(name) };
+        self.other_thread_calls_gl.set(true);
+        true
+    }
+
+    fn other_thread_calls_gl(&self) -> bool {
+        self.other_thread_calls_gl.get()
     }
 
     fn resolve_webgl_drawing_buffer(&self, _: WebContentClientId, _: CanvasId) {

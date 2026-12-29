@@ -1380,6 +1380,61 @@ fn a_call_about_a_program_waits_until_the_driver_linked_it() {
 }
 
 #[test]
+fn another_thread_makes_the_calls_that_compile_link_and_delete() {
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_shader_and_program(&host);
+    let other_canvas_id = contexts.create(&host, CLIENT, options(true)).unwrap().canvas_id;
+    take_calls();
+    host.has_other_thread.set(true);
+    DRIVER_IS_DONE.set(true);
+    let waits = Ok(Some(Pause::AwaitsWorkInBackground));
+    let records = [
+        record_of(&commands::CompileShader { shader: 1 }, InlineData::NONE),
+        record_of(&commands::Enable { cap: 1 }, InlineData::NONE),
+        record_of(&commands::LinkProgram { program: 2 }, InlineData::NONE),
+        record_of(&commands::Enable { cap: 2 }, InlineData::NONE),
+        record_of(&commands::DeleteProgram { program: 2 }, InlineData::NONE),
+    ];
+    assert_eq!(start_replay(&mut contexts, &host, canvas_id, &records, &[]), waits);
+    assert_eq!(take_calls()[1..], ["host.call_on_other_thread", "glCompileShader(1)"]);
+
+    // Nothing calls GL while the other thread does, for this context or another one.
+    let enable = [record_of(&commands::Enable { cap: 3 }, InlineData::NONE)];
+    assert_eq!(contexts.go_on_replaying(&host, CLIENT), waits);
+    assert!(take_calls().is_empty());
+    let other_client = WebContentClientId(CLIENT.0 + 1);
+    assert!(!contexts.has_contexts(other_client));
+
+    host.other_thread_calls_gl.set(false);
+    assert_eq!(contexts.go_on_replaying(&host, CLIENT), waits);
+    assert_eq!(
+        take_calls()[1..],
+        [
+            "glEnable(1)",
+            "glGetShaderiv(1, COMPLETION_STATUS)",
+            "host.call_on_other_thread",
+            "glLinkProgram(2)"
+        ]
+    );
+
+    // The batch is done with its last call, which the next one waits for.
+    host.other_thread_calls_gl.set(false);
+    assert_eq!(contexts.go_on_replaying(&host, CLIENT), Ok(None));
+    assert!(!contexts.is_replaying(CLIENT));
+    assert_eq!(take_calls().last().unwrap(), "glDeleteProgram(2)");
+    assert_eq!(start_replay(&mut contexts, &host, other_canvas_id, &enable, &[]), waits);
+    assert!(take_calls().is_empty());
+    host.other_thread_calls_gl.set(false);
+    assert_eq!(contexts.go_on_replaying(&host, CLIENT), Ok(None));
+    assert_eq!(take_calls()[1..], ["glEnable(3)"]);
+
+    // The program is gone, and GL finds out about a call for no object at once.
+    let link = [record_of(&commands::LinkProgram { program: 2 }, InlineData::NONE)];
+    assert_eq!(start_replay(&mut contexts, &host, canvas_id, &link, &[]), Ok(None));
+    assert_eq!(take_calls()[1..], ["glLinkProgram(0)"]);
+}
+
+#[test]
 fn a_replay_uploads_an_image_once_another_thread_converted_it() {
     let host = FakeHost::default();
     let (mut contexts, canvas_id) = contexts_with_one(&host, false);

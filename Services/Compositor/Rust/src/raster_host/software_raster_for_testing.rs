@@ -1367,6 +1367,12 @@ unsafe extern "C" fn create_webgl_context(_: *mut c_void, _: u64, _: CanvasId, _
 }
 unsafe extern "C" fn destroy_webgl_context(_: *mut c_void, _: u64, _: CanvasId) {}
 unsafe extern "C" fn make_webgl_context_current(_: *mut c_void, _: u64, _: CanvasId, _: *mut DefaultBuffers) {}
+unsafe extern "C" fn call_gl_on_other_thread(_: *mut c_void, _: u64, _: CanvasId, _: *const c_void, _: u32) -> bool {
+    false
+}
+unsafe extern "C" fn other_thread_calls_gl(_: *mut c_void) -> bool {
+    false
+}
 unsafe extern "C" fn resolve_webgl_drawing_buffer(_: *mut c_void, _: u64, _: CanvasId) {}
 unsafe extern "C" fn set_webgl_drawing_buffer_size(_: *mut c_void, _: u64, _: CanvasId, _: IntSize) {}
 unsafe extern "C" fn webgl_drawing_buffer_size(_: *mut c_void, _: u64, _: CanvasId, _: *mut IntSize) -> bool {
@@ -1503,6 +1509,8 @@ pub(crate) fn software_raster_host() -> RasterHost {
         create_webgl_context,
         destroy_webgl_context,
         make_webgl_context_current,
+        call_gl_on_other_thread,
+        other_thread_calls_gl,
         resolve_webgl_drawing_buffer,
         set_webgl_drawing_buffer_size,
         webgl_drawing_buffer_size,

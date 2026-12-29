@@ -1511,6 +1511,8 @@ RustFFI::FfiRasterHost CompositorState::raster_host(CompositorState& state)
             auto& gl_context = state_of(host).canvas_host_of(WebContentClientId { client }).webgl_context(canvas_id);
             gl_context.make_current();
             *defaults = { .framebuffer = gl_context.default_framebuffer(), .renderbuffer = gl_context.default_renderbuffer(), .resolve_framebuffer = gl_context.resolve_framebuffer() }; },
+        .call_gl_on_other_thread = [](void* host, u64 client, Compositing::CanvasId canvas_id, void const* function, u32 name) { return state_of(host).canvas_host_of(WebContentClientId { client }).webgl_context(canvas_id).call_on_other_thread(function, name); },
+        .other_thread_calls_gl = [](void*) { return OpenGLContext::is_other_thread_calling(); },
         .resolve_webgl_drawing_buffer = [](void* host, u64 client, Compositing::CanvasId canvas_id) { state_of(host).canvas_host_of(WebContentClientId { client }).webgl_context(canvas_id).resolve_drawing_buffer(); },
         .set_webgl_drawing_buffer_size = [](void* host, u64 client, Compositing::CanvasId canvas_id, Gfx::IntSize size) { state_of(host).canvas_host_of(WebContentClientId { client }).webgl_context(canvas_id).set_size(size); },
         .webgl_drawing_buffer_size = [](void* host, u64 client, Compositing::CanvasId canvas_id, Gfx::IntSize* size) {

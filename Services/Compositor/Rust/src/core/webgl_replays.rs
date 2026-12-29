@@ -9,9 +9,10 @@
 
 use super::CompositorCore;
 use crate::host::{Timer, WebContentClientId};
+use crate::webgl::host::WebGLHost;
 use crate::webgl::pausing::Pause;
 use ak::time::Duration;
-use libcompositing_rust::ipc_types::compositor_web_content_server::messages::WebglSyncCall;
+use libcompositing_rust::ipc_types::compositor_web_content_server::messages::{CreateWebglContext, WebglSyncCall};
 use libipc_rust::wire::decode_message_header;
 use libipc_rust::{Decoder, EndpointMessage};
 
@@ -22,6 +23,12 @@ impl CompositorCore {
     /// Whether the next message of the client has to wait for WebGL. The host is woken for the client later if so.
     pub fn webgl_holds_up_message(&self, client: WebContentClientId, message_id: i32, bytes: &[u8]) -> bool {
         if self.webgl_contexts().is_replaying(client) {
+            return true;
+        }
+        if self.raster().other_thread_calls_gl()
+            && (message_id == CreateWebglContext::MESSAGE_ID || self.webgl_contexts().has_contexts(client))
+        {
+            self.webgl_goes_on_after(client, Some(Pause::AwaitsWorkInBackground));
             return true;
         }
         if message_id != WebglSyncCall::MESSAGE_ID || !self.sync_call_has_to_wait(client, bytes) {

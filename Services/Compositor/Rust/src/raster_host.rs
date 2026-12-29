@@ -19,8 +19,8 @@ use crate::host::WebContentClientId;
 use crate::surfaces::painting_surface::{PaintingSurface, PixelRange, TargetState};
 use crate::surfaces::presentable_surface::{PresentableSurface, PresentableSurfacePool};
 use crate::webgl::host::{
-    ContextOptions, DefaultBuffers, ImageConversion, ImageConversionOutcome, ImageCopy, MappedMemory, PresentOutcome,
-    WebGLHost,
+    ContextOptions, DefaultBuffers, GlFunctionForObject, ImageConversion, ImageConversionOutcome, ImageCopy,
+    MappedMemory, PresentOutcome, WebGLHost,
 };
 use crate::window_server::{VideoFrameForWindowServer, frame_has_surface};
 use ak::time::MonotonicTime;
@@ -365,6 +365,11 @@ pub struct FfiRasterHost {
     pub destroy_webgl_context: unsafe extern "C" fn(*mut c_void, u64, CanvasId),
     /// Makes the GL context of the client's canvas current, and writes its default framebuffer and renderbuffer.
     pub make_webgl_context_current: unsafe extern "C" fn(*mut c_void, u64, CanvasId, *mut DefaultBuffers),
+    /// Arguments: the client, the canvas, whose GL context is current, and a GL function with the name of the object that
+    /// it is called for. Answers whether another thread calls it. Nothing else uses GL then before
+    /// `other_thread_calls_gl` answers false, and what makes a context current earlier waits for that.
+    pub call_gl_on_other_thread: unsafe extern "C" fn(*mut c_void, u64, CanvasId, *const c_void, u32) -> bool,
+    pub other_thread_calls_gl: unsafe extern "C" fn(*mut c_void) -> bool,
     pub resolve_webgl_drawing_buffer: unsafe extern "C" fn(*mut c_void, u64, CanvasId),
     pub set_webgl_drawing_buffer_size: unsafe extern "C" fn(*mut c_void, u64, CanvasId, IntSize),
     pub webgl_drawing_buffer_size: unsafe extern "C" fn(*mut c_void, u64, CanvasId, *mut IntSize) -> bool,
@@ -1229,6 +1234,22 @@ impl WebGLHost for RasterHost {
         // SAFETY: The host outlives this, and writes the default buffers.
         unsafe { (self.0.make_webgl_context_current)(self.host(), client.0, canvas_id, &raw mut defaults) };
         defaults
+    }
+
+    fn call_gl_on_other_thread(
+        &self,
+        client: WebContentClientId,
+        canvas_id: CanvasId,
+        function: GlFunctionForObject,
+        name: u32,
+    ) -> bool {
+        // SAFETY: The host outlives this, and the function is one of GL that takes a name.
+        unsafe { (self.0.call_gl_on_other_thread)(self.host(), client.0, canvas_id, function as *const c_void, name) }
+    }
+
+    fn other_thread_calls_gl(&self) -> bool {
+        // SAFETY: The host outlives this.
+        unsafe { (self.0.other_thread_calls_gl)(self.host()) }
     }
 
     fn resolve_webgl_drawing_buffer(&self, client: WebContentClientId, canvas_id: CanvasId) {

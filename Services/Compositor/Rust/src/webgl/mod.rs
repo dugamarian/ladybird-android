@@ -418,6 +418,10 @@ impl WebGLContexts {
         client: WebContentClientId,
         mut replay: Replay,
     ) -> Result<Option<Pause>, ReplayError> {
+        if host.other_thread_calls_gl() {
+            self.paused_replays.insert(client, replay);
+            return Ok(Some(Pause::AwaitsWorkInBackground));
+        }
         let (context, gl) = self.context_and_gl(client, replay.canvas_id)?;
         let shared_buffer = context.command_buffer.as_deref().map(MappedMemory::as_mut_ptr);
         let commands = match &replay.commands {
@@ -482,6 +486,10 @@ impl WebGLContexts {
 
     pub fn is_replaying(&self, client: WebContentClientId) -> bool {
         self.paused_replays.contains_key(&client)
+    }
+
+    pub fn has_contexts(&self, client: WebContentClientId) -> bool {
+        self.clients.get(&client).is_some_and(|contexts| !contexts.is_empty())
     }
 
     pub fn has_shaders_in_progress(&self, client: WebContentClientId) -> bool {

@@ -121,6 +121,9 @@ impl MappedMemory for crate::raster_host::SharedMemory {
     }
 }
 
+/// A GL function that takes the name of an object and answers nothing.
+pub type GlFunctionForObject = unsafe extern "system" fn(u32);
+
 pub trait WebGLHost {
     type VideoFrame;
     type Image;
@@ -133,6 +136,18 @@ pub trait WebGLHost {
     fn destroy_webgl_context(&self, client: WebContentClientId, canvas_id: CanvasId);
     /// Makes the GL context current, allocating its drawing buffer if it has to.
     fn make_webgl_context_current(&self, client: WebContentClientId, canvas_id: CanvasId) -> DefaultBuffers;
+    /// Has another thread call the function with the GL context, which is current. Answers false where the caller has to
+    /// call it. Otherwise nothing here uses GL before `other_thread_calls_gl()` answers false and a context is made
+    /// current again. Making one current earlier waits for the other thread.
+    fn call_gl_on_other_thread(
+        &self,
+        client: WebContentClientId,
+        canvas_id: CanvasId,
+        function: GlFunctionForObject,
+        name: u32,
+    ) -> bool;
+    /// It has the GL contexts of every client while it does.
+    fn other_thread_calls_gl(&self) -> bool;
     /// Resolves the multisampled default framebuffer of the GL context, which is current, into its resolve framebuffer.
     fn resolve_webgl_drawing_buffer(&self, client: WebContentClientId, canvas_id: CanvasId);
     fn set_webgl_drawing_buffer_size(&self, client: WebContentClientId, canvas_id: CanvasId, size: IntSize);

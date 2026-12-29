@@ -44,6 +44,9 @@ extern "C" {
 #ifdef USE_ANDROID_HARDWARE_BUFFERS
 #    include <LibGfx/AndroidHardwareBufferHandle.h>
 #endif
+#ifdef AK_OS_ANDROID
+#    include <Compositor/OtherGLThread.h>
+#endif
 
 #ifdef USE_DIRECTX
 #    include <LibGfx/D3DSharedTexture.h>
@@ -94,6 +97,32 @@ static void terminate_display_without_contexts(EGLDisplay display)
         return;
     if (!eglTerminate(display))
         dbgln("Compositor: Failed to terminate the EGL display: {:#x}", eglGetError());
+}
+
+#    ifdef AK_OS_ANDROID
+struct CallOnOtherThread {
+    EGLDisplay display;
+    EGLContext context;
+    void (*function)(GLuint);
+    GLuint name;
+};
+// Set where the driver refuses to make a context current on another thread, with the call that found it out.
+static bool s_contexts_stay_on_this_thread = false;
+static Optional<CallOnOtherThread> s_refused_call;
+#    endif
+
+// Goes before anything on this thread that uses ANGLE when another thread may.
+static void wait_for_calls_on_other_thread()
+{
+#    ifdef AK_OS_ANDROID
+    OtherGLThread::wait_until_idle();
+    if (!s_refused_call.has_value())
+        return;
+    auto call = s_refused_call.release_value();
+    dbgln("Compositor: The driver did not make the EGL context current on another thread");
+    eglMakeCurrent(call.display, EGL_NO_SURFACE, EGL_NO_SURFACE, call.context);
+    call.function(call.name);
+#    endif
 }
 #endif
 
@@ -187,13 +216,23 @@ OpenGLContext::~OpenGLContext()
 #ifdef ENABLE_WEBGL
     free_surface_resources();
     eglMakeCurrent(m_impl->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    auto it = s_context_counts.find(m_impl->display);
+    if (--it->value == 0)
+        s_context_counts.remove(it);
+#    ifdef AK_OS_ANDROID
+    // The driver takes long to free what the page made with the context, and longer to start over without any.
+    auto is_last = !s_context_counts.contains(m_impl->display);
+    if (!s_contexts_stay_on_this_thread && OtherGLThread::run([display = m_impl->display, context = m_impl->context, is_last] {
+            eglDestroyContext(display, context);
+            if (is_last)
+                eglTerminate(display);
+        }))
+        return;
+#    endif
     eglDestroyContext(m_impl->display, m_impl->context);
 #    ifdef USE_DIRECTX
     m_impl->drawing_buffer_sync.clear();
 #    endif
-    auto it = s_context_counts.find(m_impl->display);
-    if (--it->value == 0)
-        s_context_counts.remove(it);
     terminate_display_without_contexts(m_impl->display);
 #endif
 }
@@ -201,6 +240,7 @@ OpenGLContext::~OpenGLContext()
 void OpenGLContext::free_surface_resources()
 {
 #ifdef ENABLE_WEBGL
+    wait_for_calls_on_other_thread();
     eglMakeCurrent(m_impl->display, EGL_NO_SURFACE, EGL_NO_SURFACE, m_impl->context);
 
     if (m_impl->framebuffer) {
@@ -442,6 +482,7 @@ OwnPtr<OpenGLContext> OpenGLContext::create(RefPtr<Gfx::SkiaBackendContext> skia
 #ifdef ENABLE_WEBGL
 OwnPtr<OpenGLContext> OpenGLContext::create_on_display(RefPtr<Gfx::SkiaBackendContext> const& skia_backend_context, WebGLVersion webgl_version, DrawingBufferOptions drawing_buffer_options, void* native_display, [[maybe_unused]] Optional<Gfx::DrmRenderNode> render_node)
 {
+    wait_for_calls_on_other_thread();
     bool use_cpu_painting_surface = !skia_backend_context;
 
 #    if !defined(AK_OS_MACOS) && !defined(USE_VULKAN_DMABUF_IMAGES) && !defined(USE_DIRECTX) && !defined(USE_ANDROID_HARDWARE_BUFFERS)
@@ -1154,8 +1195,46 @@ void OpenGLContext::set_size(Gfx::IntSize const& size)
 void OpenGLContext::make_current()
 {
 #ifdef ENABLE_WEBGL
+    wait_for_calls_on_other_thread();
     allocate_painting_surface_if_needed();
     eglMakeCurrent(m_impl->display, EGL_NO_SURFACE, EGL_NO_SURFACE, m_impl->context);
+#endif
+}
+
+bool OpenGLContext::call_on_other_thread([[maybe_unused]] void const* function, [[maybe_unused]] u32 name)
+{
+#ifdef AK_OS_ANDROID
+    if (s_contexts_stay_on_this_thread)
+        return false;
+    CallOnOtherThread call { m_impl->display, m_impl->context, reinterpret_cast<void (*)(GLuint)>(const_cast<void*>(function)), name };
+    eglMakeCurrent(call.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    auto runs = OtherGLThread::run([call] {
+        // NB: This thread has these to itself until it is done.
+        if (!eglMakeCurrent(call.display, EGL_NO_SURFACE, EGL_NO_SURFACE, call.context)) {
+            s_contexts_stay_on_this_thread = true;
+            s_refused_call = call;
+            return;
+        }
+        call.function(call.name);
+        eglMakeCurrent(call.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    });
+    if (!runs) {
+        s_contexts_stay_on_this_thread = true;
+        eglMakeCurrent(call.display, EGL_NO_SURFACE, EGL_NO_SURFACE, call.context);
+    }
+    return runs;
+#else
+    // FIXME: ANGLE compiles before it returns on Linux too, where it also draws through the system's driver.
+    return false;
+#endif
+}
+
+bool OpenGLContext::is_other_thread_calling()
+{
+#ifdef AK_OS_ANDROID
+    return OtherGLThread::is_busy();
+#else
+    return false;
 #endif
 }
 

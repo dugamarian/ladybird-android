@@ -70,6 +70,12 @@ public:
 
     void make_current();
 
+    // Has another thread call the GL function for an object of this context, which is current. Answers false where the
+    // caller has to call it. Otherwise no context is current afterwards, and what makes one current before the other
+    // thread is done waits for it.
+    bool call_on_other_thread(void const* function, u32 name);
+    static bool is_other_thread_calling();
+
     // Makes everything drawn so far visible to readers of the drawing buffer's surface.
     void flush_drawing_buffer();
     // Hands the drawing buffer over for compositing and moves the page onto another one, so drawing the next frame

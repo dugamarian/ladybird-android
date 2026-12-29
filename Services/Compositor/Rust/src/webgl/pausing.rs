@@ -28,7 +28,8 @@ pub const PARALLEL_SHADER_COMPILE_EXTENSION: &core::ffi::CStr = c"GL_KHR_paralle
 pub enum Pause {
     /// The replay had its turn, and goes on after what else waits for the thread.
     TurnIsOver,
-    /// The next record needs what the driver compiles or links, or what another thread converts.
+    /// The next record needs what the driver compiles or links, what another thread converts, or GL, which another thread
+    /// calls.
     AwaitsWorkInBackground,
 }
 

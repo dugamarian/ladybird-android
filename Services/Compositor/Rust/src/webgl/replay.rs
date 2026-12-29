@@ -111,7 +111,7 @@ impl<H: WebGLHost> Replayer<'_, H> {
     }
 
     /// Answers false, with the pause set, where the record has to wait for what goes on in the background. A pause that
-    /// is set after a record that was replayed is the end of the turn.
+    /// is set after a record that was replayed is the end of the turn, or for another thread to finish the record.
     pub fn replay_record_unless_it_has_to_wait(
         &mut self,
         command_type: CommandType,
@@ -126,7 +126,12 @@ impl<H: WebGLHost> Replayer<'_, H> {
             return Ok(false);
         }
         let work = long_work::begin();
-        let result = self.replay_record(command_type, payload);
+        let is_replayed_by_other_thread = self.have_other_thread_replay(command_type, payload)?;
+        let result = if is_replayed_by_other_thread {
+            Ok(())
+        } else {
+            self.replay_record(command_type, payload)
+        };
         work.end(|| format!("WebGL {command_type:?}"));
         result?;
         if self.pause.is_some() {
@@ -134,8 +139,40 @@ impl<H: WebGLHost> Replayer<'_, H> {
         }
         self.shaders_in_progress
             .note_replayed(command_type, payload, || host.now());
-        if host.now().saturating_duration_since(self.turn_started_at) >= LONGEST_TURN {
+        if is_replayed_by_other_thread {
+            self.pause = Some(Pause::AwaitsWorkInBackground);
+        } else if host.now().saturating_duration_since(self.turn_started_at) >= LONGEST_TURN {
             self.pause = Some(Pause::TurnIsOver);
+        }
+        Ok(true)
+    }
+
+    /// The commands that take long in the call to GL itself: ANGLE translates a shader before it returns, which is tens of
+    /// milliseconds for one of a 3D view, and a driver may compile and link before it does. Answers whether another
+    /// thread makes the call, before the end of which nothing uses GL here.
+    fn have_other_thread_replay(&mut self, command_type: CommandType, payload: &[u8]) -> Result<bool, ReplayError> {
+        let (function, id) = match command_type {
+            CommandType::CompileShader => (
+                self.gl.compile_shader,
+                decode::<commands::CompileShader>(payload)?.shader,
+            ),
+            CommandType::LinkProgram => (self.gl.link_program, decode::<commands::LinkProgram>(payload)?.program),
+            CommandType::DeleteProgram => (
+                self.gl.delete_program,
+                decode::<commands::DeleteProgram>(payload)?.program,
+            ),
+            _ => return Ok(false),
+        };
+        let name = self.objects.lookup(id);
+        if name == 0
+            || !self
+                .host
+                .call_gl_on_other_thread(self.client, self.canvas_id, function, name)
+        {
+            return Ok(false);
+        }
+        if command_type == CommandType::DeleteProgram {
+            self.objects.take(id);
         }
         Ok(true)
     }
