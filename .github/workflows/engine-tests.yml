@@ -22,7 +22,10 @@ permissions:
 
 jobs:
   test:
-    if: github.repository == 'kleops9/ladybird-android' || github.repository == 'kleops9/vedalia'
+    if: >-
+      github.repository == 'dugamarian/ladybird-android'
+      || github.repository == 'kleops9/ladybird-android'
+      || github.repository == 'kleops9/vedalia'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     container:
