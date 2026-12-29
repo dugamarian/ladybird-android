@@ -31,7 +31,8 @@ jobs:
     container:
       # The image of upstream's ci.yml.
       image: ghcr.io/ladybirdbrowser/ladybird-ci:2026.12.01
-      options: --ulimit core=1
+      # The tests of the media server open more files at once than the runner's default limit of 1024 allows.
+      options: --ulimit core=1 --ulimit nofile=65536:65536
       # The runner's second disk, which has room for the build.
       volumes:
         - /mnt:/mnt
@@ -57,8 +58,9 @@ jobs:
           mkdir -p "$src/Build/release" "$src/Build/caches"
           {
             echo "SRC=$src"
+            # Without a CCACHE_BASEDIR, as it makes __FILE__ relative, by which TestBrowserUI finds its files. The tree is
+            # at the same path in each run.
             echo "CCACHE_DIR=$src/Build/caches/ccache"
-            echo "CCACHE_BASEDIR=$src"
             # test-wasm finds its tests through it.
             echo "LADYBIRD_SOURCE_DIR=$src"
           } >> "$GITHUB_ENV"
