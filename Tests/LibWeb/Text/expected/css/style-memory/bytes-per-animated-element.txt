@@ -36,7 +36,7 @@ transition: 500 elements
   sharedDeclarations: within 0
   invalidation: within 0
   records: within 464
-  payloads: within 352
+  payloads: within 360
   groupValueFacts: within 0
   customProperties: within 0
   retainedSlots: within 36

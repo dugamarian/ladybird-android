@@ -197,20 +197,24 @@ TEST_CASE(input_method_state)
     view->run_javascript("document.querySelector('input').type = 'password'"_string);
     wait_for_state([&](auto const& state) { return state.is_sensitive && state.text_before_cursor.is_empty(); });
 
-    // Email and number fields take text input, with no surrounding text as their selection API does not apply. An
-    // input that holds no text does not.
+    // Email and number fields take text input too. Their selection API does not apply, so the cursor is reported at the
+    // end of the value. An input that holds no text takes none.
     view->load_html("<!DOCTYPE html><input type=\"checkbox\"><input type=\"number\" value=\"12\"><input type=\"email\" value=\"a@b\">"sv);
     Core::EventLoop::current().spin_until([&]() { return loads_finished >= 11; });
     view->run_javascript("document.querySelectorAll('input')[0].focus()"_string);
     wait_for_state([&](auto const& state) { return !state.is_enabled; });
     view->run_javascript("document.querySelectorAll('input')[1].focus()"_string);
     wait_for_state([&](auto const& state) { return state.is_enabled && state.input_mode == Web::HTML::InputMode::Decimal; });
-    VERIFY(observed_state.text_before_cursor.is_empty());
+    VERIFY(observed_state.text_before_cursor == "12"_utf16);
+    VERIFY(observed_state.text_after_cursor.is_empty());
+    VERIFY(observed_state.cursor_position == 2);
+    VERIFY(observed_state.anchor_position == 2);
     view->run_javascript("document.querySelectorAll('input')[0].focus()"_string);
     wait_for_state([&](auto const& state) { return !state.is_enabled; });
     view->run_javascript("document.querySelectorAll('input')[2].focus()"_string);
     wait_for_state([&](auto const& state) { return state.is_enabled && state.input_mode == Web::HTML::InputMode::Email; });
-    VERIFY(observed_state.text_before_cursor.is_empty());
+    VERIFY(observed_state.text_before_cursor == "a@b"_utf16);
+    VERIFY(observed_state.text_after_cursor.is_empty());
 
     // A valid inputmode, in any case, overrides what the type suggests. An invalid one leaves it.
     view->load_html("<!DOCTYPE html><input inputmode=\"none\"><input type=\"url\" inputmode=\"NUMERIC\"><input type=\"url\" inputmode=\"bogus\"><div contenteditable inputmode=\"tel\">x</div>"sv);

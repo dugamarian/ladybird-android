@@ -805,6 +805,14 @@ TEST_CASE(restored_downloads_send_no_cookies_of_an_unknown_partition)
             id = adopt_download(server, destination, body.size(), context.options);
             VERIFY(Test::spin_until([&] { return downloader.download(id)->can_resume; }));
             downloader.pause_download(id);
+
+            // NB: A download on one connection has a range with an end, which restoring it needs, only once it resumes.
+            server.hold_responses(true);
+            auto request_count = server.request_count();
+            downloader.resume_download(id);
+            VERIFY(Test::spin_until([&] { return server.request_count() > request_count; }));
+            downloader.pause_download(id);
+            server.hold_responses(false);
             VERIFY(downloader.download(id)->status == WebView::FileDownloader::DownloadStatus::Paused);
         }
 

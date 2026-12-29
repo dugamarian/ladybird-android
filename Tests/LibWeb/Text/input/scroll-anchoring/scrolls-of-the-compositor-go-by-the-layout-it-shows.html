@@ -55,6 +55,8 @@
         println(`a wheel step is on its way: ${pageOffset() > start && pageOffset() < start + 100}`);
         above.style.height = "2000px";
         await stepEnded;
+        // The first scrollend can be that of the scrolls before the step.
+        while (pageOffset() !== start + 1100) await scrollendEvent(document);
         println(`the box grew by 1000 meanwhile: ${await offsetsAfterFrames()}`);
     });
 </script>

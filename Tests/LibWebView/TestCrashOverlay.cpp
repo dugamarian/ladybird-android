@@ -442,10 +442,11 @@ TEST_CASE(use_of_a_tab_whose_process_is_gone)
     EXPECT(view->take_dom_node_screenshot(1)->is_rejected());
     EXPECT(!view->page().is_open());
 
-    loop.spin_until([&] { return view->crash_overlay_active() && finished_keys >= 2 && finished_mouse_events >= 5; });
+    // The mouse events are a move, a press, a release, a leave and a wheel step. The touch counts as one too.
+    loop.spin_until([&] { return view->crash_overlay_active() && finished_keys >= 2 && finished_mouse_events >= 6; });
     EXPECT_EQ(view->crash_overlay_failed_url(), url.serialize());
     EXPECT_EQ(finished_keys, 2u);
-    EXPECT_EQ(finished_mouse_events, 5u);
+    EXPECT_EQ(finished_mouse_events, 6u);
 
     auto loads_before_reload = loads;
     view->reload();
