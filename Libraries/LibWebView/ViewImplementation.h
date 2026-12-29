@@ -726,6 +726,9 @@ public:
     // What the tab does that the user would notice stopping, which keeps it from being discarded unless the user unloads
     // it.
     DiscardBlockers discard_blockers_of_activity(MonotonicTime now) const;
+    // Whether the pages of the tab and those of one that the user sees, or saw after this one, can reach each other's
+    // windows, as a page and the pop-up that it opened can.
+    bool is_reachable_from_a_tab_seen_since() const;
 
     bool tab_indicator_visible(TabIndicator indicator) const { return m_tab_indicators.is_visible(indicator); }
     Vector<TabIndicator> visible_tab_indicators() const { return m_tab_indicators.visible_indicators(); }

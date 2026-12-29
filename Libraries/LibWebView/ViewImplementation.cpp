@@ -36,6 +36,7 @@
 #include <LibWebCommon/WebDriver/Screenshot.h>
 #include <LibWebCommon/WebView/Utilities.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/CanonicalBrowsingContextGroup.h>
 #include <LibWebView/CanonicalNavigation.h>
 #include <LibWebView/CanonicalSessionHistoryEntry.h>
 #include <LibWebView/CrashReportOutbox.h>
@@ -874,6 +875,24 @@ DiscardBlockers ViewImplementation::discard_blockers_of_activity(MonotonicTime n
     return blockers;
 }
 
+bool ViewImplementation::is_reachable_from_a_tab_seen_since() const
+{
+    if (!m_top_level_traversable || !m_hidden_since.has_value())
+        return false;
+    auto group = traversable().active_browsing_context().group();
+    if (!group)
+        return false;
+
+    auto is_reachable = false;
+    for_each_view([&](ViewImplementation& view) {
+        if (&view == this || !view.m_top_level_traversable || view.traversable().active_browsing_context().group() != group)
+            return IterationDecision::Continue;
+        is_reachable = !view.m_hidden_since.has_value() || *view.m_hidden_since > *m_hidden_since;
+        return is_reachable ? IterationDecision::Break : IterationDecision::Continue;
+    });
+    return is_reachable;
+}
+
 bool ViewImplementation::may_be_discarded(DiscardReason reason, AK::Duration minimum_time_hidden, MonotonicTime now) const
 {
     if (m_discard_requested || !m_hidden_since.has_value() || now - *m_hidden_since < minimum_time_hidden)
@@ -910,8 +929,14 @@ DiscardBlockers ViewImplementation::discard_blockers(DiscardReason reason, Monot
         blockers |= DiscardBlockers::Crashed;
 
     // NB: The user who asks to unload the tab stops what it does on purpose.
-    if (reason != DiscardReason::UserRequest)
+    if (reason != DiscardReason::UserRequest) {
         blockers |= discard_blockers_of_activity(now);
+        // A page may wait for the pop-up that it opened, such as one to sign in with, which hands over its result through
+        // window.opener. That is gone for good once the page is, even if the tab is loaded again.
+        // NB: The tab of such a group that was seen last can still be discarded, and then the one seen before it.
+        if (is_reachable_from_a_tab_seen_since())
+            blockers |= DiscardBlockers::ReachableFromTabSeenSince;
+    }
     if (m_devtools_connected)
         blockers |= DiscardBlockers::DevToolsConnected;
 
@@ -1054,6 +1079,12 @@ void ViewImplementation::request_discard(DiscardReason reason)
 {
     m_discard_requested = true;
     m_discard_reason = reason;
+    if (NavigationDiagnostics::is_enabled()) {
+        auto reason_name = reason == DiscardReason::MemoryPressure ? "memory-or-processes"sv : "inactivity-or-user"sv;
+        size_t process_count = 0;
+        Application::process_manager().for_each_process([&](Process&) { ++process_count; });
+        NavigationDiagnostics::record(m_view_id, "tab-unload"sv, MUST(String::formatted("url={} reason={} processes={}", NavigationDiagnostics::describe_url(url()), reason_name, process_count)));
+    }
 
     m_pages_saving_session_history_entry_states.clear();
     traversable().for_each_hosting_page([&](WebContentPage& page) {

@@ -331,6 +331,7 @@ static CanUnloadState can_unload_state(WebView::ProcessTabSnapshot const& tab)
         Description { DiscardBlockers::SharingDisplay, QT_TRANSLATE_NOOP("QObject", "It's sharing your screen or a window") },
         Description { DiscardBlockers::UsingLocation, QT_TRANSLATE_NOOP("QObject", "It's using your location") },
         Description { DiscardBlockers::OwnsAView, QT_TRANSLATE_NOOP("QObject", "It has a Picture-in-Picture window") },
+        Description { DiscardBlockers::ReachableFromTabSeenSince, QT_TRANSLATE_NOOP("QObject", "It's linked to a tab that you used after it") },
         Description { DiscardBlockers::DevToolsConnected, QT_TRANSLATE_NOOP("QObject", "DevTools are open for it") },
         Description { DiscardBlockers::UserEdits, QT_TRANSLATE_NOOP("QObject", "You typed into the page") },
         Description { DiscardBlockers::AwaitingPermissionPrompt, QT_TRANSLATE_NOOP("QObject", "It's waiting for you to answer a permission request") },

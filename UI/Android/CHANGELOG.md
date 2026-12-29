@@ -129,6 +129,8 @@ explains how releases are made.
   is done a little at a time between the frames of the page.
 - In dark mode, a light site that Ladybird darkens no longer shows a white strip behind the clock and battery as you
   scroll it, where the site has no background of its own. The clock and battery turn light over such a site.
+- A tab stays loaded while you use a window that it opened, such as one to sign in with Google. With many tabs open, the
+  tab could be unloaded after two seconds, and the window then had nowhere to hand the sign-in to and stayed blank.
 - When itsme returns to an eHealth sign-in, the browser keeps the waiting tab when available. It can
   ask to reopen the requesting app, such as Helena, even if Android or the sign-in page opened a
   new tab for the SAML form.

@@ -245,6 +245,7 @@ if (NOT WIN32)
         TestShadowTreeTooltipsAndLinks.cpp
         TestSharedWorkerHost.cpp
         TestSpareWebContentProcess.cpp
+        TestTabDiscarding.cpp
         TestTabOpenFailure.cpp
         TestTitleElementChanges.cpp
         TestUserActivation.cpp

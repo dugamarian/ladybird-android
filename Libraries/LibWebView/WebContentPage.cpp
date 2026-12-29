@@ -998,6 +998,11 @@ void WebContentPage::did_post_message_to_navigable(Web::HTML::CrossProcessId nav
     if (posted_message.source_navigable_id.has_value() && client().hosted_navigable(*posted_message.source_navigable_id).has_value())
         source_navigable_id = posted_message.source_navigable_id;
 
+    if (NavigationDiagnostics::is_enabled() && source_navigable_id.has_value() && !traversable().find(*source_navigable_id).has_value()) {
+        if (auto view = traversable().view(); view.has_value())
+            NavigationDiagnostics::record(view->view_id(), "message-from-other-tab"sv, MUST(String::formatted("from={} to={}", NavigationDiagnostics::describe_origin(origin), NavigationDiagnostics::describe_url(view->url()))));
+    }
+
     Web::HTML::MessageDescriptor message {
         .serialize_with_transfer_result = move(posted_message.serialize_with_transfer_result),
         .target_origin = move(posted_message.target_origin),
@@ -5759,6 +5764,8 @@ void WebContentPage::request_traversable_close(bool prompt_to_unload)
     if (auto view = traversable().view(); view.has_value() && view->is_extension_background_page())
         return;
 
+    if (NavigationDiagnostics::is_enabled())
+        NavigationDiagnostics::record(view().view_id(), "page-closes-tab"sv, MUST(String::formatted("url={}", NavigationDiagnostics::describe_url(view().url()))));
     traversable().definitely_close_top_level_traversable(prompt_to_unload);
 }
 
