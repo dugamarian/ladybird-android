@@ -1372,7 +1372,7 @@ fn raster_target_for_batch(tiles: &[&TileShownInFrame], raster_independent_tiles
     let margin = tiles.iter().try_fold(0i32, |largest, tile| {
         Some(largest.max(tile.raster_margin_in_device_pixels?))
     });
-    // On Android even two distant tiles can otherwise allocate a scratch texture spanning the whole viewport.
+    // Even two distant tiles can otherwise allocate a scratch texture spanning the whole viewport.
     // A backdrop filter that reads past a cell still needs the neighbouring pixels in the same surface.
     if margin == Some(0) && (tiles.len() == 1 || raster_independent_tiles_directly) {
         RasterTarget::TileSurfaces

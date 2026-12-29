@@ -2498,8 +2498,7 @@ impl ContextPresenting {
                     ),
                     clear_color: clear_color_of_layer(stack, layer_index, surface_clear_color),
                     // When a single layer must sort the entire list by depth, keep doing that once per batch.
-                    raster_independent_tiles_directly: cfg!(target_os = "android")
-                        && !stack.one_layer_list_cannot_tell_which_records_show_in_tile(),
+                    raster_independent_tiles_directly: !stack.one_layer_list_cannot_tell_which_records_show_in_tile(),
                     rastered_within: stack.rect_rasters_of_space_stay_within(raster_space_index),
                     shown_by_window_server: compositing.presentation == LayerPresentation::ShownByWindowServer,
                     window_server_shows_tiles: layer_update.layers.window_server_compositing.is_ok(),
