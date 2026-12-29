@@ -104,7 +104,7 @@ static Optional<URL::URL> url_of(WebView::OmniboxDestination const& destination)
 
 TEST_CASE(return_before_suggestions_arrive_respects_the_search_engine_setting)
 {
-    auto settings = WebView::Settings::create_from_json(R"({"searchEngine":{"engine":null}})"sv);
+    auto settings = WebView::Settings::create_from_json(MUST(JsonValue::from_string(R"({"searchEngine":{"engine":null}})"sv)));
     QWidget window;
     auto provider = make<TestSuggestionProvider>();
     provider->defer_suggestions = true;
@@ -125,7 +125,7 @@ TEST_CASE(return_before_suggestions_arrive_respects_the_search_engine_setting)
     submit();
     EXPECT(destination.has_value() && destination->serialize() == "about:settings#search"sv);
 
-    settings.apply_changes(R"({"searchEngine":{"engine":"Google"}})"sv);
+    settings.replace_with_json(MUST(JsonValue::from_string(R"({"searchEngine":{"engine":"Google"}})"sv)), WebView::Settings::PersistChange::No);
     destination.clear();
     submit();
     auto const& engine = settings.search_engine_settings().engine;
@@ -135,7 +135,7 @@ TEST_CASE(return_before_suggestions_arrive_respects_the_search_engine_setting)
 
 TEST_CASE(paste_and_go_without_a_search_engine_opens_search_settings)
 {
-    auto settings = WebView::Settings::create_from_json(R"({"searchEngine":{"engine":null}})"sv);
+    auto settings = WebView::Settings::create_from_json(MUST(JsonValue::from_string(R"({"searchEngine":{"engine":null}})"sv)));
     QWidget window;
     Ladybird::LocationEdit field(&window, settings, make<TestSuggestionProvider>());
     window.show();
@@ -509,7 +509,7 @@ TEST_CASE(address_set_during_a_composition_is_highlighted)
 
 TEST_CASE(typed_text_is_kept_when_the_url_changes_until_the_field_loses_focus)
 {
-    auto settings = WebView::Settings::create_from_json("{}"sv);
+    auto settings = WebView::Settings::create_from_json(JsonObject {});
     QWidget window;
     Ladybird::LocationEdit field(&window, settings, make<TestSuggestionProvider>());
     window.show();
@@ -589,7 +589,7 @@ TEST_CASE(typed_text_is_kept_while_another_window_is_active)
         WhileTheOtherWindowIsActive,
         AfterTheSwitchBack,
     };
-    auto settings = WebView::Settings::create_from_json("{}"sv);
+    auto settings = WebView::Settings::create_from_json(JsonObject {});
     auto old_url = URL::Parser::basic_parse("https://ladybird.org/"sv);
     auto new_url = URL::Parser::basic_parse("https://example.com/"sv);
 
@@ -652,7 +652,7 @@ TEST_CASE(typed_text_is_kept_while_another_window_is_active)
 
 TEST_CASE(text_typed_before_the_field_has_a_url_is_kept)
 {
-    auto settings = WebView::Settings::create_from_json("{}"sv);
+    auto settings = WebView::Settings::create_from_json(JsonObject {});
     QWidget window;
     Ladybird::LocationEdit field(&window, settings, make<TestSuggestionProvider>());
     QWidget other_window;
@@ -686,7 +686,7 @@ TEST_CASE(text_typed_before_the_field_has_a_url_is_kept)
 
 TEST_CASE(completed_text_is_kept_when_the_url_changes)
 {
-    auto settings = WebView::Settings::create_from_json("{}"sv);
+    auto settings = WebView::Settings::create_from_json(JsonObject {});
     QWidget window;
     Ladybird::LocationEdit field(&window, settings, make<FixedSuggestionProvider>(Vector { suggestion(WebView::AutocompleteSuggestionSource::History, "https://example.com/"sv) }));
     window.show();
@@ -705,7 +705,7 @@ TEST_CASE(completed_text_is_kept_when_the_url_changes)
 
 TEST_CASE(text_typed_into_a_new_tab_is_kept_when_its_first_page_loads)
 {
-    auto settings = WebView::Settings::create_from_json("{}"sv);
+    auto settings = WebView::Settings::create_from_json(JsonObject {});
     QWidget window;
     Ladybird::LocationEdit field(&window, settings, make<TestSuggestionProvider>());
     window.show();
@@ -722,7 +722,7 @@ TEST_CASE(text_typed_into_a_new_tab_is_kept_when_its_first_page_loads)
 
 TEST_CASE(selected_url_stays_selected_when_it_changes)
 {
-    auto settings = WebView::Settings::create_from_json("{}"sv);
+    auto settings = WebView::Settings::create_from_json(JsonObject {});
     QWidget window;
     Ladybird::LocationEdit field(&window, settings, make<TestSuggestionProvider>());
     window.show();

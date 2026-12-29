@@ -373,7 +373,7 @@ public:
     virtual void request_frame() override { VERIFY_NOT_REACHED(); }
     virtual void request_file(Web::FileRequest) override { VERIFY_NOT_REACHED(); }
     virtual bool is_headless() const override { return true; }
-    virtual Web::HubWillReply page_did_request_service_worker_match(Web::HTML::EnvironmentId const&, URL::URL const&, GC::Ref<GC::Function<void(Optional<Web::ServiceWorker::ServiceWorkerControllerMatch>)>>) override
+    virtual Web::HubWillReply page_did_request_service_worker_match(Web::ServiceWorker::ServiceWorkerRequestId, Web::HTML::EnvironmentId const&, URL::URL const&) override
     {
         m_asked_for_a_service_worker_match = true;
         return Web::HubWillReply::Yes;
