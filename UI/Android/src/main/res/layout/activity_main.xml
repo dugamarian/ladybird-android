@@ -230,6 +230,22 @@
                 </LinearLayout>
 
                 <ImageButton
+                    android:id="@+id/reload_button"
+                    style="@style/ToolbarIconButton"
+                    android:layout_width="44dp"
+                    android:contentDescription="@string/reload"
+                    android:src="@drawable/ic_bar_reload"
+                    android:visibility="gone" />
+
+                <ImageButton
+                    android:id="@+id/summary_button"
+                    style="@style/ToolbarIconButton"
+                    android:layout_width="44dp"
+                    android:contentDescription="@string/summary_action"
+                    android:src="@drawable/ic_bar_summary"
+                    android:visibility="gone" />
+
+                <ImageButton
                     android:id="@+id/new_tab_button"
                     style="@style/ToolbarIconButton"
                     android:layout_width="44dp"
