@@ -165,6 +165,15 @@ impl ContextState {
 
         let row_size = to_usize(source_right - source_left) * BYTES_PER_PIXEL;
         let rows = to_usize(source_bottom - source_top);
+        let copy_rows = |pixels: &mut Vec<u8>| {
+            for row in 0..rows {
+                // SAFETY: The rows of the source rectangle are inside the pixels of the ImageData, and nothing runs
+                //         script while they are copied.
+                pixels.extend_from_slice(unsafe {
+                    ak::slice_from_raw_parts(first_row.as_ptr().add(row * source_pitch), row_size)
+                });
+            }
+        };
         let put = self.record(|recorder| {
             recorder.put_pixels(
                 IntPoint {
@@ -176,16 +185,8 @@ impl ContextState {
                     height: destination_rect.height,
                 },
                 image_data.predefined_color_space().into(),
-                |pixels| {
-                    for row in 0..rows {
-                        // SAFETY: The rows of the source rectangle are inside the pixels of the ImageData, and nothing
-                        //         runs script while they are copied.
-                        pixels.extend_from_slice(unsafe {
-                            ak::slice_from_raw_parts(first_row.as_ptr().add(row * source_pitch), row_size)
-                        });
-                    }
-                },
-                // SAFETY: As above.
+                copy_rows,
+                // SAFETY: As for the rows.
                 || unsafe {
                     image_frame_from_pixels(
                         first_row,
@@ -206,6 +207,11 @@ impl ContextState {
         }
 
         self.did_draw();
+        self.did_put_pixels(destination_rect, image_data.predefined_color_space(), || {
+            let mut pixels = Vec::with_capacity(row_size * rows);
+            copy_rows(&mut pixels);
+            pixels
+        });
 
         Ok(())
     }
@@ -314,33 +320,12 @@ impl<K: CanvasKind> RenderingContext2D<K> {
             height: to_i32(bottom - top),
         };
 
-        // NOTE: If reading back from the Compositor fails (no backing storage or no connection), it's like copying
-        //       only transparent black pixels (which is a no-op).
-        // NOTE: Internally we must use premultiplied alpha, but ImageData should hold unpremultiplied alpha. This
-        //       conversion might result in a loss of precision, but is according to spec.
-        //       See: https://html.spec.whatwg.org/multipage/canvas.html#premultiplied-alpha-and-the-2d-rendering-context
-        // NB: The readback converts the pixels to the color space of imageData, which step 6 does below.
-        let Some(readback) = self.read_pixels(
-            readback_rect,
-            AlphaType::Unpremultiplied,
-            image_data.predefined_color_space().into(),
-        ) else {
-            return Ok(image_data);
-        };
-
         // 6. Set the pixel values of imageData to be the pixels of this's output bitmap in the area specified by the
         //    source rectangle in the bitmap's coordinate space units, converted from this's color space to imageData's
         //    colorSpace using 'relative-colorimetric' rendering intent.
         // NB: The pixels of imageData are RGBA8888 and unpremultiplied.
-        if !readback.has_unpremultiplied_rgba8888_pixels() {
-            return Ok(image_data);
-        }
-        if readback.width() != readback_rect.width || readback.height() != readback_rect.height {
-            return Ok(image_data);
-        }
         let image_data_pixels = image_data.pixels().expect("a new ImageData has room for its pixels");
-
-        // The readback only covers the part of the source rectangle that is inside the output bitmap.
+        // The rectangle to read is only the part of the source rectangle that is inside the output bitmap.
         let destination_x = to_usize(left - source_x);
         let destination_y = to_usize(top - source_y);
         let destination_pitch = width as usize * BYTES_PER_PIXEL;
@@ -348,18 +333,47 @@ impl<K: CanvasKind> RenderingContext2D<K> {
         let rows = to_usize(i64::from(readback_rect.height));
         assert!(destination_x * BYTES_PER_PIXEL + row_size <= destination_pitch);
         assert!(destination_y + rows <= height as usize);
-        assert!(row_size <= readback.pitch());
-        for row in 0..rows {
-            // SAFETY: The row is inside both the readback and the pixels of the new ImageData, as asserted above, and
-            //         the two do not overlap.
-            unsafe {
-                let source = readback.pixels().as_ptr().add(row * readback.pitch());
-                let destination = image_data_pixels
-                    .as_ptr()
-                    .add((destination_y + row) * destination_pitch + destination_x * BYTES_PER_PIXEL);
-                core::ptr::copy_nonoverlapping(source, destination, row_size);
+        let copy_rows = |source: &[u8], source_pitch: usize| {
+            for row in 0..rows {
+                let source_row = &source[row * source_pitch..][..row_size];
+                // SAFETY: The row is inside the pixels of the new ImageData, as asserted above, and nothing else has
+                //         those yet.
+                unsafe {
+                    let destination = image_data_pixels
+                        .as_ptr()
+                        .add((destination_y + row) * destination_pitch + destination_x * BYTES_PER_PIXEL);
+                    core::ptr::copy_nonoverlapping(source_row.as_ptr(), destination, row_size);
+                }
             }
+        };
+
+        let color_space = image_data.predefined_color_space().into();
+        if self.read_pixels_put(readback_rect, color_space, copy_rows) {
+            return Ok(image_data);
         }
+
+        // NOTE: If reading back from the Compositor fails (no backing storage or no connection), it's like copying
+        //       only transparent black pixels (which is a no-op).
+        // NOTE: Internally we must use premultiplied alpha, but ImageData should hold unpremultiplied alpha. This
+        //       conversion might result in a loss of precision, but is according to spec.
+        //       See: https://html.spec.whatwg.org/multipage/canvas.html#premultiplied-alpha-and-the-2d-rendering-context
+        // NB: The readback converts the pixels to the color space of imageData.
+        let Some(readback) = self.read_pixels(readback_rect, AlphaType::Unpremultiplied, color_space) else {
+            return Ok(image_data);
+        };
+        if !readback.has_unpremultiplied_rgba8888_pixels() {
+            return Ok(image_data);
+        }
+        if readback.width() != readback_rect.width || readback.height() != readback_rect.height {
+            return Ok(image_data);
+        }
+        assert!(row_size <= readback.pitch());
+        // SAFETY: The readback has as many rows of pixels as the rectangle, a pitch apart, and keeps them during the
+        //         call. The bytes after the pixels of the last row are left out.
+        copy_rows(
+            unsafe { ak::slice_from_raw_parts(readback.pixels().as_ptr(), (rows - 1) * readback.pitch() + row_size) },
+            readback.pitch(),
+        );
 
         // 7. Set the pixels values of imageData for areas of the source rectangle that are outside of the output
         //    bitmap to transparent black.

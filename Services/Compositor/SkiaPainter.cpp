@@ -36,6 +36,7 @@
 #include <gpu/ganesh/SkSurfaceGanesh.h>
 #include <pathops/SkPathOps.h>
 
+#include <Compositor/CircularArc.h>
 #include <Compositor/DisplayListRasterCache.h>
 #include <Compositor/FontSkia.h>
 #include <Compositor/GainMapSkia.h>
@@ -829,6 +830,33 @@ void SkiaPainter::bounds_of_glyph_run(RustFFI::GlyphRunDraw const& draw, Gfx::Fl
     bounds = { skia_bounds.x(), skia_bounds.y(), skia_bounds.width(), skia_bounds.height() };
 }
 
+// OPTIMIZATION: Skia draws many arcs of circles in one draw of the GPU, whose shader tells how much of a pixel an arc
+//               covers. It does so for arcs that it is asked to draw as such only. The path of an arc is made into the
+//               outline of its stroke, and that into a mask that the GPU gets, all on the CPU and for each arc.
+static bool draw_as_circular_arc_on_gpu(SkCanvas& canvas, Gfx::PathData const& path, SkPaint const& paint)
+{
+    if (!canvas.recordingContext() || paint.getPathEffect() || paint.getMaskFilter())
+        return false;
+    auto arc = circular_arc_of(path);
+    if (!arc.has_value())
+        return false;
+    if (paint.getStyle() == SkPaint::kStroke_Style) {
+        // A stroke that reaches past the center goes on at the other side of it.
+        if (arc->goes_through_center || paint.getStrokeWidth() > 2 * arc->radius)
+            return false;
+        if (arc->is_closed && !arc->is_whole_circle)
+            return false;
+        if (!arc->is_closed && paint.getStrokeCap() == SkPaint::kSquare_Cap)
+            return false;
+    }
+    auto circle = SkRect::MakeLTRB(arc->center.x() - arc->radius, arc->center.y() - arc->radius, arc->center.x() + arc->radius, arc->center.y() + arc->radius);
+    if (arc->is_whole_circle)
+        canvas.drawOval(circle, paint);
+    else
+        canvas.drawArc(circle, arc->start_angle, arc->sweep_angle, arc->goes_through_center, paint);
+    return true;
+}
+
 static void draw_shape(SkCanvas& canvas, RustFFI::FfiShape const& shape, SkPaint& paint, RustFFI::FfiPaint const& fill_paint)
 {
     auto blur_sigma = fill_paint.blur_sigma;
@@ -847,7 +875,15 @@ static void draw_shape(SkCanvas& canvas, RustFFI::FfiShape const& shape, SkPaint
         canvas.drawRect(to_skia_rect(shape.rect), blurred(to_skia_rect(shape.rect).center()));
         return;
     case RustFFI::ShapeKind::Path: {
-        auto path = Gfx::skia_path_from_serialized_bytes(shape.path_bytes);
+        SkPath path;
+        bool drew_arc = false;
+        Gfx::with_contours_of_serialized_path(shape.path_bytes, [&](Gfx::PathData const& data) {
+            drew_arc = blur_sigma <= 0 && draw_as_circular_arc_on_gpu(canvas, data, paint);
+            if (!drew_arc)
+                path = Gfx::to_skia_path(data);
+        });
+        if (drew_arc)
+            return;
         path.setFillType(to_skia_path_fill_type(shape.winding_rule));
         canvas.drawPath(path, blurred(path.getBounds().center()));
         return;

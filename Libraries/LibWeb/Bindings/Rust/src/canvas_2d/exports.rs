@@ -55,7 +55,7 @@ pub(crate) fn notify_backing_storage_lost(context: Ref<RenderingContext2D<OnScre
     if !context.has_backing_storage() {
         return;
     }
-    context.drop_cached_readback();
+    context.forget_pixels();
 
     // When the user agent detects that the backing storage associated with a canvas context has been lost, then it
     // must queue a global task on the DOM manipulation task source given canvas's relevant global object to run these

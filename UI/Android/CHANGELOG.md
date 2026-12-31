@@ -83,6 +83,9 @@ explains how releases are made.
 - Animations that a script runs over much of a page take far less drawing. The page used to be drawn into the squares that
   scrolling reuses, and then onto the screen, though the next picture of the animation needed other squares. It's now
   drawn onto the screen at once, until the animation rests.
+- Pages that draw many arcs and circles into a canvas, or that keep reading its pixels, changing them and putting them
+  back, take far less time for it. On recent Pixel phones the processor used to draw each arc and other round shapes, and
+  a page waited for the graphics chip each time it read pixels that it had only just put there itself.
 - **Show frame rate** in the developer tools counts the frames that the display showed, rather than those that the
   page drew, and tells how often the display refreshes.
 - The processes that load, lay out and draw pages use memory as the app does. They used to clear each block of memory

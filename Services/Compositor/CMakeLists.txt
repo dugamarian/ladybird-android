@@ -3,6 +3,7 @@ set(SOURCES
     BackingStoreFactory.cpp
     BitmapExport.cpp
     CanvasHost.cpp
+    CircularArc.cpp
     ColorSpaceSkia.cpp
     CompositorState.cpp
     ContextRasterTargets.cpp

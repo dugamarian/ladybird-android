@@ -26,6 +26,7 @@ use libweb_rust::canvas_values::{CanvasFontMetrics, CanvasParsedFont, CanvasStyl
 use super::canvas::{Canvas, FontSelection, ResolvedFont, font_metrics_of};
 use super::drawing_state::{CanvasColor, DrawingState, FillOrStrokeStyle};
 use super::host::CompositorTransport;
+use super::pixels_put::PixelsPut;
 use crate::bindings::interface::Wrappable;
 use crate::html::canvas_rendering_context2d::CanvasDirection;
 use crate::html::canvas_rendering_context2d_settings::CanvasRenderingContext2DSettings;
@@ -175,6 +176,12 @@ pub(crate) struct ContextState {
     /// drawing command has changed them.
     #[gc(untraced)]
     cached_readback: RefCell<Option<CachedReadback>>,
+    /// OPTIMIZATION: What putImageData() set the pixels to is known without a readback until something draws. Each step
+    /// of an effect that a page works out itself reads the pixels that its last step put.
+    #[gc(untraced)]
+    pixels_put: RefCell<Option<PixelsPut>>,
+    #[gc(untraced)]
+    pixels_were_read_since_put: Cell<bool>,
     #[gc(untraced)]
     color_cache: RefCell<Vec<ColorCacheEntry>>,
     #[gc(untraced)]
@@ -223,6 +230,8 @@ impl ContextState {
             path_transform: Cell::new(AffineTransform::identity()),
             backing_storage: RefCell::new(None),
             cached_readback: RefCell::new(None),
+            pixels_put: RefCell::new(None),
+            pixels_were_read_since_put: Cell::new(false),
             color_cache: RefCell::new(Vec::new()),
             font_cache: RefCell::new(Vec::new()),
         }
@@ -322,6 +331,12 @@ impl ContextState {
             .ok()
             .and_then(|readback| readback.as_ref().map(|readback| readback.pixels.size_in_bytes()))
             .unwrap_or(0);
+        size += self
+            .pixels_put
+            .try_borrow()
+            .ok()
+            .and_then(|pixels_put| pixels_put.as_ref().map(PixelsPut::size_in_bytes))
+            .unwrap_or(0);
         let has_backing_storage = self
             .backing_storage
             .try_borrow()
@@ -392,7 +407,7 @@ impl ContextState {
     }
 
     pub(crate) fn discard_backing_storage(&self) {
-        self.cached_readback.replace(None);
+        self.forget_pixels();
         let backing_storage = self.backing_storage.take();
         drop(backing_storage);
     }
@@ -431,7 +446,7 @@ impl ContextState {
     }
 
     pub(crate) fn did_draw(&self) {
-        self.cached_readback.replace(None);
+        self.forget_pixels();
         // FIXME: Make use of the rectangle that changed to reduce the invalidated area when possible.
         self.canvas.did_change_content();
     }
@@ -474,8 +489,44 @@ impl ContextState {
         pixels
     }
 
-    pub(crate) fn drop_cached_readback(&self) {
+    /// Forgets what is known of the pixels of the canvas, which something changes.
+    pub(crate) fn forget_pixels(&self) {
         self.cached_readback.replace(None);
+        self.pixels_put.replace(None);
+    }
+
+    /// Takes note that the page reads pixels, and answers those of the rectangle if they are known. `copy` gets the
+    /// first of them and all that follow it, with the bytes from one row to the next.
+    pub(crate) fn read_pixels_put(
+        &self,
+        rect: IntRect,
+        color_space: ColorSpace,
+        copy: impl FnOnce(&[u8], usize),
+    ) -> bool {
+        self.pixels_were_read_since_put.set(true);
+        let pixels_put = self.pixels_put.borrow();
+        let Some((pixels, pitch)) = pixels_put
+            .as_ref()
+            .and_then(|pixels_put| pixels_put.pixels_of(rect, color_space))
+        else {
+            return false;
+        };
+        copy(pixels, pitch);
+        true
+    }
+
+    /// Keeps what putImageData() set the pixels of the rectangle to, after the draw, unless the page only puts pixels.
+    pub(crate) fn did_put_pixels(
+        &self,
+        rect: IntRect,
+        color_space: PredefinedColorSpace,
+        pixels: impl FnOnce() -> Vec<u8>,
+    ) {
+        let attributes = &self.context_attributes;
+        if self.pixels_were_read_since_put.replace(false) && attributes.alpha && color_space == attributes.color_space {
+            self.pixels_put
+                .replace(Some(PixelsPut::new(pixels(), rect, color_space.into())));
+        }
     }
 
     pub(crate) fn set_size(&self, size: IntSize) {
@@ -540,7 +591,7 @@ impl ContextState {
 
     /// Clears the bitmap of an OffscreenCanvas when transferToImageBitmap() takes it.
     pub(crate) fn replace_bitmap_with_cleared_bitmap(&self) {
-        self.cached_readback.replace(None);
+        self.forget_pixels();
         // NB: The new bitmap is origin-clean, but the fill and stroke styles only taint the context when they are set.
         //     A pattern that is not origin-clean and is still a style of the context, or of a state on the stack,
         //     could then draw onto a clean bitmap, so the flag stays unset while one is.

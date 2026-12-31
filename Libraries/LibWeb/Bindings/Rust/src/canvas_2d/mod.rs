@@ -23,6 +23,7 @@ pub(crate) mod host;
 #[cfg(not(test))]
 pub(crate) mod path;
 pub(crate) mod pending_segments;
+pub(crate) mod pixels_put;
 #[cfg(not(test))]
 pub(crate) mod stream;
 #[cfg(not(test))]

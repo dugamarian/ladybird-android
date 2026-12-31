@@ -279,7 +279,10 @@ ErrorOr<NonnullRefPtr<PaintingSurface>> PaintingSurface::try_create_with_size(In
     if (context) {
         // NB: Dynamic MSAA lets Skia render complex antialiased paths on the GPU instead of
         //     rasterizing coverage masks on the CPU and uploading them as textures.
-        auto properties = Compositor::skia_text_surface_properties(SkSurfaceProps::kDynamicMSAA_Flag, text_antialiasing == TextAntialiasing::LCD);
+        //     Skia does not multisample on some GPUs, such as those of Imagination that recent Pixel phones have. It
+        //     would then still leave out the ways to draw a path on the GPU that dynamic MSAA replaces.
+        auto can_multisample = context->sk_context()->maxSurfaceSampleCountForColorType(sk_color_type) > 1;
+        auto properties = Compositor::skia_text_surface_properties(can_multisample ? SkSurfaceProps::kDynamicMSAA_Flag : SkSurfaceProps::kDefault_Flag, text_antialiasing == TextAntialiasing::LCD);
         // NB: Skia's default origin for a render target is OpenGL's, at the bottom left. Reading such a surface back
         //     into a bitmap, whose rows go down, flips it through a temporary buffer that Skia allocates and clears
         //     for every read, which costs more than the read itself.

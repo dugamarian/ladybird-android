@@ -1,0 +1,15 @@
+All: 13,20,30,255 | 16,20,30,255 | 19,20,30,255 | 22,20,30,255 / 25,20,30,255 | 28,20,30,255 | 31,20,30,255 | 34,20,30,255 / 37,20,30,255 | 40,20,30,255 | 43,20,30,255 | 46,20,30,255
+Part: 28,20,30,255 | 31,20,30,255 / 40,20,30,255 | 43,20,30,255
+Partly outside: 46,20,30,255 | 0,0,0,0 / 0,0,0,0 | 0,0,0,0
+After a draw: 25,20,30,255 | 1,2,3,255 | 31,20,30,255
+After a put into the corner: 1,100,200,255
+Beside the corner: 43,20,30,255 | 1,100,200,255
+After a put of a part: 6,100,200,255 | 7,100,200,255
+Around the part: 25,20,30,255 | 6,100,200,255 | 7,100,200,255 | 34,20,30,255
+After a resize: 0,0,0,0 | 0,0,0,0
+Transparent: 0,0,0,0
+Put back unchanged: true
+Same as in the canvas: true
+Without alpha, same as in the canvas: true
+Converted: display-p3, true
+Converted back: srgb, true

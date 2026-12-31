@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<script>
+    function createContext(settings) {
+        const canvas = document.createElement("canvas");
+        canvas.width = 4;
+        canvas.height = 3;
+        return canvas.getContext("2d", settings);
+    }
+
+    function describe(imageData) {
+        const rows = [];
+        for (let y = 0; y < imageData.height; ++y) {
+            const row = [];
+            for (let x = 0; x < imageData.width; ++x) {
+                const i = (y * imageData.width + x) * 4;
+                row.push(imageData.data.slice(i, i + 4).join(","));
+            }
+            rows.push(row.join(" | "));
+        }
+        return rows.join(" / ");
+    }
+
+    // Each pixel tells where it is.
+    function numberedImageData(width, height, settings) {
+        const imageData = new ImageData(width, height, settings);
+        for (let i = 0; i < width * height; ++i)
+            imageData.data.set([i + 1, 100, 200, 255], i * 4);
+        return imageData;
+    }
+
+    test(() => {
+        // What a page reads right after it put pixels, in a loop as effects run it.
+        const context = createContext();
+        context.fillStyle = "rgb(10, 20, 30)";
+        context.fillRect(0, 0, 4, 3);
+        for (let step = 0; step < 3; ++step) {
+            const imageData = context.getImageData(0, 0, 4, 3);
+            for (let i = 0; i < imageData.data.length; i += 4)
+                imageData.data[i] += i / 4 + 1;
+            context.putImageData(imageData, 0, 0);
+            // The canvas has a copy of the pixels.
+            imageData.data.fill(0);
+        }
+        println(`All: ${describe(context.getImageData(0, 0, 4, 3))}`);
+        println(`Part: ${describe(context.getImageData(1, 1, 2, 2))}`);
+        println(`Partly outside: ${describe(context.getImageData(3, 2, 2, 2))}`);
+
+        context.fillStyle = "rgb(1, 2, 3)";
+        context.fillRect(1, 1, 1, 1);
+        println(`After a draw: ${describe(context.getImageData(0, 1, 3, 1))}`);
+
+        context.putImageData(numberedImageData(2, 2), 3, 2);
+        println(`After a put into the corner: ${describe(context.getImageData(3, 2, 1, 1))}`);
+        println(`Beside the corner: ${describe(context.getImageData(2, 2, 2, 1))}`);
+
+        context.putImageData(numberedImageData(4, 3), 0, 0, 1, 1, 2, 1);
+        println(`After a put of a part: ${describe(context.getImageData(1, 1, 2, 1))}`);
+        println(`Around the part: ${describe(context.getImageData(0, 1, 4, 1))}`);
+
+        context.canvas.width = 4;
+        println(`After a resize: ${describe(context.getImageData(1, 1, 2, 1))}`);
+    });
+
+    test(() => {
+        // Pixels that are not opaque come back as from the canvas itself.
+        const context = createContext();
+        context.fillRect(0, 0, 1, 1);
+        context.getImageData(0, 0, 4, 3);
+        const imageData = new ImageData(4, 3);
+        imageData.data.set([200, 100, 50, 0, 200, 100, 50, 1, 255, 0, 255, 77, 12, 34, 56, 128, 250, 128, 3, 200]);
+        context.putImageData(imageData, 0, 0);
+        const known = context.getImageData(0, 0, 4, 3);
+        println(`Transparent: ${describe(context.getImageData(0, 0, 1, 1))}`);
+        context.putImageData(known, 0, 0);
+        println(`Put back unchanged: ${describe(context.getImageData(0, 0, 4, 3)) === describe(known)}`);
+        // Something else that is drawn makes the canvas hand out its pixels.
+        context.fillRect(3, 2, 1, 1);
+        const readBack = context.getImageData(0, 0, 4, 2);
+        const differs = readBack.data.some((value, i) => Math.abs(value - known.data[i]) > 1);
+        println(`Same as in the canvas: ${!differs}`);
+    });
+
+    test(() => {
+        // A canvas without alpha may not keep the alpha of the pixels.
+        const context = createContext({ alpha: false });
+        context.fillRect(0, 0, 1, 1);
+        context.getImageData(0, 0, 4, 3);
+        const translucent = new ImageData(4, 3);
+        translucent.data.fill(100);
+        context.putImageData(translucent, 0, 0);
+        const rightAfter = describe(context.getImageData(0, 0, 1, 1));
+        context.fillRect(3, 2, 1, 1);
+        println(`Without alpha, same as in the canvas: ${rightAfter === describe(context.getImageData(0, 0, 1, 1))}`);
+
+        // The pixels of another color space are converted.
+        const wideContext = createContext({ colorSpace: "display-p3" });
+        wideContext.fillRect(0, 0, 1, 1);
+        wideContext.getImageData(0, 0, 4, 3);
+        const imageData = new ImageData(1, 1, { colorSpace: "srgb" });
+        imageData.data.set([0, 255, 0, 255]);
+        wideContext.putImageData(imageData, 0, 0);
+        const converted = wideContext.getImageData(0, 0, 1, 1);
+        println(`Converted: ${converted.colorSpace}, ${converted.data[0] > 100}`);
+        wideContext.putImageData(converted, 0, 0);
+        const srgb = wideContext.getImageData(0, 0, 1, 1, { colorSpace: "srgb" });
+        println(`Converted back: ${srgb.colorSpace}, ${srgb.data[0] < 5}`);
+    });
+</script>
