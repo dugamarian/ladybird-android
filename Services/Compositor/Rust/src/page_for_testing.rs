@@ -93,6 +93,10 @@ impl PageBuilder {
             y: (page_height - viewport_size.height) as f32,
         };
         page.document = page.scroller(viewport, scrollport, largest_offset);
+        // LibWeb tells the compositor of no scroller that has nothing to scroll.
+        if largest_offset == FloatPoint::default() {
+            page.scroll_records.clear();
+        }
         for part in 0..(page_height - top + 99) / 100 {
             let bounds = IntRect::new(0, top + part * 100, viewport_size.width, 100);
             page.fill(bounds, color_of_part(part), page.document);
@@ -395,11 +399,20 @@ impl PageBuilder {
         pill
     }
 
+    /// The list of the page under `tree`, a tree of the same nodes.
+    pub(crate) fn list_recorded_under(self, tree: Arc<VisualContextTree>) -> DisplayList {
+        let epoch = tree.structural_epoch;
+        let storage = DisplayListStorage::recorded(&self.list.finish(), tree);
+        DisplayList::new(storage, 1, epoch, None, Some(WHITE), WHITE)
+    }
+
     pub(crate) fn finish(mut self) -> Page {
-        assert!(self.tree.set_compositor_scroll_table(CompositorScrollTable {
+        let table = CompositorScrollTable {
             nodes: self.scroll_records.into(),
             ..CompositorScrollTable::default()
-        }));
+        };
+        let table_is_empty = table.nodes.is_empty();
+        assert!(self.tree.set_compositor_scroll_table(table) || table_is_empty);
         let tree = Arc::new(self.tree);
         let storage = DisplayListStorage::recorded(&self.list.finish(), tree.clone());
         Page {

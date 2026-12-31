@@ -9,6 +9,7 @@
 //! them.
 
 use super::*;
+use crate::presenting::layers::PAINTS_STRAIGHT_FOR_ANY_TILE;
 use libcompositing_rust::display_list::layers::{LayerIndex, NodeNamesFromIndices};
 
 /// Numbers that look random and are the same in every run for a seed.
@@ -102,10 +103,27 @@ struct RandomPage {
     has_frosted_pills: bool,
     /// What is in the page, for whoever looks into a frame that is wrong.
     lines: Vec<String>,
+    blurs: Blurs,
+    /// How many times a script gave some of the page new colors.
+    recolored: i32,
+}
+
+/// Which boxes of a random page blur something.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Blurs {
+    Any,
+    /// Only pills, which blur what is below them.
+    OfBackdrops,
+    None,
 }
 
 impl RandomPage {
     fn new(seed: u64) -> Self {
+        Self::recolored(seed, Blurs::Any, 0)
+    }
+
+    /// The page of the seed once a script gave two in three of its parts new colors, `recolored` times.
+    fn recolored(seed: u64, blurs: Blurs, recolored: i32) -> Self {
         let mut random = Random(seed);
         let has_scaled_boxes = random.one_in(3);
         let page = PageBuilder::new(VIEWPORT, PAGE_HEIGHT);
@@ -121,6 +139,8 @@ impl RandomPage {
             scrollers: Vec::new(),
             has_frosted_pills: false,
             lines: Vec::new(),
+            blurs,
+            recolored,
         };
         for section in 0..4 {
             let bounds = IntRect::new(
@@ -134,9 +154,22 @@ impl RandomPage {
         page
     }
 
+    fn rect_drawn_alike_into_tiles_and_frames(&self) -> IntRect {
+        // A pill that is drawn in a tile reads what is past the edge of the viewport as well, where one that is drawn
+        // into the frame reads what is within the edge mirrored there.
+        let edge_left_out = if self.has_frosted_pills { 10 * UNIT } else { 0 };
+        IntRect::new(0, 0, VIEWPORT.width, VIEWPORT.height).inflated_edges(
+            -edge_left_out,
+            -edge_left_out,
+            -edge_left_out,
+            -edge_left_out,
+        )
+    }
+
     fn next_color(&mut self) -> Color {
         self.part += 1;
-        let color = color_of_part(8000 + self.part);
+        let recolored = if self.part % 3 == 0 { 0 } else { self.recolored };
+        let color = color_of_part(8000 + self.part + 1000 * recolored);
         if self.random.one_in(4) {
             Color::from_rgba(color.red(), color.green(), color.blue(), 128)
         } else {
@@ -225,6 +258,10 @@ impl RandomPage {
         for _ in 0..1 + self.random.below(3) {
             let rect = self.rect_near(bounds);
             let kind = if depth == 0 { 0 } else { self.random.below(17) };
+            let kind = match (kind, self.blurs) {
+                (13 | 15, Blurs::OfBackdrops) | (11 | 13 | 15, Blurs::None) => 0,
+                _ => kind,
+            };
             let mut scale_inside = scale;
             let inside = match kind {
                 0..=2 => {
@@ -493,15 +530,7 @@ fn assert_frames_of_random_page_show_its_list(seed: u64) -> SpacesOfRandomPage {
     let document = random_page.page.document.spatial;
     let unit_of_scrolling = if random_page.has_scaled_boxes { UNIT } else { 1 };
     let lines = std::mem::take(&mut random_page.lines);
-    // A pill that is drawn in a tile reads what is past the edge of the viewport as well, where one that is drawn
-    // into the frame reads what is within the edge mirrored there.
-    let edge_left_out = if random_page.has_frosted_pills { 10 * UNIT } else { 0 };
-    let rect_compared = IntRect::new(0, 0, VIEWPORT.width, VIEWPORT.height).inflated_edges(
-        -edge_left_out,
-        -edge_left_out,
-        -edge_left_out,
-        -edge_left_out,
-    );
+    let rect_compared = random_page.rect_drawn_alike_into_tiles_and_frames();
     let page = random_page.page.finish();
     let mut script = RandomScript {
         random: Random(script_seed),
@@ -559,6 +588,74 @@ fn assert_frames_of_random_page_show_its_list(seed: u64) -> SpacesOfRandomPage {
     spaces
 }
 
+/// Has a script of the page of the seed give much of it new colors in most frames, next to all that a random script
+/// changes, and answers how many of the frames were painted straight from the list somewhere.
+fn assert_frames_of_random_page_that_changes_its_colors_show_its_list(seed: u64) -> usize {
+    let blurs = match seed % 4 {
+        0 => Blurs::Any,
+        1 => Blurs::OfBackdrops,
+        _ => Blurs::None,
+    };
+    let mut random_page = RandomPage::recolored(seed, blurs, 0);
+    let mut random = Random(random_page.random.next());
+    // What is drawn into the frame and what is drawn into a tile differ a little where a box is scaled down.
+    if random_page.has_scaled_boxes {
+        return 0;
+    }
+    let rect_compared = random_page.rect_drawn_alike_into_tiles_and_frames();
+    let document = random_page.page.document.spatial;
+    let lines = std::mem::take(&mut random_page.lines);
+    let mut script = RandomScript {
+        random: Random(random.next()),
+        document,
+        moved_boxes: random_page.moved_boxes,
+        changed_clips: random_page.changed_clips,
+        faded_groups: random_page.faded_groups,
+        scrollers: random_page.scrollers,
+        unit_of_scrolling: 1,
+        scroll_offset: 0,
+        scroll_step: 0,
+    };
+    PAINTS_STRAIGHT_FOR_ANY_TILE.set(true);
+    let mut presented = PresentedPage::new(&random_page.page.finish(), LayersOverlay::Off);
+    let mut frames_painted_straight = 0;
+    let (mut recolored, mut changes_colors, mut moves) = (0, true, false);
+    for frame in 0..80 {
+        if random.one_in(10) {
+            changes_colors = !changes_colors;
+        }
+        if random.one_in(6) {
+            moves = !moves;
+            script.rest();
+        }
+        if moves {
+            script.run_step(&mut presented);
+        }
+        if changes_colors && !random.one_in(4) {
+            recolored += 1;
+            presented.publish_list_of(RandomPage::recolored(seed, blurs, recolored).page);
+        }
+        for _ in 0..if random.one_in(12) { 15 } else { 0 } {
+            presented.present();
+        }
+        presented.present_until_page_shows();
+        let tiles_painted_straight = presented.presenting.layers.tiles.count_of_tiles_only_in_latest_frame();
+        frames_painted_straight += usize::from(tiles_painted_straight != 0);
+        let differing = presented.difference_of_latest_frame_from_page_within(rect_compared);
+        assert!(
+            differing.is_empty(),
+            "frame {frame} of the page of seed {seed}, with {tiles_painted_straight} tiles painted straight, differs \
+             from its list within {differing:?}:\n{}\n{}",
+            lines.join("\n"),
+            presented
+                .stack_of_latest_plan
+                .as_ref()
+                .map_or_else(String::new, |stack| lines_of_stack(stack).join("\n")),
+        );
+    }
+    frames_painted_straight
+}
+
 fn holds_moved_box_in_moved_box(stack: &LayerStack) -> bool {
     let is_of_moved_box = |space: usize| {
         matches!(
@@ -603,6 +700,14 @@ fn frames_of_random_pages_show_their_lists() {
     );
 }
 
+#[test]
+fn frames_of_random_pages_that_change_their_colors_show_their_lists() {
+    let frames_painted_straight: usize = (0..12)
+        .map(assert_frames_of_random_page_that_changes_its_colors_show_its_list)
+        .sum();
+    assert!(frames_painted_straight >= 40, "{frames_painted_straight}");
+}
+
 /// Checks the pages of the seeds from `FIRST_SEED` on, `SEED_COUNT` of them, and tells of all that go wrong.
 #[test]
 #[ignore = "checks more random pages than each run of the tests does"]
@@ -625,6 +730,14 @@ fn check_many_random_pages() {
             Err(_) => failed_seeds.push(seed),
         }
     }
+    let mut frames_painted_straight = 0;
+    for seed in first_seed..first_seed + seed_count {
+        match std::panic::catch_unwind(|| assert_frames_of_random_page_that_changes_its_colors_show_its_list(seed)) {
+            Ok(frame_count) => frames_painted_straight += frame_count,
+            Err(_) => failed_seeds.push(seed),
+        }
+    }
+    println!("{frames_painted_straight} frames of pages that changed their colors were painted straight");
     println!(
         "of {seed_count} pages, {pages_with_moved_box_in_moved_box} had a moved box in a moved box and \
          {pages_with_layer_inside_changed_clip} a layer inside a changed clip"

@@ -80,6 +80,9 @@ explains how releases are made.
   fades, and sections that it widens or uncovers bit by bit keep what was drawn of them. Each step of a scroll used to
   draw them again, along with what is around them, which could take longer than a display leaves for a frame that
   refreshes 120 times a second.
+- Animations that a script runs over much of a page take far less drawing. The page used to be drawn into the squares that
+  scrolling reuses, and then onto the screen, though the next picture of the animation needed other squares. It's now
+  drawn onto the screen at once, until the animation rests.
 - **Show frame rate** in the developer tools counts the frames that the display showed, rather than those that the
   page drew, and tells how often the display refreshes.
 - The processes that load, lay out and draw pages use memory as the app does. They used to clear each block of memory

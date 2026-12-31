@@ -26,13 +26,15 @@ use super::tile_keying::{
     LayerTileKeyingInputs, LiveContentVersionsSnapshot, PendingTileKeying, TileKeyingAttempt, TileKeyingJob,
 };
 use super::tiles::{
-    LayerTiles, LayerToRaster, TileDraw, TileShownInFrame, joined_rects_of_grid_given_row_by_row, pixel_count_of,
+    LONGEST_TIME_BETWEEN_CHANGES_OF_ANIMATED_CONTENT, LayerTiles, LayerToRaster, TileDraw, TileShownInFrame,
+    TileToPaintOrRaster, joined_rects_of_grid_given_row_by_row, pixel_count_of,
 };
 use super::window_server::{WhyMediaIsReplayed, WindowServerLayers};
 use super::{
     ContextPresenting, FrameToPaint, NestedContexts, PresentingEnvironment, composite_inside_effects_of_frame,
     inflated, rect_of_size, replay_into, replay_with_scroll_offsets, size_of,
 };
+use crate::host::ContextTimer;
 use crate::layer_plan::LayerPlan;
 use crate::raster_host::{LiveContent, SurfaceSampling};
 use crate::surfaces::painting_surface::{PaintingSurface, TargetState};
@@ -291,6 +293,41 @@ impl LayerUpdate {
             compositing.presentation = LayerPresentation::HeldByFrame;
         }
         self.layers.precomposited_effects.clear();
+    }
+
+    /// Whether what the frame shows of the layer over `damage_rect`, both in the pixels of the raster, is within `rect`.
+    fn shows_layer_only_within(
+        &self,
+        compositing: &LayerCompositingInFrame,
+        rect: IntRect,
+        damage_rect: IntRect,
+    ) -> bool {
+        if rect.is_empty() {
+            return false;
+        }
+        let shows_only_within_rect = |rect_shown: IntRect| rect_shown.is_empty() || rect.contains_rect(rect_shown);
+        let layer_index = compositing.layer_index;
+        // An effect around the layer can show more than the layer, as one that filters what is below it does.
+        if self.layers.stack.layer_is_inside_composited_effects(layer_index)
+            && !self
+                .read_reaches_of_composited_effects_in_frame
+                .iter()
+                .all(|read_reach| shows_only_within_rect(read_reach.intersected(damage_rect)))
+        {
+            return false;
+        }
+        let read_reach = self.composited_filter_read_reach_by_layer[layer_index.0];
+        let tiles = self.shown_tiles_of_layer(layer_index).iter();
+        tiles
+            .map(|tile| tile.part_of_cell_needed)
+            .chain([self.layers.stack.layer(layer_index).reach])
+            .all(|rect_in_layer_space| {
+                shows_only_within_rect(compositing.rect_in_frame_as_filters_spread_it(
+                    rect_in_layer_space,
+                    damage_rect,
+                    read_reach,
+                ))
+            })
     }
 
     /// The damage grown over all that a composited effect reads wherever it reaches that, as compositing the effect
@@ -892,6 +929,102 @@ fn read_reaches_of_composited_filters(
             composited_filter_read_reach_in_device_pixels(filter, &world_of_frame.draw_matrix(effect_node.spatial))
         })
     })
+}
+
+/// The fewest tiles that a frame is painted straight from the list for. Fewer than this are rastered in a fraction of
+/// a refresh.
+const FEWEST_TILES_OF_ANIMATED_CONTENT_PAINTED_STRAIGHT: usize = 4;
+
+#[cfg(test)]
+thread_local! {
+    /// Has frames painted straight for a single tile as well, for tests that look at the pixels of small frames.
+    pub(super) static PAINTS_STRAIGHT_FOR_ANY_TILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn fewest_tiles_of_animated_content_painted_straight() -> usize {
+    #[cfg(test)]
+    if PAINTS_STRAIGHT_FOR_ANY_TILE.get() {
+        return 1;
+    }
+    FEWEST_TILES_OF_ANIMATED_CONTENT_PAINTED_STRAIGHT
+}
+
+/// The rect of the frame, in the pixels of the raster, to paint straight from the list in place of rastering the tiles
+/// of what the page animates there, or none where the frame is to raster them. The raster of a tile whose content is
+/// another in the next frame serves one frame alone, which has to raster the tile into a surface and then draw that
+/// surface, layer for layer. Painting straight draws what the tiles show once, all of it into the frame. It draws
+/// the rest of what the frame shows there anew too, so it is only for where there is not more of that.
+fn rect_of_animated_content_to_paint_straight(
+    tiles: &mut LayerTiles,
+    layer_update: &LayerUpdate,
+    rect_of_raster_shown: IntRect,
+    now: MonotonicTime,
+    is_hidden: impl Fn(&LayerIdentity) -> bool,
+) -> Option<IntRect> {
+    let layers_with_tiles = || {
+        let compositing_of_layers = layer_update.layers.compositing_of_layers.iter();
+        compositing_of_layers.filter(|compositing| {
+            let layer = layer_update.layers.stack.layer(compositing.layer_index);
+            matches!(layer.content, LayerContent::Painted(_))
+        })
+    };
+    for compositing in layers_with_tiles() {
+        let shown = layer_update.shown_tiles_of_layer(compositing.layer_index);
+        tiles.note_shown_tiles(compositing.identity, shown, now);
+    }
+    // The window server shows tiles, and a frame that scales the raster shows it as the tiles have it.
+    let raster_in_frame = RasterInFrame::through(layer_update.layers.raster_to_frame);
+    if layer_update.shown_by_window_server()
+        || !matches!(raster_in_frame, RasterInFrame::Moved(_))
+        || layers_with_tiles().any(|compositing| is_hidden(&compositing.identity))
+    {
+        return None;
+    }
+    let tiles_in_frame = || {
+        layers_with_tiles().flat_map(|compositing| {
+            let read_reach = layer_update.composited_filter_read_reach_by_layer[compositing.layer_index.0];
+            let shown = layer_update.shown_tiles_of_layer(compositing.layer_index).iter();
+            shown.map(move |tile| {
+                let rect_in_frame = compositing.rect_in_frame_as_filters_spread_it(
+                    tile.part_of_cell_needed,
+                    rect_of_raster_shown,
+                    read_reach,
+                );
+                (compositing, tile, rect_in_frame)
+            })
+        })
+    };
+    let mut count_of_animated_tiles = 0;
+    let mut rect_of_animated_tiles = IntRect::default();
+    for (compositing, tile, rect_in_frame) in tiles_in_frame() {
+        if tiles.tile_to_paint_or_raster(&compositing.identity, tile, now)
+            == TileToPaintOrRaster::LacksPixelsOfAnimatedContent
+        {
+            count_of_animated_tiles += 1;
+            rect_of_animated_tiles = rect_of_animated_tiles.united(rect_in_frame);
+        }
+    }
+    if count_of_animated_tiles < fewest_tiles_of_animated_content_painted_straight() {
+        return None;
+    }
+    let rect_painted_straight = layer_update
+        .damage_grown_over_what_composited_effects_read(rect_of_animated_tiles)
+        .intersected(rect_of_raster_shown);
+    let mut count_of_tiles_drawn_anew = 0;
+    for (compositing, tile, rect_in_frame) in tiles_in_frame() {
+        if rect_in_frame.intersected(rect_painted_straight).is_empty() {
+            continue;
+        }
+        // A filter within the list can read past the damaged part of the frame, where the frame holds what was
+        // composited above the filter as well.
+        if tile.raster_margin_in_device_pixels != Some(0) || tile.extended_range_headroom.is_some() {
+            return None;
+        }
+        count_of_tiles_drawn_anew += usize::from(
+            tiles.tile_to_paint_or_raster(&compositing.identity, tile, now) == TileToPaintOrRaster::HoldsPixels,
+        );
+    }
+    (count_of_tiles_drawn_anew <= count_of_animated_tiles).then_some(rect_painted_straight)
 }
 
 /// How many cells a rect of the size of `viewport_rect` can touch.
@@ -2031,6 +2164,7 @@ impl ContextPresenting {
                 compositing,
                 rect_of_raster_shown,
                 composited_filter_read_reach_by_layer[layer_index.0],
+                env.now,
             ));
         }
         let precomposited_effects = precomposited_effects_of_frame(
@@ -2416,7 +2550,21 @@ impl ContextPresenting {
             .intersected(extent_of_viewport_space);
         let shared_replay_geometry_by_raster_space: Vec<GeometrySharedAmongReplays> =
             stack.spaces.iter().map(|_| Default::default()).collect();
-        let mut rects_painted_straight = Vec::new();
+        let rect_of_animated_content = rect_of_animated_content_to_paint_straight(
+            &mut self.layers.tiles,
+            layer_update,
+            rect_of_raster_shown,
+            env.now,
+            |identity| self.layer_overlay.hides_layer(identity),
+        );
+        if rect_of_animated_content.is_some() {
+            env.host.set_timer(
+                env.context_id,
+                ContextTimer::AnimatedContentComesToRest,
+                LONGEST_TIME_BETWEEN_CHANGES_OF_ANIMATED_CONTENT,
+            );
+        }
+        let mut rects_painted_straight = Vec::from_iter(rect_of_animated_content);
         for compositing in &layer_update.layers.compositing_of_layers {
             let layer_index = compositing.layer_index;
             let layer = &stack.layer(layer_index);
@@ -2502,6 +2650,15 @@ impl ContextPresenting {
                     rastered_within: stack.rect_rasters_of_space_stay_within(raster_space_index),
                     shown_by_window_server: compositing.presentation == LayerPresentation::ShownByWindowServer,
                     window_server_shows_tiles: layer_update.layers.window_server_compositing.is_ok(),
+                    is_painted_straight: &|rect_in_layer_space| {
+                        rect_of_animated_content.is_some_and(|rect_painted_straight| {
+                            rect_painted_straight.contains_rect(compositing.rect_in_frame_as_filters_spread_it(
+                                rect_in_layer_space,
+                                rect_of_raster_shown,
+                                composited_filter_read_reach,
+                            ))
+                        })
+                    },
                 },
                 &holder_count_by_content_hash,
                 replay_tiles,
@@ -2582,12 +2739,17 @@ impl ContextPresenting {
         // those of the frame.
         let (raster_state, damage_rect_in_raster, sampling) =
             raster_composite_state(state, raster_to_frame, damage_rect);
+        let all_is_painted_straight = !window_server_shows_layers
+            && rects_painted_straight
+                .iter()
+                .any(|rect_painted_straight| rect_painted_straight.contains_rect(damage_rect_in_raster));
         surface.with_target_state(raster_state, || {
             if let Some(base_layer_compositing) = layer_update
                 .layers
                 .compositing_of_layers
                 .first()
                 .filter(|base_layer_compositing| base_layer_compositing.is_held_by_frame())
+                .filter(|_| !all_is_painted_straight)
             {
                 if self.layer_overlay.hides_layer(&base_layer_compositing.identity) {
                     raster.clear(surface, frame.surface_clear_color());
@@ -2605,15 +2767,26 @@ impl ContextPresenting {
                     );
                 }
             }
-            self.composite_layers_above_base_of_stack(
-                env,
-                surface,
-                frame,
-                damage_rect_in_raster,
-                &layer_update.layers,
-                &layer_update.composited_filter_read_reach_by_layer,
-                LayersToComposite::HeldByFrame,
-            );
+            if !all_is_painted_straight {
+                let rect_painted_straight = rects_painted_straight.first().copied().unwrap_or_default();
+                self.composite_layers_above_base_of_stack(
+                    env,
+                    surface,
+                    frame,
+                    damage_rect_in_raster,
+                    &layer_update.layers,
+                    &layer_update.composited_filter_read_reach_by_layer,
+                    LayersToComposite::HeldByFrame,
+                    |compositing| {
+                        !window_server_shows_layers
+                            && layer_update.shows_layer_only_within(
+                                compositing,
+                                rect_painted_straight,
+                                damage_rect_in_raster,
+                            )
+                    },
+                );
+            }
             if !window_server_shows_layers {
                 let selection_painting_straight = ReplaySelection {
                     allows_lcd_text: layer_update.frame_allows_lcd_text,
@@ -2680,6 +2853,7 @@ impl ContextPresenting {
                 painted,
                 &[],
                 LayersToComposite::ShownByWindowServer,
+                |_| false,
             );
         });
     }
@@ -2694,12 +2868,13 @@ impl ContextPresenting {
         painted_layers: &PaintedLayers,
         composited_filter_read_reach_by_layer: &[i32],
         layers_to_composite: LayersToComposite,
+        is_painted_over: impl Fn(&LayerCompositingInFrame) -> bool,
     ) {
         let (stack, compositing_of_layers) = (&painted_layers.stack, &painted_layers.compositing_of_layers);
         // A group that holds no layer to composite is not entered, or an element with a backdrop filter that is
         // nowhere near the viewport would filter what is below it in every frame.
         let is_composited = |compositing: &LayerCompositingInFrame| {
-            compositing.reaches_into_frame && layers_to_composite.includes(compositing)
+            compositing.reaches_into_frame && layers_to_composite.includes(compositing) && !is_painted_over(compositing)
         };
         if !compositing_of_layers.iter().skip(1).any(is_composited) {
             return;

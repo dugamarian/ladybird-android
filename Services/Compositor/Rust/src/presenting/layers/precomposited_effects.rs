@@ -284,6 +284,7 @@ impl ContextPresenting {
                 &layer_update.layers,
                 &layer_update.composited_filter_read_reach_by_layer,
                 LayersToComposite::InsidePrecompositedEffect(precomposited.group_index),
+                |_| false,
             );
         });
     }

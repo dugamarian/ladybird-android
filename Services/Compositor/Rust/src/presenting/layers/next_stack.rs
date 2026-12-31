@@ -420,6 +420,7 @@ impl ContextPresenting {
                     rastered_within: stack.rect_rasters_of_space_stay_within(stack.space_of_layer(layer_index)),
                     shown_by_window_server: false,
                     window_server_shows_tiles: painted_frame.layers.window_server_compositing.is_ok(),
+                    is_painted_straight: &|_| false,
                 },
                 &holder_count_by_content_hash,
                 |target, tiles_replayed, gain_map_headroom| {

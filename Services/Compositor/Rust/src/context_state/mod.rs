@@ -927,6 +927,9 @@ impl ContextState {
                 self.wait_for_transforms_to_come_to_rest(now);
                 return some_transform_came_to_rest;
             }
+            // The frame rasters the tiles of what the frames before it painted straight from the list, so that the
+            // frames after it find them.
+            ContextTimer::AnimatedContentComesToRest => return true,
             ContextTimer::CaretBlink => {
                 self.schedule_next_caret_blink(now);
                 // The frame finds what the blink changes in the content hashes of what draws each caret.

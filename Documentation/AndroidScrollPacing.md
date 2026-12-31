@@ -57,6 +57,7 @@ Each layer below the tables tells how many tiles it had rastered, and why.
 - `newly shown`: nothing was held there. New content scrolls into view, and needs a row of tiles every 510 pixels. This is all that scrolling a page should take.
 - `key changed`: what the tile draws is something else than before. `keys changed since reset` names what differs. `drawn content` is a page that painted something new. `s12 moved` is an element that moves by itself inside a layer. It would need a layer of its own, and a line `no layer for …` can tell why it has none.
 - `held less than needed`: the tile held only a part of its cell, as the layer reached no farther then. A layer has this again and again when what it draws moves over the tiles of a space that it doesn't move with.
+- `painted straight into the frame`: no tile was rastered. The page has changed what the cell shows three times in a row, each within 100 ms of the last, as an animation does that a script runs. The raster of such a tile would serve one frame. So where four or more tiles are like that, and no more others lie between them, the frame draws that part of the page from the display list, once for all layers. The tiles are rastered once the page has skipped about four of its changes, 33 to 100 ms.
 - `held pixels invalidated`: rastering the tile failed before. `held on another backend`: the page went from drawing on the GPU to drawing in memory, or back.
 
 A line `no layer for …` names an element that moves by itself and is still rastered with what is around it, and why. Seven scrollers in use, 32 sticky boxes and 32 boxes with an animated transform get layers at once, and up to 16 of the latter can be boxes that a script keeps moving. When a script moves more, those nearest to the viewport get layers, and when more than 16 are in view at once, no more do. Up to 16 elements whose clip a script keeps changing, such as by `clip-path` or by the size or the corners of a box that hides what overflows it, get layers for what is inside them too, whose names say `clip@c94`. Frames then cut these layers rather than the tiles in them. The nodes `s12` and `e7` have the names of the elements that made them where the page still has these. A clip such as `c5` only has its number.
@@ -110,3 +111,11 @@ These counts are the same in each run, so they show what a change does to one ca
 | section widened by script | 299 | 1088 | 52 | 10 | 12 | 100 | 1 |
 
 The pills in the scroller without a space are what is left of the most expensive pages: the eighth scroller in use at once gets no space of its own, so each step of the page moves its pills over the tiles that hold them.
+
+The pages of the next table show what a benchmark such as MotionMark does. A script moves, turns and colors each text anew in each of 60 frames. Before, a few such texts got a layer each and had all of its tiles rastered in each frame, and more of them had each tile of the page rastered and then drawn into the frame. Now the frames draw them from the display list after the first three or four.
+
+| Texts | Tiles rastered a frame before | After, in the first frames | After that |
+| --- | ---: | ---: | ---: |
+| 4 | 31.2 | 60 in all | 0 |
+| 16 | 123.5 | 130 in all | 0 |
+| 40 | 11.8 | 24 in all | 0 |

@@ -85,6 +85,7 @@ pub enum ContextTimer {
     HiddenTileDrop,
     SpareTileEviction,
     TileRasterScratchSurfaceRelease,
+    AnimatedContentComesToRest,
     RasterScaleOfZoomSettles,
     PointerRest,
     CheckOfScrollersInUse,

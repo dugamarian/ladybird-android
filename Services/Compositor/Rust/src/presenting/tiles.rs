@@ -44,6 +44,16 @@ const SPARE_SURFACE_COUNT_KEPT_OVER_PIXEL_BUDGET: usize = 4;
 // scroll in, and the frames that made a surface for each of those missed their refresh.
 const MAKING_A_TILE_SURFACE_TAKES_LONG: bool = cfg!(target_os = "android");
 
+/// How soon after each other the content of a cell changes where a page animates it.
+pub(super) const LONGEST_TIME_BETWEEN_CHANGES_OF_ANIMATED_CONTENT: Duration = Duration::from_milliseconds(100);
+/// How many such changes in a row tell content that a page animates from content that a page changes now and then. A box
+/// that a script starts to move or to fade changes the tiles around it twice, until it has a layer of its own.
+const CHANGES_IN_A_ROW_OF_ANIMATED_CONTENT: u32 = 3;
+/// Content that a page animates is at rest once it has not changed for as long as this many of its changes took, as a
+/// page can miss a refresh or two, and not before a short time has passed.
+const CHANGES_MISSED_UNTIL_ANIMATED_CONTENT_IS_AT_REST: i64 = 4;
+const SHORTEST_TIME_UNTIL_ANIMATED_CONTENT_IS_AT_REST: Duration = Duration::from_milliseconds(33);
+
 fn rect_surface_of_tile_holds(part_of_cell: IntRect) -> IntRect {
     with_tile_border(TileCoord::of_pixel(part_of_cell.x, part_of_cell.y).cell_rect())
 }
@@ -122,6 +132,8 @@ enum TilePixels {
         every_pixel_is_opaque: bool,
     },
     OneColor(Color),
+    /// None, as the latest frame was painted straight from the list where the tile shows.
+    OnlyInLatestFrame,
 }
 
 /// The surfaces of tiles that left the pool, kept for a while for the tiles rastered next, as a surface the window
@@ -194,10 +206,16 @@ impl PooledTile {
         self.holds_current_pixels && self.held_part_of_cell.contains_rect(part_of_cell_needed)
     }
 
+    /// Whether the latest frame shows what the tile is to show over the part of its cell.
+    fn is_in_latest_frame_over(&self, part_of_cell_needed: IntRect) -> bool {
+        (self.holds_current_pixels || matches!(self.pixels, TilePixels::OnlyInLatestFrame))
+            && self.held_part_of_cell.contains_rect(part_of_cell_needed)
+    }
+
     fn surface(&self) -> Option<&Rc<PresentableSurface>> {
         match &self.pixels {
             TilePixels::Surface { surface, .. } => Some(surface),
-            TilePixels::OneColor(_) => None,
+            TilePixels::OneColor(_) | TilePixels::OnlyInLatestFrame => None,
         }
     }
 
@@ -229,7 +247,8 @@ impl PooledTile {
             TilePixels::Surface {
                 every_pixel_is_opaque: false,
                 ..
-            } => TileCoverage::Unknown,
+            }
+            | TilePixels::OnlyInLatestFrame => TileCoverage::Unknown,
             TilePixels::OneColor(color) => TileCoverage::OneColor(color),
         }
     }
@@ -237,10 +256,57 @@ impl PooledTile {
 
 type TilePool = HashMap<ContentHash, PooledTile>;
 
+/// What a frame showed at a cell last, and how the frames before it led there.
+struct ChangesOfCell {
+    content_hash: ContentHash,
+    latest_change_at: Option<MonotonicTime>,
+    /// How many times in a row the content changed soon after it had changed.
+    changes_in_a_row: u32,
+    time_until_at_rest: Duration,
+}
+
+impl ChangesOfCell {
+    fn note_shown(&mut self, content_hash: ContentHash, now: MonotonicTime) {
+        if self.content_hash == content_hash {
+            return;
+        }
+        let time_since_change_before = self
+            .latest_change_at
+            .map(|changed_at| now - changed_at)
+            .filter(|&time| time < LONGEST_TIME_BETWEEN_CHANGES_OF_ANIMATED_CONTENT);
+        self.changes_in_a_row = time_since_change_before.map_or(1, |_| self.changes_in_a_row.saturating_add(1));
+        self.time_until_at_rest = time_since_change_before.map_or(Duration::zero(), |time| {
+            Duration::from_nanoseconds(time.to_nanoseconds() * CHANGES_MISSED_UNTIL_ANIMATED_CONTENT_IS_AT_REST).clamp(
+                SHORTEST_TIME_UNTIL_ANIMATED_CONTENT_IS_AT_REST,
+                LONGEST_TIME_BETWEEN_CHANGES_OF_ANIMATED_CONTENT,
+            )
+        });
+        self.content_hash = content_hash;
+        self.latest_change_at = Some(now);
+    }
+
+    fn is_animated(&self, now: MonotonicTime) -> bool {
+        self.changes_in_a_row >= CHANGES_IN_A_ROW_OF_ANIMATED_CONTENT
+            && self
+                .latest_change_at
+                .is_some_and(|changed_at| now - changed_at < self.time_until_at_rest)
+    }
+}
+
 /// The tiles a layer holds, by cell.
 #[derive(Default)]
 struct HeldTiles {
     by_cell: BTreeMap<TileCoord, ContentHash>,
+    /// Of the cells the layer keeps tiles at, whether it holds one or not.
+    changes_by_cell: BTreeMap<TileCoord, ChangesOfCell>,
+}
+
+impl HeldTiles {
+    fn content_is_animated_at(&self, coord: TileCoord, now: MonotonicTime) -> bool {
+        self.changes_by_cell
+            .get(&coord)
+            .is_some_and(|changes| changes.is_animated(now))
+    }
 }
 
 fn content_hashes_of_spare_tiles_least_recently_held_first(
@@ -277,7 +343,7 @@ fn take_surface_of_spare_tile(
     let content_hash = content_hashes_of_spare_tiles_least_recently_held_first.remove(position);
     match tile_pool.remove(&content_hash)?.pixels {
         TilePixels::Surface { surface, .. } => Some(surface),
-        TilePixels::OneColor(_) => None,
+        TilePixels::OneColor(_) | TilePixels::OnlyInLatestFrame => None,
     }
 }
 
@@ -324,6 +390,22 @@ pub(super) struct LayerToRaster<'a> {
     /// Whether the window server that shows the context shows tiles, so that the surface of a new tile is one it can
     /// show, whoever shows the layer in this frame.
     pub(super) window_server_shows_tiles: bool,
+    /// Whether the frame is painted straight from the list wherever it shows a rect of the layer's space, so that a tile
+    /// that lacks its pixels there goes without them.
+    pub(super) is_painted_straight: &'a dyn Fn(IntRect) -> bool,
+}
+
+/// How a tile that a frame shows bears on whether the frame is painted straight from the list where it shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TileToPaintOrRaster {
+    /// It has its pixels, or takes no raster to have them, and is of one color.
+    OfOneColor,
+    /// It has its pixels in a surface.
+    HoldsPixels,
+    /// It lacks its pixels, and the page animates what it shows, so that a raster of it would serve this frame alone.
+    LacksPixelsOfAnimatedContent,
+    /// It lacks its pixels, which will serve the frames after this one as well.
+    LacksPixels,
 }
 
 pub(super) struct RasteredLayer {
@@ -484,11 +566,54 @@ impl LayerTiles {
             .map(|(coord, tile)| ModelTile {
                 coord,
                 held_part_of_cell: Some(tile.held_part_of_cell),
-                is_one_color: tile.surface().is_none(),
+                is_one_color: matches!(tile.pixels, TilePixels::OneColor(_)),
                 raster_count: 0,
                 last_raster: None,
             })
             .collect()
+    }
+
+    /// Notes what the frame shows of the layer, which tells the content that the page animates.
+    pub(super) fn note_shown_tiles(&mut self, identity: LayerIdentity, shown: &[TileShownInFrame], now: MonotonicTime) {
+        let changes_by_cell = &mut self.held_by_layer.entry(identity).or_default().changes_by_cell;
+        for tile in shown {
+            changes_by_cell
+                .entry(tile.coord)
+                .or_insert(ChangesOfCell {
+                    content_hash: tile.content_hash,
+                    latest_change_at: None,
+                    changes_in_a_row: 0,
+                    time_until_at_rest: Duration::zero(),
+                })
+                .note_shown(tile.content_hash, now);
+        }
+    }
+
+    /// Whether the tile, which the frame shows of the layer of `identity`, is to be painted or rastered in it.
+    pub(super) fn tile_to_paint_or_raster(
+        &self,
+        identity: &LayerIdentity,
+        tile: &TileShownInFrame,
+        now: MonotonicTime,
+    ) -> TileToPaintOrRaster {
+        if matches!(tile.coverage, TileCoverage::OneColor(_)) {
+            return TileToPaintOrRaster::OfOneColor;
+        }
+        if self
+            .current_coverage(tile.content_hash, tile.part_of_cell_needed)
+            .is_some()
+        {
+            return TileToPaintOrRaster::HoldsPixels;
+        }
+        let content_is_animated = self
+            .held_by_layer
+            .get(identity)
+            .is_some_and(|held| held.content_is_animated_at(tile.coord, now));
+        if content_is_animated {
+            TileToPaintOrRaster::LacksPixelsOfAnimatedContent
+        } else {
+            TileToPaintOrRaster::LacksPixels
+        }
     }
 
     pub(super) fn stale_rect_of_layer(
@@ -497,12 +622,11 @@ impl LayerTiles {
         compositing: &LayerCompositingInFrame,
         viewport_rect: IntRect,
         composited_filter_read_reach: i32,
+        now: MonotonicTime,
     ) -> IntRect {
-        let no_held_tiles = BTreeMap::new();
-        let held_tiles = self
-            .held_by_layer
-            .get(&compositing.identity)
-            .map_or(&no_held_tiles, |held| &held.by_cell);
+        let nothing_held = HeldTiles::default();
+        let held = self.held_by_layer.get(&compositing.identity).unwrap_or(&nothing_held);
+        let held_tiles = &held.by_cell;
         let rect_shown_in_layer_space =
             compositing.rect_shown_in_layer_space(viewport_rect, composited_filter_read_reach);
         let in_frame_as_far_as_filters_around_layer_read = |rect_in_layer_space: IntRect| {
@@ -523,11 +647,13 @@ impl LayerTiles {
         }
         for tile in shown {
             let held_content_hash = held_tiles.get(&tile.coord);
+            // What was painted straight while the page animated it is rastered by the first frame after it came to rest,
+            // which repaints it, so that the frames after that find its tiles.
             let tile_is_unchanged = held_content_hash == Some(&tile.content_hash)
-                && self
-                    .pool
-                    .get(&tile.content_hash)
-                    .is_some_and(|pooled| pooled.holds_current_pixels_over_ignoring_backend(tile.part_of_cell_needed));
+                && self.pool.get(&tile.content_hash).is_some_and(|pooled| {
+                    pooled.is_in_latest_frame_over(tile.part_of_cell_needed)
+                        && (pooled.holds_current_pixels || held.content_is_animated_at(tile.coord, now))
+                });
             if tile_is_unchanged {
                 continue;
             }
@@ -591,6 +717,8 @@ impl LayerTiles {
                     rect_in_surface: rect_in_surface_of_tile(tile.held_part_of_cell, rect_in_layer_space),
                 }),
                 TilePixels::OneColor(color) => one_color_fills.push((rect_in_layer_space, *color)),
+                // The frame is painted straight from the list there once more.
+                TilePixels::OnlyInLatestFrame => {}
             }
         }
         draws.extend(joined_rects_of_grid_given_row_by_row(one_color_fills).into_iter().map(
@@ -600,6 +728,16 @@ impl LayerTiles {
             },
         ));
         draws
+    }
+
+    /// How many tiles the layers show that only the latest frame has the pixels of, as it was painted straight there.
+    #[cfg(test)]
+    pub(super) fn count_of_tiles_only_in_latest_frame(&self) -> usize {
+        let held_by_layers = self.held_by_layer.values();
+        held_by_layers
+            .flat_map(|held| pooled_held_tiles(&held.by_cell, &self.pool))
+            .filter(|(_, tile)| matches!(tile.pixels, TilePixels::OnlyInLatestFrame))
+            .count()
     }
 
     pub(super) fn has_layer(&self, identity: &LayerIdentity) -> bool {
@@ -780,7 +918,8 @@ impl LayerTiles {
     fn evict_spare_tiles_at(&mut self, now: MonotonicTime) -> Option<Duration> {
         let held_content_hashes = self.held_content_hashes();
         let surface_pixel_count_of = |tile: &PooledTile| match tile.pixels {
-            TilePixels::Surface { .. } => pixel_count_of(SIZE_OF_TILE_SURFACE),
+            // A tile painted straight into the latest frame takes a surface once its content comes to rest.
+            TilePixels::Surface { .. } | TilePixels::OnlyInLatestFrame => pixel_count_of(SIZE_OF_TILE_SURFACE),
             TilePixels::OneColor(_) => 0,
         };
         let mut pixel_count_of_surfaces_of_held_tiles = 0u64;
@@ -878,6 +1017,7 @@ impl LayerTiles {
             rastered_within,
             shown_by_window_server,
             window_server_shows_tiles,
+            is_painted_straight,
         } = layer;
         let raster = env.raster;
         let records_rasters = record_raster.is_some();
@@ -905,6 +1045,8 @@ impl LayerTiles {
                     !held_tile_lies_in_shown_rect_at_unshown_cell(*coord, held_tile, rect_shown_in_layer_space, shown)
                 })
         });
+        held.changes_by_cell
+            .retain(|coord, _| !coord.cell_rect().intersected(kept_tile_rect).is_empty());
         let mut held_tiles_changed = held.by_cell.len() != held_tile_count_before;
 
         let mut tiles_to_raster: Vec<TileToRaster> = Vec::new();
@@ -959,6 +1101,39 @@ impl LayerTiles {
                 held_tiles_changed = true;
                 continue;
             }
+            if is_painted_straight(tile.part_of_cell_needed) {
+                // What another layer holds of the tile stays, and leaves this one a tile that lacks pixels.
+                let count_of_this_layer = if held_content_hash == Some(tile.content_hash) {
+                    2
+                } else {
+                    1
+                };
+                let other_layers_hold_tile = holder_count_by_content_hash
+                    .get(&tile.content_hash)
+                    .is_some_and(|&count| count > count_of_this_layer);
+                if !other_layers_hold_tile || !tile_pool.contains_key(&tile.content_hash) {
+                    let replaced_tile = tile_pool.insert(
+                        tile.content_hash,
+                        PooledTile {
+                            pixels: TilePixels::OnlyInLatestFrame,
+                            held_part_of_cell: tile.part_of_cell_needed,
+                            holds_current_pixels: false,
+                            last_held_at: env.now,
+                            held_at_latest_eviction: false,
+                        },
+                    );
+                    if let Some(replaced_tile) = replaced_tile {
+                        spare_surfaces.keep_surface_of(replaced_tile, env.now);
+                    }
+                    held_tiles_changed = true;
+                }
+                record(
+                    tile.coord,
+                    RasterCause::PaintedStraightIntoTheFrame,
+                    tile.part_of_cell_needed,
+                );
+                continue;
+            }
             let every_pixel_is_opaque = tile.coverage == TileCoverage::Opaque;
             match tile_pool.get_mut(&tile.content_hash) {
                 // Nothing is painted into a surface the window server shows or still reads, as it would show the
@@ -995,7 +1170,7 @@ impl LayerTiles {
                         .and_then(|held_content_hash| tile_pool.remove(&held_content_hash))
                         .and_then(|held_tile| match held_tile.pixels {
                             TilePixels::Surface { surface, .. } => Some(surface),
-                            TilePixels::OneColor(_) => None,
+                            TilePixels::OneColor(_) | TilePixels::OnlyInLatestFrame => None,
                         });
                     let surface = surface_held_by_this_layer_alone
                         .or_else(|| spare_surfaces.take(SIZE_OF_TILE_SURFACE, surface_can_be_drawn_and_shown))
@@ -1447,7 +1622,13 @@ mod tests {
             })
             .collect();
         LayerTiles {
-            held_by_layer: HashMap::from([(LAYER, HeldTiles { by_cell })]),
+            held_by_layer: HashMap::from([(
+                LAYER,
+                HeldTiles {
+                    by_cell,
+                    ..HeldTiles::default()
+                },
+            )]),
             pool,
             ..LayerTiles::default()
         }
@@ -1677,6 +1858,7 @@ mod tests {
                 LAYER,
                 HeldTiles {
                     by_cell: BTreeMap::from([(coord, 1)]),
+                    ..HeldTiles::default()
                 },
             )]),
             pool: HashMap::from([(1, spare_tile_with_surface(&surface, part_of_cell, 1))]),

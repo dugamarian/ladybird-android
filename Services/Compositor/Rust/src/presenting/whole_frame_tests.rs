@@ -248,6 +248,40 @@ impl PresentedPage {
         self.do_work_of_workers(tasks.into_inner());
     }
 
+    /// Has the page publish a new list, as after a script changed what boxes draw, with the transforms the same boxes
+    /// have in `page`, which is recorded with the same boxes as the page before.
+    fn record_anew(&mut self, page: PageBuilder) {
+        let mut tree = (*self.published_tree).clone();
+        for (index, node) in page.tree.spatial_nodes.iter().enumerate() {
+            if tree.spatial_nodes[index] != *node {
+                assert!(tree.replace_spatial_node(SpatialNodeIndex(index as u32), node.clone()));
+            }
+        }
+        self.published_tree = Arc::new(tree);
+        self.publish_list_of(page);
+    }
+
+    /// Has the page publish the list of `page`, which has the same boxes, under its tree as it is.
+    fn publish_list_of(&mut self, page: PageBuilder) {
+        let list = page.list_recorded_under(self.published_tree.clone());
+        let view = ViewOfPage {
+            viewport_size: self.viewport_size,
+            scroll_offsets: self.scroll_state.device_offsets(),
+        };
+        let started_at = Instant::now();
+        let tree = PreparedVisualContextTree::new(self.published_tree.clone());
+        self.scene.install(Rc::new(list), tree, view, self.now);
+        let tasks = RefCell::new(Vec::new());
+        self.presenting.request_layer_plan(
+            &mut self.scene,
+            self.presenting.layer_plan_viewport(),
+            self.scroll_state.device_offsets(),
+            &|task| tasks.borrow_mut().push(task),
+        );
+        self.time_of_event_loop += started_at.elapsed();
+        self.do_work_of_workers(tasks.into_inner());
+    }
+
     /// Does the work that workers are given for the next frame, which they are done with by then.
     fn do_work_of_workers(&mut self, tasks: Vec<StackPreparationTask>) {
         let started_at = Instant::now();
@@ -355,6 +389,21 @@ impl PresentedPage {
             }
             return;
         }
+    }
+
+    /// Presents frames until one shows the list of the page: while its layers are planned, frames can show the list
+    /// before it.
+    fn present_until_page_shows(&mut self) {
+        self.present();
+        while !self.latest_frame_shows_list_of_page() {
+            self.present();
+        }
+    }
+
+    fn latest_frame_shows_list_of_page(&self) -> bool {
+        let list_of_page = self.scene.display_list().as_ref();
+        let painted = self.presenting.list_painted_last();
+        painted.is_some_and(|(painted, _)| list_of_page.is_some_and(|list| Rc::ptr_eq(list, &painted)))
     }
 
     /// The list of the scene replayed whole into a surface of its own, without layers or tiles.
@@ -1324,6 +1373,52 @@ fn section_widened_by_script(viewport_size: IntSize, step: i32) -> Scenario {
     }
 }
 
+/// Texts as large as most of the viewport and all over each other, each of which a script moves and colors otherwise at
+/// each frame.
+fn page_of_texts_a_script_colors_and_moves(viewport_size: IntSize, count: i32, frame: i32) -> PageBuilder {
+    let mut page = PageBuilder::new(viewport_size, viewport_size.height);
+    let document = page.document;
+    let (width, height) = (viewport_size.width, viewport_size.height);
+    let stage = page.clipped(document, IntRect::new(0, 0, width, height), 0);
+    let bounds = IntRect::new(width / 10, height / 20, width * 4 / 5, height * 9 / 10);
+    for text in 0..count {
+        let moved_box = page.box_to_move_without_a_word(stage, bounds);
+        let angle = frame as f32 / 60.0;
+        let distance = (height / 8 * text) as f32 / count as f32;
+        set_matrix(
+            &mut page.tree,
+            moved_box,
+            translation_matrix((angle.sin() * distance).floor(), (angle.cos() * distance).floor(), 0.0),
+        );
+        for word in 0..12 {
+            let rect = IntRect::new(
+                bounds.x + (word % 3) * bounds.width / 3 + 20,
+                bounds.y + (word / 3) * bounds.height / 4 + bounds.height / 10,
+                bounds.width / 4,
+                bounds.height / 40,
+            );
+            page.fill(rect, color_of_part(9000 + frame * 100 + text), moved_box);
+        }
+    }
+    page
+}
+
+fn texts_colored_and_moved_by_script(viewport_size: IntSize, count: i32) -> Scenario {
+    Scenario {
+        name: match count {
+            1 => "1 text colored and moved by script",
+            4 => "4 texts colored and moved by script",
+            16 => "16 texts colored and moved by script",
+            _ => "many texts colored and moved by script",
+        },
+        page: page_of_texts_a_script_colors_and_moves(viewport_size, count, 0).finish(),
+        frame_count: 60,
+        change_before_frame: Box::new(move |presented, frame| {
+            presented.record_anew(page_of_texts_a_script_colors_and_moves(viewport_size, count, frame));
+        }),
+    }
+}
+
 const CLIENT: WebContentClientId = WebContentClientId(1);
 
 /// A product that a script turns in a WebGL canvas for a while whenever the page scrolls, and leaves as it is in
@@ -1403,6 +1498,10 @@ fn scenarios(viewport_size: IntSize, step: i32) -> Vec<Scenario> {
         pictures_moved_by_script_all_down_the_page(viewport_size, step),
         section_widened_by_script(viewport_size, step),
         canvas_turned_in_bursts(viewport_size, step),
+        texts_colored_and_moved_by_script(viewport_size, 1),
+        texts_colored_and_moved_by_script(viewport_size, 4),
+        texts_colored_and_moved_by_script(viewport_size, 16),
+        texts_colored_and_moved_by_script(viewport_size, 40),
     ]
 }
 
@@ -1556,22 +1655,31 @@ fn pages_scrolled_down_and_up_again_and_again_take_no_more_memory() {
             for frame in 0..scenario.frame_count {
                 (scenario.change_before_frame)(&mut presented, frame);
                 presented.present();
-                // Spare tiles and spare surfaces, each with as many pixels as the tiles held or a few more.
-                let memory = presented.presenting.layers.tiles.memory();
+                // Spare tiles and spare surfaces, each with as many pixels as the tiles held or a few more, those
+                // included that take a surface once what they show comes to rest.
+                let tiles = &presented.presenting.layers.tiles;
+                let memory = tiles.memory();
+                let bytes_of_tiles_to_come = tiles.count_of_tiles_only_in_latest_frame() as u64 * bytes_of_tile_surface;
                 assert!(
-                    memory.kept_for_later <= 2 * memory.held_by_layers + 6 * bytes_of_tile_surface,
+                    memory.kept_for_later
+                        <= 2 * (memory.held_by_layers + bytes_of_tiles_to_come) + 6 * bytes_of_tile_surface,
                     "frame {frame} in round {round} of the {} keeps {memory:?}",
                     scenario.name
                 );
             }
-            presented.presenting.layers.tiles.memory()
+            let tiles = &presented.presenting.layers.tiles;
+            let tiles_to_come = tiles.count_of_tiles_only_in_latest_frame() as u64;
+            (tiles.memory(), tiles_to_come * bytes_of_tile_surface)
         };
-        let after_first_round = memory_after_round(1);
+        let (after_first_round, _) = memory_after_round(1);
         for round in 2..=4 {
-            let memory = memory_after_round(round);
+            let (memory, bytes_of_tiles_to_come) = memory_after_round(round);
             assert!(
                 memory.held_by_layers <= after_first_round.held_by_layers
-                    && memory.kept_for_later <= after_first_round.kept_for_later,
+                    && memory.kept_for_later
+                        <= after_first_round
+                            .kept_for_later
+                            .max(2 * bytes_of_tiles_to_come + 6 * bytes_of_tile_surface),
                 "round {round} of the {} leaves {memory:?} rather than {after_first_round:?}",
                 scenario.name
             );
@@ -1943,6 +2051,70 @@ fn a_text_that_a_script_reveals_is_all_that_is_rastered_for_it() {
     assert_eq!(steps_that_filled_pixels, [0]);
 }
 
+const VIEWPORT_OF_MANY_TILES: IntSize = IntSize {
+    width: 1000,
+    height: 1000,
+};
+
+// A raster of a tile that the next frame shows other content in serves one frame alone.
+#[test]
+fn texts_that_a_script_colors_at_each_frame_are_painted_straight_into_the_frames() {
+    let page_at = |frame| page_of_texts_a_script_colors_and_moves(VIEWPORT_OF_MANY_TILES, 3, frame);
+    let mut presented = PresentedPage::new(&page_at(0).finish(), LayersOverlay::Off);
+    for frame in 1..20 {
+        presented.record_anew(page_at(frame));
+        take_work();
+        presented.present();
+        let work = take_work();
+        presented.assert_latest_frame_shows_page(&format!("{frame} of the texts"));
+        if frame > 4 {
+            assert_eq!(
+                (work.surfaces_made, work.pixels_drawn_from_surfaces),
+                (0, 0),
+                "in frame {frame}"
+            );
+            // One clear of the frame, and none of a tile.
+            assert!(work.pixels_cleared <= 1000 * 1000, "in frame {frame}: {work:?}");
+        }
+    }
+    // While the page may go on with the next frame, one that shows nothing new is not painted.
+    take_work();
+    presented.present();
+    assert_eq!(take_work().pixels_cleared, 0);
+    // Once the texts are at rest, a frame rasters the tiles, and the frames after it have them.
+    let mut frames_that_cleared_pixels = 0;
+    for _ in 0..20 {
+        presented.present();
+        frames_that_cleared_pixels += i32::from(take_work().pixels_cleared != 0);
+    }
+    assert_eq!(frames_that_cleared_pixels, 1);
+    presented.assert_latest_frame_shows_page("at rest");
+    assert_eq!(
+        presented.presenting.layers.tiles.count_of_tiles_only_in_latest_frame(),
+        0
+    );
+}
+
+#[test]
+fn a_small_text_that_a_script_colors_at_each_frame_is_rastered_into_its_tile() {
+    let page_at = |frame: i32| {
+        let mut page = PageBuilder::new(VIEWPORT_OF_MANY_TILES, 1000);
+        let document = page.document;
+        page.fill(IntRect::new(100, 100, 200, 50), color_of_part(9500 + frame), document);
+        page
+    };
+    let mut presented = PresentedPage::new(&page_at(0).finish(), LayersOverlay::Off);
+    for frame in 1..12 {
+        presented.record_anew(page_at(frame));
+        presented.present_until_page_shows();
+        presented.assert_latest_frame_shows_page(&format!("{frame} of the text"));
+        assert_eq!(
+            presented.presenting.layers.tiles.count_of_tiles_only_in_latest_frame(),
+            0
+        );
+    }
+}
+
 #[test]
 fn a_group_that_fades_layers_over_each_other_fades_them_as_one() {
     let mut page = PageBuilder::new(SMALL_VIEWPORT, 1200);
@@ -2222,6 +2394,16 @@ fn measure(mut scenario: Scenario) -> String {
         (scenario.change_before_frame)(&mut presented, frame);
         presented.present();
         tiles_by_frame.push(presented.raster_counts().total() - counts_before);
+    }
+    if std::env::var_os("SHOW_LAYERS_AT_END").is_some()
+        && let Some(frame) = presented.presenting.layer_overlay.latest_frame()
+    {
+        for layer in &frame.model.layers {
+            let _ = writeln!(report, "        {}", layer.name);
+        }
+        for note in frame.model.notes_of_layer_stack.iter() {
+            let _ = writeln!(report, "        {}", note.line);
+        }
     }
     let counts = presented.raster_counts();
     let _ = writeln!(
