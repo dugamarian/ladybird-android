@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+<!doctype html>
 <script src="../include.js"></script>
 <script>
     function createContext(settings) {
@@ -24,20 +24,18 @@
     // Each pixel tells where it is.
     function numberedImageData(width, height, settings) {
         const imageData = new ImageData(width, height, settings);
-        for (let i = 0; i < width * height; ++i)
-            imageData.data.set([i + 1, 100, 200, 255], i * 4);
+        for (let i = 0; i < width * height; ++i) imageData.data.set([i + 1, 100, 200, 255], i * 4);
         return imageData;
     }
 
-    test(() => {
+    function readInALoop() {
         // What a page reads right after it put pixels, in a loop as effects run it.
         const context = createContext();
         context.fillStyle = "rgb(10, 20, 30)";
         context.fillRect(0, 0, 4, 3);
         for (let step = 0; step < 3; ++step) {
             const imageData = context.getImageData(0, 0, 4, 3);
-            for (let i = 0; i < imageData.data.length; i += 4)
-                imageData.data[i] += i / 4 + 1;
+            for (let i = 0; i < imageData.data.length; i += 4) imageData.data[i] += i / 4 + 1;
             context.putImageData(imageData, 0, 0);
             // The canvas has a copy of the pixels.
             imageData.data.fill(0);
@@ -60,9 +58,9 @@
 
         context.canvas.width = 4;
         println(`After a resize: ${describe(context.getImageData(1, 1, 2, 1))}`);
-    });
+    }
 
-    test(() => {
+    function putPixelsThatAreNotOpaque() {
         // Pixels that are not opaque come back as from the canvas itself.
         const context = createContext();
         context.fillRect(0, 0, 1, 1);
@@ -79,9 +77,9 @@
         const readBack = context.getImageData(0, 0, 4, 2);
         const differs = readBack.data.some((value, i) => Math.abs(value - known.data[i]) > 1);
         println(`Same as in the canvas: ${!differs}`);
-    });
+    }
 
-    test(() => {
+    function convertPixels() {
         // A canvas without alpha may not keep the alpha of the pixels.
         const context = createContext({ alpha: false });
         context.fillRect(0, 0, 1, 1);
@@ -105,5 +103,11 @@
         wideContext.putImageData(converted, 0, 0);
         const srgb = wideContext.getImageData(0, 0, 1, 1, { colorSpace: "srgb" });
         println(`Converted back: ${srgb.colorSpace}, ${srgb.data[0] < 5}`);
+    }
+
+    test(() => {
+        readInALoop();
+        putPixelsThatAreNotOpaque();
+        convertPixels();
     });
 </script>
