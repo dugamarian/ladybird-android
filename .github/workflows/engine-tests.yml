@@ -12,6 +12,11 @@ on:
   push:
     branches: [android, upstream-merge]
   workflow_dispatch:
+    inputs:
+      keep_build:
+        description: Upload the build and its tools, to profile the engine elsewhere, in place of running the tests
+        type: boolean
+        default: false
 
 concurrency:
   group: engine-tests-${{ github.ref }}
@@ -115,7 +120,34 @@ jobs:
           path: ${{ env.SRC }}/Build/caches/ccache
           key: linux-ccache-${{ github.sha }}
 
+      # What it takes to run this build and to build on from it: the tree, and the image's own files, which hold the
+      # compilers and the libraries that the build needs. Unpacked, the tree has to be at the same path.
+      - name: Pack the build
+        if: inputs.keep_build
+        run: |
+          set -eu
+          command -v zstd > /dev/null || { apt-get update -q && apt-get install -qy zstd; }
+          mkdir -p /mnt/packed
+          tar -C / --one-file-system --exclude=./proc --exclude=./sys --exclude=./dev --exclude=./__w --exclude=./__e \
+            --exclude=./github --exclude=./mnt --exclude=./tmp --exclude=./var/cache -cf - . \
+            | zstd -q -T0 -6 -o /mnt/packed/image.tar.zst
+          tar -C "$SRC" --exclude=./Build/caches --exclude='./Build/vcpkg/buildtrees' --exclude='./Build/vcpkg/packages' \
+            --exclude='./Build/vcpkg/downloads' --exclude='./.git' -cf - . \
+            | zstd -q -T0 -6 -o /mnt/packed/tree.tar.zst
+          echo "$SRC" > /mnt/packed/path.txt
+          ls -l /mnt/packed
+
+      - name: Upload the build
+        if: inputs.keep_build
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: linux-build-${{ github.sha }}
+          path: /mnt/packed/
+          retention-days: 2
+          compression-level: 0
+
       - name: Start PulseAudio
+        if: ${{ !inputs.keep_build }}
         run: |
           echo "PULSE_SERVER=unix:/tmp/pulse-native" >> "$GITHUB_ENV"
           pulseaudio --system -D --exit-idle-time=1800 \
@@ -125,6 +157,7 @@ jobs:
       # The tests of the media server open more files at once than the limit of 1024 allows that runuser sets, and those of
       # LibIPC send files to each other, of which a user can only have as many on their way.
       - name: Test
+        if: ${{ !inputs.keep_build }}
         working-directory: ${{ env.SRC }}
         run: |
           runuser -u builder -- env HOME=/home/builder XDG_RUNTIME_DIR="$BUILDER_RUNTIME_DIR" PATH="$PATH" \
