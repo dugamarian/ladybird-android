@@ -163,7 +163,7 @@ struct SkiaPainter::PainterCallbacks {
         return {
             .context = &painter,
             .start = painter.m_canvas_at_start,
-            .paints_on_gpu = painter.m_resources.skia_backend_context() != nullptr,
+            .paints_on_gpu = painter.surface().canvas().recordingContext() != nullptr,
             .set_matrix = [](void* context, Gfx::FloatMatrix4x4 const* matrix) { PainterCallbacks::painter(context).set_matrix(*matrix); },
             .push_clip = [](void* context, ReplayClip const* clip) { PainterCallbacks::painter(context).push_clip(*clip); },
             .push_clip_rounded_rect = [](void* context, RustFFI::RoundedRect const* rounded_rect) { PainterCallbacks::painter(context).push_clip_rounded_rect(*rounded_rect); },
@@ -415,7 +415,7 @@ void SkiaPainter::draw_image(FoundImage const& found_image, RustFFI::ImageDraw c
 
     SkPaint paint;
     paint.setAntiAlias(draw.anti_aliased);
-    paint.setAlphaf(draw.opacity);
+    paint.setAlphaf(draw.opacity * m_opacity_of_single_draw);
     if (!draw.filter_bytes.is_empty())
         paint.setImageFilter(image_filter_from_bytes(draw.filter_bytes));
     if (draw.isolated_backdrop_color.has_value()) {
@@ -667,7 +667,7 @@ Optional<SkPaint> SkiaPainter::skia_paint_of(RustFFI::FfiPaint const& fill_paint
         shader = image_pattern_shader(*static_cast<SkImage*>(fill_paint.raster), fill_paint.pattern, nullptr);
         break;
     }
-    paint.setAlphaf(paint.getAlphaf() * fill_paint.opacity);
+    paint.setAlphaf(paint.getAlphaf() * fill_paint.opacity * m_opacity_of_single_draw);
     set_blended_shader(paint, move(shader), fill_paint);
     if (!fill_paint.filter_bytes.is_empty())
         paint.setImageFilter(image_filter_from_bytes(fill_paint.filter_bytes));
@@ -857,6 +857,25 @@ static bool draw_as_circular_arc_on_gpu(SkCanvas& canvas, Gfx::PathData const& p
     return true;
 }
 
+// OPTIMIZATION: Skia draws many rounded rects, or many rects, in one draw of the GPU, but not both. Where turned ones of
+//               both lie over each other, each change from one kind to the other is one more draw. A turned rect whose
+//               corners are far smaller than a pixel is a rounded rect to Skia, whose shader makes such corners square.
+static bool draw_as_rounded_rect_on_gpu(SkCanvas& canvas, SkRect const& rect, SkPaint const& paint)
+{
+    if (!canvas.recordingContext() || !paint.isAntiAlias() || paint.getStyle() != SkPaint::kFill_Style || paint.getPathEffect() || paint.getMaskFilter())
+        return false;
+    auto matrix = canvas.getLocalToDeviceAs3x3();
+    if (matrix.hasPerspective() || matrix.rectStaysRect())
+        return false;
+    auto scale = matrix.getMaxScale();
+    if (!(scale > 0))
+        return false;
+    constexpr float corner_radius_in_pixels = 1 / 64.0f;
+    auto corner_radius = corner_radius_in_pixels / scale;
+    canvas.drawRRect(SkRRect::MakeRectXY(rect, corner_radius, corner_radius), paint);
+    return true;
+}
+
 static void draw_shape(SkCanvas& canvas, RustFFI::FfiShape const& shape, SkPaint& paint, RustFFI::FfiPaint const& fill_paint)
 {
     auto blur_sigma = fill_paint.blur_sigma;
@@ -872,6 +891,8 @@ static void draw_shape(SkCanvas& canvas, RustFFI::FfiShape const& shape, SkPaint
         canvas.drawPaint(paint);
         return;
     case RustFFI::ShapeKind::Rect:
+        if (blur_sigma <= 0 && draw_as_rounded_rect_on_gpu(canvas, to_skia_rect(shape.rect), paint))
+            return;
         canvas.drawRect(to_skia_rect(shape.rect), blurred(to_skia_rect(shape.rect).center()));
         return;
     case RustFFI::ShapeKind::Path: {
@@ -1042,6 +1063,15 @@ void SkiaPainter::push_layer(ReplayLayer const& layer)
     auto& canvas = surface().canvas();
     SkPaint paint;
 
+    // OPTIMIZATION: What draws no pixel more than once can be drawn with the opacity of the layer, without an offscreen
+    //               surface, which costs a GPU a render pass of its own.
+    if (layer.fades_single_draw) {
+        VERIFY(m_opacity_of_single_draw == 1);
+        m_opacity_of_single_draw = layer.opacity;
+        m_save_count_before_effect_on_single_draw = canvas.save();
+        return;
+    }
+
     if (layer.opacity < 1.0f)
         paint.setAlphaf(layer.opacity);
 
@@ -1056,7 +1086,7 @@ void SkiaPainter::push_layer(ReplayLayer const& layer)
             VERIFY(!m_single_image_filter);
             m_single_image_filter = color_filter_for_single_image(*filter);
             if (m_single_image_filter) {
-                m_save_count_before_image_filter = canvas.save();
+                m_save_count_before_effect_on_single_draw = canvas.save();
                 return;
             }
         }
@@ -1185,8 +1215,10 @@ void SkiaPainter::pop()
 {
     auto& canvas = surface().canvas();
     canvas.restore();
-    if (m_single_image_filter && canvas.getSaveCount() == m_save_count_before_image_filter)
+    if (canvas.getSaveCount() == m_save_count_before_effect_on_single_draw) {
         m_single_image_filter.clear();
+        m_opacity_of_single_draw = 1;
+    }
 }
 
 void SkiaPainter::push_device_space_plane_clip(ReadonlySpan<Gfx::FloatVector3> polygon_vertices)

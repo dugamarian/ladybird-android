@@ -219,6 +219,9 @@ pub struct ReplayLayer {
     /// The layer only filters one source-over image sampled without interpolation. A painter that can
     /// apply the filter to the image directly can draw it without an intermediate surface.
     pub filters_single_image: bool,
+    /// The layer only fades what one command draws over it, no pixel more than once. A painter that draws that with the
+    /// opacity of the layer needs no intermediate surface, which costs a GPU a render pass of its own.
+    pub fades_single_draw: bool,
     /// Where it has a color, the layer draws only the shadow of what it holds, offset and blurred in its coordinates.
     pub shadow_color: OptionalColor,
     pub shadow_offset: FloatPoint,
@@ -244,6 +247,7 @@ impl Default for ReplayLayer {
             is_masked: false,
             draws_content_onto_canvas_below: false,
             filters_single_image: false,
+            fades_single_draw: false,
             shadow_color: OptionalColor::none(),
             shadow_offset: FloatPoint::default(),
             shadow_sigma: 0.0,

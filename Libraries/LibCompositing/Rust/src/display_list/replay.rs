@@ -6,7 +6,7 @@
 
 use crate::display_list::builder::{
     HEADER_SIZE, bounding_rect_computed_from_payload, for_each_command, inline_clips_of, inline_transform_of,
-    read_command,
+    read_command, read_header,
 };
 use crate::display_list::commands::{
     CanvasId, ClipMode, ClipNodeIndex, DisplayListCommandHeader, DisplayListCommandRun, DisplayListCommandType,
@@ -40,8 +40,8 @@ use crate::host::{
 use crate::visual_context::queries::TreeCullingScratch;
 use crate::visual_context::world_transforms::bounds_of_projected_rect_if_corners_in_front_of_eye;
 use crate::visual_context::{
-    ClipNodeData, ContextRef, EffectNodeData, EntriesWorkedOutAsRead, RasterRoot, RectMapping, SpatialNodeTransforms,
-    VisualContextTree, WorldTransforms, WorldTransformsWorkedOutAsRead, device_offset_for_index,
+    ClipNodeData, ContextRef, EffectNodeData, EntriesWorkedOutAsRead, MaskLayerOrigin, RasterRoot, RectMapping,
+    SpatialNodeTransforms, VisualContextTree, WorldTransforms, WorldTransformsWorkedOutAsRead, device_offset_for_index,
     matrix_translates_by_whole_device_pixels, resolve_leaf_to_context_matrices,
 };
 use ak::Span;
@@ -239,6 +239,14 @@ pub struct ReplayCanvas<'p, Painter: ReplayPainter + ?Sized> {
     level: CanvasLevel,
     saved: Vec<CanvasLevel>,
     opaque_text_background: IntRect,
+    /// The clip that was not entered, as the next fill covers all of its path and fills that instead.
+    clip_path_to_fill: Option<FilledClipPath>,
+}
+
+/// The path of a clip, as `Path::serialize_to_bytes` gives it.
+struct FilledClipPath {
+    bytes: Vec<u8>,
+    winding_rule: WindingRule,
 }
 
 impl<'p, Painter: ReplayPainter + ?Sized> ReplayCanvas<'p, Painter> {
@@ -254,6 +262,7 @@ impl<'p, Painter: ReplayPainter + ?Sized> ReplayCanvas<'p, Painter> {
             },
             saved: Vec::new(),
             opaque_text_background: IntRect::default(),
+            clip_path_to_fill: None,
         }
     }
 
@@ -410,7 +419,29 @@ impl<'p, Painter: ReplayPainter + ?Sized> ReplayCanvas<'p, Painter> {
         self.painter.pop();
     }
 
+    fn fill(&mut self, shape: &Shape<'_>, paint: &Paint<'_, Painter::Raster>) {
+        if let Some(clip) = self.clip_path_to_fill.take() {
+            let shape = Shape::Path {
+                bytes: &clip.bytes,
+                winding_rule: clip.winding_rule,
+            };
+            self.painter.fill(
+                &shape,
+                &Paint {
+                    anti_aliased: true,
+                    ..*paint
+                },
+            );
+        } else {
+            self.painter.fill(shape, paint);
+        }
+    }
+
     fn fill_rect_remembering_opaque_text_background(&mut self, rect: IntRect, paint: &Paint<'_, Painter::Raster>) {
+        if self.clip_path_to_fill.is_some() {
+            self.fill(&Shape::Rect(rect.to_float()), paint);
+            return;
+        }
         self.painter.fill(&Shape::Rect(rect.to_float()), paint);
         let is_opaque = matches!(paint.source, PaintSource::Color(color) if color.alpha() == 255)
             && paint.opacity == 1.0
@@ -1365,14 +1396,14 @@ fn draw_line<Painter: ReplayPainter + ?Sized>(painter: &mut Painter, command: &D
 }
 
 fn fill_or_stroke<Painter: ReplayPainter + ?Sized>(
-    painter: &mut Painter,
+    canvas: &mut ReplayCanvas<'_, Painter>,
     shape: &Shape<'_>,
     stroke: Option<&Stroke<'_>>,
     paint: &Paint<'_, Painter::Raster>,
 ) {
     match stroke {
-        Some(stroke) => painter.stroke(shape, stroke, paint),
-        None => painter.fill(shape, paint),
+        Some(stroke) => canvas.painter.stroke(shape, stroke, paint),
+        None => canvas.fill(shape, paint),
     }
 }
 
@@ -1386,7 +1417,7 @@ fn paint_path<'t, Painter: ReplayPainter + ?Sized>(
     canvas: &mut ReplayCanvas<'_, Painter>,
 ) {
     let Some(paint_style) = paint_style else {
-        return fill_or_stroke(canvas.painter, shape, stroke, &paint);
+        return fill_or_stroke(canvas, shape, stroke, &paint);
     };
     let svg_gradient = &paint_style.gradient;
     let gradient = || Gradient {
@@ -1446,7 +1477,7 @@ fn paint_path<'t, Painter: ReplayPainter + ?Sized>(
             PaintSource::RasterPattern(raster, pattern)
         }
     };
-    fill_or_stroke(canvas.painter, shape, stroke, &Paint { source, ..paint });
+    fill_or_stroke(canvas, shape, stroke, &Paint { source, ..paint });
 }
 
 pub(crate) trait ValueOfAnyBits {}
@@ -1840,7 +1871,7 @@ fn play_record_resolving_frame_state<'t, Painter: ReplayPainter + ?Sized>(
                 transform: rotation_about(center, command.gradient_angle),
                 ..css_gradient(payload, command.color_stops, command.interpolation_method)
             };
-            canvas.painter.fill(
+            canvas.fill(
                 &Shape::Rect(rect),
                 &Paint {
                     compositing_and_blending_operator: command.compositing_and_blending_operator,
@@ -1865,7 +1896,7 @@ fn play_record_resolving_frame_state<'t, Painter: ReplayPainter + ?Sized>(
                 transform: OptionalAffineTransform::some(radial_gradient_transform(center, command.size)),
                 ..css_gradient(payload, command.color_stops, command.interpolation_method)
             };
-            canvas.painter.fill(
+            canvas.fill(
                 &Shape::Rect(command.rect.to_float()),
                 &Paint {
                     compositing_and_blending_operator: command.compositing_and_blending_operator,
@@ -1890,7 +1921,7 @@ fn play_record_resolving_frame_state<'t, Painter: ReplayPainter + ?Sized>(
                 spread_method: DisplayListGradientSpreadMethod::Repeat,
                 ..css_gradient(payload, command.color_stops, command.interpolation_method)
             };
-            canvas.painter.fill(
+            canvas.fill(
                 &Shape::Rect(command.rect.to_float()),
                 &Paint {
                     compositing_and_blending_operator: command.compositing_and_blending_operator,
@@ -2169,6 +2200,7 @@ struct ReplayDriver<'a, Painter: ReplayPainter + ?Sized> {
     effects_left_to_composite_around_composited_effect: Vec<bool>,
     clips_left_to_composite_around_composited_effect: Vec<bool>,
     content_reads_layer_by_effect_index: Option<Vec<bool>>,
+    root_group_only_covers_canvas_fill: OnceCell<bool>,
     first_backdrop_drawn_by_masks_by_reading_mask: std::cell::OnceCell<Vec<EffectNodeIndex>>,
     /// The effect that is entered without a layer, as what is drawn inside it is drawn with its opacity.
     effect_whose_opacity_draws_have: Option<EffectNodeIndex>,
@@ -2297,6 +2329,139 @@ fn first_backdrop_drawn_by_masks_by_reading_mask(
     first_backdrop_by_reading_mask
 }
 
+/// Whether the command draws each pixel no more than once, and over what is below, so that drawing it with the opacity of
+/// a group around it gives what fading the group gives. Glyphs can overlap.
+fn draws_each_pixel_once_over_what_is_below(header: &DisplayListCommandHeader, payload: &[u8]) -> bool {
+    let draws_over = |operator, isolated_backdrop_color: OptionalColor| {
+        operator == CompositingAndBlendingOperator::Normal && !isolated_backdrop_color.has_value
+    };
+    match header.command_type {
+        DisplayListCommandType::FillRectWithRoundedCorners
+        | DisplayListCommandType::FillPath
+        | DisplayListCommandType::StrokePath
+        | DisplayListCommandType::DrawCanvas
+        | DisplayListCommandType::DrawVideoFrame => true,
+        DisplayListCommandType::FillRect => {
+            let command = read_command::<FillRect>(payload);
+            command.compositing_and_blending_operator == CompositingAndBlendingOperator::Normal
+        }
+        DisplayListCommandType::DrawScaledDecodedImageFrame => {
+            let command = read_command::<DrawScaledDecodedImageFrame>(payload);
+            draws_over(
+                command.compositing_and_blending_operator,
+                command.isolated_backdrop_color,
+            )
+        }
+        DisplayListCommandType::PaintLinearGradient => {
+            let command = read_command::<PaintLinearGradient>(payload);
+            draws_over(
+                command.compositing_and_blending_operator,
+                command.isolated_backdrop_color,
+            )
+        }
+        DisplayListCommandType::PaintRadialGradient => {
+            let command = read_command::<PaintRadialGradient>(payload);
+            draws_over(
+                command.compositing_and_blending_operator,
+                command.isolated_backdrop_color,
+            )
+        }
+        DisplayListCommandType::PaintConicGradient => {
+            let command = read_command::<PaintConicGradient>(payload);
+            draws_over(
+                command.compositing_and_blending_operator,
+                command.isolated_backdrop_color,
+            )
+        }
+        _ => false,
+    }
+}
+
+/// The path that the records fill, where that is all that they draw and leaves the path opaque.
+fn only_opaque_path_filled_by(records: &[u8]) -> Option<(Path, WindingRule)> {
+    if records.is_empty() {
+        return None;
+    }
+    let header = read_header(records);
+    let payload = &records[HEADER_SIZE..];
+    if header.command_type != DisplayListCommandType::FillPath
+        || header.payload_size as usize != payload.len()
+        || header.inline_clip_count != 0
+    {
+        return None;
+    }
+    let command = read_command::<FillPath>(payload);
+    if command.paint_kind == PathPaintKind::PaintStyle
+        || command.color.alpha() != 255
+        || command.opacity != 1.0
+        || command.should_anti_alias == ShouldAntiAlias::No
+    {
+        return None;
+    }
+    let path = Path::from_serialized_bytes(span_bytes(payload, command.path_data));
+    let path = match inline_transform_of(&header, payload) {
+        Some(transform) => path.copy_transformed(transform.values),
+        None => path,
+    };
+    Some((path, command.winding_rule))
+}
+
+/// Bounds of a path that covers something. The path of a clip that is given in fractions of the box it clips touches the
+/// edges of the box, but for a rounding error.
+fn bounds_of_path_but_for_rounding_error(path: &Path) -> Option<FloatRect> {
+    let bounds = FloatRect::from_array(path.bounding_box());
+    let rounding_error = 2e-5 * (bounds.x.abs() + bounds.y.abs() + bounds.width + bounds.height);
+    let bounds = bounds.inflated(-rounding_error, -rounding_error);
+    (is_finite_rect(bounds) && !bounds.is_empty()).then_some(bounds)
+}
+
+/// Whether the command fills a shape that holds all of the path, over what is below.
+fn fills_all_of_path(header: &DisplayListCommandHeader, payload: &[u8], path: &Path) -> bool {
+    // Reading a longer path for each frame costs more than it spares.
+    const MOST_BYTES_OF_PATH: usize = 256;
+
+    let Some(path_bounds) = bounds_of_path_but_for_rounding_error(path) else {
+        return false;
+    };
+    if inline_transform_of(header, payload).is_some() {
+        return false;
+    }
+    match header.command_type {
+        DisplayListCommandType::FillPath => {
+            let command = read_command::<FillPath>(payload);
+            let path_bytes = span_bytes(payload, command.path_data);
+            let paints_a_color_or_gradient = command.paint_kind != PathPaintKind::PaintStyle
+                || matches!(
+                    command.paint_style.paint_style_type,
+                    DisplayListPaintStyleType::LinearGradient | DisplayListPaintStyleType::RadialGradient
+                );
+            paints_a_color_or_gradient
+                && path_bytes.len() <= MOST_BYTES_OF_PATH
+                && Path::from_serialized_bytes(path_bytes).surely_covers_rect(path_bounds, command.winding_rule)
+        }
+        DisplayListCommandType::FillRect
+        | DisplayListCommandType::PaintLinearGradient
+        | DisplayListCommandType::PaintRadialGradient
+        | DisplayListCommandType::PaintConicGradient => {
+            draws_each_pixel_once_over_what_is_below(header, payload)
+                && rect_filled_by(header, payload).is_some_and(|rect| rect.contains_rect(path_bounds))
+        }
+        _ => false,
+    }
+}
+
+fn rect_filled_by(header: &DisplayListCommandHeader, payload: &[u8]) -> Option<FloatRect> {
+    match header.command_type {
+        DisplayListCommandType::FillRect => Some(read_command::<FillRect>(payload).rect.to_float()),
+        DisplayListCommandType::PaintLinearGradient => Some(read_command::<PaintLinearGradient>(payload).gradient_rect),
+        DisplayListCommandType::PaintRadialGradient => {
+            Some(read_command::<PaintRadialGradient>(payload).rect.to_float())
+        }
+        DisplayListCommandType::PaintConicGradient => Some(read_command::<PaintConicGradient>(payload).rect.to_float()),
+        _ => None,
+    }
+}
+
 impl<Painter: ReplayPainter + ?Sized> ReplayDriver<'_, Painter> {
     fn run_can_filter_image_directly(&self, run: ListSpan) -> bool {
         let (header, payload) = self.display_list.record_at(run.begin);
@@ -2311,6 +2476,102 @@ impl<Painter: ReplayPainter + ?Sized> ReplayDriver<'_, Painter> {
         matches!(image.scaling_mode, ScalingMode::None | ScalingMode::NearestNeighbor)
             && image.compositing_and_blending_operator == CompositingAndBlendingOperator::Normal
             && !image.isolated_backdrop_color.has_value
+    }
+
+    /// The command of a run that draws nothing else.
+    fn only_drawing_command_of(&self, run: ListSpan) -> Option<(DisplayListCommandHeader, &[u8])> {
+        let mut only_drawing_command = None;
+        let mut position = run.begin;
+        while position.offset < run.end.offset {
+            let (header, payload) = self.display_list.record_at(position);
+            position.offset += (HEADER_SIZE + payload.len()) as u32;
+            if header.command_type.is_compositor_metadata()
+                || header.command_type == DisplayListCommandType::DeclareMaskContent
+            {
+                continue;
+            }
+            if only_drawing_command.is_some() {
+                return None;
+            }
+            only_drawing_command = Some((header, payload));
+        }
+        only_drawing_command
+    }
+
+    fn run_draws_each_pixel_once(&self, run: ListSpan) -> bool {
+        self.only_drawing_command_of(run)
+            .is_some_and(|(header, payload)| draws_each_pixel_once_over_what_is_below(&header, payload))
+    }
+
+    // OPTIMIZATION: To clip to a path, a GPU takes a mask of it, which is painted anew for each path and frame. A run
+    //               that only fills a shape around the whole path, as an SVG rect with a clip-path does, fills the path
+    //               instead. Returns the path, with the context around the clip.
+    fn clip_path_filled_by(&mut self, run: ListSpan, context: ContextRef) -> Option<(FilledClipPath, ContextRef)> {
+        if !self.canvas.painter.paints_on_gpu() {
+            return None;
+        }
+        let tree = self.tree;
+        let output_clip = tree.effect_output_clip(context.effect);
+        if context.clip != output_clip
+            && let clip_node = &tree.clip_nodes[context.clip.0 as usize]
+            && let ClipNodeData::Path(clip) = &clip_node.data
+        {
+            let is_filled = !self.clip_is_left_to_composite(context.clip)
+                // A GPU works out by itself how much of each pixel a rounded rect covers.
+                && clip.path.as_rounded_rect().is_none()
+                && self.run_fills_all_of_path(run, context.spatial, &clip.path, clip_node.spatial);
+            return is_filled.then(|| {
+                let path = FilledClipPath {
+                    bytes: clip.path.serialize_to_bytes(),
+                    winding_rule: clip.fill_rule,
+                };
+                let clip = clip_node.parent;
+                (path, ContextRef { clip, ..context })
+            });
+        }
+        if context.effect.is_none() {
+            return None;
+        }
+        let effect_node = &tree.effect_nodes[context.effect.0 as usize];
+        let EffectNodeData::Mask(mask) = &effect_node.data else {
+            return None;
+        };
+        if mask.origin != MaskLayerOrigin::SvgClip
+            || mask.masks_backdrop
+            || self.effect_is_left_to_composite(context.effect)
+            || self.effect_geometry(context.effect).input_count != 1
+        {
+            return None;
+        }
+        let (path, winding_rule) =
+            only_opaque_path_filled_by(self.display_list.records_of_mask_content(context.effect)?)?;
+        // The rect of the mask is that of the path in 64ths of a CSS pixel, so that it can cut off a fraction of a pixel.
+        let mask_rect = mask.rect.to_float().inflated(1.0 / 16.0, 1.0 / 16.0);
+        (mask_rect.contains_rect(bounds_of_path_but_for_rounding_error(&path)?)
+            && self.run_fills_all_of_path(run, context.spatial, &path, effect_node.spatial))
+        .then(|| {
+            let path = FilledClipPath {
+                bytes: path.serialize_to_bytes(),
+                winding_rule,
+            };
+            let effect = effect_node.parent;
+            (path, ContextRef { effect, ..context })
+        })
+    }
+
+    fn run_fills_all_of_path(
+        &self,
+        run: ListSpan,
+        space_of_run: SpatialNodeIndex,
+        path: &Path,
+        space_of_path: SpatialNodeIndex,
+    ) -> bool {
+        let is_drawn_under_matrix_of_path = space_of_run == space_of_path
+            || self.world.draw_matrix(space_of_run) == self.world.draw_matrix(space_of_path);
+        is_drawn_under_matrix_of_path
+            && self
+                .only_drawing_command_of(run)
+                .is_some_and(|(header, payload)| fills_all_of_path(&header, payload, path))
     }
 
     fn clip_is_left_to_composite(&self, clip: ClipNodeIndex) -> bool {
@@ -2380,9 +2641,26 @@ impl<Painter: ReplayPainter + ?Sized> ReplayDriver<'_, Painter> {
             .unwrap_or(false)
     }
 
+    // OPTIMIZATION: What the root group holds gives the same pixels, but for rounding, straight over the canvas fill below
+    //               the group, unless something in it blends with what is below or reads its backdrop, which must see only
+    //               the group. The layer costs a GPU a render pass over the whole target, for each tile and each frame.
+    fn root_isolation_layer_is_left_out(&self) -> bool {
+        self.selection.skip_root_isolation_layer
+            || self.canvas.painter.paints_on_gpu()
+                && *self.root_group_only_covers_canvas_fill.get_or_init(|| {
+                    let tree = self.tree;
+                    tree.root_isolation_effect.is_some_and(|root| {
+                        matches!(&tree.effect_nodes[root.0 as usize].data, EffectNodeData::Effects(effects)
+                        if !effects.needs_layer())
+                            && !tree.effect_opacity_or_filter_is_animated(root)
+                    }) && !tree.blend_mode_or_backdrop_filter_reads_root_group()
+                        && !self.display_list.summary().blends_with_what_is_below
+                })
+    }
+
     fn effect_layer_is_pushed(&self, effect: EffectNodeIndex) -> bool {
         self.tree.effect_pushes_layer_at_replay(effect)
-            && !(self.selection.skip_root_isolation_layer && self.tree.root_isolation_effect == Some(effect))
+            && !(self.tree.root_isolation_effect == Some(effect) && self.root_isolation_layer_is_left_out())
             && self.effect_whose_opacity_draws_have != Some(effect)
     }
 
@@ -2791,6 +3069,14 @@ impl<Painter: ReplayPainter + ?Sized> ReplayDriver<'_, Painter> {
                                     && self.effect_geometry(effect).input_count == 1
                                 {
                                     layer.filters_single_image = self.run_can_filter_image_directly(run);
+                                } else if self.canvas.painter.paints_on_gpu()
+                                    && effects.at_most_fades()
+                                    && tree.root_isolation_effect != Some(effect)
+                                    && effect == context.effect
+                                    && let Some(run) = run
+                                    && self.effect_geometry(effect).input_count == 1
+                                {
+                                    layer.fades_single_draw = self.run_draws_each_pixel_once(run);
                                 }
                                 // The canvas fill was recorded before this group. Where it painted opaque pixels,
                                 // the painter can blend text directly into them.
@@ -2866,7 +3152,11 @@ impl<Painter: ReplayPainter + ?Sized> ReplayDriver<'_, Painter> {
         }
         // NB: A tile may replay just part of the run. Only the whole run tells us whether an image is alone.
         let whole_run = ListSpan::of_run(chunk_index, &run);
-        if self.switch_to_context(run.context, Some(whole_run)) == SwitchResult::CulledByEffect {
+        let (clip_path_to_fill, context_to_enter) = match self.clip_path_filled_by(whole_run, run.context) {
+            Some((path, context_around_clip)) => (Some(path), context_around_clip),
+            None => (None, run.context),
+        };
+        if self.switch_to_context(context_to_enter, Some(whole_run)) == SwitchResult::CulledByEffect {
             return;
         }
         if self
@@ -2883,7 +3173,9 @@ impl<Painter: ReplayPainter + ?Sized> ReplayDriver<'_, Painter> {
             frame: self.frame,
             scrollbar_part: self.selection.scrollbar_part,
         };
+        self.canvas.clip_path_to_fill = clip_path_to_fill;
         Painter::execute_run(&mut self.canvas, run_index, records, &records_context);
+        self.canvas.clip_path_to_fill = None;
     }
 
     fn execute_selected_records_of_run(&mut self, run_index: usize) {
@@ -3127,6 +3419,7 @@ impl<'a, Painter: ReplayPainter + ?Sized> ReplayDriver<'a, Painter> {
             effects_left_to_composite_around_composited_effect: effects_left_to_composite,
             clips_left_to_composite_around_composited_effect: clips_left_to_composite,
             content_reads_layer_by_effect_index: None,
+            root_group_only_covers_canvas_fill: OnceCell::new(),
             first_backdrop_drawn_by_masks_by_reading_mask: OnceCell::new(),
             effect_whose_opacity_draws_have: None,
         }
@@ -3544,12 +3837,15 @@ mod tests {
         clip_bounds: IntRect,
         layer_content_bounds: Vec<Option<FloatRect>>,
         layers_filtering_one_image: Vec<bool>,
+        layers_fading_single_draw: Vec<bool>,
         backdrop_base_colors: Vec<Color>,
         masked_layers_starting_with_backdrop: Vec<bool>,
         run_record_sizes: Vec<usize>,
+        runs_filling_clip_path: Vec<bool>,
         filled_rects: Vec<FloatRect>,
         antialiased_fills: Vec<bool>,
         opacities_of_fills_and_surfaces: Vec<f32>,
+        paints_on_gpu: bool,
     }
 
     impl RecordingPainter {
@@ -3560,12 +3856,15 @@ mod tests {
                 clip_bounds: IntRect::new(i32::MIN / 2, i32::MIN / 2, i32::MAX, i32::MAX),
                 layer_content_bounds: Vec::new(),
                 layers_filtering_one_image: Vec::new(),
+                layers_fading_single_draw: Vec::new(),
+                runs_filling_clip_path: Vec::new(),
                 backdrop_base_colors: Vec::new(),
                 masked_layers_starting_with_backdrop: Vec::new(),
                 run_record_sizes: Vec::new(),
                 filled_rects: Vec::new(),
                 antialiased_fills: Vec::new(),
                 opacities_of_fills_and_surfaces: Vec::new(),
+                paints_on_gpu: false,
             }
         }
 
@@ -3604,6 +3903,7 @@ mod tests {
             self.events.push(PainterEvent::PushLayer(layer.opacity));
             self.layer_content_bounds.push(layer.content_bounds.get());
             self.layers_filtering_one_image.push(layer.filters_single_image);
+            self.layers_fading_single_draw.push(layer.fades_single_draw);
             if layer.backdrop_filter_bytes_size != 0 {
                 self.backdrop_base_colors.push(layer.backdrop_base_color);
             }
@@ -3630,7 +3930,7 @@ mod tests {
         fn with_image(&mut self, _source: &ImageSource, _use_image: UseImage<'_, Self>) {}
         fn draw_image(&mut self, _image: &(), _draw: &ImageDraw<'_>) {}
         fn paints_on_gpu(&self) -> bool {
-            false
+            self.paints_on_gpu
         }
         fn make_raster(&mut self, _size: IntSize, _start: CanvasAtStart, _paint: PaintRaster<'_, Self>) -> Option<()> {
             None
@@ -3656,6 +3956,10 @@ mod tests {
         ) {
             canvas.painter.events.push(PainterEvent::Run(run_index));
             canvas.painter.run_record_sizes.push(records.len());
+            canvas
+                .painter
+                .runs_filling_clip_path
+                .push(canvas.clip_path_to_fill.is_some());
         }
     }
 
@@ -3893,6 +4197,255 @@ mod tests {
             replay_image(image, Some(context_of(ClipNodeIndex::NONE, child))),
             [false]
         );
+    }
+
+    fn painter_after_replaying(
+        tree: &VisualContextTree,
+        builder: &crate::display_list::builder::DisplayListBuilder,
+        paints_on_gpu: bool,
+    ) -> RecordingPainter {
+        let mut painter = RecordingPainter {
+            paints_on_gpu,
+            ..RecordingPainter::new()
+        };
+        replay_display_list(
+            tree,
+            &list_of_one_chunk(builder.bytes(), builder.command_runs()),
+            Color::TRANSPARENT,
+            &ReplayFrame::unscrolled(0),
+            ReplaySelection::default(),
+            ReplayCanvas::new(painter.start(), &mut painter, &mut RasterCaches::default()),
+        );
+        painter
+    }
+
+    #[test]
+    fn opacity_goes_on_a_draw_that_is_alone_in_its_effect() {
+        use crate::display_list::builder::DisplayListBuilder;
+        use crate::display_list::test_fixtures::nested_context;
+
+        let blending = |opacity, blend_mode| {
+            EffectNodeData::Effects(EffectsData {
+                isolation: false,
+                opacity,
+                blend_mode,
+                filter: None,
+                backdrop_filter: None,
+            })
+        };
+        let mut tree = identity_tree();
+        let faded = effect_under(&mut tree, effects(0.5), EffectNodeIndex::NONE, ClipNodeIndex::NONE);
+        let faded_inside = effect_under(&mut tree, effects(0.5), faded, ClipNodeIndex::NONE);
+        let multiplied = effect_under(
+            &mut tree,
+            blending(0.5, CompositingAndBlendingOperator::Multiply),
+            EffectNodeIndex::NONE,
+            ClipNodeIndex::NONE,
+        );
+        let clip = root_clip(&mut tree, visible_bounds().to_float());
+        let inside = |effect| context_of(ClipNodeIndex::NONE, effect);
+        let box_filled = fill(visible_bounds(), Color::default());
+        let layers_painted_on = |gpu, draws: &[(FillRect, ContextRef)]| {
+            let mut builder = DisplayListBuilder::new();
+            for (draw, context) in draws {
+                builder.append(draw, &[], *context);
+            }
+            painter_after_replaying(&tree, &builder, gpu).layers_fading_single_draw
+        };
+        let layers_after = |draws: &[(FillRect, ContextRef)]| layers_painted_on(true, draws);
+
+        assert_eq!(layers_after(&[(box_filled, inside(faded))]), [true]);
+        assert_eq!(layers_painted_on(false, &[(box_filled, inside(faded))]), [false]);
+        // What is below shows through two draws that lie over each other as often as they are faded.
+        assert_eq!(layers_after(&[(box_filled, inside(faded)); 2]), [false]);
+        assert_eq!(
+            layers_after(&[(box_filled, inside(faded)), (box_filled, context_of(clip, faded))]),
+            [false]
+        );
+        assert_eq!(
+            layers_after(&[(box_filled, inside(faded)), (box_filled, inside(faded_inside))]),
+            [false, true]
+        );
+        assert_eq!(layers_after(&[(box_filled, inside(faded_inside))]), [false, true]);
+        assert_eq!(layers_after(&[(box_filled, inside(multiplied))]), [false]);
+        let multiplied_with_what_the_layer_holds = FillRect {
+            compositing_and_blending_operator: CompositingAndBlendingOperator::Multiply,
+            ..box_filled
+        };
+        assert_eq!(
+            layers_after(&[(multiplied_with_what_the_layer_holds, inside(faded))]),
+            [false]
+        );
+
+        let mut nested_page = DisplayListBuilder::new();
+        nested_page.append(&nested_context(visible_bounds(), 1, inside(faded)), &[], inside(faded));
+        assert_eq!(
+            painter_after_replaying(&tree, &nested_page, true).layers_fading_single_draw,
+            [false]
+        );
+    }
+
+    #[test]
+    fn the_root_group_has_a_layer_where_something_in_it_reads_what_is_below() {
+        use crate::display_list::builder::DisplayListBuilder;
+
+        let layers_painted_on = |gpu, add_effect: &dyn Fn(&mut VisualContextTree, EffectNodeIndex), draw: FillRect| {
+            let mut tree = identity_tree();
+            let root = effect_under(&mut tree, effects(1.0), EffectNodeIndex::NONE, ClipNodeIndex::NONE);
+            tree.root_isolation_effect = Some(root);
+            add_effect(&mut tree, root);
+            let mut builder = DisplayListBuilder::new();
+            builder.append(&draw, &[], context_of(ClipNodeIndex::NONE, root));
+            let painter = painter_after_replaying(&tree, &builder, gpu);
+            painter.layers_fading_single_draw.len()
+        };
+        let layers_of_page = |add_effect: &dyn Fn(&mut VisualContextTree, EffectNodeIndex), draw: FillRect| {
+            layers_painted_on(true, add_effect, draw)
+        };
+        let box_filled = fill(visible_bounds(), Color::default());
+        let multiplied = FillRect {
+            compositing_and_blending_operator: CompositingAndBlendingOperator::Multiply,
+            ..box_filled
+        };
+        let multiplying = || EffectNodeData::layer_blending_with(CompositingAndBlendingOperator::Multiply);
+
+        assert_eq!(layers_of_page(&|_, _| {}, box_filled), 0);
+        assert_eq!(layers_painted_on(false, &|_, _| {}, box_filled), 1);
+        assert_eq!(layers_of_page(&|_, _| {}, multiplied), 1);
+        let with_multiplied_element = |tree: &mut VisualContextTree, root: EffectNodeIndex| {
+            effect_under(tree, multiplying(), root, ClipNodeIndex::NONE);
+        };
+        assert_eq!(layers_of_page(&with_multiplied_element, box_filled), 1);
+        // An element that blends within a group around it does not see the root group.
+        let with_multiplied_element_in_group = |tree: &mut VisualContextTree, root: EffectNodeIndex| {
+            let group = effect_under(tree, effects(0.5), root, ClipNodeIndex::NONE);
+            effect_under(tree, multiplying(), group, ClipNodeIndex::NONE);
+        };
+        assert_eq!(layers_of_page(&with_multiplied_element_in_group, box_filled), 0);
+        let with_frosted_glass = |tree: &mut VisualContextTree, root: EffectNodeIndex| {
+            let glass = with_backdrop_filter(Filter::blur(4.0, 4.0, None).serialize());
+            effect_under(tree, glass, root, ClipNodeIndex::NONE);
+        };
+        assert_eq!(layers_of_page(&with_frosted_glass, box_filled), 1);
+        let faded = |tree: &mut VisualContextTree, root: EffectNodeIndex| {
+            tree.effect_nodes[root.0 as usize].data = effects(0.5);
+        };
+        assert_eq!(layers_of_page(&faded, box_filled), 1);
+    }
+
+    #[test]
+    fn a_fill_around_a_clip_path_fills_the_path() {
+        use crate::display_list::builder::DisplayListBuilder;
+        use crate::display_list::commands::{DeclareMaskContent, DisplayListDataSpan};
+        use crate::display_list::test_fixtures::GREEN;
+
+        let shape = |right: f32| {
+            let mut path = Path::new();
+            path.move_to(FloatPoint { x: 10.0, y: 10.0 });
+            path.line_to(FloatPoint { x: right, y: 30.0 });
+            path.line_to(FloatPoint { x: 10.0, y: 50.0 });
+            path.close();
+            path
+        };
+        let fill_of_path = |path: &Path| {
+            let bytes = path.serialize_to_bytes();
+            let command = FillPath {
+                path_bounding_rect: FloatRect::from_array(path.bounding_box()),
+                path_data: DisplayListDataSpan {
+                    offset: size_of::<FillPath>() as u32,
+                    size: bytes.len() as u32,
+                },
+                opacity: 1.0,
+                paint_kind: PathPaintKind::Color,
+                color: GREEN,
+                paint_style: Default::default(),
+                winding_rule: WindingRule::Nonzero,
+                should_anti_alias: ShouldAntiAlias::Yes,
+            };
+            (command, bytes)
+        };
+        let around_shape = IntRect::new(10, 10, 40, 40);
+
+        // A clip-path that is a shape of its own.
+        let mut tree = identity_tree();
+        let mut clipped_to = |path: Path| {
+            tree.append_clip(
+                ClipNodeData::Path(ClipPathData {
+                    bounding_rect: around_shape,
+                    path: std::sync::Arc::new(path),
+                    fill_rule: WindingRule::Nonzero,
+                }),
+                ClipNodeIndex::NONE,
+                VISUAL_VIEWPORT_NODE_INDEX,
+            )
+        };
+        let clip = context_of(clipped_to(shape(50.0)), EffectNodeIndex::NONE);
+        let clip_past_box = context_of(clipped_to(shape(60.0)), EffectNodeIndex::NONE);
+        let fills_path_painted_on = |gpu, rects: &[IntRect], context: ContextRef| {
+            let mut builder = DisplayListBuilder::new();
+            for rect in rects {
+                builder.append(&fill(*rect, GREEN), &[], context);
+            }
+            let painter = painter_after_replaying(&tree, &builder, gpu);
+            let [fills_path] = painter.runs_filling_clip_path[..] else {
+                panic!("the fills are one run");
+            };
+            assert_ne!(fills_path, painter.events.contains(&PainterEvent::PushClipPath));
+            fills_path
+        };
+        let fills_path_of_clip = |rects: &[IntRect], context| fills_path_painted_on(true, rects, context);
+        assert!(fills_path_of_clip(&[around_shape], clip));
+        assert!(!fills_path_painted_on(false, &[around_shape], clip));
+        assert!(!fills_path_of_clip(&[IntRect::new(10, 10, 40, 39)], clip));
+        assert!(!fills_path_of_clip(&[around_shape], clip_past_box));
+        assert!(!fills_path_of_clip(&[around_shape; 2], clip));
+
+        // A clip-path that names an SVG clipPath, which is drawn as a mask.
+        let mask_with_origin = |origin| {
+            EffectNodeData::Mask(MaskData {
+                rect: around_shape,
+                kind: MaskKind::Alpha,
+                origin,
+                masks_backdrop: false,
+            })
+        };
+        let fills_path_of_mask = |origin, shapes_of_clip: &[Path]| {
+            let mut tree = identity_tree();
+            let effect = effect_under(
+                &mut tree,
+                mask_with_origin(origin),
+                EffectNodeIndex::NONE,
+                ClipNodeIndex::NONE,
+            );
+            let context = context_of(ClipNodeIndex::NONE, EffectNodeIndex::NONE);
+            let mut builder = DisplayListBuilder::new();
+            let declaration = builder.begin_group::<DeclareMaskContent>(Vec::new());
+            for path in shapes_of_clip {
+                let (command, bytes) = fill_of_path(path);
+                builder.append(&command, &bytes, context);
+            }
+            let content = builder.group_content_span(&declaration);
+            builder.finish_group(
+                declaration,
+                &DeclareMaskContent {
+                    rect: around_shape,
+                    effect,
+                    content,
+                },
+                context,
+            );
+            builder.append(&fill(around_shape, GREEN), &[], context_of(ClipNodeIndex::NONE, effect));
+            let painter = painter_after_replaying(&tree, &builder, true);
+            let fills_path = painter.runs_filling_clip_path.last() == Some(&true);
+            assert_ne!(fills_path, !painter.layers_fading_single_draw.is_empty());
+            fills_path
+        };
+        let svg_clip = MaskLayerOrigin::SvgClip;
+        assert!(fills_path_of_mask(svg_clip, &[shape(50.0)]));
+        assert!(!fills_path_of_mask(svg_clip, &[shape(60.0)]));
+        assert!(!fills_path_of_mask(svg_clip, &[]));
+        assert!(!fills_path_of_mask(svg_clip, &[shape(50.0), shape(40.0)]));
+        assert!(!fills_path_of_mask(MaskLayerOrigin::SvgMask, &[shape(50.0)]));
     }
 
     #[test]

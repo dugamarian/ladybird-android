@@ -90,6 +90,8 @@ pub struct DisplayListSummary {
     pub mask_declarations: Vec<MaskDeclarationRecord>,
     /// The innermost effects named by the runs, in paint order with adjacent repeats removed.
     pub(crate) effects_of_runs: Vec<EffectNodeIndex>,
+    /// Whether a record, itself or with the group it draws, does otherwise than cover what is below it.
+    pub(crate) blends_with_what_is_below: bool,
 }
 
 #[derive(Default)]
@@ -244,6 +246,7 @@ pub fn summarize(tape: &[u8], command_runs: &[DisplayListCommandRun]) -> Display
                 run_index: run_index as u32,
                 position: ListPosition::new(ChunkIndexInList(0), (run_start + offset_in_run) as u32),
             };
+            summary.blends_with_what_is_below |= blends_with_what_is_below(header.command_type, payload);
             if header.command_type == DisplayListCommandType::DeclareMaskContent {
                 summary.mask_declarations.push(MaskDeclarationRecord {
                     record: indexed_record,
@@ -311,6 +314,7 @@ pub fn summary_of_pieces<'a>(
         summary
             .effects_of_runs
             .extend_from_slice(&chunk_summary.effects_of_runs);
+        summary.blends_with_what_is_below |= chunk_summary.blends_with_what_is_below;
         summary.font_ids.extend_from_slice(&chunk_summary.font_ids);
         summary
             .image_frame_ids
@@ -418,6 +422,10 @@ fn destination_blend(command_type: DisplayListCommandType, payload: &[u8]) -> Op
     }
 }
 
+fn blends_with_what_is_below(command_type: DisplayListCommandType, payload: &[u8]) -> bool {
+    destination_blend(command_type, payload).is_some_and(|blend| blend != CompositingAndBlendingOperator::Normal)
+}
+
 fn draws_live_content(command_type: DisplayListCommandType) -> bool {
     matches!(
         command_type,
@@ -432,11 +440,7 @@ fn draws_live_content(command_type: DisplayListCommandType) -> bool {
 pub fn records_blend_with_content_painted_before_them(records: &[u8]) -> bool {
     let mut blends = false;
     for_each_command(records, |header, _, payload| {
-        if destination_blend(header.command_type, payload)
-            .is_some_and(|blend| blend != CompositingAndBlendingOperator::Normal)
-        {
-            blends = true;
-        }
+        blends |= blends_with_what_is_below(header.command_type, payload);
     });
     blends
 }

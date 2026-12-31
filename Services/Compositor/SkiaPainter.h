@@ -155,7 +155,8 @@ private:
 
     int m_save_count_of_canvas_before_painting { 0 };
     RefPtr<SkColorFilter> m_single_image_filter;
-    int m_save_count_before_image_filter { 0 };
+    float m_opacity_of_single_draw { 1 };
+    int m_save_count_before_effect_on_single_draw { 0 };
 };
 
 }

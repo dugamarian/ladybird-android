@@ -63,13 +63,7 @@ impl PageBuilder {
     pub(crate) fn with_content_from(viewport_size: IntSize, page_height: i32, top: i32) -> Self {
         let mut tree = VisualContextTree::create_identity();
         let root = tree.append_effect(
-            EffectNodeData::Effects(EffectsData {
-                isolation: true,
-                opacity: 1.0,
-                blend_mode: CompositingAndBlendingOperator::Normal,
-                filter: None,
-                backdrop_filter: None,
-            }),
+            EffectNodeData::layer_blending_with(CompositingAndBlendingOperator::Normal),
             EffectNodeIndex::NONE,
             VISUAL_VIEWPORT_NODE_INDEX,
             ClipNodeIndex::NONE,

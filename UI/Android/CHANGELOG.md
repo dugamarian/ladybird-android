@@ -86,6 +86,9 @@ explains how releases are made.
 - Pages that draw many arcs and circles into a canvas, or that keep reading its pixels, changing them and putting them
   back, take far less time for it. On recent Pixel phones the processor used to draw each arc and other round shapes, and
   a page waited for the graphics chip each time it read pixels that it had only just put there itself.
+- Pages with many pictures or shapes that fade, or that are cut to a shape, scroll and animate with far less work for the
+  graphics chip. Each of them used to be drawn on a sheet of its own first, and so was the page as a whole. Now they're
+  drawn into the page at once wherever that looks the same.
 - **Show frame rate** in the developer tools counts the frames that the display showed, rather than those that the
   page drew, and tells how often the display refreshes.
 - The processes that load, lay out and draw pages use memory as the app does. They used to clear each block of memory

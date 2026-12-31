@@ -2139,6 +2139,31 @@ fn a_group_that_fades_layers_over_each_other_fades_them_as_one() {
 }
 
 #[test]
+fn boxes_that_fade_alone_are_painted_straight_into_the_frames_without_layers() {
+    let page_at = |frame: i32| {
+        let mut page = PageBuilder::new(VIEWPORT_OF_MANY_TILES, 1000);
+        let document = page.document;
+        for leaf in 0..30 {
+            let faded = page.group(document, 0.3 + 0.02 * leaf as f32);
+            let bounds = IntRect::new(30 * leaf, 25 * leaf + 3 * frame, 120, 90);
+            page.fill(bounds, color_of_part(7270 + leaf + frame), faded);
+        }
+        page
+    };
+    let mut presented = PresentedPage::new(&page_at(0).finish(), LayersOverlay::Off);
+    for frame in 1..12 {
+        presented.record_anew(page_at(frame));
+        take_work();
+        presented.present_until_page_shows();
+        let work = take_work();
+        presented.assert_latest_frame_shows_page(&format!("{frame} of the boxes"));
+        if frame > 4 {
+            assert_eq!((work.surfaces_made, work.layers_opened), (0, 0), "in frame {frame}");
+        }
+    }
+}
+
+#[test]
 fn a_clip_that_a_script_changes_alone_is_shown_as_it_is() {
     #[derive(Clone, Copy, Debug)]
     enum Content {

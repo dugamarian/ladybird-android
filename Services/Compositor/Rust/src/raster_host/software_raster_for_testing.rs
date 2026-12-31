@@ -33,8 +33,8 @@ use libcompositing_rust::host::{
 };
 use libcompositing_rust::ipc_types::Web_Bindings_PredefinedColorSpace;
 use libgfx_rust::filter::Filter;
-use libgfx_rust::path::PathVerb;
 use libgfx_rust::path::ffi::PathGeometryData;
+use libgfx_rust::path::{Path, PathVerb};
 use libgfx_rust::{
     AffineTransform, Color, CompositingAndBlendingOperator, CornerRadii, FloatMatrix4x4, FloatPoint, FloatRect,
     FloatSize, FloatVector3, IntPoint, IntRect, IntSize, WindingRule, affine_to_matrix, enclosing_int_rect,
@@ -428,6 +428,7 @@ impl DeviceClip {
 struct SavedState {
     matrix: AffineTransform,
     clip: DeviceClip,
+    opacity_of_single_draw: f32,
     opened_layer: bool,
 }
 
@@ -446,6 +447,8 @@ struct Canvas {
     layers: Vec<OpenLayer>,
     matrix: AffineTransform,
     clip: DeviceClip,
+    /// The opacity of the layer that was not opened, as it only fades one draw.
+    opacity_of_single_draw: f32,
     saved: Vec<SavedState>,
 }
 
@@ -458,6 +461,7 @@ impl Canvas {
             layers: Vec::new(),
             matrix: matrix_of(state),
             clip: DeviceClip::within(state.device_clip.intersected(rect_of_surface)),
+            opacity_of_single_draw: 1.0,
             saved: Vec::new(),
         }
     }
@@ -474,6 +478,7 @@ impl Canvas {
         self.saved.push(SavedState {
             matrix: self.matrix,
             clip: self.clip.clone(),
+            opacity_of_single_draw: self.opacity_of_single_draw,
             opened_layer,
         });
     }
@@ -516,7 +521,16 @@ impl Canvas {
                 && paint.filter_bytes.as_slice().is_empty(),
             "tests paint shapes of one color"
         );
-        let color = premultiplied(paint.color, paint.opacity);
+        if shape.kind == ShapeKind::Path {
+            let path = Path::from_serialized_bytes(shape.path_bytes.as_slice());
+            self.save(false);
+            self.clip
+                .cut_to_path(&path.geometry_data(), shape.winding_rule, self.matrix);
+            self.fill(&FfiShape::default(), paint);
+            self.pop();
+            return;
+        }
+        let color = premultiplied(paint.color, paint.opacity * self.opacity_of_single_draw);
         let shape = match shape.kind {
             ShapeKind::EverythingInsideClip => None,
             ShapeKind::Rect => Some(DeviceShape::of(shape.rect, Default::default(), self.matrix)),
@@ -557,6 +571,7 @@ impl Canvas {
         sampling: SurfaceSampling,
         opacity: f32,
     ) {
+        let opacity = opacity * self.opacity_of_single_draw;
         let target_shape = DeviceShape::of(target_rect.to_float(), Default::default(), self.matrix);
         let (target, source_rect) = (target_shape.rect, source_rect.to_float());
         let scale_x = source_rect.width / target.width;
@@ -601,6 +616,11 @@ impl Canvas {
                 && !layer.is_masked,
             "tests open layers that have an opacity, multiply, blur and filter their backdrop"
         );
+        if layer.fades_single_draw {
+            self.save(false);
+            self.opacity_of_single_draw = layer.opacity;
+            return;
+        }
         let reach_of_blur = (layer.filter_bytes_size != 0).then(|| {
             // SAFETY: The replay lends the bytes for the call.
             let bytes = unsafe { ak::slice_from_raw_parts(layer.filter_bytes, layer.filter_bytes_size) };
@@ -709,6 +729,7 @@ impl Canvas {
             .then(|| self.layers.pop().expect("the layer that the push opened"));
         self.matrix = saved.matrix;
         self.clip = saved.clip;
+        self.opacity_of_single_draw = saved.opacity_of_single_draw;
         let Some(OpenLayer {
             mut bitmap,
             opacity,
