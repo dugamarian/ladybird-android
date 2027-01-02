@@ -52,6 +52,7 @@ import android.text.format.DateUtils
 import android.text.method.LinkMovementMethod
 import android.text.style.ClickableSpan
 import android.text.style.ForegroundColorSpan
+import android.text.style.TtsSpan
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -855,6 +856,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         window.isNavigationBarContrastEnforced = false
 
         binding.closeButton.setOnClickListener { activeTab?.takeIf { it.customTab != null }?.let { closeCustomTab(it) } }
+        binding.reloadButton.setOnClickListener { activeTab?.view?.impl?.reload() }
+        binding.summaryButton.setOnClickListener { activeTab?.let { showSummary(it) } }
         // As in Chrome, a new tab of the kind the user is in: normal or incognito.
         binding.newTabButton.setOnClickListener {
             createTab(null, activate = true, incognito = activeTab?.isIncognito == true)
@@ -1169,7 +1172,10 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         binding.findField.setHintTextColor(hintColor)
         binding.findCount.setTextColor(hintColor)
         val tint = ColorStateList.valueOf(foreground)
-        for (icon in listOf(binding.closeButton, binding.newTabButton, binding.menuButton, binding.findPrevious, binding.findNext, binding.findClose))
+        for (icon in listOf(
+            binding.closeButton, binding.reloadButton, binding.summaryButton, binding.newTabButton, binding.menuButton,
+            binding.findPrevious, binding.findNext, binding.findClose,
+        ))
             icon.imageTintList = tint
         // The icons in the address field stay behind the address.
         val quietTint = ColorStateList.valueOf(hintColor)
@@ -1254,15 +1260,11 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     private fun setEditingUrl(editing: Boolean) {
         isEditingUrl = editing
         val tab = activeTab
-        // While editing, the address bar takes the whole toolbar and shows the full URL.
-        binding.closeButton.isVisible = !editing && activeTab?.customTab != null
-        binding.newTabButton.isVisible = !editing && activeTab?.let { it.webApp == null && it.customTab == null } == true
-        binding.tabSwitcherButton.isVisible = !editing
-        binding.menuButton.isVisible = !editing
         // Make room for favorites above the keyboard once the address bar has focus.
         binding.ntp.ntpSearch.isVisible = !editing
         if (editing) {
-            updateToolbarVisibility()
+            // While editing, the address bar takes the whole toolbar and shows the full URL.
+            updateToolbar()
             val fullUrl = if (tab == null || tab.url == Tab.NEW_TAB_URL) "" else tab.url
             binding.urlField.setText(fullUrl)
             binding.urlField.selectAll()
@@ -1455,6 +1457,8 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
     }
 
     // --- The summary of a page ---
+
+    private val Tab.canSummarize get() = view != null && (BrowserStore.isRecordable(url) || isReaderView)
 
     private fun showSummary(tab: Tab) {
         closeSummary()
@@ -2085,8 +2089,11 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val customTab = tab.customTab
         val hasOwnBar = webApp != null || customTab != null
         binding.closeButton.isVisible = customTab != null && !isEditingUrl
+        binding.reloadButton.isVisible = !isEditingUrl && tab.view != null
+        binding.summaryButton.isVisible = !isEditingUrl && tab.canSummarize
         binding.newTabButton.isVisible = !hasOwnBar && !isEditingUrl
         binding.tabSwitcherButton.isVisible = !hasOwnBar && !isEditingUrl
+        binding.menuButton.isVisible = !isEditingUrl
         binding.urlField.isFocusableInTouchMode = !hasOwnBar
         binding.urlField.isFocusable = !hasOwnBar
         if (!isEditingUrl) {
@@ -2127,13 +2134,19 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
         val (scheme, authority) = match.destructured
         val host = authority.substringAfterLast('@').removePrefix("www.")
         val isSecure = scheme.equals("https://", ignoreCase = true)
-        val prefix = if (isSecure) "" else getString(R.string.not_secure) + "  "
         val field = binding.urlField
-        val room = field.width - field.paddingStart - field.paddingEnd - field.paint.measureText(prefix)
+        val width = field.width - field.paddingStart - field.paddingEnd
+        val warning = if (isSecure) "" else getString(R.string.not_secure) + "  "
+        // Keep the end of the host visible even when the toolbar buttons leave little room for the warning.
+        val compact = !isSecure && width < field.paint.measureText(warning) + 4 * field.textSize
+        val prefix = if (compact) "⚠\uFE0E " else warning
+        val room = width - field.paint.measureText(prefix)
         val shownHost = if (field.width > 0) TextUtils.ellipsize(host, field.paint, room, TextUtils.TruncateAt.START).toString() else host
         val text = SpannableStringBuilder(prefix + shownHost)
         if (!isSecure)
             text.setSpan(ForegroundColorSpan(dangerColor), 0, prefix.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        if (compact)
+            text.setSpan(TtsSpan.TextBuilder(getString(R.string.not_secure)).build(), 0, prefix.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         return text
     }
 
@@ -4017,7 +4030,7 @@ class LadybirdActivity : AppCompatActivity(), TabHost {
             add(R.drawable.ic_find_in_page, R.string.find_in_page) { showFindBar() }
             if (!tab.isReaderView)
                 add(R.drawable.ic_list, R.string.reader_view) { openReaderView(tab) }
-            if (bookmarkable || tab.isReaderView)
+            if (tab.canSummarize)
                 add(R.drawable.ic_description, R.string.summary_action) { showSummary(tab) }
             if (tab.translation.translated)
                 add(R.drawable.ic_public, R.string.show_original) { tab.view?.impl?.showOriginal() }

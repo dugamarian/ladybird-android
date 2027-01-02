@@ -137,6 +137,25 @@ class SmokeTest {
     }
 
     @Test
+    fun addressBarReloadsThePageAndOpensItsSummary() {
+        PageServer().use { server ->
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(server.url))
+                .setClass(instrumentation.targetContext, LadybirdActivity::class.java)
+            ActivityScenario.launch<LadybirdActivity>(intent).use {
+                assertTrue(server.scriptRan.await(LOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                dismissDefaultBrowserPrompt()
+
+                server.reportedSum = null
+                onView(withId(R.id.reload_button)).perform(click())
+                assertTrue("The page did not run again", waitUntil(LOAD_TIMEOUT_SECONDS) { server.reportedSum == EXPECTED_SUM })
+
+                onView(withId(R.id.summary_button)).perform(click())
+                onView(withText(R.string.summary_title)).check(matches(isDisplayed()))
+            }
+        }
+    }
+
+    @Test
     fun loadsRunsAndPaintsAPage() {
         PageServer().use { server ->
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(server.url))
