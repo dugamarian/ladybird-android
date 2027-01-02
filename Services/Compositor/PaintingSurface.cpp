@@ -524,6 +524,19 @@ sk_sp<SkImage> PaintingSurface::sk_image_snapshot() const
     return surface_impl.premultiplied_snapshot;
 }
 
+sk_sp<SkImage> PaintingSurface::sk_image_to_draw_at_once(IntRect region, IntPoint& origin) const
+{
+    auto const& surface_impl = impl();
+    // A snapshot of all of a surface that can't be drawn from copies all of it.
+    bool can_be_drawn_from = surface_impl.surface->recordingContext() && (!surface_impl.wraps_shared_image || surface_impl.origin_of_wrapped_texture.has_value());
+    if (can_be_drawn_from) {
+        origin = {};
+        return sk_image_snapshot<sk_sp<SkImage>>();
+    }
+    origin = region.location();
+    return surface_impl.surface->makeImageSnapshot(SkIRect::MakeXYWH(region.x(), region.y(), region.width(), region.height()));
+}
+
 bool PaintingSurface::draw_into(SkCanvas& canvas, IntRect const& source_rect, IntRect const& target_rect, bool filtered, SkPaint const& paint) const
 {
     auto const& surface_impl = impl();

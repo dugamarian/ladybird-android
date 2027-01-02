@@ -92,6 +92,9 @@ explains how releases are made.
 - Pages with many pictures or shapes that fade, or that are cut to a shape, scroll and animate with far less work for the
   graphics chip. Each of them used to be drawn on a sheet of its own first, and so was the page as a whole. Now they're
   drawn into the page at once wherever that looks the same.
+- Pages with frosted glass, such as the buttons over the pictures of a product that scroll along with them, take far
+  less work for each frame to draw. The blur behind the glass is as exact as before. What a page moves below frosted
+  glass is no longer drawn twice, and what it moves by less than shows is not drawn again.
 - A page that animates has more of each refresh of the display to draw its next frame in. It used to hear of the refresh
   only once the browser was done drawing the frame before, often 3 ms late. Working out the styles of what moves waits
   less for the slow cores of a phone, too, as no thread takes on much at once.

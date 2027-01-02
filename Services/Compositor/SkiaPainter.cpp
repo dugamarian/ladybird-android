@@ -36,6 +36,7 @@
 #include <gpu/ganesh/SkSurfaceGanesh.h>
 #include <pathops/SkPathOps.h>
 
+#include <Compositor/BackdropBlur.h>
 #include <Compositor/CircularArc.h>
 #include <Compositor/DisplayListRasterCache.h>
 #include <Compositor/FontSkia.h>
@@ -1114,6 +1115,7 @@ void SkiaPainter::push_layer(ReplayLayer const& layer)
         } else {
             canvas.saveLayer(nullptr, &paint);
         }
+        m_save_counts_within_layers.append(canvas.getSaveCount());
         return;
     }
 
@@ -1122,6 +1124,8 @@ void SkiaPainter::push_layer(ReplayLayer const& layer)
         // content over it gives the same pixels without a layer the size of the clip. The plain save
         // balances the pop that closes the layer.
         canvas.save();
+        if (draw_blurred_backdrop(layer, nullptr))
+            return;
         clip_to_rounded_rect(canvas, layer.backdrop_region, layer.backdrop_corner_radii, SkClipOp::kIntersect);
         canvas.saveLayer(SkCanvas::SaveLayerRec(nullptr, nullptr, backdrop_image_filter(layer, false).get(), 0));
         canvas.restore();
@@ -1130,7 +1134,9 @@ void SkiaPainter::push_layer(ReplayLayer const& layer)
         return;
     }
 
-    canvas.saveLayer(SkCanvas::SaveLayerRec(nullptr, &paint, backdrop_image_filter(layer, true).get(), 0));
+    if (!draw_blurred_backdrop(layer, &paint))
+        canvas.saveLayer(SkCanvas::SaveLayerRec(nullptr, &paint, backdrop_image_filter(layer, true).get(), 0));
+    m_save_counts_within_layers.append(canvas.getSaveCount());
 }
 
 // Replay gives the edge as the clips around the box leave it. What lies beyond the surface cannot be read, so the edge
@@ -1159,6 +1165,45 @@ static Gfx::FloatRect backdrop_blur_edge_on_surface(SkCanvas const& canvas, Gfx:
         }
     }
     return { edge.x(), edge.y(), edge.width(), edge.height() };
+}
+
+bool SkiaPainter::draw_blurred_backdrop(ReplayLayer const& layer, SkPaint const* paint_of_layer)
+{
+    auto& canvas = surface().canvas();
+    auto const& matrix = canvas.getTotalMatrix();
+    // NB: Pictures painted on the CPU stay those of Skia's filter, which has no render passes there to save. Within a
+    //     layer the backdrop is what the layer has, and not what the surface has.
+    if (!canvas.recordingContext() || !m_save_counts_within_layers.is_empty() || !matrix.isScaleTranslate() || !layer.backdrop_blur_edge.has_value())
+        return false;
+    auto filter = Gfx::to_backdrop_blur_filter({ layer.backdrop_filter_bytes, layer.backdrop_filter_bytes_size }, image_frame_of_filter());
+    if (!filter.has_value())
+        return false;
+    if (layer.backdrop_base_color.alpha() != 0) {
+        auto onto_base_color = SkColorFilters::Blend(to_skia_color(layer.backdrop_base_color), SkBlendMode::kDstOver);
+        filter->before_blur = filter->before_blur ? filter->before_blur->makeComposed(move(onto_base_color)) : move(onto_base_color);
+    }
+
+    auto edge = matrix.mapRect(to_skia_rect(*layer.backdrop_blur_edge)).roundOut();
+    SkAutoCanvasRestore restore(&canvas, true);
+    clip_to_rounded_rect(canvas, layer.backdrop_region, layer.backdrop_corner_radii, SkClipOp::kIntersect);
+    auto visible = canvas.getDeviceClipBounds();
+    auto blurred = blurred_region_of_surface(surface(), { edge.x(), edge.y(), edge.width(), edge.height() }, { visible.x(), visible.y(), visible.width(), visible.height() },
+        { filter->sigma.width() * AK::abs(matrix.getScaleX()), filter->sigma.height() * AK::abs(matrix.getScaleY()) }, move(filter->before_blur));
+    restore.restore();
+
+    if (paint_of_layer)
+        canvas.saveLayer(nullptr, paint_of_layer);
+    if (!blurred)
+        return true;
+
+    SkAutoCanvasRestore restore_clip(&canvas, true);
+    clip_to_rounded_rect(canvas, layer.backdrop_region, layer.backdrop_corner_radii, SkClipOp::kIntersect);
+    canvas.resetMatrix();
+    SkPaint paint;
+    paint.setShader(move(blurred));
+    paint.setColorFilter(move(filter->after_blur));
+    canvas.drawIRect(edge, paint);
+    return true;
 }
 
 // With `limited_to_region`, the filtered backdrop is cropped to the rounded region inside the filter graph.
@@ -1202,20 +1247,28 @@ sk_sp<SkImageFilter> SkiaPainter::layer_image_filter(ReplayLayer const& layer)
     });
 }
 
-sk_sp<SkImageFilter> SkiaPainter::image_filter_from_bytes(ReadonlyBytes filter_bytes, Optional<Gfx::FloatRect> blur_edge)
+Function<Gfx::DecodedImageFrame const&(u64)> SkiaPainter::image_frame_of_filter() const
 {
-    return Gfx::to_skia_image_filter(filter_bytes, [&](u64 image_id) -> Gfx::DecodedImageFrame const& {
+    return [this](u64 image_id) -> Gfx::DecodedImageFrame const& {
         if (auto const* image_frame = m_resources.image_frame(ImageFrameResourceId { image_id }))
             return image_frame->frame();
         // NB: A frame is missing only when WebContent misbehaves, which must not take the compositor down.
         static auto const transparent_frame = MUST(Gfx::DecodedImageFrame::create(*MUST(Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, { 1, 1 }))));
-        return transparent_frame; }, blur_edge);
+        return transparent_frame;
+    };
+}
+
+sk_sp<SkImageFilter> SkiaPainter::image_filter_from_bytes(ReadonlyBytes filter_bytes, Optional<Gfx::FloatRect> blur_edge)
+{
+    return Gfx::to_skia_image_filter(filter_bytes, image_frame_of_filter(), blur_edge);
 }
 
 void SkiaPainter::pop()
 {
     auto& canvas = surface().canvas();
     canvas.restore();
+    if (!m_save_counts_within_layers.is_empty() && m_save_counts_within_layers.last() > canvas.getSaveCount())
+        m_save_counts_within_layers.take_last();
     if (canvas.getSaveCount() == m_save_count_before_effect_on_single_draw) {
         m_single_image_filter.clear();
         m_opacity_of_single_draw = 1;

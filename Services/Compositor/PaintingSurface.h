@@ -48,8 +48,11 @@ class AndroidHardwareBufferHandle;
 #endif
 
 class SkCanvas;
+class SkImage;
 class SkPaint;
 class SkSurface;
+template<typename T>
+class sk_sp;
 
 namespace Gfx {
 
@@ -127,6 +130,11 @@ public:
 
     template<typename T>
     T sk_image_snapshot() const;
+
+    // An image that has the region as it is now, and where the image starts in the surface. It is for drawing somewhere
+    // else before anything else is drawn here, and for letting go of then. On a GPU it is mostly the texture of the
+    // surface itself, without a copy.
+    sk_sp<SkImage> sk_image_to_draw_at_once(IntRect region, IntPoint& origin) const;
 
     RefPtr<SkiaBackendContext> skia_backend_context() const;
 

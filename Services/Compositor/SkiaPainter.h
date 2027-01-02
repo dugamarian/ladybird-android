@@ -11,6 +11,7 @@
 #include <AK/NonnullRefPtr.h>
 #include <AK/Optional.h>
 #include <AK/RefPtr.h>
+#include <AK/Vector.h>
 #include <Compositor/DrawnResources.h>
 #include <Compositor/Forward.h>
 #include <Compositor/VideoFrameView.h>
@@ -144,7 +145,11 @@ private:
     void clip_path(SkPath, Gfx::WindingRule, bool anti_aliased);
 
     sk_sp<SkImageFilter> layer_image_filter(Compositing::ReplayLayer const&);
+    // Draws the filtered backdrop of the layer into its region in a few render passes, onto the canvas as it is or, with a
+    // paint, into a layer that it opens with it. Returns whether the filter is one that it can draw.
+    bool draw_blurred_backdrop(Compositing::ReplayLayer const&, SkPaint const* paint_of_layer);
     sk_sp<SkImageFilter> backdrop_image_filter(Compositing::ReplayLayer const&, bool limited_to_region);
+    Function<Gfx::DecodedImageFrame const&(u64)> image_frame_of_filter() const;
     sk_sp<SkImageFilter> image_filter_from_bytes(ReadonlyBytes, Optional<Gfx::FloatRect> blur_edge = {});
 
     PainterResources const& m_resources;
@@ -157,6 +162,8 @@ private:
     RefPtr<SkColorFilter> m_single_image_filter;
     float m_opacity_of_single_draw { 1 };
     int m_save_count_before_effect_on_single_draw { 0 };
+    // The save counts of the canvas within the layers that are open on it.
+    Vector<int, 8> m_save_counts_within_layers;
 };
 
 }
