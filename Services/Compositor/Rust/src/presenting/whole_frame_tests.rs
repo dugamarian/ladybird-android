@@ -2095,6 +2095,27 @@ fn texts_that_a_script_colors_at_each_frame_are_painted_straight_into_the_frames
     );
 }
 
+// Painted straight, the texts would be drawn below the pill once more, which would read and blur them once more.
+#[test]
+fn texts_that_a_script_colors_below_a_frosted_pill_are_rastered_into_their_tiles() {
+    let page_at = |frame| {
+        let mut page = page_of_texts_a_script_colors_and_moves(VIEWPORT_OF_MANY_TILES, 3, frame);
+        let document = page.document;
+        page.frosted_pill(document, IntRect::new(400, 300, 200, 60), 5.0);
+        page
+    };
+    let mut presented = PresentedPage::new(&page_at(0).finish(), LayersOverlay::Off);
+    for frame in 1..12 {
+        presented.record_anew(page_at(frame));
+        presented.present_until_page_shows();
+        presented.assert_latest_frame_shows_page(&format!("{frame} of the texts"));
+        assert_eq!(
+            presented.presenting.layers.tiles.count_of_tiles_only_in_latest_frame(),
+            0
+        );
+    }
+}
+
 #[test]
 fn a_small_text_that_a_script_colors_at_each_frame_is_rastered_into_its_tile() {
     let page_at = |frame: i32| {

@@ -1007,9 +1007,16 @@ fn rect_of_animated_content_to_paint_straight(
     if count_of_animated_tiles < fewest_tiles_of_animated_content_painted_straight() {
         return None;
     }
-    let rect_painted_straight = layer_update
-        .damage_grown_over_what_composited_effects_read(rect_of_animated_tiles)
-        .intersected(rect_of_raster_shown);
+    // What a composited effect reads takes render passes to read, as for the blur of a backdrop. Painted straight, the
+    // effect reads it anew within a layer that isolates the root group, and that costs more than some tiles.
+    let is_read_by_composited_effect = layer_update
+        .read_reaches_of_composited_effects_in_frame
+        .iter()
+        .any(|read_reach| !read_reach.intersected(rect_of_animated_tiles).is_empty());
+    if is_read_by_composited_effect {
+        return None;
+    }
+    let rect_painted_straight = rect_of_animated_tiles.intersected(rect_of_raster_shown);
     let mut count_of_tiles_drawn_anew = 0;
     for (compositing, tile, rect_in_frame) in tiles_in_frame() {
         if rect_in_frame.intersected(rect_painted_straight).is_empty() {
