@@ -188,6 +188,8 @@ pub trait ReplayPainter {
     fn with_image(&mut self, source: &ImageSource, use_image: UseImage<'_, Self>);
     fn draw_image(&mut self, image: &Self::Image, draw: &ImageDraw<'_>);
     fn paints_on_gpu(&self) -> bool;
+    /// Whether the GPU takes several samples of a pixel where it helps to draw a path into the target.
+    fn target_has_dynamic_msaa(&self) -> bool;
     fn make_raster(
         &mut self,
         size: IntSize,
@@ -412,6 +414,12 @@ impl<'p, Painter: ReplayPainter + ?Sized> ReplayCanvas<'p, Painter> {
         } else {
             self.push_transform(&AffineTransform::identity());
         }
+    }
+
+    /// What draws until the next pop draws onto the canvas as it is, with text as in a layer.
+    fn push_in_place_of_plain_layer(&mut self) {
+        self.push_transform(&AffineTransform::identity());
+        self.level.draws_onto_lcd_text_target = false;
     }
 
     pub fn pop(&mut self) {
@@ -2584,7 +2592,13 @@ impl<Painter: ReplayPainter + ?Sized> ReplayDriver<'_, Painter> {
 
     // Under dynamic MSAA, Skia rasters some content, such as antialiased rounded rects, differently into a layer than
     // into the surface below it, so the tiles get the effect's content inside a layer too.
+    // OPTIMIZATION: Without dynamic MSAA, which the GPUs of some phones do not have, the layer changes nothing. There it
+    //               only costs a render pass the size of the tile, for each effect around the tile.
     fn push_plain_layer_standing_in_for(&mut self, effect: EffectNodeIndex) {
+        if self.canvas.painter.paints_on_gpu() && !self.canvas.painter.target_has_dynamic_msaa() {
+            self.canvas.push_in_place_of_plain_layer();
+            return;
+        }
         let spatial = self.tree.effect_nodes[effect.0 as usize].spatial;
         self.ensure_canvas_matrix_in_draw_space_of(spatial);
         let content_bounds = self.layer_content_bounds_in_effect_space(effect, spatial);
@@ -3846,6 +3860,7 @@ mod tests {
         antialiased_fills: Vec<bool>,
         opacities_of_fills_and_surfaces: Vec<f32>,
         paints_on_gpu: bool,
+        target_has_dynamic_msaa: bool,
     }
 
     impl RecordingPainter {
@@ -3865,6 +3880,7 @@ mod tests {
                 antialiased_fills: Vec::new(),
                 opacities_of_fills_and_surfaces: Vec::new(),
                 paints_on_gpu: false,
+                target_has_dynamic_msaa: false,
             }
         }
 
@@ -3931,6 +3947,9 @@ mod tests {
         fn draw_image(&mut self, _image: &(), _draw: &ImageDraw<'_>) {}
         fn paints_on_gpu(&self) -> bool {
             self.paints_on_gpu
+        }
+        fn target_has_dynamic_msaa(&self) -> bool {
+            self.target_has_dynamic_msaa
         }
         fn make_raster(&mut self, _size: IntSize, _start: CanvasAtStart, _paint: PaintRaster<'_, Self>) -> Option<()> {
             None
@@ -5381,29 +5400,38 @@ mod tests {
             )
         });
         let white = Color::from_rgb(255, 255, 255);
-        let mut painter = RecordingPainter::new();
-        replay_display_list(
-            &tree,
-            &list_of_runs(&runs),
-            white,
-            &ReplayFrame::unscrolled(0),
-            ReplaySelection {
-                composited_effect: Some(composited_box),
-                ..ReplaySelection::default()
-            },
-            ReplayCanvas::new(painter.start(), &mut painter, &mut RasterCaches::default()),
-        );
-        // The composited box and the root isolation layer get plain layers standing in for theirs, and only the other
-        // box reads a backdrop.
-        assert_eq!(
+        let painter_after_replaying = |paints_on_gpu, target_has_dynamic_msaa| {
+            let mut painter = RecordingPainter {
+                paints_on_gpu,
+                target_has_dynamic_msaa,
+                ..RecordingPainter::new()
+            };
+            replay_display_list(
+                &tree,
+                &list_of_runs(&runs),
+                white,
+                &ReplayFrame::unscrolled(0),
+                ReplaySelection {
+                    composited_effect: Some(composited_box),
+                    ..ReplaySelection::default()
+                },
+                ReplayCanvas::new(painter.start(), &mut painter, &mut RasterCaches::default()),
+            );
             painter
+        };
+        // The composited box and the root isolation layer get plain layers standing in for theirs, and only the other
+        // box reads a backdrop. A GPU without dynamic MSAA draws the same without those two layers.
+        for (paints_on_gpu, target_has_dynamic_msaa, layer_count) in
+            [(false, false, 3), (true, true, 3), (true, false, 1)]
+        {
+            let painter = painter_after_replaying(paints_on_gpu, target_has_dynamic_msaa);
+            let layers = painter
                 .events
                 .iter()
-                .filter(|event| matches!(event, PainterEvent::PushLayer(_)))
-                .count(),
-            3
-        );
-        assert_eq!(painter.backdrop_base_colors, vec![white]);
+                .filter(|event| matches!(event, PainterEvent::PushLayer(_)));
+            assert_eq!(layers.count(), layer_count);
+            assert_eq!(painter.backdrop_base_colors, vec![white]);
+        }
     }
 
     #[test]

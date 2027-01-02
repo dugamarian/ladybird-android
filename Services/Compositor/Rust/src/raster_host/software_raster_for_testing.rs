@@ -986,6 +986,7 @@ unsafe extern "C" fn begin_painting(
             context: Box::into_raw(Box::new(canvas)).cast(),
             start,
             paints_on_gpu: true,
+            target_has_dynamic_msaa: false,
             set_matrix,
             push_clip,
             push_clip_rounded_rect,

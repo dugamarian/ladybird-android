@@ -269,6 +269,7 @@ pub struct FfiRasterPainter {
     /// The canvas of the target as the paint begins, which the replay starts from.
     pub start: CanvasAtStart,
     pub paints_on_gpu: bool,
+    pub target_has_dynamic_msaa: bool,
     pub set_matrix: unsafe extern "C" fn(*mut c_void, *const FloatMatrix4x4),
     pub push_clip: unsafe extern "C" fn(*mut c_void, *const ReplayClip),
     pub push_clip_rounded_rect: unsafe extern "C" fn(*mut c_void, *const RoundedRect),
@@ -432,6 +433,10 @@ impl ReplayPainter for FfiRasterPainter {
 
     fn paints_on_gpu(&self) -> bool {
         self.paints_on_gpu
+    }
+
+    fn target_has_dynamic_msaa(&self) -> bool {
+        self.target_has_dynamic_msaa
     }
 
     fn make_raster(

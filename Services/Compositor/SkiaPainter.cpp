@@ -164,6 +164,7 @@ struct SkiaPainter::PainterCallbacks {
             .context = &painter,
             .start = painter.m_canvas_at_start,
             .paints_on_gpu = painter.surface().canvas().recordingContext() != nullptr,
+            .target_has_dynamic_msaa = (painter.surface().sk_surface().props().flags() & SkSurfaceProps::kDynamicMSAA_Flag) != 0,
             .set_matrix = [](void* context, Gfx::FloatMatrix4x4 const* matrix) { PainterCallbacks::painter(context).set_matrix(*matrix); },
             .push_clip = [](void* context, ReplayClip const* clip) { PainterCallbacks::painter(context).push_clip(*clip); },
             .push_clip_rounded_rect = [](void* context, RustFFI::RoundedRect const* rounded_rect) { PainterCallbacks::painter(context).push_clip_rounded_rect(*rounded_rect); },
