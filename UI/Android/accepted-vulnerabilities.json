@@ -1,0 +1,27 @@
+[
+    {
+        "package": "expat",
+        "ids": [
+            "CVE-2026-137951",
+            "CVE-2026-137992",
+            "CVE-2026-139881",
+            "CVE-2026-141595",
+            "CVE-2026-141596",
+            "CVE-2026-154165"
+        ],
+        "reason": "Only Skia links Expat, to read Android's list of fonts, which the app doesn't ask it for (Services/Compositor/FontSkia.cpp). No page's XML gets to it.",
+        "until": "2027-07-01"
+    },
+    {
+        "package": "harfbuzz",
+        "ids": ["CVE-2026-113679", "CVE-2026-113680"],
+        "reason": "Only in the experimental WebAssembly shaper, which isn't built.",
+        "until": "2027-07-01"
+    },
+    {
+        "package": "libvpx",
+        "ids": ["OSV-2026-55", "OSV-2026-97"],
+        "reason": "Only in the VP9 encoder. FFmpeg is built with libvpx's VP8 encoder alone.",
+        "until": "2027-07-01"
+    }
+]
