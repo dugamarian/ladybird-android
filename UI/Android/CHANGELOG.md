@@ -234,6 +234,11 @@ explains how releases are made.
 - Closing the last incognito tab says how many incognito downloads it canceled.
 - The app rarely closed itself right after it was opened, most likely on the first start after an update.
 
+### Security
+- Fixes of known vulnerabilities: a page's font could make FreeType read past its memory or use up the memory, and the
+  library that **Translate page** downloads through could accept another site's certificate. Articles that are summarized
+  could use up the memory too.
+
 ## 0.4.1.9 (2026-12-22)
 
 ### Added
