@@ -205,5 +205,7 @@ UI/Android/scan-vulnerabilities.py
 It fails while there is one that nothing explains. Update the package then, or, when the vulnerability is in code that
 the app doesn't build or that nothing untrusted reaches, say so in
 [accepted-vulnerabilities.json](../UI/Android/accepted-vulnerabilities.json), with the date until which to take that for
-true. The report ends with what OSV can't tell about. Of these, ANGLE draws what pages ask for with WebGL, and its fixes
-are in the notes of Chrome's releases.
+true. Where a library can't be updated, take the fix into our port of it as a patch named after the vulnerability, as in
+[freetype's](../Meta/CMake/vcpkg/overlay-ports/freetype/portfile.cmake), and the report lists it as fixed. The report
+ends with what OSV can't tell about. Of these, ANGLE draws what pages ask for with WebGL, and its fixes are in the notes
+of Chrome's releases.

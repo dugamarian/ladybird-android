@@ -12,7 +12,7 @@
 #
 # It writes a report in Markdown, to the summary of the run on GitHub Actions too, and fails when there is one that
 # accepted-vulnerabilities.json doesn't explain. An entry there says why a vulnerability doesn't matter to the app, and
-# ends on a date, so that someone looks at it again.
+# ends on a date, so that someone looks at it again. One that a patch in our port of a library is named after is fixed.
 #
 # Needs the network, a JDK and an Android SDK for Gradle, and vcpkg as build-native.sh gets it, in Build/vcpkg-release
 # or where VCPKG_ROOT says.
@@ -104,11 +104,12 @@ UNCHECKED_PORTS = {
 
 
 class Package:
-    def __init__(self, source, name, version, query):
+    def __init__(self, source, name, version, query, patched=()):
         self.source = source
         self.name = name
         self.version = version
         self.query = query
+        self.patched = frozenset(patched)
 
 
 def run(arguments, **options):
@@ -168,6 +169,14 @@ def commit_of_port(name, overlay):
     sys.exit(f"Can't tell which commit the port {name} builds: correct PORT_COMMITS in {__file__}")
 
 
+def vulnerabilities_patched_by(overlay):
+    """The IDs of the vulnerabilities that the patches of our port fix, such as that of CVE-2026-1234.patch."""
+    if not overlay:
+        return []
+    portfile = (pathlib.Path(overlay) / "portfile.cmake").read_text()
+    return re.findall(r"^ +((?:CVE|GHSA|OSV)-[\w-]+)\.patch$", portfile, re.MULTILINE)
+
+
 def native_packages():
     """The libraries from vcpkg, and those of them that OSV can't tell about."""
     vcpkg_root = pathlib.Path(os.environ.get("VCPKG_ROOT") or SOURCE_DIR / "Build/vcpkg-release")
@@ -204,7 +213,7 @@ def native_packages():
             commit = commit_of_tag(
                 repository, tag.format(version, version.replace(".", "_"), version.replace(".", "-"))
             )
-        return Package("vcpkg", name, version, {"commit": commit})
+        return Package("vcpkg", name, version, {"commit": commit}, vulnerabilities_patched_by(overlay))
 
     with ThreadPoolExecutor(8) as executor:
         packages = list(executor.map(package_of, [port for port in ports if port[0] not in UNCHECKED_PORTS]))
@@ -244,8 +253,8 @@ def java_packages():
         ],
         cwd=ANDROID_DIR,
     )
-    if " FAILED" in tree:
-        sys.exit(f"Gradle can't find some of the libraries:\n{tree}")
+    if failed := [line for line in tree.splitlines() if line.endswith(" FAILED")]:
+        sys.exit("Gradle can't get some of the libraries:\n" + "\n".join(failed))
     libraries = parse_gradle_dependencies(tree)
     if len(libraries) < 20:
         sys.exit(f"Gradle listed too few libraries:\n{tree}")
@@ -297,7 +306,7 @@ def read_accepted(today):
 
 def make_report(found, details, accepted, unchecked, package_count, today):
     """The report, and how many vulnerabilities nothing explains."""
-    open_rows, accepted_rows, informational_rows = [], [], []
+    open_rows, accepted_rows, patched_rows, informational_rows = [], [], [], []
     seen, used = set(), set()
     for package, vulnerability_id in sorted(found, key=lambda pair: (pair[0].source, pair[0].name, pair[1])):
         vulnerability = details[vulnerability_id]
@@ -313,7 +322,9 @@ def make_report(found, details, accepted, unchecked, package_count, today):
         reasons = {
             key: accepted[key] for key in ((package.name, known_id) for known_id in sorted(ids)) if key in accepted
         }
-        if reasons:
+        if ids & package.patched:
+            patched_rows.append(f"{row} {describe(vulnerability)} |")
+        elif reasons:
             used.update(reasons)
             accepted_rows.append(f"{row} {next(iter(reasons.values()))} |")
         elif is_informational(vulnerability, package):
@@ -340,6 +351,7 @@ def make_report(found, details, accepted, unchecked, package_count, today):
         lines += ["", "Found none that isn't explained."]
     lines += table("To look at", "What it is", open_rows)
     lines += table("Accepted", "Why", accepted_rows)
+    lines += table("Fixed by our patches", "What it is", patched_rows)
     lines += table("For information", "What it is", informational_rows)
     if unused := sorted(accepted.keys() - used):
         lines += ["", "## Accepted, but no longer found", ""]

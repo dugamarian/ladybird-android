@@ -13,6 +13,12 @@
         "until": "2027-07-01"
     },
     {
+        "package": "freetype",
+        "ids": ["CVE-2026-50811"],
+        "reason": "TT_Get_Var_Design of 2.13.3 doesn't read the axes yet, so it can't read past them, though OSV takes all versions for affected.",
+        "until": "2027-07-01"
+    },
+    {
         "package": "harfbuzz",
         "ids": ["CVE-2026-113679", "CVE-2026-113680"],
         "reason": "Only in the experimental WebAssembly shaper, which isn't built.",
