@@ -58,6 +58,19 @@ fn value_list(values: Vec<StyleValueData>, separator: u8, collapsible: bool) -> 
     }
 }
 
+/// A transform function whose arguments are all plain numbers, with or without a unit.
+pub(crate) fn parse_plain_transform_function(
+    context: &ParseContext,
+    property: u16,
+    name: &[u8],
+    arguments: &[ComponentValue],
+) -> Option<StyleValueData> {
+    let function = TRANSFORM_FUNCTION_NAMES
+        .iter()
+        .position(|expected| name.eq_ignore_ascii_case(expected.as_bytes()))?;
+    parse_transform_function_arguments(context, property, function, arguments.iter().map(std::slice::from_ref))
+}
+
 fn function_index(name: &[u16]) -> Option<usize> {
     TRANSFORM_FUNCTION_NAMES
         .iter()
@@ -190,17 +203,25 @@ pub(crate) fn parse_transform_function(
 ) -> Option<StyleValueData> {
     let (name, values) = value.function()?;
     let function = function_index(name)?;
-    let arguments = values.split(ComponentValue::is_comma).collect::<Vec<_>>();
+    parse_transform_function_arguments(context, property, function, values.split(ComponentValue::is_comma))
+}
+
+fn parse_transform_function_arguments<'a>(
+    context: &ParseContext,
+    property: u16,
+    function: usize,
+    arguments: impl Iterator<Item = &'a [ComponentValue]> + Clone,
+) -> Option<StyleValueData> {
+    let argument_count = arguments.clone().count();
     let parameter_types = TRANSFORM_FUNCTION_PARAMETER_TYPES[function];
     let required = TRANSFORM_FUNCTION_PARAMETER_REQUIRED[function];
-    if arguments.len() > parameter_types.len()
-        || (arguments.len() < parameter_types.len() && required[arguments.len()])
-        || arguments.iter().any(|argument| argument.is_empty())
+    if argument_count > parameter_types.len()
+        || (argument_count < parameter_types.len() && required[argument_count])
+        || arguments.clone().any(<[_]>::is_empty)
     {
         return None;
     }
     let values = arguments
-        .into_iter()
         .zip(parameter_types)
         .map(|(argument, parameter_type)| parse_transform_argument(context, property, *parameter_type, argument))
         .collect::<Option<Vec<_>>>()?;

@@ -130,6 +130,18 @@ impl ComponentValue {
         }
     }
 
+    /// A value of one token, whose text and place in the source nobody asks for.
+    pub(crate) fn token_without_source(token: ParserTokenKind) -> Self {
+        Self {
+            kind: ComponentKind::Token(token),
+            original_source_text: ParserSource::Empty,
+            opening_source_length: 0,
+            closing_source_length: 0,
+            start_position: SourcePosition::default(),
+            end_position: SourcePosition::default(),
+        }
+    }
+
     /// Copies the value's text out of the sheet's source and token storage, for a value that outlives its parse.
     /// Otherwise the value keeps the text of the whole sheet alive.
     pub(crate) fn detach(&mut self, detacher: &mut TextDetacher) {

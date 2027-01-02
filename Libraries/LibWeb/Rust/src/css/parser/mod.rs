@@ -17,6 +17,7 @@ pub(crate) mod images_gradients_parser;
 pub(crate) mod lexer;
 #[cfg(test)]
 mod memory_tests;
+mod plain_values;
 pub(crate) mod positions_shapes_parser;
 pub(crate) mod query_parser;
 pub(crate) mod rows;

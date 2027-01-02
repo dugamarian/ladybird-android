@@ -27,8 +27,10 @@ use crate::css::style_value::{
     ColorBase, RetainedNumericRangeList, RetainedStyleValueData, RetainedStyleValueDataList, StyleValueData,
 };
 
+use super::plain_values::PlainArguments;
 use super::value_parser::{ParseContext, context_allows_random_functions, equals_ascii_case_insensitive};
 use crate::css::value_codes::*;
+use smallvec::SmallVec;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NumericKind {
@@ -569,6 +571,25 @@ fn parse_relative_origin(
     parse_color_value(context, property, stream, allow_quirky_color)
         .map(Some)
         .ok_or(())
+}
+
+/// The color that a function of the legacy syntax gives for `arguments`, which are all plain numbers, with or without a
+/// unit, and stood between commas.
+pub(crate) fn parse_plain_color(
+    context: &ParseContext,
+    property: u16,
+    name: &[u8],
+    arguments: PlainArguments,
+) -> Option<StyleValueData> {
+    let name: SmallVec<[u16; 8]> = name.iter().copied().map(u16::from).collect();
+    let mut values = SmallVec::<[ComponentValue; 7]>::new();
+    for argument in arguments {
+        if !values.is_empty() {
+            values.push(ComponentValue::token_without_source(ParserTokenKind::Comma));
+        }
+        values.push(argument);
+    }
+    parse_rgb_or_hsl(context, property, &name, &values)
 }
 
 fn parse_rgb_or_hsl(

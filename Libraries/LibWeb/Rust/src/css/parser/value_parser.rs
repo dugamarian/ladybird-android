@@ -36,6 +36,7 @@ use crate::css::parser::fonts_parser::parse_font_property;
 use crate::css::parser::gap_decorations_parser::{parse_gap_decorations_longhand, parse_gap_decorations_shorthand};
 use crate::css::parser::grid_parser::parse_grid_property;
 use crate::css::parser::images_gradients_parser::{is_image_function_name, parse_image_property, parse_image_value};
+use crate::css::parser::plain_values::parse_plain_value;
 use crate::css::parser::positions_shapes_parser::{
     is_position_shape_function_name, parse_anchor_fit_property, parse_geometry_property, parse_position_property,
 };
@@ -4009,7 +4010,11 @@ fn parse_generic_space_separated_value_list(
     }
 }
 
-fn parse_generic_numeric_property(context: &ParseContext, property: u16, values: &[ComponentValue]) -> ParseOutcome {
+pub(crate) fn parse_generic_numeric_property(
+    context: &ParseContext,
+    property: u16,
+    values: &[ComponentValue],
+) -> ParseOutcome {
     if !(FIRST_SHORTHAND_PROPERTY_ID..=LAST_LONGHAND_PROPERTY_ID).contains(&property)
         || property_is_shorthand(property)
         || property_has_coordinating_list_multiplicity(property)
@@ -6988,6 +6993,9 @@ pub(crate) fn parse_standalone_property_value(
         random_function_index: Some(&random_function_index),
         ..ParseContext::default()
     };
+    if let Some(value) = parse_plain_value(&context, property_id, source) {
+        return Some(value);
+    }
     match parse_css_value_from_source(&context, property_id, source) {
         ParseOutcome::Parsed(value) => Some(value),
         ParseOutcome::Invalid | ParseOutcome::NotHandled => None,
