@@ -350,6 +350,29 @@ impl<'a> TileKeyingOfList<'a> {
     }
 }
 
+/// The position in device pixels, rounded to steps of a 256th. A shorter move changes how much of a pixel an edge covers
+/// by less than one level of a color. A script that lets a box come to rest as if on a spring, or the rounding of its
+/// numbers, moves the box by less for many frames, each of which would raster the tiles of the box anew.
+fn in_smallest_steps_that_show(position: f32) -> f32 {
+    const STEPS_PER_DEVICE_PIXEL: f32 = 256.0;
+    (position * STEPS_PER_DEVICE_PIXEL).round() / STEPS_PER_DEVICE_PIXEL
+}
+
+fn rect_in_smallest_steps_that_show(rect: FloatRect) -> FloatRect {
+    let [left, top, right, bottom] =
+        [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height].map(in_smallest_steps_that_show);
+    FloatRect::new(left, top, right - left, bottom - top)
+}
+
+fn matrix_with_offset_in_smallest_steps_that_show(mut matrix: FloatMatrix4x4) -> FloatMatrix4x4 {
+    if matrix.is_2d_affine() {
+        for axis in 0..2 {
+            matrix.elements[axis][3] = in_smallest_steps_that_show(matrix.elements[axis][3]);
+        }
+    }
+    matrix
+}
+
 // Hashes what the frame shows of `content`, which the command of `payload` draws: the version of a canvas, video, image
 // or nested context, whether a caret shows, and where the thumb of a scroll bar is, how far it grows and how much it
 // fades.
@@ -605,6 +628,7 @@ impl RoundedRect {
         if !is_finite_rect(rect) {
             return None;
         }
+        let rect = rect_in_smallest_steps_that_show(rect);
         let radius_in_device_pixels = |radius: &libgfx_rust::CornerRadius| {
             (
                 radius.horizontal_radius as f32 * affine.a(),
@@ -1331,7 +1355,9 @@ impl<'a> TileKeyingOfRasterSpace<'a> {
             return cached;
         }
         let mut hasher = ContentHasher::new();
-        hasher.write_matrix(&self.geometry.world.draw_matrix(spatial));
+        hasher.write_matrix(&matrix_with_offset_in_smallest_steps_that_show(
+            self.geometry.world.draw_matrix(spatial),
+        ));
         hasher.write_bool(self.geometry.world.is_backface_culled(spatial));
         hashes.cache(spatial.0, hasher.finish(), self.list.tree.spatial_nodes.len())
     }
@@ -2561,6 +2587,34 @@ mod tests {
             tile_hashes_of_each_layer(&display_list, &moved_tree, &moved_stack, &[]),
             tile_hashes_of_each_layer(&display_list, &tree_at_start, &stack_at_start, &[])
         );
+    }
+
+    #[test]
+    fn only_a_move_that_shows_keys_the_tiles_of_a_box_anew() {
+        let hashes_with_card_moved_by = |offset: f32| {
+            let (mut tree, _, document) = tree_with_document_scroll();
+            let card = ContextRef {
+                spatial: tree.append_spatial(
+                    SpatialData::Transform(TransformData {
+                        matrix: libgfx_rust::translation_matrix(offset, offset, 0.0),
+                        ..transform(FloatRect::new(100.0, 300.0, 200.0, 100.0))
+                    }),
+                    document.spatial,
+                ),
+                ..document
+            };
+            let display_list = ListOfOneChunk::default()
+                .with(fill(VIEWPORT, GREEN), document)
+                .with(fill(IntRect::new(100, 300, 200, 100), BLUE), card)
+                .storage();
+            let stack = stack_of(&display_list, &tree);
+            tile_hashes_of_each_layer(&display_list, &tree, &stack, &[])
+        };
+        let at_rest = hashes_with_card_moved_by(10.0);
+        assert_eq!(hashes_with_card_moved_by(10.0005), at_rest);
+        assert_eq!(hashes_with_card_moved_by(9.9995), at_rest);
+        assert_ne!(hashes_with_card_moved_by(10.01), at_rest);
+        assert_ne!(hashes_with_card_moved_by(10.5), at_rest);
     }
 
     // A page that scrolls, with a 3D rendering context of two planes that sort by depth: a card that `card_matrix` turns,
