@@ -63,6 +63,9 @@ explains how releases are made.
 - A flick scrolls on in the process that draws the page, in step with the display, rather than by steps that the app
   sends it. Another flick in the same direction while the page still scrolls makes it go faster still, more so the
   faster it went, as in Safari.
+- A finger that touches a page that still scrolls on from a flick moves it at once, as in Android's own lists. The page
+  used to stand still for two or three refreshes of the display in the middle of one flick after another, until the
+  finger had gone far enough to tell a scroll from a tap.
 - Scrolling feels as it does in Safari on an iPhone. A flick glides on for longer and slows down gently to a stop.
 - Pages, and the boxes in them that scroll, stretch past their edges as you pull them there, harder the further you
   pull, and spring back once you let go. A flick that reaches an edge bounces off it. A page only stretches sideways if
@@ -89,6 +92,9 @@ explains how releases are made.
 - Pages with many pictures or shapes that fade, or that are cut to a shape, scroll and animate with far less work for the
   graphics chip. Each of them used to be drawn on a sheet of its own first, and so was the page as a whole. Now they're
   drawn into the page at once wherever that looks the same.
+- Pages with frosted glass, such as the buttons over the pictures of a product that scroll along with them, take far
+  less work for each frame to draw. The blur behind the glass is as exact as before. What a page moves below frosted
+  glass is no longer drawn twice, and what it moves by less than shows is not drawn again.
 - A page that animates has more of each refresh of the display to draw its next frame in. It used to hear of the refresh
   only once the browser was done drawing the frame before, often 3 ms late. Working out the styles of what moves waits
   less for the slow cores of a phone, too, as no thread takes on much at once.

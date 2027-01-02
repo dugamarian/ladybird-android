@@ -11,6 +11,7 @@ set(TEST_SOURCES
 
 # These drive Skia directly, and the compositor keeps its Skia dependency private.
 list(APPEND TEST_SOURCES
+    TestBackdropBlur.cpp
     TestForceDarkImageFilter.cpp
     TestPaintingSurface.cpp
     TestYUVData.cpp

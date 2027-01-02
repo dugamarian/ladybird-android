@@ -8,6 +8,7 @@
 #include <AK/GenericShorthands.h>
 #include <AK/Math.h>
 #include <AK/MemoryStream.h>
+#include <AK/Vector.h>
 #include <Compositor/SkiaBackendContext.h>
 #include <Compositor/SkiaUtils.h>
 #include <LibGfx/Bitmap.h>
@@ -84,6 +85,15 @@ SkPath skia_path_from_serialized_bytes(ReadonlyBytes serialized_path)
     return path;
 }
 
+// Null if the filter is more than that, or nothing.
+static sk_sp<SkColorFilter> color_filter_that_is_all_of(SkImageFilter const* filter)
+{
+    SkColorFilter* color_filter = nullptr;
+    if (!filter || filter->getInput(0) || !filter->isColorFilterNode(&color_filter))
+        return nullptr;
+    return sk_sp<SkColorFilter> { color_filter };
+}
+
 namespace {
 
 // Reads a serialized filter graph node by node and builds the SkImageFilter tree as it goes. The
@@ -103,6 +113,18 @@ public:
         auto image_filter = filter();
         VERIFY(m_stream.is_eof());
         return image_filter;
+    }
+
+    struct TakenOutBlur {
+        FloatSize sigma;
+        sk_sp<SkImageFilter> input;
+    };
+
+    // Reads the graph as if nothing came before its blurs at the edge of a backdrop, and gives those on their own.
+    sk_sp<SkImageFilter> read_graph_without_backdrop_blurs(Vector<TakenOutBlur, 1>& blurs)
+    {
+        m_taken_out_blurs = &blurs;
+        return read_graph();
     }
 
 private:
@@ -151,12 +173,21 @@ private:
         return filter();
     }
 
+    // Makes one color filter of two that follow one another.
+    static sk_sp<SkImageFilter> composed(sk_sp<SkImageFilter> outer, sk_sp<SkImageFilter> inner)
+    {
+        if (auto color_filter = color_filter_that_is_all_of(outer.get()))
+            return SkImageFilters::ColorFilter(move(color_filter), move(inner));
+        return SkImageFilters::Compose(move(outer), move(inner));
+    }
+
     sk_sp<SkImageFilter> filter();
 
     ReadonlyBytes m_bytes;
     FixedMemoryStream m_stream;
     Function<DecodedImageFrame const&(u64)> const& m_image_frame;
     Optional<FloatRect> m_blur_edge;
+    Vector<TakenOutBlur, 1>* m_taken_out_blurs { nullptr };
 };
 
 sk_sp<SkImageFilter> SkiaFilterReader::filter()
@@ -181,8 +212,17 @@ sk_sp<SkImageFilter> SkiaFilterReader::filter()
             move(foreground));
     }
     case FilterOperationType::Compose: {
+        auto blurs_taken_out_before = m_taken_out_blurs ? m_taken_out_blurs->size() : 0;
         auto outer = filter();
+        bool has_taken_blur_out_of_outer = m_taken_out_blurs && m_taken_out_blurs->size() > blurs_taken_out_before;
         auto inner = filter();
+        if (has_taken_blur_out_of_outer) {
+            auto& input = m_taken_out_blurs->at(blurs_taken_out_before).input;
+            input = composed(move(input), move(inner));
+            return outer;
+        }
+        if (m_taken_out_blurs)
+            return composed(move(outer), move(inner));
         return SkImageFilters::Compose(outer, inner);
     }
     case FilterOperationType::Blend: {
@@ -238,6 +278,10 @@ sk_sp<SkImageFilter> SkiaFilterReader::filter()
         auto radius_y = value<float>();
         auto mirrors_at_backdrop_edge = value<bool>();
         auto input = optional_filter();
+        if (mirrors_at_backdrop_edge && m_taken_out_blurs) {
+            m_taken_out_blurs->append({ { radius_x, radius_y }, move(input) });
+            return nullptr;
+        }
         if (mirrors_at_backdrop_edge && m_blur_edge.has_value())
             input = SkImageFilters::Crop(to_skia_rect(*m_blur_edge), SkTileMode::kMirror, move(input));
         return SkImageFilters::Blur(radius_x, radius_y, input);
@@ -483,6 +527,23 @@ sk_sp<SkImageFilter> SkiaFilterReader::filter()
 sk_sp<SkImageFilter> to_skia_image_filter(ReadonlyBytes serialized_filter, Function<DecodedImageFrame const&(u64)> const& image_frame, Optional<FloatRect> blur_edge)
 {
     return SkiaFilterReader { serialized_filter, image_frame, blur_edge }.read_graph();
+}
+
+Optional<BackdropBlurFilter> to_backdrop_blur_filter(ReadonlyBytes serialized_filter, Function<DecodedImageFrame const&(u64)> const& image_frame)
+{
+    Vector<SkiaFilterReader::TakenOutBlur, 1> blurs;
+    auto filter_after_blur = SkiaFilterReader { serialized_filter, image_frame, {} }.read_graph_without_backdrop_blurs(blurs);
+    if (blurs.size() != 1)
+        return {};
+
+    BackdropBlurFilter filter {
+        .sigma = blurs[0].sigma,
+        .before_blur = color_filter_that_is_all_of(blurs[0].input.get()),
+        .after_blur = color_filter_that_is_all_of(filter_after_blur.get()),
+    };
+    if ((blurs[0].input && !filter.before_blur) || (filter_after_blur && !filter.after_blur))
+        return {};
+    return filter;
 }
 
 static sk_sp<SkImage> sk_image_borrowing_pixels(IntSize size, BitmapFormat format, AlphaType alpha_type, ColorSpace const& color_space, void const* pixels, size_t pitch)

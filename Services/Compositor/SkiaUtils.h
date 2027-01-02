@@ -18,10 +18,12 @@
 #include <LibGfx/CompositingAndBlendingOperator.h>
 #include <LibGfx/Forward.h>
 #include <LibGfx/ScalingMode.h>
+#include <LibGfx/Size.h>
 #include <LibGfx/StrokeStyle.h>
 #include <LibGfx/WindingRule.h>
 #include <core/SkBlender.h>
 #include <core/SkColor.h>
+#include <core/SkColorFilter.h>
 #include <core/SkColorSpace.h>
 #include <core/SkColorType.h>
 #include <core/SkImage.h>
@@ -161,6 +163,17 @@ SkPath skia_path_from_serialized_bytes(ReadonlyBytes);
 // frames the graph names by id.
 // With `blur_edge`, every blur() filter function reads its input mirrored at that rect, not what lies outside it.
 sk_sp<SkImageFilter> to_skia_image_filter(ReadonlyBytes serialized_filter, Function<DecodedImageFrame const&(u64)> const& image_frame, Optional<FloatRect> blur_edge = {});
+
+// A filter that blurs once, at the edge of a backdrop as if it were mirrored there, and otherwise only changes each color
+// by itself, before and after it blurs.
+struct BackdropBlurFilter {
+    FloatSize sigma;
+    sk_sp<SkColorFilter> before_blur {};
+    sk_sp<SkColorFilter> after_blur {};
+};
+// Empty if the serialized filter graph is anything else.
+Optional<BackdropBlurFilter> to_backdrop_blur_filter(ReadonlyBytes serialized_filter, Function<DecodedImageFrame const&(u64)> const& image_frame);
+
 sk_sp<SkBlender> to_skia_blender(Gfx::CompositingAndBlendingOperator compositing_and_blending_operator);
 
 // The returned SkImage references the source bitmap's pixels without copying; the caller

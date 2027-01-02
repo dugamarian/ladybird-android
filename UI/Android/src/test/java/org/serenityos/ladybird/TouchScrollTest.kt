@@ -117,6 +117,68 @@ class TouchScrollTest {
     }
 
     @Test
+    fun aCaughtPageFollowsTheFingerBeforeItIsADrag() {
+        scroll.catchPage(20f, 90f, slop = 2f)
+        assertTrue(scroll.followsFinger)
+        assertFalse(scroll.active)
+        scroll.moveTo(21f, 85f, 108L)
+        expectStep(0f, 3f)
+        assertTrue(scroll.movedCaughtPage)
+        scroll.moveTo(21f, 78f, 116L)
+        expectStep(0f, 7f)
+        // The detector tells of the drag with the whole way from the touch, which the page went already.
+        scroll.start(21f, 78f, -1f, 12f, 8, 116L, maxFirstStep = 2f)
+        expectStep(0f, 0f)
+        assertTrue(scroll.active)
+        scroll.moveTo(23f, 70f, 124L)
+        expectStep(0f, 8f)
+        assertTrue(scroll.canFling(130L, 0f, -2000f, 50))
+    }
+
+    @Test
+    fun aCaughtPageStaysUnderAFingerThatOnlyStopsIt() {
+        scroll.catchPage(20f, 90f, slop = 2f)
+        for ((x, y) in listOf(20f to 90f, 20.5f to 91f, 20f to 88f)) {
+            scroll.moveTo(x, y, 108L)
+            expectStep(0f, 0f)
+        }
+        assertFalse(scroll.movedCaughtPage)
+        assertFalse(scroll.canFling(109L, 0f, -500f, 50))
+    }
+
+    @Test
+    fun aCaughtPageFollowsTheFingerBackAndForth() {
+        scroll.catchPage(20f, 90f, slop = 2f)
+        scroll.moveTo(20f, 95f, 108L)
+        expectStep(0f, -3f)
+        scroll.moveTo(20f, 91f, 116L)
+        expectStep(0f, 4f)
+    }
+
+    @Test
+    fun aSidewaysSwipeThatCaughtThePageStartsAsAnyOther() {
+        scroll.catchPage(100f, 100f, slop = 2f)
+        scroll.moveTo(95f, 97f, 108L)
+        expectStep(0f, 0f)
+        assertFalse(scroll.movedCaughtPage)
+        scroll.start(90f, 97f, 10f, 3f, 8, 116L, maxFirstStep = 5f)
+        assertTrue(scroll.startedHorizontally)
+        assertTrue(scroll.dx > 0f)
+        assertEquals(0f, scroll.dy, 0f)
+    }
+
+    @Test
+    fun theNextTouchLetsGoOfACaughtPage() {
+        scroll.catchPage(20f, 90f, slop = 2f)
+        scroll.moveTo(20f, 80f, 108L)
+        scroll.reset()
+        assertFalse(scroll.followsFinger)
+        assertFalse(scroll.movedCaughtPage)
+        scroll.start(20f, 60f, 0f, 30f, 8, 200L, maxFirstStep = 2f)
+        expectStep(0f, 2f)
+    }
+
+    @Test
     fun quickFlicksStillGlideEvenWhenTheDragWasShort() {
         scroll.start(20f, 90f, 0f, 10f, 8, 100L, maxFirstStep = 5f)
         assertTrue(scroll.canFling(108L, 0f, -2000f, 50))
