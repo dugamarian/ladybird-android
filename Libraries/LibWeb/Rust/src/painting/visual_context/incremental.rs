@@ -5,6 +5,7 @@
  */
 
 use super::box_build::{BoxBuildEnvironment, build_box_visual_context_nodes};
+use super::box_values::BoxNodeValues;
 use super::delta::VisualContextTreeDelta;
 use super::dirty::{BoxDirtyBits, VisualContextBoxDirtyKind, VisualContextUpdateScope};
 use super::reconcile::BoxNodeWriter;
@@ -15,6 +16,7 @@ use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 use crate::layout::node_data::{NodeKind, NodeSlotId};
 use crate::painting::host::FfiVisualContextTreeInputs;
 use crate::painting::paint_order;
+use crate::painting::paintable_data::PaintableFlag;
 use crate::painting::paintable_rows::{PaintableRowsRead, PaintableRowsWrite};
 use crate::painting::record::change_ticks::RowPaintChange;
 use crate::painting::record::paint::background_resolution::has_attached_background;
@@ -584,8 +586,8 @@ fn box_keeps_no_node_whatever_its_geometry(layout_arena: &impl PaintableRowsRead
     })
 }
 
-/// Whether the update builds a box that keeps no node anyway, to assert that the build changes nothing.
-const CHECKS_BOXES_THAT_KEEP_NO_NODE: bool = cfg!(debug_assertions);
+/// Whether the update builds a box that it need not build anyway, to assert that the build changes nothing.
+const CHECKS_BOXES_IT_NEED_NOT_BUILD: bool = cfg!(debug_assertions);
 
 struct PendingBox {
     slot: NodeSlotId,
@@ -793,8 +795,26 @@ pub(crate) fn update_visual_context_tree<Arena: PaintableRowsWrite>(
                 record.is_some_and(|record| record.subtree_may_own_geometry_dependent_nodes),
             )
         };
+        // OPTIMIZATION: What a script or an animation moves has other values in every frame, and the same nodes: only
+        //               those values are computed again. A trace hears of the nodes from the build of the box.
+        let may_change_values_only = !scope.rebuilds_every_box()
+            && work_bits.is_some_and(|bits| bits.is_value_only())
+            && pending.cascade == ChildCascade::default()
+            && state.trace.is_none();
+        let new_values = may_change_values_only
+            .then(|| {
+                let tree = state.tree.as_deref().expect("the tree exists throughout the pass");
+                BoxNodeValues::of(&*layout_arena, tree, slot, &input, &tree_inputs)
+            })
+            .flatten();
+        let keeps_its_nodes = new_values.is_some();
+        if let Some(new_values) = new_values {
+            new_values.write(std::sync::Arc::make_mut(
+                state.tree.as_mut().expect("the tree exists throughout the pass"),
+            ));
+        }
         // NB: A build with debug assertions builds such a box anyway, and asserts that the build changed nothing.
-        let rebuild = rebuild && (!keeps_no_node || CHECKS_BOXES_THAT_KEEP_NO_NODE);
+        let rebuild = rebuild && (!(keeps_no_node || keeps_its_nodes) || CHECKS_BOXES_IT_NEED_NOT_BUILD);
         if rebuild && may_defer_this_box {
             let anchor = layout_arena.default_scroll_shift_anchor(slot);
             if !anchor.is_invalid() {
@@ -815,7 +835,7 @@ pub(crate) fn update_visual_context_tree<Arena: PaintableRowsWrite>(
             let tree = std::sync::Arc::make_mut(state.tree.as_mut().expect("the tree exists throughout the pass"));
             let existing_handles = layout_arena.paintable_visual_context_node_handles(slot);
             let mut writer = BoxNodeWriter::new(tree, existing_handles, &mut delta);
-            if state.trace.is_some() && scope != VisualContextUpdateScope::FreshTree {
+            if (state.trace.is_some() && scope != VisualContextUpdateScope::FreshTree) || keeps_its_nodes {
                 writer.note_events();
             }
             let environment = BoxBuildEnvironment {
@@ -832,16 +852,14 @@ pub(crate) fn update_visual_context_tree<Arena: PaintableRowsWrite>(
                 &mut state.positioned_descendants,
             );
             let (handles, reconcile) = writer.finish();
-            if keeps_no_node {
+            let events = writer.take_events();
+            if keeps_no_node || keeps_its_nodes {
                 let record = layout_arena
                     .paintable_visual_context_record(slot)
-                    .expect("a box that keeps no node has a record");
+                    .expect("a box that need not be built has a record");
                 let data = layout_arena.paintable_data(slot);
                 assert!(
                     !reconcile.shape_changed
-                        && handles.spatial.is_empty()
-                        && handles.clip_handles().next().is_none()
-                        && handles.effects.is_empty()
                         && assignment.record.output_for_descendants == *record.output_for_descendants
                         && assignment.accumulated_visual_context == data.accumulated_visual_context
                         && assignment.accumulated_visual_context_for_descendants
@@ -851,10 +869,25 @@ pub(crate) fn update_visual_context_tree<Arena: PaintableRowsWrite>(
                             .record
                             .stacking_context
                             .same_contributions_as(&record.stacking_context),
-                    "the geometry of a box that keeps no node changed its visual contexts"
+                    "a box that need not be built changed its visual contexts"
                 );
+                if keeps_its_nodes {
+                    assert!(
+                        events.is_empty()
+                            && assignment.node_identity == data.node_identity
+                            && assignment.has_non_invertible_css_transform
+                                == data.has_flag(PaintableFlag::HasNonInvertibleCssTransform),
+                        "a box whose style only changed values changed more than the values of its nodes"
+                    );
+                } else {
+                    assert!(
+                        handles.spatial.is_empty()
+                            && handles.clip_handles().next().is_none()
+                            && handles.effects.is_empty(),
+                        "the geometry of a box that keeps no node gave it one"
+                    );
+                }
             }
-            let events = writer.take_events();
             if !events.is_empty()
                 && let Some(trace) = state.trace.as_mut()
             {

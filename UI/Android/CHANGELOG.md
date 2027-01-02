@@ -92,6 +92,9 @@ explains how releases are made.
 - A page that animates has more of each refresh of the display to draw its next frame in. It used to hear of the refresh
   only once the browser was done drawing the frame before, often 3 ms late. Working out the styles of what moves waits
   less for the slow cores of a phone, too, as no thread takes on much at once.
+- Pages whose scripts move, fade or recolor many elements in every frame take less work for each of them. The numbers a
+  script writes into a style are read straight from its text, and an element that only moves or fades no longer has
+  everything else about its place on the page worked out again.
 - **Show frame rate** in the developer tools counts the frames that the display showed, rather than those that the
   page drew, and tells how often the display refreshes.
 - The processes that load, lay out and draw pages use memory as the app does. They used to clear each block of memory

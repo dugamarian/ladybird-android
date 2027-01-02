@@ -9,6 +9,7 @@
 
 pub mod basic_shapes;
 pub mod box_build;
+pub(crate) mod box_values;
 pub mod build;
 pub(crate) mod compositor_scroll_table;
 pub mod delta;

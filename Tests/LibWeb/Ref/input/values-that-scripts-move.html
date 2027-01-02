@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<link rel="match" href="../expected/values-that-scripts-move-ref.html">
+<link rel="stylesheet" href="../data/values-that-scripts-move.css">
+<div data-steps="transform: translate(1px, 2px) rotate(3deg) / translate(5px, 1px) rotate(60deg) / translate(20px, 10px) rotate(30deg)"><i></i></div>
+<div data-steps="transform: scale(2) matrix(1, 0, 0, 1, 0, 0) / scale(0.1) / scale(0.5) matrix(1, 0.25, -0.25, 1, 4, 8)"><i></i></div>
+<div data-steps="transform: scale(0.5) / scale(0) / scale(1)"><i></i></div>
+<div data-steps="transform: scale(0.5) / scale(0.25) / scale(0)"><i></i></div>
+<div data-steps="rotate: 5deg / 25deg / 45deg; scale: 0.5 / 0.6 / 0.75"><i></i></div>
+<div data-steps="transform-origin: 10px 10px / 50% 50% / 0 0; transform: rotate(5deg) / rotate(10deg) / rotate(15deg)"><i></i></div>
+<div data-steps="opacity: 0.5 / 0.75 / 0.25"><i></i></div>
+<div data-steps="opacity: 0.5 / 0 / 1"><i></i></div>
+<div style="will-change: opacity" data-steps="opacity: 1 / 0.25 / 0.5"><i></i></div>
+<div data-steps="filter: blur(1px) / sepia(1) / blur(2px)"><i></i></div>
+<div style="will-change: filter" data-steps="filter: none / blur(3px) / sepia(1)"><i></i></div>
+<div style="will-change: transform" data-steps="transform: none / rotate(45deg) / none"><i></i></div>
+<div data-steps="transform: translateX(1px) / translateX(4px) / translateX(8px); opacity: 0.25 / 0.75 / 0.5; filter: invert(0.5) / invert(0.75) / invert(1)"><i></i></div>
+<div data-steps="mix-blend-mode: multiply / screen / difference"><i></i></div>
+<div style="isolation: isolate"><i data-steps="mix-blend-mode: normal / multiply / difference"></i></div>
+<div style="overflow: hidden; border-radius: 20px" data-steps="transform: rotate(0deg) / rotate(5deg) / rotate(10deg)"><i></i></div>
+<div style="clip-path: circle(20px)" data-steps="transform: translate(1px, 1px) / translate(2px, 2px) / translate(4px, 4px)"><i></i></div>
+<div data-steps="background-color: rgba(1, 2, 3, 0.5) / rgb(3, 2, 1) / rgba(10, 200, 30, 0.5)"><i></i></div>
+<div data-steps="background-color: hsl(0, 50%, 50%) / hsla(100, 50%, 50%, 0.5) / hsl(200, 50%, 50%)"><i></i></div>
+<div data-steps="left: 1px / 5.5px / 12.5px; top: 1px / 0 / -6px; width: 50px / 20px / 30px"><i></i></div>
+<div data-steps="transform: rotate(5deg) / rotate(10deg) / rotate(20deg)"><i data-steps="transform: rotate(10deg) / rotate(20deg) / rotate(40deg)"></i></div>
+<div style="backface-visibility: hidden" data-steps="transform: perspective(100px) rotateY(0deg) / perspective(100px) rotateY(180deg) / perspective(100px) rotateY(40deg)"><i></i></div>
+<script>
+    const frame = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+    const moved = [...document.querySelectorAll("[data-steps]")];
+    const take = step => {
+        for (const element of moved) {
+            for (const declaration of element.dataset.steps.split(";")) {
+                const colon = declaration.indexOf(":");
+                element.style.setProperty(declaration.slice(0, colon).trim(), declaration.slice(colon + 1).split(" / ")[step].trim());
+            }
+        }
+    };
+    window.onload = async () => {
+        for (let step = 0; step < 3; ++step) {
+            take(step);
+            await frame();
+            await frame();
+        }
+        document.documentElement.classList.remove("reftest-wait");
+    };
+</script>
+</html>
