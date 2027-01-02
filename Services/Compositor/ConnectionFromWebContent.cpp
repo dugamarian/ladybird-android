@@ -150,10 +150,10 @@ void ConnectionFromWebContent::notify_compositor_lost()
     async_did_lose_compositor();
 }
 
-void ConnectionFromWebContent::post_message_to_render_clock(IPC::MessageBuffer& buffer)
+void ConnectionFromWebContent::post_message_to_render_clock(IPC::MessageBuffer& buffer, IPC::Transport::WrittenBy written_by)
 {
     if (m_render_clock_connection)
-        (void)m_render_clock_connection->post_message(buffer);
+        (void)m_render_clock_connection->post_message(buffer, written_by);
 }
 
 ErrorOr<OwnPtr<IPC::MessageBuffer>> ConnectionFromWebContent::handle_raw(IPC::RawMessage& message)

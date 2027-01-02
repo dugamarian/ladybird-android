@@ -296,7 +296,7 @@ void Transport::wait_until_incoming_is_current()
     FFI::ipc_transport_wait_until_incoming_is_current(m_transport);
 }
 
-ErrorOr<void> Transport::post_message(MessageDataType bytes, Vector<Attachment>& attachments)
+ErrorOr<void> Transport::post_message(MessageDataType bytes, Vector<Attachment>& attachments, WrittenBy written_by)
 {
 #if defined(AK_OS_WINDOWS)
     // NB: Every descriptor goes to the Rust transport, which can't hold an invalid one.
@@ -308,7 +308,7 @@ ErrorOr<void> Transport::post_message(MessageDataType bytes, Vector<Attachment>&
         return Error::from_errno(EBADF);
 #endif
     auto raw_attachments = release_raw_attachments(move(attachments));
-    // NB: A message that has to wait behind others keeps the buffer it was encoded into, rather than a copy.
+    // NB: A message that isn't written at once keeps the buffer it was encoded into, rather than a copy.
     auto hand_over_payload = [](void* bytes) -> FFI::HandedOverPayload {
         auto* payload = new MessageDataType(move(*static_cast<MessageDataType*>(bytes)));
         return {
@@ -320,7 +320,7 @@ ErrorOr<void> Transport::post_message(MessageDataType bytes, Vector<Attachment>&
     };
     // NB: The transport refuses a message once it no longer counts as open, and one it can't prepare for sending, as a
     //     payload whose shared memory it can't create.
-    if (!FFI::ipc_transport_post(m_transport, bytes.span(), raw_attachments.span(), &bytes, hand_over_payload))
+    if (!FFI::ipc_transport_post(m_transport, bytes.span(), raw_attachments.span(), written_by == WrittenBy::IOThread, &bytes, hand_over_payload))
         return Error::from_string_literal("Transport: The transport refused the message");
     return {};
 }

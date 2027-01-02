@@ -75,7 +75,7 @@ public:
 
     [[nodiscard]] bool is_open() const;
     ErrorOr<void> post_message(Message const&);
-    ErrorOr<void> post_message(MessageBuffer&);
+    ErrorOr<void> post_message(MessageBuffer&, Transport::WrittenBy = Transport::WrittenBy::PostingThread);
 
     void shutdown();
     virtual void die() { }

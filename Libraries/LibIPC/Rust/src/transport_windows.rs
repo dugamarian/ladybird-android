@@ -21,8 +21,8 @@ use crate::handle_broker::{self, Channel, Token};
 pub use crate::receive_queue::ReceivedMessage;
 use crate::transport::{
     ArrivalListener, AtomicIoThreadState, AttentionList, IDLE_MEMORY_RELEASE_DELAY_IN_MILLISECONDS, Inbox, Incoming,
-    IncomingMessageObserver, IoThreadMembership, IoThreadState, OutgoingPayload, SharesIoThread, is_shared_io_thread,
-    lock, release_unused_allocator_memory, start_shared_io_thread, wait_for,
+    IncomingMessageObserver, IoThreadMembership, IoThreadState, OutgoingPayload, SharesIoThread, WrittenBy,
+    is_shared_io_thread, lock, release_unused_allocator_memory, start_shared_io_thread, wait_for,
 };
 pub use crate::windows_descriptor::{DescriptorKind, OwnedDescriptor};
 use crate::windows_descriptor::{handle_of, socket_of, start_winsock};
@@ -1097,6 +1097,7 @@ impl TransportWindows {
         &self,
         payload: OutgoingPayload<'_>,
         mut attachments: Vec<Attachment>,
+        _written_by: WrittenBy,
     ) -> io::Result<()> {
         let payload = payload.bytes();
         crate::validate_message_size(payload.len(), 0)?;

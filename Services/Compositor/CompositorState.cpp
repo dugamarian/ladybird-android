@@ -6,6 +6,7 @@
 
 #include <AK/Math.h>
 #include <AK/StdLibExtras.h>
+#include <AK/TemporaryChange.h>
 #include <AK/kmalloc.h>
 #include <Compositor/BackingStoreFactory.h>
 #include <Compositor/CanvasHost.h>
@@ -1226,6 +1227,7 @@ VSyncScheduler& CompositorState::vsync_scheduler_for_display(Optional<u64> displ
             // NB: The frames between this tick and the next are for the same refresh, whatever asked for them.
             if (auto scheduler = m_vsync_schedulers_by_display.get(display_id); scheduler.has_value())
                 m_frame_timeline_of_latest_tick = (*scheduler)->frame_timeline_of_latest_tick();
+            TemporaryChange in_display_tick { m_is_in_display_tick, true };
             RustFFI::compositor_core_vsync(m_core, display_id.has_value(), display_id.value_or(0), frame_time.nanoseconds(), now_nanoseconds());
         });
     });
@@ -1342,11 +1344,11 @@ RustFFI::FfiCompositorCoreHost CompositorState::core_host(CompositorState& state
         .post_message_to_web_content = [](void* host, u64 client_id, ReadonlyBytes bytes, ReadonlySpan<IPC::RawAttachment> attachments) {
             auto buffer = IPC::adopt_encoded_message(bytes, attachments);
             if (auto* client = state_of(host).web_content_client_if_present(WebContentClientId { client_id }))
-                (void)client->post_message(buffer); },
+                (void)client->post_message(buffer, state_of(host).thread_that_writes_to_web_content()); },
         .post_message_to_render_clock_of_web_content = [](void* host, u64 client_id, ReadonlyBytes bytes, ReadonlySpan<IPC::RawAttachment> attachments) {
             auto buffer = IPC::adopt_encoded_message(bytes, attachments);
             if (auto* client = state_of(host).web_content_client_if_present(WebContentClientId { client_id }))
-                client->post_message_to_render_clock(buffer); },
+                client->post_message_to_render_clock(buffer, state_of(host).thread_that_writes_to_web_content()); },
         .post_message_to_presentation = [](void* host, u64 presentation_id, ReadonlyBytes bytes, ReadonlySpan<IPC::RawAttachment> attachments) {
             auto buffer = IPC::adopt_encoded_message(bytes, attachments);
             if (auto* presentation = state_of(host).presentation_if_present(PresentationId { presentation_id }))

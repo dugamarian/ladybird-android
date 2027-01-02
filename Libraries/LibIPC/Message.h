@@ -41,7 +41,7 @@ public:
     bool is_too_big_to_send() const;
 
     // Closes the transport if the message is too big to send.
-    ErrorOr<void> transfer_message(Transport& transport);
+    ErrorOr<void> transfer_message(Transport& transport, Transport::WrittenBy = Transport::WrittenBy::PostingThread);
 
     MessageDataType const& data() const
     {

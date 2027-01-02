@@ -97,7 +97,14 @@ public:
     // Wait until everything the peer has already sent has been taken into the incoming queue.
     void wait_until_incoming_is_current();
 
-    ErrorOr<void> post_message(MessageDataType, Vector<Attachment>& attachments);
+    // Linux takes a thread that writes to a socket to be about to wait, and starts the thread it wakes on the same core,
+    // to run there next. So, a thread that goes on working for long after it posts a message has the IO thread write it,
+    // for the peer to hear of it before that work is done.
+    enum class WrittenBy : u8 {
+        PostingThread,
+        IOThread,
+    };
+    ErrorOr<void> post_message(MessageDataType, Vector<Attachment>& attachments, WrittenBy = WrittenBy::PostingThread);
 
     enum class ShouldShutdown {
         No,

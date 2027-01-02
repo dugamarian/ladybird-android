@@ -76,6 +76,21 @@ impl OutgoingPayload<'_> {
     }
 }
 
+/// Which thread writes a message that no earlier one keeps waiting.
+///
+/// Linux takes a thread that writes to a socket to be about to wait, and starts the thread it wakes on the same core, to
+/// run there next. Where the writer works on for some milliseconds instead, the peer may hear of the message only after
+/// that. The IO thread does wait as soon as it has written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WrittenBy {
+    /// The thread that posts the message, for a peer to hear of it soonest where that thread has little left to do.
+    #[default]
+    PostingThread,
+    /// The IO thread, for a thread that goes on working after it posts the message. Only the socket transport tells the
+    /// two apart.
+    IoThread,
+}
+
 impl Transport {
     /// Sends a message, or queues it behind earlier ones that wait for the peer to make room. Refuses it once a
     /// stop is requested or a send has failed, and refuses one with more attachments than a peer takes.
@@ -89,7 +104,7 @@ impl Transport {
         attachments: Vec<Attachment>,
     ) -> std::io::Result<()> {
         crate::validate_message_size(payload.bytes().len(), attachments.len())?;
-        self.post_message_with_any_number_of_attachments(payload, attachments)
+        self.post_message_with_any_number_of_attachments(payload, attachments, WrittenBy::PostingThread)
     }
 }
 

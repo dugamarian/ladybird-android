@@ -33,6 +33,7 @@
 #include <LibGfx/SharedImage.h>
 #include <LibGfx/Size.h>
 #include <LibIPC/RawMessage.h>
+#include <LibIPC/Transport.h>
 #include <LibIPC/TransportHandle.h>
 
 namespace Compositor {
@@ -114,6 +115,20 @@ private:
     CompositorState(RefPtr<Gfx::SkiaBackendContext>, bool scrollbars_always_shown);
 
     ConnectionFromWebContent* web_content_client_if_present(WebContentClientId) const;
+
+    // A display tick tells the page to draw its next frame and then draws one itself, which keeps this thread busy for
+    // some milliseconds. On a phone, more than every third frame of a page started 3 ms late for that, as the thread that
+    // was to hear of it waited for the core of this one.
+    // NB: Elsewhere, another core takes over the thread that waits at once, and going by the IO thread only takes longer.
+    IPC::Transport::WrittenBy thread_that_writes_to_web_content() const
+    {
+#if defined(AK_OS_ANDROID)
+        if (m_is_in_display_tick)
+            return IPC::Transport::WrittenBy::IOThread;
+#endif
+        return IPC::Transport::WrittenBy::PostingThread;
+    }
+    bool m_is_in_display_tick { false };
 
     // What the compositor keeps of a context to paint and present its frames.
     struct PresentedContext {

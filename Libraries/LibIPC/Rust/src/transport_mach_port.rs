@@ -29,7 +29,7 @@ pub use crate::receive_queue::ReceivedMessage;
 use crate::transport::{
     ArrivalListener, AtomicIoThreadState, AttentionList, IDLE_MEMORY_RELEASE_DELAY_IN_MILLISECONDS, Inbox,
     IncomingMessageObserver, IoThreadMembership, IoThreadState, OutgoingPayload, OwnedPayload, SharesIoThread,
-    is_shared_io_thread, lock, release_unused_allocator_memory, start_shared_io_thread, wait_for,
+    WrittenBy, is_shared_io_thread, lock, release_unused_allocator_memory, start_shared_io_thread, wait_for,
 };
 
 /// The receive right and send right that make up one end of a connection, as `IPC::TransportHandle` holds them.
@@ -889,6 +889,7 @@ impl TransportMachPort {
         &self,
         payload: OutgoingPayload<'_>,
         attachments: Vec<Attachment>,
+        _written_by: WrittenBy,
     ) -> std::io::Result<()> {
         let ports: Vec<_> = attachments.into_iter().map(Attachment::into_mach_port).collect();
         let mut should_wake_io_thread = false;

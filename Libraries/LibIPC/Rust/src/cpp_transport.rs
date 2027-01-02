@@ -23,7 +23,7 @@ use crate::mach::{MachPort, PortRight};
 use crate::receive_queue::PayloadBytes;
 #[cfg(all(not(windows), not(target_vendor = "apple")))]
 use crate::transport::SocketHandle;
-use crate::transport::{IncomingMessageObserver, OutgoingPayload, OwnedPayload, Transport};
+use crate::transport::{IncomingMessageObserver, OutgoingPayload, OwnedPayload, Transport, WrittenBy};
 use ak::time::MonotonicTime;
 
 /// A transport, which C++ owns from its creation to `ipc_transport_destroy()`.
@@ -181,8 +181,8 @@ impl Drop for CppPayload {
 }
 
 /// Sends a message, or queues it behind earlier ones that wait for the peer to make room, taking whatever the
-/// attachments name. The bytes are lent; only a message that has to wait behind others asks `hand_over_payload` for
-/// them. Answers false for a transport that has stopped sending.
+/// attachments name. The bytes are lent; only a message that has to wait behind others, or that the calling thread leaves
+/// to the IO thread to write, asks `hand_over_payload` for them. Answers false for a transport that has stopped sending.
 ///
 /// # Safety
 ///
@@ -193,6 +193,7 @@ pub unsafe extern "C" fn ipc_transport_post(
     transport: &RustTransport,
     bytes: ak::Span<'_, u8>,
     attachments: ak::Span<'_, RawAttachment>,
+    is_written_by_io_thread: bool,
     payload_owner: *mut c_void,
     hand_over_payload: unsafe extern "C" fn(*mut c_void) -> HandedOverPayload,
 ) -> bool {
@@ -206,9 +207,14 @@ pub unsafe extern "C" fn ipc_transport_post(
         bytes: bytes.as_slice(),
         hand_over: &mut hand_over,
     };
+    let written_by = if is_written_by_io_thread {
+        WrittenBy::IoThread
+    } else {
+        WrittenBy::PostingThread
+    };
     transport
         .0
-        .post_message_with_any_number_of_attachments(payload, attachments)
+        .post_message_with_any_number_of_attachments(payload, attachments, written_by)
         .is_ok()
 }
 

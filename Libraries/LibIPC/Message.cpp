@@ -45,7 +45,7 @@ bool MessageBuffer::is_too_big_to_send() const
     return m_is_too_big_to_send || m_data.size() > m_maximum_data_size || m_attachments.size() > MAX_MESSAGE_FD_COUNT;
 }
 
-ErrorOr<void> MessageBuffer::transfer_message(Transport& transport)
+ErrorOr<void> MessageBuffer::transfer_message(Transport& transport, Transport::WrittenBy written_by)
 {
     if (is_too_big_to_send()) {
         // The peer can't tell that a message is missing, and may wait for it forever. So, this ends the connection — and
@@ -55,7 +55,7 @@ ErrorOr<void> MessageBuffer::transfer_message(Transport& transport)
         return Error::from_string_literal("The message is too big to send");
     }
 
-    TRY(transport.post_message(take_data(), m_attachments));
+    TRY(transport.post_message(take_data(), m_attachments, written_by));
     return {};
 }
 

@@ -12,8 +12,8 @@
 //! than a frame takes goes in an anonymous file, whose descriptor is the message's last.
 //!
 //! All transports of a process share one IO thread, which waits on every transport's socket at once. The thread that
-//! posts a message writes it to the socket itself, unless earlier messages still wait for room in the socket; then it
-//! waits behind them, and the IO thread writes them as the peer makes room.
+//! posts a message writes it to the socket itself, unless it leaves that to the IO thread or earlier messages still wait
+//! to be written; then the message waits behind them, and the IO thread writes them as the peer makes room.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, IoSlice};
@@ -33,7 +33,7 @@ use crate::socket::{self, MAX_TRANSFER_FDS};
 use crate::transport::{
     ArrivalListener, AtomicIoThreadState, AttentionList, IDLE_MEMORY_RELEASE_DELAY_IN_MILLISECONDS, Inbox, Incoming,
     IncomingMessageObserver, IoThreadMembership, IoThreadState, OutgoingPayload, OwnedPayload, SharesIoThread,
-    is_shared_io_thread, lock, release_unused_allocator_memory, start_shared_io_thread, wait_for,
+    WrittenBy, is_shared_io_thread, lock, release_unused_allocator_memory, start_shared_io_thread, wait_for,
 };
 use crate::{MAX_MESSAGE_ATTACHMENT_COUNT, MAX_MESSAGE_PAYLOAD_SIZE};
 
@@ -329,8 +329,8 @@ fn parse_frames(
 }
 
 struct SendState {
-    // NB: Frames the socket had no room for, in order. While there are any, a newly posted message waits behind them,
-    //     and the IO thread writes them as the peer makes room.
+    // NB: Frames the socket had no room for, or that were left to the IO thread, in order. While there are any, a newly
+    //     posted message waits behind them, and the IO thread writes them as the peer makes room.
     backlog: VecDeque<Frame<'static>>,
     backlog_message_count: usize,
     // NB: Whether the IO thread waits for room in the socket, which only it changes, while the backlog has frames.
@@ -1002,6 +1002,7 @@ impl TransportSocket {
         &self,
         payload: OutgoingPayload<'_>,
         attachments: Vec<Attachment>,
+        written_by: WrittenBy,
     ) -> io::Result<()> {
         // NB: A frame's header can't give a larger size.
         crate::validate_message_size(payload.bytes().len(), 0)?;
@@ -1024,7 +1025,9 @@ impl TransportSocket {
             if !self.is_open() {
                 return Err(io::ErrorKind::NotConnected.into());
             }
-            if send.backlog.is_empty() {
+            if send.backlog.is_empty() && written_by == WrittenBy::IoThread {
+                should_wake_io_thread = true;
+            } else if send.backlog.is_empty() {
                 match send_frames(self.shared.socket, &mut frames, usize::MAX, &mut 0) {
                     SendProgress::Drained => {}
                     SendProgress::Incomplete => should_wake_io_thread = true,
@@ -1394,6 +1397,50 @@ mod tests {
         for i in 0..100u32 {
             assert_eq!(b.receive().unwrap().bytes(), i.to_ne_bytes());
         }
+    }
+
+    #[test]
+    fn messages_left_to_the_io_thread_arrive_in_order_with_the_others() {
+        let (a, b) = paired();
+        for i in 0..300u32 {
+            let written_by = match i % 3 {
+                0 => WrittenBy::IoThread,
+                _ => WrittenBy::PostingThread,
+            };
+            let payload = OutgoingPayload::Owned(i.to_ne_bytes().to_vec());
+            a.post_message_with_any_number_of_attachments(payload, Vec::new(), written_by)
+                .unwrap();
+        }
+        for i in 0..300u32 {
+            assert_eq!(b.receive().unwrap().bytes(), i.to_ne_bytes());
+        }
+        a.flush();
+        assert_eq!(a.pending_message_count(), 0);
+    }
+
+    #[test]
+    fn a_message_left_to_the_io_thread_takes_over_the_bytes_it_was_lent() {
+        let (a, b) = paired();
+        let (reader, writer) = std::io::pipe().unwrap();
+        let bytes = vec![7; 100];
+        let mut hand_overs = 0;
+        a.post_message_with_any_number_of_attachments(
+            OutgoingPayload::Lent {
+                bytes: &bytes,
+                hand_over: &mut || {
+                    hand_overs += 1;
+                    Box::new(bytes.clone())
+                },
+            },
+            vec![Attachment::from(OwnedFd::from(writer))],
+            WrittenBy::IoThread,
+        )
+        .unwrap();
+        assert_eq!(hand_overs, 1);
+        let message = b.receive().unwrap();
+        assert_eq!(message.bytes(), bytes);
+        assert_eq!(message.into_parts().1.len(), 1);
+        drop(reader);
     }
 
     #[test]

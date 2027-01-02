@@ -110,14 +110,14 @@ ErrorOr<void> ConnectionBase::post_message(Message const& message)
     return post_message(buffer);
 }
 
-ErrorOr<void> ConnectionBase::post_message(MessageBuffer& buffer)
+ErrorOr<void> ConnectionBase::post_message(MessageBuffer& buffer, Transport::WrittenBy written_by)
 {
     // NOTE: If this connection is being shut down, but has not yet been destroyed,
     //       the socket will be closed. Don't try to send more messages.
     if (!m_transport->is_open())
         return Error::from_string_literal("Trying to post_message during IPC shutdown");
 
-    TRY(buffer.transfer_message(*m_transport));
+    TRY(buffer.transfer_message(*m_transport, written_by));
 
     return {};
 }
