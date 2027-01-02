@@ -13,6 +13,7 @@ use core::ops::Deref;
 use std::collections::HashMap;
 
 use ak::Utf16String;
+use ak::time::{Duration, MonotonicTime};
 use libjs_rust::api::{DeferGc, ForeignCellSlot, Gc, GcRefCell, Realm, Trace, Visitor, Vm};
 
 use super::buffer_source::{NumberList, list_bytes};
@@ -29,6 +30,7 @@ use super::constants::{
 use super::extensions::{EnabledEmptyExtension, EnabledExtension};
 use super::host::{Frame, RemoteContext};
 use super::indexed_bindings::IndexedBindings;
+use super::losses_by_gl::LossesByGL;
 use super::pixel_unpacking::PixelUnpackState;
 use super::proxy::custom::FrameUpload;
 use super::proxy::recorder::Proxy;
@@ -52,6 +54,7 @@ use crate::bindings::{Exception, WebIdlResult};
 use crate::canvas_2d::canvas::{Canvas, CanvasImageSourceKind, capture_video_frame, image_frame_from_pixels};
 use crate::html::canvas_bitmap::ReadIn;
 use crate::html::html_canvas_element::{self, canvas_element};
+use crate::platform::timer::CppTimer;
 use libcompositing_rust::display_list::canvas_2d_recorder::ColorSpace;
 use libcompositing_rust::webgl::texture_upload::texture_export_format;
 
@@ -168,6 +171,8 @@ pub(crate) enum UploadSource<'a> {
     Image(&'a TexImageSource),
 }
 
+const FIRST_DELAY_AFTER_FAILED_RESTORE: Duration = Duration::from_seconds(1);
+
 #[derive(Trace)]
 pub(crate) struct ContextState {
     #[gc(untraced)]
@@ -196,6 +201,11 @@ pub(crate) struct ContextState {
     context_lost: Cell<bool>,
     #[gc(untraced)]
     context_restore_requested: Cell<bool>,
+    #[gc(untraced)]
+    losses_by_gl: Cell<LossesByGL>,
+    pub(super) restore_timer: GcRefCell<Option<CppTimer>>,
+    #[gc(untraced)]
+    pub(super) delay_after_failed_restore: Cell<Duration>,
     #[gc(untraced)]
     context_generation: Cell<u64>,
 
@@ -294,6 +304,9 @@ impl ContextState {
             error: Cell::new(GL_NO_ERROR),
             context_lost: Cell::new(false),
             context_restore_requested: Cell::new(false),
+            losses_by_gl: Cell::new(LossesByGL::default()),
+            restore_timer: GcRefCell::new(None),
+            delay_after_failed_restore: Cell::new(FIRST_DELAY_AFTER_FAILED_RESTORE),
             context_generation: Cell::new(0),
             unpack_state: Cell::new(PixelUnpackState::default()),
             unpack_flip_y: Cell::new(false),
@@ -883,6 +896,17 @@ impl ContextState {
         true
     }
 
+    /// Returns false if the context was lost already.
+    pub(crate) fn mark_lost_by_gl(&self) -> bool {
+        if !self.mark_lost() {
+            return false;
+        }
+        self.proxy.destroy_context();
+        let losses = self.losses_by_gl.get().after_loss_at(MonotonicTime::now());
+        self.losses_by_gl.set(losses);
+        true
+    }
+
     pub(crate) fn set_context_restore_requested(&self, requested: bool) {
         self.context_restore_requested.set(requested);
     }
@@ -891,9 +915,18 @@ impl ContextState {
         self.context_lost.get() && self.context_restore_requested.get()
     }
 
-    /// The new replayer context has no GL objects: the page creates its objects anew once told of the restore.
-    pub(crate) fn restore(&self, transport: RemoteContext, supported_opengl_extensions: Vec<Vec<u8>>) {
+    pub(crate) fn time_until_restoring(&self) -> Duration {
+        self.losses_by_gl.get().time_until_restoring(MonotonicTime::now())
+    }
+
+    /// The new replayer context has no GL objects: the page creates its objects anew once told of the restore. Returns
+    /// false if the new context is lost already, which leaves this one lost.
+    pub(crate) fn restore(&self, vm: &Vm, transport: RemoteContext, supported_opengl_extensions: Vec<Vec<u8>>) -> bool {
         self.proxy.restore(transport);
+        if self.proxy.is_lost() {
+            self.proxy.destroy_context();
+            return false;
+        }
         self.supported_opengl_extensions.replace(supported_opengl_extensions);
         self.enabled_extensions.replace(Vec::new());
         self.enabled_empty_extensions.replace(Vec::new());
@@ -908,7 +941,12 @@ impl ContextState {
 
         self.context_lost.set(false);
         self.context_restore_requested.set(false);
+        self.delay_after_failed_restore.set(FIRST_DELAY_AFTER_FAILED_RESTORE);
+        if let Some(timer) = self.restore_timer.borrow_mut(vm).take() {
+            timer.stop();
+        }
         self.error.set(GL_NO_ERROR);
+        true
     }
 
     fn reset_client_side_state(&self) {

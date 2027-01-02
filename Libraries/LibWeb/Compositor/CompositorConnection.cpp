@@ -42,6 +42,9 @@ void paint_stage_adopt_compositor_poster(IPC::FfiThreadSafeMessagePoster poster)
 void paint_stage_request_screenshot(void* request);
 }
 
+// Defined in Bindings/Rust/src/web_gl/exports.rs.
+extern "C" void web_webgl_lose_context_of_canvas(u64 canvas_id);
+
 namespace Web::Compositor {
 
 void CompositorConnection::die()
@@ -834,6 +837,11 @@ void CompositorConnection::overlay_scrollbar_visibilities_changed(Vector<Web::Ov
                 break;
         }
     }
+}
+
+void CompositorConnection::did_lose_webgl_context(Compositing::CanvasId canvas_id)
+{
+    web_webgl_lose_context_of_canvas(canvas_id.value());
 }
 
 void CompositorConnection::placeholder_canvas_committed(Compositing::CanvasId canvas_id, Gfx::IntSize size, bool origin_clean)

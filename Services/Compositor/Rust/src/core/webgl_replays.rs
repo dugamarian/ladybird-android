@@ -65,6 +65,7 @@ impl CompositorCore {
     pub(super) fn go_on_with_webgl(&self, client: WebContentClientId) {
         let _trace = crate::trace::section(c"Compositor: go on with WebGL");
         let result = self.webgl_contexts().go_on_replaying(self.raster(), client);
+        self.webgl_context_was_used();
         match result {
             Ok(None) => self.client_work_queue_host.wake_client(client),
             Ok(pause) => self.webgl_goes_on_after(client, pause),

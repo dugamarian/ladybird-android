@@ -7,7 +7,8 @@
 use core::cell::RefCell;
 
 use ak::Utf16String;
-use libjs_rust::api::{EmbedderCell, GcWeak, MarkedVec, Vm};
+use ak::time::Duration;
+use libjs_rust::api::{EmbedderCell, GcWeak, MarkedVec, Root, Vm};
 
 use super::exports::create_remote_context;
 use super::state::{ContextRef, RenderingContext, WebGL1, WebGL2};
@@ -16,6 +17,9 @@ use crate::bindings::interface::{Wrapped, with_temporary_execution_context_and_c
 use crate::bindings::promise::{TaskSource, queue_a_task};
 use crate::canvas_2d::canvas::Canvas;
 use crate::dom::event::EventInit;
+use crate::platform::timer::CppTimer;
+
+const LONGEST_DELAY_AFTER_FAILED_RESTORE: Duration = Duration::from_seconds(10);
 
 #[derive(Clone)]
 enum WeakContext {
@@ -35,6 +39,8 @@ impl WeakContext {
 struct ContextsOfThisThread {
     contexts: Vec<WeakContext>,
     live_after_pruning: usize,
+    /// The page asked for these back, and may have nothing but their own listeners left that refers to them.
+    waiting_for_restore_timer: Vec<Root<'static, ContextRef>>,
 }
 
 impl ContextsOfThisThread {
@@ -57,6 +63,7 @@ thread_local! {
         RefCell::new(ContextsOfThisThread {
             contexts: Vec::new(),
             live_after_pruning: 0,
+            waiting_for_restore_timer: Vec::new(),
         })
     };
 }
@@ -69,6 +76,7 @@ pub(crate) fn forget_contexts_of_agent() {
     CONTEXTS_OF_THIS_THREAD.with_borrow_mut(|contexts| {
         contexts.contexts.clear();
         contexts.live_after_pruning = 0;
+        contexts.waiting_for_restore_timer.clear();
     });
 }
 
@@ -105,44 +113,109 @@ pub(crate) fn lose_contexts_of_this_thread(vm: &Vm) {
     let contexts = live_contexts_of_this_thread(vm);
     for index in 0..contexts.len() {
         let context = contexts.get(index).expect("the index is in bounds");
-        let state = context.state();
-        if !state.mark_lost() {
-            continue;
+        if context.state().mark_lost() {
+            queue_task_to_announce_loss(vm, context);
         }
-        queue_a_task(vm, TaskSource::WebGL, context, |vm, context| {
-            with_temporary_execution_context_and_callbacks(context.state().realm(), || {
-                let state = context.state();
-                let page_wants_context_restored = !fire_webgl_context_event(vm, state.canvas(), "webglcontextlost");
-                state.set_context_restore_requested(page_wants_context_restored);
-                // NB: A Compositor that came back before the page asked for the context is not announced again.
-                restore_context_if_wanted(vm, context);
-            });
-        });
     }
 }
 
-fn restore_context_if_wanted(vm: &Vm, context: ContextRef) {
-    let state = context.state();
-    if !state.wants_restoring() {
+/// Loses the context that the Compositor keeps for the canvas, once GL has lost it there. The others go on.
+pub(super) fn lose_context_of_canvas(canvas_id: u64) {
+    if CONTEXTS_OF_THIS_THREAD.with_borrow(|contexts| contexts.contexts.is_empty()) {
         return;
     }
-    let Some((remote_context, supported_opengl_extensions)) =
-        create_remote_context(state.canvas(), state.is_webgl2(), &state.actual_context_parameters)
-    else {
-        return;
-    };
-    state.restore(remote_context, supported_opengl_extensions);
-    state.canvas().did_create_backing_storage();
+    let vm = Vm::of_this_thread();
+    let contexts = live_contexts_of_this_thread(vm);
+    for index in 0..contexts.len() {
+        let context = contexts.get(index).expect("the index is in bounds");
+        let state = context.state();
+        if state.proxy.canvas_id() == Some(canvas_id) && state.mark_lost_by_gl() {
+            // NB: The display list names the canvas that is destroyed now, so it has to be recorded again.
+            state.canvas().did_create_backing_storage();
+            queue_task_to_announce_loss(vm, context);
+        }
+    }
+}
+
+fn queue_task_to_announce_loss(vm: &Vm, context: ContextRef) {
     queue_a_task(vm, TaskSource::WebGL, context, |vm, context| {
         with_temporary_execution_context_and_callbacks(context.state().realm(), || {
-            fire_webgl_context_event(vm, context.state().canvas(), "webglcontextrestored");
+            let state = context.state();
+            let page_wants_context_restored = !fire_webgl_context_event(vm, state.canvas(), "webglcontextlost");
+            state.set_context_restore_requested(page_wants_context_restored);
+            // NB: A Compositor that came back before the page asked for the context is not announced again.
+            queue_task_to_restore_context(vm, context);
         });
+    });
+}
+
+fn queue_task_to_restore_context(vm: &Vm, context: ContextRef) {
+    // NB: The context stays lost until the task that tells the page of the restore.
+    queue_a_task(vm, TaskSource::WebGL, context, |vm, context| {
+        with_temporary_execution_context_and_callbacks(context.state().realm(), || {
+            if restore_drawing_buffer_if_wanted(vm, context) {
+                fire_webgl_context_event(vm, context.state().canvas(), "webglcontextrestored");
+            }
+        });
+    });
+}
+
+/// Returns whether the context was restored, which the page is yet to be told.
+fn restore_drawing_buffer_if_wanted(vm: &Vm, context: ContextRef) -> bool {
+    let state = context.state();
+    if !state.wants_restoring() {
+        return false;
+    }
+    let time_until_restoring = state.time_until_restoring();
+    if time_until_restoring > Duration::zero() {
+        restore_context_after(vm, context, time_until_restoring);
+        return false;
+    }
+    let is_restored = create_remote_context(state.canvas(), state.is_webgl2(), &state.actual_context_parameters)
+        .is_some_and(|(remote_context, extensions)| state.restore(vm, remote_context, extensions));
+    if !is_restored {
+        let delay = state.delay_after_failed_restore.get();
+        restore_context_after(vm, context, delay);
+        state
+            .delay_after_failed_restore
+            .set((delay + delay).min(LONGEST_DELAY_AFTER_FAILED_RESTORE));
+        return false;
+    }
+    stop_keeping_alive(context);
+    state.canvas().did_create_backing_storage();
+    true
+}
+
+fn restore_context_after(vm: &Vm, context: ContextRef, delay: Duration) {
+    let state = context.state();
+    if state.restore_timer.borrow().is_some() {
+        return;
+    }
+    let milliseconds = u64::try_from(delay.to_milliseconds()).unwrap_or(0);
+    let timer = CppTimer::create_single_shot(vm, milliseconds, context, |vm, context| {
+        *context.state().restore_timer.borrow_mut(vm) = None;
+        queue_task_to_restore_context(vm, context);
+        stop_keeping_alive(context);
+    });
+    *state.restore_timer.borrow_mut(vm) = Some(timer);
+    CONTEXTS_OF_THIS_THREAD.with_borrow_mut(|contexts| {
+        contexts
+            .waiting_for_restore_timer
+            .push(Root::new(Vm::of_this_thread(), context));
+    });
+}
+
+fn stop_keeping_alive(context: ContextRef) {
+    CONTEXTS_OF_THIS_THREAD.with_borrow_mut(|contexts| {
+        contexts
+            .waiting_for_restore_timer
+            .retain(|waiting| !core::ptr::eq(waiting.get().state(), context.state()));
     });
 }
 
 pub(crate) fn restore_contexts_of_this_thread(vm: &Vm) {
     let contexts = live_contexts_of_this_thread(vm);
     for index in 0..contexts.len() {
-        restore_context_if_wanted(vm, contexts.get(index).expect("the index is in bounds"));
+        queue_task_to_restore_context(vm, contexts.get(index).expect("the index is in bounds"));
     }
 }

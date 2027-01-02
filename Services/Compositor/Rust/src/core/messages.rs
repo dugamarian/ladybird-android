@@ -658,6 +658,7 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
             .core
             .webgl_contexts()
             .create(self.core.raster(), self.client_id, options);
+        self.core.webgl_context_was_used();
         if let Some(created) = &created {
             self.core.webgl_canvas_was_created(self.client_id, created.canvas_id);
             self.core
@@ -711,6 +712,7 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
                 message.image_sources,
             )
             .map_err(misbehavior)?;
+        self.core.webgl_context_was_used();
         self.core.webgl_goes_on_after(self.client_id, pause);
         Ok(())
     }
@@ -736,6 +738,7 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
                 message.image_sources,
             )
             .map_err(misbehavior)?;
+        self.core.webgl_context_was_used();
         self.core.webgl_goes_on_after(self.client_id, pause);
         Ok(())
     }
@@ -751,6 +754,7 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
                 message.preserve_drawing_buffer,
             )
             .map_err(misbehavior)?;
+        self.core.webgl_context_was_used();
         if presented_new_content {
             self.core
                 .canvases_changed(self.client_id, &[message.canvas_id], self.now);
@@ -762,6 +766,7 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
         self.core
             .webgl_contexts()
             .clear_drawing_buffer(self.core.raster(), self.client_id, message.canvas_id);
+        self.core.webgl_context_was_used();
         Ok(())
     }
 
@@ -771,6 +776,7 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
             .webgl_contexts()
             .execute_sync_call(self.core.raster(), self.client_id, message.canvas_id, &message.request)
             .map_err(misbehavior)?;
+        self.core.webgl_context_was_used();
         Ok(WebglSyncCallResponse { reply })
     }
 
@@ -796,6 +802,7 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
                 pixels.as_ref().map(|memory| memory as &dyn MappedMemory),
             )
             .map_err(misbehavior)?;
+        self.core.webgl_context_was_used();
         Ok(WebglReadPixelsResponse {
             length: result.length,
             columns: result.columns,
@@ -821,6 +828,7 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
                 data.as_ref().map(|memory| memory as &dyn MappedMemory),
             )
             .map_err(misbehavior)?;
+        self.core.webgl_context_was_used();
         Ok(WebglReadBufferSubDataResponse { success })
     }
 
@@ -961,6 +969,7 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
                 pixels.as_ref().map(|memory| memory as &dyn MappedMemory),
             )
             .map_err(misbehavior)?;
+        self.core.webgl_context_was_used();
         Ok(WebglReadBackDrawingBufferResponse { size })
     }
 

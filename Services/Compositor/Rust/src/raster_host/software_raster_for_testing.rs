@@ -25,7 +25,7 @@ use crate::surfaces::painting_surface::{
     compositor_painting_surface_skia_surface,
 };
 use crate::surfaces::presentable_surface::PresentableSurface;
-use crate::webgl::host::{ContextOptions, DefaultBuffers, ImageCopy, PresentOutcome};
+use crate::webgl::host::{ContextLoss, ContextOptions, DefaultBuffers, ImageCopy, PresentOutcome};
 use libcompositing_rust::display_list::commands::{CanvasId, ClipMode, ImageFrameResourceId, ReplayClip, ReplayLayer};
 use libcompositing_rust::host::{
     CanvasAtStart, FfiImageSource as FfiPaintedImageSource, FfiPaint, FfiRasterPainter, FfiShape, GlyphRunDraw,
@@ -1404,6 +1404,12 @@ unsafe extern "C" fn call_gl_on_other_thread(_: *mut c_void, _: u64, _: CanvasId
 unsafe extern "C" fn other_thread_calls_gl(_: *mut c_void) -> bool {
     false
 }
+unsafe extern "C" fn webgl_context_loss(_: *mut c_void, _: u64, _: CanvasId) -> ContextLoss {
+    ContextLoss {
+        is_lost: false,
+        is_gpu_reset: false,
+    }
+}
 unsafe extern "C" fn resolve_webgl_drawing_buffer(_: *mut c_void, _: u64, _: CanvasId) {}
 unsafe extern "C" fn set_webgl_drawing_buffer_size(_: *mut c_void, _: u64, _: CanvasId, _: IntSize) {}
 unsafe extern "C" fn webgl_drawing_buffer_size(_: *mut c_void, _: u64, _: CanvasId, _: *mut IntSize) -> bool {
@@ -1545,6 +1551,8 @@ pub(crate) fn software_raster_host() -> RasterHost {
         make_webgl_context_current,
         call_gl_on_other_thread,
         other_thread_calls_gl,
+        webgl_context_loss,
+        idle_webgl_context_loss: webgl_context_loss,
         resolve_webgl_drawing_buffer,
         set_webgl_drawing_buffer_size,
         webgl_drawing_buffer_size,

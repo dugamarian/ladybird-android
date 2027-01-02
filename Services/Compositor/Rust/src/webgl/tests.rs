@@ -20,7 +20,7 @@ use super::host::{ContextOptions, ImageConversionOutcome, MappedMemory};
 use super::pausing::{LONGEST_TURN, Pause};
 use super::replay::{ReplayError, has_only_pixel_data};
 use super::testing::{FakeHost, TestMemory, record, reset, take_calls};
-use super::{WebGLContexts, gl_constants::*};
+use super::{CHECKS_AFTER_LAST_USE, LostContext, WebGLContexts, gl_constants::*};
 use crate::host::WebContentClientId;
 
 const CLIENT: WebContentClientId = WebContentClientId(7);
@@ -546,7 +546,14 @@ fn compressed_data_of_another_size_than_its_image_size_is_refused() {
             let commands = TestMemory::new(&record);
             assert!(
                 contexts
-                    .execute_commands(&host, CLIENT, canvas_id, Some(&commands), record.len() as u64, &[])
+                    .execute_commands(
+                        &host,
+                        CLIENT,
+                        canvas_id,
+                        Some(Box::new(commands)),
+                        record.len() as u64,
+                        Vec::new()
+                    )
                     .is_err()
             );
             assert!(!take_calls().iter().any(|call| call.contains("glCompressedTex")));
@@ -1658,4 +1665,272 @@ fn a_long_replay_goes_on_in_turns() {
         Err(ReplayError("WebGL image upload references an out-of-range bitmap"))
     );
     assert!(!contexts.is_replaying(CLIENT));
+}
+
+fn lost(client: WebContentClientId, canvas_id: CanvasId) -> LostContext {
+    LostContext { client, canvas_id }
+}
+
+#[test]
+fn a_lost_context_is_told_of_once_and_never_reaches_gl_again() {
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_one(&host, true);
+    let other_canvas_id = contexts.create(&host, CLIENT, options(true)).unwrap().canvas_id;
+    let enable = [record_of(&commands::Enable { cap: 1 }, InlineData::NONE)];
+    replay(&mut contexts, &host, canvas_id, &enable, &[]).unwrap();
+    assert_eq!(contexts.take_lost_contexts_to_tell(&host), []);
+
+    host.lost_contexts.borrow_mut().push(canvas_id);
+    replay(&mut contexts, &host, canvas_id, &enable, &[]).unwrap();
+    assert_eq!(contexts.take_lost_contexts_to_tell(&host), [lost(CLIENT, canvas_id)]);
+    take_calls();
+
+    let pixels = TestMemory::new(&[0; 4]);
+    let rect = IntRect {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    };
+    replay(&mut contexts, &host, canvas_id, &enable, &[]).unwrap();
+    contexts.clear_drawing_buffer(&host, CLIENT, canvas_id);
+    assert_eq!(contexts.present(&host, CLIENT, canvas_id, true), Ok(false));
+    let read = contexts
+        .read_pixels(
+            &host,
+            CLIENT,
+            canvas_id,
+            rect,
+            GL_RGBA,
+            GL_UNSIGNED_BYTE,
+            4,
+            Some(&pixels),
+        )
+        .unwrap();
+    assert_eq!((read.length, read.columns, read.rows), (0, 0, 0));
+    assert_eq!(
+        contexts.read_buffer_sub_data(&host, CLIENT, canvas_id, GL_ARRAY_BUFFER, 0, 4, Some(&pixels)),
+        Ok(false)
+    );
+    assert_eq!(
+        contexts.read_back_drawing_buffer(&host, CLIENT, canvas_id, rect, Some(&pixels)),
+        Ok(IntSize::default())
+    );
+    let request = sync_calls::GetShaderInfoLogRequest { shader: 0, buf_size: 5 };
+    let reply = sync_call(&mut contexts, &host, canvas_id, &request, InlineData::NONE).unwrap();
+    assert!(reply.is_empty());
+    assert!(take_calls().is_empty());
+    assert_eq!(contexts.take_lost_contexts_to_tell(&host), []);
+
+    replay(&mut contexts, &host, other_canvas_id, &enable, &[]).unwrap();
+    assert_eq!(take_calls(), ["host.make_current", "glEnable(1)"]);
+    assert_eq!(contexts.take_lost_contexts_to_tell(&host), []);
+}
+
+#[test]
+fn a_loss_is_noticed_by_the_call_that_met_it() {
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_one(&host, true);
+    host.lost_contexts.borrow_mut().push(canvas_id);
+    let request = sync_calls::GetShaderInfoLogRequest { shader: 0, buf_size: 5 };
+    let reply = sync_call(&mut contexts, &host, canvas_id, &request, InlineData::NONE).unwrap();
+    assert!(reply.is_empty());
+    assert_eq!(contexts.take_lost_contexts_to_tell(&host), [lost(CLIENT, canvas_id)]);
+
+    let (mut contexts, canvas_id) = contexts_with_one(&host, true);
+    host.lost_contexts.borrow_mut().push(canvas_id);
+    assert_eq!(contexts.present(&host, CLIENT, canvas_id, true), Ok(false));
+    assert_eq!(contexts.take_lost_contexts_to_tell(&host), [lost(CLIENT, canvas_id)]);
+}
+
+#[test]
+fn a_context_that_is_lost_while_it_is_created_is_none() {
+    let host = FakeHost::default();
+    reset();
+    host.lost_contexts
+        .borrow_mut()
+        .push(CanvasId(host.next_canvas_id.get()));
+    let mut contexts = WebGLContexts::with_gl_functions(recording::functions());
+    let without_antialiasing = ContextOptions {
+        antialias: false,
+        ..options(true)
+    };
+    assert!(contexts.create(&host, CLIENT, without_antialiasing).is_none());
+    assert_eq!(take_calls().last().unwrap(), "host.destroy(7, 1)");
+}
+
+#[test]
+fn contexts_lost_along_with_another_are_told_as_well_and_all_are_let_go_of() {
+    const OTHER_CLIENT: WebContentClientId = WebContentClientId(8);
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_one(&host, true);
+    let idle_canvas_id = contexts.create(&host, OTHER_CLIENT, options(true)).unwrap().canvas_id;
+    let healthy_canvas_id = contexts.create(&host, OTHER_CLIENT, options(true)).unwrap().canvas_id;
+    let enable = [record_of(&commands::Enable { cap: 1 }, InlineData::NONE)];
+
+    host.lost_contexts.borrow_mut().extend([canvas_id, idle_canvas_id]);
+    replay(&mut contexts, &host, canvas_id, &enable, &[]).unwrap();
+    let mut told = contexts.take_lost_contexts_to_tell(&host);
+    told.sort_by_key(|context| context.canvas_id.0);
+    assert_eq!(told, [lost(CLIENT, canvas_id), lost(OTHER_CLIENT, idle_canvas_id)]);
+    assert!(host.lost_contexts.borrow().is_empty());
+
+    take_calls();
+    contexts.destroy(&host, CLIENT, canvas_id);
+    assert!(take_calls().is_empty());
+    contexts.destroy(&host, OTHER_CLIENT, healthy_canvas_id);
+    assert_eq!(take_calls(), [format!("host.destroy(8, {})", healthy_canvas_id.0)]);
+}
+
+#[test]
+fn a_reset_of_the_gpu_loses_the_contexts_that_do_not_report_it() {
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_one(&host, true);
+    let other_canvas_id = contexts.create(&host, CLIENT, options(true)).unwrap().canvas_id;
+    host.gpu_was_reset.set(true);
+    host.lost_contexts.borrow_mut().push(canvas_id);
+    contexts.clear_drawing_buffer(&host, CLIENT, canvas_id);
+    let mut told = contexts.take_lost_contexts_to_tell(&host);
+    told.sort_by_key(|context| context.canvas_id.0);
+    assert_eq!(told, [lost(CLIENT, canvas_id), lost(CLIENT, other_canvas_id)]);
+}
+
+#[test]
+fn a_context_is_checked_for_a_while_after_its_last_use() {
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_one(&host, true);
+    contexts.create(&host, CLIENT, options(true)).unwrap();
+    for _ in 1..CHECKS_AFTER_LAST_USE {
+        assert!(contexts.check_contexts_used_lately(&host));
+    }
+    assert!(!contexts.check_contexts_used_lately(&host));
+    let enable = [record_of(&commands::Enable { cap: 1 }, InlineData::NONE)];
+    replay(&mut contexts, &host, canvas_id, &enable, &[]).unwrap();
+    take_calls();
+
+    for _ in 1..CHECKS_AFTER_LAST_USE {
+        assert!(contexts.check_contexts_used_lately(&host));
+        assert_eq!(take_calls(), [format!("host.check_idle({})", canvas_id.0)]);
+    }
+    host.lost_contexts.borrow_mut().push(canvas_id);
+    assert!(!contexts.check_contexts_used_lately(&host));
+    assert_eq!(contexts.take_lost_contexts_to_tell(&host), [lost(CLIENT, canvas_id)]);
+    take_calls();
+    assert!(!contexts.check_contexts_used_lately(&host));
+    assert!(take_calls().is_empty());
+}
+
+#[test]
+fn a_context_is_made_once_the_lost_ones_that_stood_in_its_way_are_gone() {
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_one(&host, true);
+    host.needs_lost_contexts_gone.set(true);
+    host.lost_contexts.borrow_mut().push(canvas_id);
+    assert!(contexts.create(&host, CLIENT, options(true)).is_some());
+    assert_eq!(contexts.take_lost_contexts_to_tell(&host), [lost(CLIENT, canvas_id)]);
+}
+
+#[test]
+fn a_client_that_goes_away_is_not_told() {
+    const OTHER_CLIENT: WebContentClientId = WebContentClientId(8);
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_one(&host, true);
+    let other_canvas_id = contexts.create(&host, OTHER_CLIENT, options(true)).unwrap().canvas_id;
+    let enable = [record_of(&commands::Enable { cap: 1 }, InlineData::NONE)];
+    replay(&mut contexts, &host, canvas_id, &enable, &[]).unwrap();
+    host.lost_contexts.borrow_mut().push(canvas_id);
+    contexts.forget_client(CLIENT);
+    assert!(contexts.check_contexts_used_lately(&host));
+    assert_eq!(contexts.take_lost_contexts_to_tell(&host), []);
+
+    host.lost_contexts.borrow_mut().push(other_canvas_id);
+    contexts.clear_drawing_buffer(&host, OTHER_CLIENT, other_canvas_id);
+    contexts.forget_client(OTHER_CLIENT);
+    assert_eq!(contexts.take_lost_contexts_to_tell(&host), []);
+}
+
+#[test]
+fn a_context_is_made_without_antialiasing_if_there_is_no_memory_for_it() {
+    let host = FakeHost::default();
+    reset();
+    host.can_antialias.set(false);
+    let mut contexts = WebGLContexts::with_gl_functions(recording::functions());
+    assert!(contexts.create(&host, CLIENT, options(true)).is_some());
+}
+
+#[test]
+fn a_replay_that_paused_ends_where_gl_lost_its_context() {
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_one(&host, false);
+    let records: Vec<u8> = (1..=5)
+        .flat_map(|cap| record_of(&commands::Enable { cap }, InlineData::NONE))
+        .collect();
+    let mut shared = vec![0_u8; SHARED_DATA_REGION_OFFSET + records.len()];
+    shared[SHARED_DATA_REGION_OFFSET..].copy_from_slice(&records);
+    let shared = Box::new(TestMemory::new(&shared));
+    let shared_bytes = shared.bytes().as_ptr();
+    // SAFETY: The test owns the memory, which the context holds.
+    let executed = || unsafe { shared_bytes.cast::<u64>().read() };
+    contexts.set_command_buffer(CLIENT, canvas_id, Some(shared)).unwrap();
+    host.time_between_looks_at_clock.set(LONGEST_TURN);
+    let size = records.len() as u64;
+    assert_eq!(
+        contexts.execute_commands_from_shared_buffer(&host, CLIENT, canvas_id, 0, size, 9, Vec::new()),
+        Ok(Some(Pause::TurnIsOver))
+    );
+    assert_eq!(executed(), 0);
+
+    host.lost_contexts.borrow_mut().push(canvas_id);
+    contexts.clear_drawing_buffer(&host, CLIENT, canvas_id);
+    assert_eq!(contexts.take_lost_contexts_to_tell(&host), [lost(CLIENT, canvas_id)]);
+    take_calls();
+    assert_eq!(contexts.go_on_replaying(&host, CLIENT), Ok(None));
+    assert!(take_calls().is_empty());
+    assert!(!contexts.is_replaying(CLIENT));
+    assert_eq!(executed(), 9);
+}
+
+#[test]
+fn a_loss_that_another_thread_met_is_noticed_after_its_call() {
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_shader_and_program(&host);
+    host.has_other_thread.set(true);
+    DRIVER_IS_DONE.set(true);
+    let compile = [record_of(&commands::CompileShader { shader: 1 }, InlineData::NONE)];
+    start_replay(&mut contexts, &host, canvas_id, &compile, &[]).unwrap();
+    take_calls();
+    host.lost_contexts.borrow_mut().push(canvas_id);
+    assert_eq!(contexts.take_lost_contexts_to_tell(&host), []);
+
+    // The other thread is not waited for.
+    for _ in 0..=CHECKS_AFTER_LAST_USE {
+        assert!(contexts.check_contexts_used_lately(&host));
+    }
+    assert!(take_calls().is_empty());
+
+    host.other_thread_calls_gl.set(false);
+    contexts.go_on_replaying(&host, CLIENT).unwrap();
+    contexts.check_contexts_used_lately(&host);
+    assert_eq!(contexts.take_lost_contexts_to_tell(&host), [lost(CLIENT, canvas_id)]);
+}
+
+#[test]
+fn a_call_for_a_lost_context_does_not_wait_for_its_shaders() {
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_shader_and_program(&host);
+    DRIVER_IS_DONE.set(false);
+    let compile = [record_of(&commands::CompileShader { shader: 1 }, InlineData::NONE)];
+    replay(&mut contexts, &host, canvas_id, &compile, &[]).unwrap();
+    let request = sync_calls::GetShaderInfoLogRequest { shader: 1, buf_size: 5 };
+    let mut bytes = Vec::new();
+    assert!(encode_sync_request(&mut bytes, &request, InlineData::NONE));
+    assert!(contexts.sync_call_has_to_wait(&host, CLIENT, canvas_id, &bytes));
+
+    host.lost_contexts.borrow_mut().push(canvas_id);
+    contexts.clear_drawing_buffer(&host, CLIENT, canvas_id);
+    assert_eq!(contexts.take_lost_contexts_to_tell(&host), [lost(CLIENT, canvas_id)]);
+    take_calls();
+    assert!(!contexts.has_shaders_in_progress(CLIENT));
+    assert!(!contexts.sync_call_has_to_wait(&host, CLIENT, canvas_id, &bytes));
+    assert!(take_calls().is_empty());
 }

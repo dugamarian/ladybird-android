@@ -107,6 +107,8 @@ pub enum Timer {
     UnpaintedVideoSinksAreDueForUpdate,
     /// Goes on with the WebGL commands of the client that paused, or with the message that waits for them.
     WebGLGoesOn(WebContentClientId),
+    /// WebGL contexts that were used lately are checked for errors that the GPU met after their last calls.
+    CheckOfWebGLContexts,
 }
 
 // The host knows a timer by a number of its own, which stays the same for as long as the timer exists.

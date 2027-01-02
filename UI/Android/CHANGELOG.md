@@ -238,6 +238,9 @@ explains how releases are made.
 - Fixes of known vulnerabilities: a page's font could make FreeType read past its memory or use up the memory, and the
   library that **Translate page** downloads through could accept another site's certificate. Articles that are summarized
   could use up the memory too.
+- ANGLE, the library that draws what pages ask for with WebGL, moves from Chrome's version of August 2025 to that of
+  Chrome 160, with the fixes made since. When the graphics driver gives up on a page's 3D view, the page now learns of it
+  and can draw the view again.
 
 ## 0.4.1.9 (2026-12-22)
 

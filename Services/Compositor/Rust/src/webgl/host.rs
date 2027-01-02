@@ -40,6 +40,14 @@ pub struct ContextOptions {
     pub size: IntSize,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct ContextLoss {
+    pub is_lost: bool,
+    /// The GPU was reset, which every context is lost with.
+    pub is_gpu_reset: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PresentOutcome {
@@ -148,6 +156,10 @@ pub trait WebGLHost {
     ) -> bool;
     /// It has the GL contexts of every client while it does.
     fn other_thread_calls_gl(&self) -> bool;
+    /// Whether GL lost the context, which has to be the one that was made current last. GL calls for it have no effect.
+    fn webgl_context_loss(&self, client: WebContentClientId, canvas_id: CanvasId) -> ContextLoss;
+    /// The same for any context, with the errors that the GPU has met since the last calls for it.
+    fn idle_webgl_context_loss(&self, client: WebContentClientId, canvas_id: CanvasId) -> ContextLoss;
     /// Resolves the multisampled default framebuffer of the GL context, which is current, into its resolve framebuffer.
     fn resolve_webgl_drawing_buffer(&self, client: WebContentClientId, canvas_id: CanvasId);
     fn set_webgl_drawing_buffer_size(&self, client: WebContentClientId, canvas_id: CanvasId, size: IntSize);

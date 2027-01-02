@@ -20,8 +20,8 @@ use crate::host::WebContentClientId;
 use crate::surfaces::painting_surface::{PaintingSurface, PixelRange, TargetState};
 use crate::surfaces::presentable_surface::{PresentableSurface, PresentableSurfacePool};
 use crate::webgl::host::{
-    ContextOptions, DefaultBuffers, GlFunctionForObject, ImageConversion, ImageConversionOutcome, ImageCopy,
-    MappedMemory, PresentOutcome, WebGLHost,
+    ContextLoss, ContextOptions, DefaultBuffers, GlFunctionForObject, ImageConversion, ImageConversionOutcome,
+    ImageCopy, MappedMemory, PresentOutcome, WebGLHost,
 };
 use crate::window_server::{VideoFrameForWindowServer, frame_has_surface};
 use ak::time::MonotonicTime;
@@ -372,6 +372,8 @@ pub struct FfiRasterHost {
     /// `other_thread_calls_gl` answers false, and what makes a context current earlier waits for that.
     pub call_gl_on_other_thread: unsafe extern "C" fn(*mut c_void, u64, CanvasId, *const c_void, u32) -> bool,
     pub other_thread_calls_gl: unsafe extern "C" fn(*mut c_void) -> bool,
+    pub webgl_context_loss: unsafe extern "C" fn(*mut c_void, u64, CanvasId) -> ContextLoss,
+    pub idle_webgl_context_loss: unsafe extern "C" fn(*mut c_void, u64, CanvasId) -> ContextLoss,
     pub resolve_webgl_drawing_buffer: unsafe extern "C" fn(*mut c_void, u64, CanvasId),
     pub set_webgl_drawing_buffer_size: unsafe extern "C" fn(*mut c_void, u64, CanvasId, IntSize),
     pub webgl_drawing_buffer_size: unsafe extern "C" fn(*mut c_void, u64, CanvasId, *mut IntSize) -> bool,
@@ -1411,6 +1413,16 @@ impl WebGLHost for RasterHost {
             )
         }
         .then_some(size)
+    }
+
+    fn webgl_context_loss(&self, client: WebContentClientId, canvas_id: CanvasId) -> ContextLoss {
+        // SAFETY: The host outlives this.
+        unsafe { (self.0.webgl_context_loss)(self.host(), client.0, canvas_id) }
+    }
+
+    fn idle_webgl_context_loss(&self, client: WebContentClientId, canvas_id: CanvasId) -> ContextLoss {
+        // SAFETY: The host outlives this.
+        unsafe { (self.0.idle_webgl_context_loss)(self.host(), client.0, canvas_id) }
     }
 
     fn webgl_can_copy_images_into_textures(&self, client: WebContentClientId, canvas_id: CanvasId) -> bool {

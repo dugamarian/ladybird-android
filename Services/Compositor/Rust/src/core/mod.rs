@@ -16,6 +16,7 @@ pub mod presenting;
 mod remote_layers;
 mod testing;
 pub mod video_sinks;
+mod webgl_losses;
 mod webgl_replays;
 mod wheel;
 #[cfg(test)]
@@ -79,6 +80,7 @@ pub struct CompositorCore {
     canvas_activity: RefCell<crate::canvas_activity::CanvasActivity>,
     pub(crate) canvas_captures: RefCell<crate::canvas_capture::CanvasCaptures>,
     canvases_coming_to_rest_timer_is_set: Cell<bool>,
+    check_of_webgl_contexts_is_scheduled: Cell<bool>,
     // Whether the frames that only move what animates by itself come at a slower pace than the display refreshes at while
     // the user leaves the page alone (see presenting/pacing.rs). Android lowers the refresh rate of the display to the
     // rate of the frames, which saves the battery.
@@ -223,6 +225,7 @@ impl CompositorCore {
             canvas_activity: RefCell::default(),
             canvas_captures: RefCell::default(),
             canvases_coming_to_rest_timer_is_set: Cell::new(false),
+            check_of_webgl_contexts_is_scheduled: Cell::new(false),
             paces_ambient_frames: cfg!(target_os = "android"),
             observed_refreshes: RefCell::default(),
             snapshots: RefCell::default(),
@@ -914,6 +917,7 @@ impl CompositorCore {
                 self.remote_layer_awaited_frame_too_long(remote_layer_id);
             }
             Some(Timer::CanvasesComeToRest) => self.canvases_coming_to_rest_timer_fired(now),
+            Some(Timer::CheckOfWebGLContexts) => self.check_webgl_contexts(),
             Some(Timer::CanvasFrameIsDueForCapture) => self.capture_due_canvas_frames(now),
             Some(Timer::UnpaintedVideoSinksAreDueForUpdate) => self.unpainted_video_sinks_are_due_for_update(now),
             Some(Timer::WebGLGoesOn(client)) => self.go_on_with_webgl(client),

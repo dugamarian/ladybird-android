@@ -144,6 +144,7 @@ private:
     virtual void paint_contexts_for_screenshot(u64 preparation_id, Vector<Web::CompositorContextId>) override;
     virtual void remote_descendants_prepared_for_screenshot(Compositing::ScreenshotRequestId) override;
     virtual void did_lose_compositor() override;
+    virtual void did_lose_webgl_context(Compositing::CanvasId) override;
     virtual void placeholder_canvas_committed(Compositing::CanvasId, Gfx::IntSize, bool origin_clean) override;
     virtual void overlay_scrollbar_visibilities_changed(Vector<Web::OverlayScrollbarVisibility>) override;
 

@@ -105,7 +105,7 @@ impl<T: Transport> Proxy<T> {
         proxy
     }
 
-    /// Nothing that was recorded for the lost context reaches the new one.
+    /// Nothing that was recorded for the lost context reaches the new one, which is lost itself if its replayer is gone.
     pub(crate) fn restore(&self, transport: T) {
         self.transport.replace(Rc::new(transport));
         self.lost.set(false);
@@ -134,7 +134,9 @@ impl<T: Transport> Proxy<T> {
             Some(buffer) => {
                 assert!(buffer.len() > SHARED_DATA_REGION_OFFSET);
                 assert!(buffer.as_ptr().cast::<AtomicU64>().is_aligned());
-                transport.set_shared_command_buffer(buffer);
+                if !transport.set_shared_command_buffer(buffer) {
+                    self.set_lost();
+                }
                 self.shared_command_buffer_start.set(buffer.as_ptr());
                 self.shared_data_capacity.set(buffer.len() - SHARED_DATA_REGION_OFFSET);
             }
@@ -186,6 +188,12 @@ impl<T: Transport> Proxy<T> {
 
     pub(crate) fn is_lost(&self) -> bool {
         self.lost.get()
+    }
+
+    /// Loses the context and frees it in the replayer, where `restore()` alone would leave it alive.
+    pub(crate) fn destroy_context(&self) {
+        self.set_lost();
+        self.transport().destroy_context();
     }
 
     pub(crate) fn canvas_id(&self) -> Option<u64> {

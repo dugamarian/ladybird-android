@@ -15,8 +15,8 @@ use libcompositing_rust::webgl::ImageSource;
 use libgfx_rust::{IntRect, IntSize};
 
 use super::host::{
-    ContextOptions, DefaultBuffers, GlFunctionForObject, ImageConversion, ImageConversionOutcome, ImageCopy,
-    MappedMemory, PresentOutcome, WebGLHost,
+    ContextLoss, ContextOptions, DefaultBuffers, GlFunctionForObject, ImageConversion, ImageConversionOutcome,
+    ImageCopy, MappedMemory, PresentOutcome, WebGLHost,
 };
 use crate::host::WebContentClientId;
 
@@ -105,6 +105,10 @@ pub struct FakeHost {
     pub other_thread_calls_gl: Cell<bool>,
     /// How much time goes by each time that something looks at the clock.
     pub time_between_looks_at_clock: Cell<Duration>,
+    pub lost_contexts: RefCell<Vec<CanvasId>>,
+    pub gpu_was_reset: Cell<bool>,
+    pub can_antialias: Cell<bool>,
+    pub needs_lost_contexts_gone: Cell<bool>,
 }
 
 impl Default for FakeHost {
@@ -127,6 +131,10 @@ impl Default for FakeHost {
             has_other_thread: Cell::new(false),
             other_thread_calls_gl: Cell::new(false),
             time_between_looks_at_clock: Cell::new(Duration::ZERO),
+            lost_contexts: RefCell::new(Vec::new()),
+            gpu_was_reset: Cell::new(false),
+            can_antialias: Cell::new(true),
+            needs_lost_contexts_gone: Cell::new(false),
         }
     }
 }
@@ -148,11 +156,13 @@ impl WebGLHost for FakeHost {
             "host.create({}, {}, {}x{})",
             client.0, canvas_id.0, options.size.width, options.size.height
         ));
-        true
+        (self.can_antialias.get() || !options.antialias)
+            && (!self.needs_lost_contexts_gone.get() || self.lost_contexts.borrow().is_empty())
     }
 
     fn destroy_webgl_context(&self, client: WebContentClientId, canvas_id: CanvasId) {
         record(format!("host.destroy({}, {})", client.0, canvas_id.0));
+        self.lost_contexts.borrow_mut().retain(|&lost| lost != canvas_id);
     }
 
     fn make_webgl_context_current(&self, _: WebContentClientId, _: CanvasId) -> DefaultBuffers {
@@ -180,6 +190,20 @@ impl WebGLHost for FakeHost {
 
     fn other_thread_calls_gl(&self) -> bool {
         self.other_thread_calls_gl.get()
+    }
+
+    fn webgl_context_loss(&self, _: WebContentClientId, canvas_id: CanvasId) -> ContextLoss {
+        assert!(!self.other_thread_calls_gl.get(), "no context is current");
+        let is_lost = self.lost_contexts.borrow().contains(&canvas_id);
+        ContextLoss {
+            is_lost,
+            is_gpu_reset: is_lost && self.gpu_was_reset.get(),
+        }
+    }
+
+    fn idle_webgl_context_loss(&self, client: WebContentClientId, canvas_id: CanvasId) -> ContextLoss {
+        record(format!("host.check_idle({})", canvas_id.0));
+        self.webgl_context_loss(client, canvas_id)
     }
 
     fn resolve_webgl_drawing_buffer(&self, _: WebContentClientId, _: CanvasId) {
