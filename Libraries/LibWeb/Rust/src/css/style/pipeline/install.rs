@@ -239,6 +239,9 @@ impl RetainedState {
         live: &'a Live,
         elements: &[(StyleNodeID, Option<StyleNodeID>)],
     ) -> Vec<ElementMove<'a>> {
+        // NB: Comparing the records of an element takes 2 to 3 microseconds, and waking threads to do so and waiting for
+        //     them about half a millisecond. Those only save time from about 500 elements on.
+        const MINIMUM_ELEMENTS_COMPARED_IN_PARALLEL: usize = 512;
         const ELEMENTS_PER_TASK: usize = 64;
         let mut moving: Vec<_> = elements
             .iter()
@@ -267,7 +270,7 @@ impl RetainedState {
                     .or_insert_with(|| self.element_record_damage_to(facts, entry.old, entry.new));
             }
         };
-        if moving.len() > ELEMENTS_PER_TASK
+        if moving.len() >= MINIMUM_ELEMENTS_COMPARED_IN_PARALLEL
             && let Some(pool) = self.style_layout_pool.as_ref().and_then(|pool| pool.started())
         {
             use rayon::prelude::*;
