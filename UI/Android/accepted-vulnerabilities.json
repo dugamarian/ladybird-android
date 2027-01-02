@@ -20,6 +20,12 @@
     },
     {
         "package": "harfbuzz",
+        "ids": ["CVE-2026-22693"],
+        "reason": "Only in the code that makes subsets of fonts, which only Skia's PDF export would use. Skia is built without it.",
+        "until": "2027-07-01"
+    },
+    {
+        "package": "harfbuzz",
         "ids": ["CVE-2026-113679", "CVE-2026-113680"],
         "reason": "Only in the experimental WebAssembly shaper, which isn't built.",
         "until": "2027-07-01"
