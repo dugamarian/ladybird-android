@@ -58,6 +58,14 @@ jobs:
 
       - uses: actions/checkout@v7.0.1
 
+      # The app stops to require Certificate Transparency when its list of logs is 70 days old. The one in the repository
+      # is as old as the last release, so each build gets a new one. Without it, the repository's will do while it's new
+      # enough. This comes before the long build, so that a list that is too old shows at once.
+      - name: Update the logs of Certificate Transparency
+        run: |
+          UI/Android/update-ct-logs.py || echo "::warning::Couldn't update the list of logs, so the app gets the one in the repository."
+          UI/Android/update-ct-logs.py --check
+
       - name: Put the build on the second disk
         run: |
           set -euo pipefail

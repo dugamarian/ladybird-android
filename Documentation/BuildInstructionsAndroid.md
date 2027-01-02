@@ -186,5 +186,24 @@ base64 -w0 debug.keystore
 Keep the keystore out of the repository: whoever has it can sign an APK that replaces the app and reads its data.
 Without the secret, each run signs with a new key, and Android only installs its APK once the app is removed.
 
+These builds get a new list of Certificate Transparency's logs, and fail when they can't and the one in the repository
+would be in use for less than 35 more days.
+
 The version code of these builds is 1000000000 plus the run's number, so a newer build installs over an older one
 whatever versions their branches have. An older build doesn't install over a newer one.
+
+## Known vulnerabilities
+
+The workflow [vulnerability-scan.yml](../.github/workflows/vulnerability-scan.yml) asks the [OSV](https://osv.dev)
+database for known vulnerabilities of the third-party code in the app, once a week and at each push that changes which
+code that is. Its report is in the summary of the run. To run it on your own computer, after a native build:
+
+```sh
+UI/Android/scan-vulnerabilities.py
+```
+
+It fails while there is one that nothing explains. Update the package then, or, when the vulnerability is in code that
+the app doesn't build or that nothing untrusted reaches, say so in
+[accepted-vulnerabilities.json](../UI/Android/accepted-vulnerabilities.json), with the date until which to take that for
+true. The report ends with what OSV can't tell about. Of these, ANGLE draws what pages ask for with WebGL, and its fixes
+are in the notes of Chrome's releases.
