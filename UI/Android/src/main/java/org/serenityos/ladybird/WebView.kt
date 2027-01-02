@@ -691,6 +691,9 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         override fun onDown(e: MotionEvent): Boolean {
             touchScroll.reset()
             holdFling(e)
+            // At its top, the page waits to hear whether the finger pulls it down to refresh it.
+            if (touchStoppedFling && !isScrolledToTop && abs(stoppedFlingVelocityY) >= abs(stoppedFlingVelocityX))
+                touchScroll.catchPage(e.x, e.y, CAUGHT_PAGE_SLOP_DP * density)
             return true
         }
 
@@ -717,7 +720,11 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
                 pulling = true
                 pullDistance = 0f
             }
+            val movedCaughtPage = touchScroll.movedCaughtPage
             touchScroll.start(e2.x, e2.y, distanceX, distanceY, ViewConfiguration.get(context).scaledTouchSlop, e2.eventTime, FIRST_SCROLL_STEP_DP * density)
+            // The gesture went to what scrolls up and down below the finger. Only another one can go to a carousel there.
+            if (touchScroll.startedHorizontally && movedCaughtPage)
+                endScrollGesture(e2)
             if (touchScroll.startedHorizontally && e1 != null)
                 horizontalDrag = HorizontalDrag(e1)
             sendTouchScrollStep(e2)
@@ -988,9 +995,9 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         }
         if (touchIsMultiFinger)
             return true
-        // Once the detector recognizes a drag, follow even subpixel moves that it filters out.
+        // Once the detector recognizes a drag, or the finger caught the page, follow even subpixel moves that it filters out.
         // UP may repeat an older position than the last resampled MOVE. It ends the drag without moving the page.
-        if (touchScroll.active && event.actionMasked == MotionEvent.ACTION_MOVE) {
+        if (touchScroll.followsFinger && event.actionMasked == MotionEvent.ACTION_MOVE) {
             touchScroll.moveTo(event.x, event.y, event.eventTime)
             sendTouchScrollStep(event)
         }
@@ -1235,6 +1242,8 @@ class WebView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         private const val LONGEST_FRAME_GAP_OF_A_FLING_MS = 100L
         /** How far the first step of a touch scroll moves the page at most, as the page eases into following the finger. */
         private const val FIRST_SCROLL_STEP_DP = 1f
+        /** How far a finger that stopped a fling goes before the page follows it, as no finger lands quite still. */
+        private const val CAUGHT_PAGE_SLOP_DP = 2f
         /** How hard a page resists a finger that pulls it past an edge, as the Compositor and UIKit have it. */
         private const val RUBBER_BAND_COEFFICIENT = 0.55f
         /** How far a page is stretched down past its top to refresh it, which leaves room above it for the indicator. */

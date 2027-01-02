@@ -63,6 +63,9 @@ explains how releases are made.
 - A flick scrolls on in the process that draws the page, in step with the display, rather than by steps that the app
   sends it. Another flick in the same direction while the page still scrolls makes it go faster still, more so the
   faster it went, as in Safari.
+- A finger that touches a page that still scrolls on from a flick moves it at once, as in Android's own lists. The page
+  used to stand still for two or three refreshes of the display in the middle of one flick after another, until the
+  finger had gone far enough to tell a scroll from a tap.
 - Scrolling feels as it does in Safari on an iPhone. A flick glides on for longer and slows down gently to a stop.
 - Pages, and the boxes in them that scroll, stretch past their edges as you pull them there, harder the further you
   pull, and spring back once you let go. A flick that reaches an edge bounces off it. A page only stretches sideways if
