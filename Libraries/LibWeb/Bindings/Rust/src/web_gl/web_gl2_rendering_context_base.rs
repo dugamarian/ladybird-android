@@ -627,7 +627,7 @@ impl RenderingContext<WebGL2> {
         // SAFETY: Recording the command neither runs script nor allocates a cell.
         unsafe {
             self.upload(&bytes, |bytes| {
-                self.proxy.compressed_tex_image3d_robust_angle(
+                self.proxy.compressed_tex_image3d(
                     target,
                     level,
                     internalformat,
@@ -635,7 +635,6 @@ impl RenderingContext<WebGL2> {
                     height,
                     depth,
                     border,
-                    size,
                     size,
                     bytes,
                 );
@@ -675,8 +674,8 @@ impl RenderingContext<WebGL2> {
         // SAFETY: Recording the command neither runs script nor allocates a cell.
         unsafe {
             self.upload(&bytes, |bytes| {
-                self.proxy.compressed_tex_sub_image3d_robust_angle(
-                    target, level, xoffset, yoffset, zoffset, width, height, depth, format, size, size, bytes,
+                self.proxy.compressed_tex_sub_image3d(
+                    target, level, xoffset, yoffset, zoffset, width, height, depth, format, size, bytes,
                 );
             });
         }

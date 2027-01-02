@@ -37,11 +37,11 @@ if ("metal" IN_LIST FEATURES)
     set(USE_METAL ON)
 endif()
 
-# chromium/7258
-set(ANGLE_COMMIT d9fc4a372074b1079c193c422fc4a180e79b6636)
-set(ANGLE_VERSION 7258)
-set(ANGLE_SHA512 483f29b6eaac5c657a3aeb238e5da48b9dd92aaa0b5eb3b4f95ebd771360cea84249ef6870dac9e1fc3b6f6c8686fa46a7a45a89a912f9b4fc258575065a28c7)
-set(ANGLE_THIRDPARTY_ZLIB_COMMIT 4028ebf8710ee39d2286cb0f847f9b95c59f84d8)
+# chromium/8195
+set(ANGLE_COMMIT a9ccbf0769e26921c9cd3c87761dd57d1dc52b42)
+set(ANGLE_VERSION 8195)
+set(ANGLE_SHA512 f25642516722d853de75220808cae2a91ab5f1275a21c1f9d43a8d78ba53339943c6fd9daeb8c6d5add0d7f04b79939af8f04f496c23758fa27ad91e44e04a78)
+set(ANGLE_THIRDPARTY_ZLIB_COMMIT d3dca4b5a736756273972a460d6c249bc5aa006b)
 
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
@@ -52,10 +52,12 @@ vcpkg_from_github(
     PATCHES
         001-fix-builder-error.patch
         002-bsd-support.patch
-        003-android-shared-buffers-and-context-priority.patch
-        003-metal-depth-upload-size.patch
-        004-ignore-image-height-in-2d-uploads.patch
-        005-metal-compressed-upload-pitch.patch
+        003-keep-the-gpu-errors-of-contexts-apart.patch
+        004-struct-samplers-with-index-side-effects.patch
+        005-struct-samplers-with-a-field-as-the-index.patch
+        006-struct-samplers-with-a-comma-before-the-index.patch
+        007-metal-texture-size-of-a-missing-level.patch
+        008-android-shared-buffers-and-context-priority.patch
 )
 
 # Generate angle_commit.h

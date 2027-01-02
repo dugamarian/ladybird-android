@@ -1,8 +1,8 @@
 diff --git a/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp b/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp
-index 1032cc7..1553f68 100644
+index e864fb1..6cdd839 100644
 --- a/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp
 +++ b/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp
-@@ -25,6 +25,9 @@
+@@ -27,6 +27,9 @@
  #include "libANGLE/renderer/gl/egl/SyncEGL.h"
  #include "libANGLE/renderer/gl/egl/WindowSurfaceEGL.h"
  #include "libANGLE/renderer/gl/renderergl_utils.h"
@@ -12,7 +12,7 @@ index 1032cc7..1553f68 100644
  
  namespace
  {
-@@ -179,6 +182,18 @@ egl::Error DisplayEGL::initializeContext(EGLContext shareContext,
+@@ -186,6 +189,18 @@ egl::Error DisplayEGL::initializeContext(EGLContext shareContext,
          contextAttribLists.push_back(std::move(fallbackAttribs));
      }
  
@@ -31,7 +31,7 @@ index 1032cc7..1553f68 100644
      for (const egl::AttributeMap &attribs : contextAttribLists)
      {
          // If robustness is supported, try to create a context with robustness enabled. If it fails,
-@@ -1010,6 +1025,11 @@ egl::Error DisplayEGL::validateImageClientBuffer(const gl::Context *context,
+@@ -1091,6 +1106,11 @@ egl::Error ThreadSafeDisplayEGL::validateImageClientBuffer(const gl::Context *co
          case EGL_LINUX_DMA_BUF_EXT:
              return egl::NoError();
  
@@ -41,9 +41,9 @@ index 1032cc7..1553f68 100644
 +#endif
 +
          default:
-             return DisplayGL::validateImageClientBuffer(context, target, clientBuffer, attribs);
-     }
-@@ -1027,6 +1047,11 @@ ExternalImageSiblingImpl *DisplayEGL::createExternalImageSibling(const gl::Conte
+             return ThreadSafeDisplayGL::validateImageClientBuffer(context, target, clientBuffer,
+                                                                   attribs);
+@@ -1109,6 +1129,11 @@ ExternalImageSiblingImpl *DisplayEGL::createExternalImageSibling(const gl::Conte
              ASSERT(buffer == nullptr);
              return new DmaBufImageSiblingEGL(attribs);
  
@@ -56,10 +56,10 @@ index 1032cc7..1553f68 100644
              return DisplayGL::createExternalImageSibling(context, target, buffer, attribs);
      }
 diff --git a/src/libANGLE/renderer/gl/renderergl_utils.cpp b/src/libANGLE/renderer/gl/renderergl_utils.cpp
-index d1c395f..8f47911 100644
+index db03faf..986480a 100644
 --- a/src/libANGLE/renderer/gl/renderergl_utils.cpp
 +++ b/src/libANGLE/renderer/gl/renderergl_utils.cpp
-@@ -1647,7 +1647,10 @@ void GenerateCaps(const FunctionsGL *functions,
+@@ -1701,7 +1701,10 @@ void GenerateCaps(const FunctionsGL *functions,
          functions->hasGLESExtension("GL_OES_EGL_image_external_essl3");
      extensions->EGLImageArrayEXT = functions->hasGLESExtension("GL_EXT_EGL_image_array");
  
