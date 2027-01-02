@@ -44,6 +44,7 @@ use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod cache_audit;
 
@@ -53,6 +54,10 @@ pub(super) use cache_audit::mode_from_environment as cache_audit_mode_from_envir
 
 /// How many elements a task hands to another at once.
 const WORK_UNIT: usize = 16;
+
+/// How many of the elements a pass starts from a thread takes at once. Once none are left, the calling thread waits for
+/// what the others took last, and a phone may run one of them on a core that takes several times as long over it.
+const STARTING_ELEMENTS_TAKEN_AT_ONCE: usize = 4;
 
 /// How many elements the calling thread keeps queued for itself before it hands work to the pool.
 const CALLING_THREAD_QUEUE_SIZE: usize = 32;
@@ -3295,10 +3300,6 @@ fn style_queued<T: Sync>(
             }
         });
     }
-    // The calling thread styles the first elements, and the pool joins in for the others, or once
-    // a level of the tree is wide enough to spare work for it.
-    let mut units = elements.chunks(WORK_UNIT);
-    let first: VecDeque<Queued> = units.next().unwrap_or_default().iter().map(queued).collect();
     match pool {
         // A pass with few roots runs on the calling thread until it finds enough to style for the
         // pool's threads to join in.
@@ -3332,25 +3333,40 @@ fn style_queued<T: Sync>(
                 });
             }
         }
-        Some(pool) => pool.in_place_scope_fifo(|scope| {
+        // The calling thread and those of the pool each take the next few elements until none are left. So, the calling
+        // thread never waits while there are more, and a thread that wakes up late holds nothing up.
+        Some(pool) => {
             let scratches = &scratches;
-            for unit in units {
-                let unit: VecDeque<Queued> = unit.iter().map(queued).collect();
-                scope.spawn_fifo(move |scope| {
-                    style_trees(Some(scope), context, scratches, unit, 0, usize::MAX);
-                });
-            }
-            style_trees(
-                Some(scope),
-                context,
-                scratches,
-                first,
-                CALLING_THREAD_QUEUE_SIZE,
-                usize::MAX,
-            );
-        }),
+            let taken = &AtomicUsize::new(0);
+            let take_some = move || {
+                let start = taken.fetch_add(STARTING_ELEMENTS_TAKEN_AT_ONCE, Ordering::Relaxed);
+                let end = elements.len().min(start + STARTING_ELEMENTS_TAKEN_AT_ONCE);
+                let some: VecDeque<Queued> = elements.get(start..end)?.iter().map(queued).collect();
+                (!some.is_empty()).then_some(some)
+            };
+            pool.in_place_scope_fifo(|scope| {
+                for _ in 0..workers.min(elements.len() / WORK_UNIT) {
+                    scope.spawn_fifo(move |scope| {
+                        while let Some(some) = take_some() {
+                            style_trees(Some(scope), context, scratches, some, 0, usize::MAX);
+                        }
+                    });
+                }
+                while let Some(some) = take_some() {
+                    style_trees(
+                        Some(scope),
+                        context,
+                        scratches,
+                        some,
+                        CALLING_THREAD_QUEUE_SIZE,
+                        usize::MAX,
+                    );
+                }
+            });
+        }
         None => {
-            for unit in std::iter::once(first).chain(units.map(|unit| unit.iter().map(queued).collect())) {
+            for unit in elements.chunks(WORK_UNIT) {
+                let unit = unit.iter().map(queued).collect();
                 style_trees(None, context, &scratches, unit, CALLING_THREAD_QUEUE_SIZE, usize::MAX);
             }
         }

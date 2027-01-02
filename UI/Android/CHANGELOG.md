@@ -89,6 +89,9 @@ explains how releases are made.
 - Pages with many pictures or shapes that fade, or that are cut to a shape, scroll and animate with far less work for the
   graphics chip. Each of them used to be drawn on a sheet of its own first, and so was the page as a whole. Now they're
   drawn into the page at once wherever that looks the same.
+- A page that animates has more of each refresh of the display to draw its next frame in. It used to hear of the refresh
+  only once the browser was done drawing the frame before, often 3 ms late. Working out the styles of what moves waits
+  less for the slow cores of a phone, too, as no thread takes on much at once.
 - **Show frame rate** in the developer tools counts the frames that the display showed, rather than those that the
   page drew, and tells how often the display refreshes.
 - The processes that load, lay out and draw pages use memory as the app does. They used to clear each block of memory
